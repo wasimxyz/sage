@@ -63,6 +63,10 @@ pub fn build(b: *std.Build) void {
     const package_trace = traceMode(trace_request, .off);
     const debug_overlay = b.option(bool, "debug-overlay", "Enable debug overlay output") orelse false;
     const automation_enabled = b.option(bool, "automation", "Enable Native SDK automation artifacts") orelse false;
+    // Left null unless passed, so each runner resolves its own default from
+    // its build mode: the Debug dev exe is inspectable, and the ReleaseSafe
+    // packaged exe is not, even when the two share one options module.
+    const webview_inspection = b.option(bool, "webview-inspect", "Enable macOS system WebView inspection (default: Debug builds only)");
     const live_ollama = b.option(bool, "live-ollama", "Run tests that call a local Ollama server") orelse false;
     const js_bridge_enabled = b.option(bool, "js-bridge", "Enable optional JavaScript bridge stubs") orelse false;
     const memory_enabled = b.option(bool, "memory", "Enable Memories in Chat, Dream, and the UI") orelse false;
@@ -121,7 +125,7 @@ pub fn build(b: *std.Build) void {
         .linux => "linux",
         .windows => "windows",
     };
-    const options_mod = appOptions(b, trace, platform_name, web_engine, debug_overlay, automation_enabled, live_ollama, js_bridge_enabled, web_layer, memory_enabled, local_copy);
+    const options_mod = appOptions(b, trace, platform_name, web_engine, debug_overlay, automation_enabled, webview_inspection, live_ollama, js_bridge_enabled, web_layer, memory_enabled, local_copy);
     const agent_instructions_mod = agentInstructionsModule(b);
 
     const runner_mod = localModule(b, target, optimize, "src/runner.zig");
@@ -207,7 +211,7 @@ pub fn build(b: *std.Build) void {
     // dev exe is reused as-is.
     const package_exe = if (package_optimize == optimize and package_trace == trace) exe else pkg: {
         const package_sdk_mod = nativeSdkModule(b, target, package_optimize, native_sdk_path);
-        const package_options_mod = if (package_trace == trace) options_mod else appOptions(b, package_trace, platform_name, web_engine, debug_overlay, automation_enabled, live_ollama, js_bridge_enabled, web_layer, memory_enabled, local_copy);
+        const package_options_mod = if (package_trace == trace) options_mod else appOptions(b, package_trace, platform_name, web_engine, debug_overlay, automation_enabled, webview_inspection, live_ollama, js_bridge_enabled, web_layer, memory_enabled, local_copy);
         const package_runner_mod = localModule(b, target, package_optimize, "src/runner.zig");
         package_runner_mod.addImport("native_sdk", package_sdk_mod);
         package_runner_mod.addImport("build_options", package_options_mod);
@@ -298,7 +302,7 @@ pub fn build(b: *std.Build) void {
     // in-memory database and do not open a window. Pass `-Dplatform=null`
     // for the app too, and this reuses that module.
     const test_mods: TestModules = if (selected_platform == .@"null") .{ .app = app_mod, .runner = runner_mod } else test_mods: {
-        const test_options_mod = appOptions(b, trace, "null", web_engine, debug_overlay, automation_enabled, live_ollama, js_bridge_enabled, web_layer, memory_enabled, local_copy);
+        const test_options_mod = appOptions(b, trace, "null", web_engine, debug_overlay, automation_enabled, webview_inspection, live_ollama, js_bridge_enabled, web_layer, memory_enabled, local_copy);
         const test_runner_mod = localModule(b, target, optimize, "src/runner.zig");
         test_runner_mod.addImport("native_sdk", native_sdk_mod);
         test_runner_mod.addImport("build_options", test_options_mod);
@@ -451,6 +455,7 @@ fn appOptions(
     web_engine: WebEngineOption,
     debug_overlay: bool,
     automation: bool,
+    webview_inspection: ?bool,
     live_ollama: bool,
     js_bridge: bool,
     web_layer: bool,
@@ -463,6 +468,7 @@ fn appOptions(
     options.addOption([]const u8, "web_engine", @tagName(web_engine));
     options.addOption(bool, "debug_overlay", debug_overlay);
     options.addOption(bool, "automation", automation);
+    options.addOption(?bool, "webview_inspection", webview_inspection);
     options.addOption(bool, "live_ollama", live_ollama);
     options.addOption(bool, "js_bridge", js_bridge);
     options.addOption(bool, "web_layer", web_layer);
