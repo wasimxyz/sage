@@ -14,7 +14,7 @@ The eval runner is TypeScript, and it lives in `agent/scripts/eval/`. The seedin
 
 1. `refuse-packaged-dev-modules.sh` stops the copy when `typescript`, `@types`, `@biomejs`, `ultracite`, or `@vercel/blob` is still installed in the copied agent.
 2. `fetch-node.sh` downloads Node.js 24.22.2 once into `third_party/node/`, checks that the download is the expected file, and copies the `node` program into the app.
-3. `fetch-ollama.sh` downloads Ollama 0.40.15 once into `third_party/ollama/`, checks the archive and its LICENSE against pinned SHA-256 values, keeps only the arm64 code, and copies the tree into `Contents/Resources/ollama/`.
+3. `fetch-ollama.sh` downloads Ollama 0.40.19 once into `third_party/ollama/`, checks the archive and its LICENSE against pinned SHA-256 values, keeps only the arm64 code, and copies the tree into `Contents/Resources/ollama/`.
 
 The script then does two things for [dictation](../docs/dictation.md):
 
