@@ -4,12 +4,12 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 
 /**
  * Text fields in Settings have a gray fill and no border, so they stand out
- * on the dialog, the same gray as the `fill` button.
+ * on the dialog, the same gray as a secondary button.
  */
 export const settingsFieldClassName =
   "border-transparent bg-foreground/8 dark:bg-foreground/10";
 
-/** A dropdown also darkens on hover, like the `fill` button. */
+/** A dropdown also darkens on hover, like a secondary button. */
 export const settingsSelectClassName = `${settingsFieldClassName} hover:bg-foreground/12 dark:hover:bg-foreground/14`;
 
 /**

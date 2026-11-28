@@ -244,7 +244,7 @@ function LockOnStatus({
           <LockIcon className="size-4" />
           <p className="text-sm">Lock is on</p>
         </div>
-        <Button onClick={handleTurnOffClick} size="sm" variant="fill">
+        <Button onClick={handleTurnOffClick} size="sm" variant="secondary">
           Turn off
         </Button>
       </div>
@@ -285,7 +285,10 @@ function LockOnStatus({
             </Field>
           ) : null}
           <DialogActions>
-            <DialogClose disabled={busy} render={<Button variant="outline" />}>
+            <DialogClose
+              disabled={busy}
+              render={<Button variant="secondary" />}
+            >
               Cancel
             </DialogClose>
             <Button
@@ -398,7 +401,7 @@ function PasswordGroup({
             {passwordSet && status.touchIdEnabled ? (
               <RemovePasswordControl refresh={refresh} status={status} />
             ) : null}
-            <Button onClick={handleExpand} size="sm" variant="fill">
+            <Button onClick={handleExpand} size="sm" variant="secondary">
               {passwordSet ? "Change password" : "Set password"}
             </Button>
           </div>
@@ -460,7 +463,7 @@ function PasswordGroup({
               onClick={handleCancel}
               size="sm"
               type="button"
-              variant="fill"
+              variant="secondary"
             >
               Cancel
             </Button>
@@ -546,7 +549,7 @@ function RemovePasswordControl({
 
   return (
     <>
-      <Button onClick={handleOpenClick} size="sm" variant="fill">
+      <Button onClick={handleOpenClick} size="sm" variant="secondary">
         Remove password
       </Button>
       {status.encrypted ? (
@@ -595,7 +598,7 @@ function RemovePasswordControl({
             <DialogActions>
               <DialogClose
                 disabled={busy}
-                render={<Button variant="outline" />}
+                render={<Button variant="secondary" />}
               >
                 Cancel
               </DialogClose>
@@ -731,7 +734,7 @@ function TouchIdGroup({
           disabled={busy}
           onClick={status.touchIdEnabled ? handleTurnOffClick : handleTurnOn}
           size="sm"
-          variant="fill"
+          variant="secondary"
         >
           {busy ? <Spinner data-icon="inline-start" /> : null}
           {status.touchIdEnabled ? "Turn off" : "Turn on"}
@@ -769,7 +772,10 @@ function TouchIdGroup({
             </Field>
           ) : null}
           <DialogActions>
-            <DialogClose disabled={busy} render={<Button variant="outline" />}>
+            <DialogClose
+              disabled={busy}
+              render={<Button variant="secondary" />}
+            >
               Cancel
             </DialogClose>
             <Button
@@ -801,7 +807,7 @@ function EncryptionGroup({
         muted
         title="Encryption"
       >
-        <Button disabled size="sm" variant="fill">
+        <Button disabled size="sm" variant="secondary">
           Encrypt journal
         </Button>
       </SettingsRow>
@@ -893,7 +899,7 @@ function PasswordEncryption({
         <Button
           onClick={handleOpenClick}
           size="sm"
-          variant={status.encrypted ? "destructive" : "fill"}
+          variant={status.encrypted ? "destructive" : "secondary"}
         >
           {status.encrypted ? "Remove encryption" : "Encrypt journal"}
         </Button>
@@ -931,7 +937,10 @@ function PasswordEncryption({
             <FieldError>{error}</FieldError>
           )}
           <DialogActions>
-            <DialogClose disabled={busy} render={<Button variant="outline" />}>
+            <DialogClose
+              disabled={busy}
+              render={<Button variant="secondary" />}
+            >
               Cancel
             </DialogClose>
             <Button
@@ -1026,7 +1035,7 @@ function TouchIdEncryption({
             Remove encryption
           </Button>
         ) : (
-          <Button onClick={handleEncryptClick} size="sm" variant="fill">
+          <Button onClick={handleEncryptClick} size="sm" variant="secondary">
             Encrypt journal
           </Button>
         )}
@@ -1052,7 +1061,10 @@ function TouchIdEncryption({
           </DialogHeader>
           <FieldError>{error}</FieldError>
           <DialogActions>
-            <DialogClose disabled={busy} render={<Button variant="outline" />}>
+            <DialogClose
+              disabled={busy}
+              render={<Button variant="secondary" />}
+            >
               Cancel
             </DialogClose>
             <Button
@@ -1100,7 +1112,7 @@ function RecoveryKeyRow({
         }
         title="Recovery key"
       >
-        <Button onClick={handleOpenClick} size="sm" variant="fill">
+        <Button onClick={handleOpenClick} size="sm" variant="secondary">
           {status.recoveryKeySet
             ? "Make a new recovery key"
             : "Make a recovery key"}

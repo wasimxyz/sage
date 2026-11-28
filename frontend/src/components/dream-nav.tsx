@@ -216,7 +216,9 @@ function ConfirmDreamContent() {
         </DialogDescription>
       </DialogHeader>
       <DialogActions>
-        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+        <DialogClose render={<Button variant="secondary" />}>
+          Cancel
+        </DialogClose>
         <Button onClick={onConfirm}>Dream</Button>
       </DialogActions>
     </>
@@ -241,7 +243,9 @@ function StartOllamaContent() {
         <DialogDescription>{description}</DialogDescription>
       </DialogHeader>
       <DialogActions>
-        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+        <DialogClose render={<Button variant="secondary" />}>
+          Cancel
+        </DialogClose>
         <Button disabled={starting} onClick={onStart}>
           {starting ? <Spinner data-icon="inline-start" /> : null}
           {starting ? "Starting…" : "Start local AI"}

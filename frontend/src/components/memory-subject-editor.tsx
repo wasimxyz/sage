@@ -238,7 +238,7 @@ function SubjectReadView({
       <div className="flex flex-col gap-2">
         <div className="flex items-center justify-between gap-2">
           <p className="text-muted-foreground text-sm">Details</p>
-          <Button onClick={onEdit} size="sm" type="button" variant="outline">
+          <Button onClick={onEdit} size="sm" type="button" variant="secondary">
             Edit
           </Button>
         </div>
@@ -573,7 +573,7 @@ function SubjectFactsEditorBar() {
             disabled={state.busy}
             onClick={cancel}
             type="button"
-            variant="outline"
+            variant="secondary"
           >
             Cancel
           </Button>

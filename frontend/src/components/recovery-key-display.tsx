@@ -55,7 +55,7 @@ function RecoveryKeyCopyButton({
       onClick={onCopy}
       size="sm"
       type="button"
-      variant="outline"
+      variant="secondary"
     >
       {copied ? (
         <CheckIcon data-icon="inline-start" />

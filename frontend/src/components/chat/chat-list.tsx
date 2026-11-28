@@ -112,7 +112,7 @@ function ChatListFailed({ onRetry }: { onRetry: () => void }) {
   return (
     <div className="flex flex-col items-start gap-1.5 px-2.5 py-1.5">
       <p className="text-muted-foreground text-sm">Could not load chats.</p>
-      <Button onClick={onRetry} size="xs" variant="outline">
+      <Button onClick={onRetry} size="sm" variant="secondary">
         Try again
       </Button>
     </div>

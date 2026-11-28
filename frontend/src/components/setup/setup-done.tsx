@@ -86,7 +86,7 @@ export function SetupDone() {
         <SetupFooter>
           <SetupFooterEnd>
             <Button onClick={leaveSetupToDraft}>Write your first entry</Button>
-            <Button onClick={leaveSetup} variant="outline">
+            <Button onClick={leaveSetup} variant="secondary">
               Go to Chat
             </Button>
           </SetupFooterEnd>

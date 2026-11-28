@@ -208,7 +208,7 @@ export function RecoveryKeyDialog({
             <DialogActions>
               <DialogClose
                 disabled={busy}
-                render={<Button type="button" variant="outline" />}
+                render={<Button type="button" variant="secondary" />}
               >
                 Cancel
               </DialogClose>
@@ -240,7 +240,9 @@ export function RecoveryKeyDialog({
               recoveryKey={recoveryKey}
             />
             <DialogActions>
-              <DialogClose render={<Button type="button" variant="outline" />}>
+              <DialogClose
+                render={<Button type="button" variant="secondary" />}
+              >
                 Cancel
               </DialogClose>
               <Button onClick={handleSaved} type="button">
@@ -279,7 +281,7 @@ export function RecoveryKeyDialog({
                 disabled={busy}
                 onClick={handleBack}
                 type="button"
-                variant="outline"
+                variant="secondary"
               >
                 Show it again
               </Button>

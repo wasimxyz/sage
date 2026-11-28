@@ -86,7 +86,7 @@ export function SetupImport() {
           <Button onClick={handleBack} variant="ghost">
             Back
           </Button>
-          <Button onClick={handleSkip} variant="outline">
+          <Button onClick={handleSkip} variant="secondary">
             Skip
           </Button>
         </SetupFooter>

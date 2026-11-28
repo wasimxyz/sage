@@ -135,8 +135,7 @@ export const ModelSelectorModelsTrigger = ({
 }: ModelSelectorModelsTriggerProps) => (
   <DropdownMenuSubTrigger
     className={cn(
-      // The rows show no icons, so the submenu chevron is hidden.
-      "hover:!bg-foreground/6 aria-expanded:!bg-foreground/9 w-full [&>svg]:hidden",
+      "hover:!bg-foreground/6 aria-expanded:!bg-foreground/9 w-full",
       className
     )}
     {...props}

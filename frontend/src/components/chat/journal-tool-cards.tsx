@@ -100,7 +100,7 @@ function JournalEntryRow({ date, id, title }: JournalToolEntry) {
   return (
     <Button
       aria-label={`Open journal entry: ${name}, ${formatEntryDate(date)}`}
-      className="h-9 w-full justify-between gap-3 rounded-none px-4 text-left text-sm font-normal"
+      className="h-9 w-full justify-between gap-3 rounded-none px-4 text-left text-sm"
       data-entry-id={id}
       onClick={openEntry}
       type="button"

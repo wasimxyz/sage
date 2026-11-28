@@ -69,7 +69,7 @@ function PastChatRow({ date, id, seq, text, title }: ChatToolHit) {
           ? `Open chat: ${name}`
           : `Open chat: ${name}, ${formatEntryDate(date)}`
       }
-      className="h-9 w-full justify-between gap-3 rounded-none px-4 text-left text-sm font-normal"
+      className="h-9 w-full justify-between gap-3 rounded-none px-4 text-left text-sm"
       data-chat-id={id}
       onClick={open}
       type="button"

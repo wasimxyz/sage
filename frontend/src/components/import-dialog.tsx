@@ -229,7 +229,7 @@ export function ImportDialog({
         <DialogActions>
           {step === "pick" ? (
             <>
-              <DialogClose render={<Button variant="outline" />}>
+              <DialogClose render={<Button variant="secondary" />}>
                 Cancel
               </DialogClose>
               <Button onClick={handleChooseClick}>
@@ -241,7 +241,7 @@ export function ImportDialog({
             <>
               <DialogClose
                 disabled={busy}
-                render={<Button variant="outline" />}
+                render={<Button variant="secondary" />}
               >
                 Cancel
               </DialogClose>

@@ -99,7 +99,7 @@ function SettingsNavItem({
     <Button
       aria-current={active ? "page" : undefined}
       className={cn(
-        "hover:bg-foreground/6 dark:hover:bg-foreground/6 h-8 w-full justify-start gap-2 px-2 font-normal",
+        "hover:bg-foreground/6 dark:hover:bg-foreground/6 h-8 w-full justify-start gap-2 px-2",
         // A step darker than the fields' gray in light mode, and lighter in
         // dark mode.
         active &&

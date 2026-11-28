@@ -54,7 +54,7 @@ function ModelPickerDisabled() {
       size="sm"
       variant="ghost"
     >
-      <span className="truncate font-medium">{selectedModel || "Model"}</span>
+      <span className="truncate">{selectedModel || "Model"}</span>
       <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
     </PromptInputButton>
   );
@@ -83,9 +83,7 @@ function ModelPickerReady({ names }: { names: string[] }) {
             />
           }
         >
-          <span className="truncate font-medium">
-            {selectedModel || "Model"}
-          </span>
+          <span className="truncate">{selectedModel || "Model"}</span>
           <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
         </ModelSelectorTrigger>
       </Hint>
@@ -195,7 +193,7 @@ function ModelPickerLoading() {
       size="sm"
       variant="ghost"
     >
-      <span className="font-medium">Loading models</span>
+      <span>Loading models</span>
       <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
     </PromptInputButton>
   );
@@ -217,7 +215,7 @@ function ModelPickerUnavailable() {
         size="sm"
         variant="ghost"
       >
-        <span className="font-medium">No models</span>
+        <span>No models</span>
         <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
       </PromptInputButton>
     </Hint>

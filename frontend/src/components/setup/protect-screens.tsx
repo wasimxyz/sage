@@ -192,7 +192,7 @@ export function ChooseScreen({
         )}
         <SetupFooterEnd>
           {onSkip ? (
-            <Button onClick={onSkip} variant="outline">
+            <Button onClick={onSkip} variant="secondary">
               Set up later
             </Button>
           ) : null}
@@ -486,7 +486,7 @@ export function EncryptScreen({
               disabled={busy}
               onClick={onSkip}
               type="button"
-              variant="outline"
+              variant="secondary"
             >
               Set up later
             </Button>

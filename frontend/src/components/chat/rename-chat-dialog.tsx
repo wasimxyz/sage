@@ -157,7 +157,10 @@ function RenameConversationDialog({
             </Field>
           </FieldGroup>
           <DialogActions>
-            <DialogClose disabled={busy} render={<Button variant="outline" />}>
+            <DialogClose
+              disabled={busy}
+              render={<Button variant="secondary" />}
+            >
               Cancel
             </DialogClose>
             <Button disabled={!canSave} type="submit">

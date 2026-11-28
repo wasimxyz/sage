@@ -356,7 +356,7 @@ function StartScreen({
             disabled={starting}
             onClick={handleStart}
             size="sm"
-            variant="outline"
+            variant="secondary"
           >
             {starting ? <Spinner data-icon="inline-start" /> : null}
             {starting ? "Starting…" : "Try again"}
@@ -422,7 +422,7 @@ function SkipFooter({
       </Button>
       <SetupFooterEnd>
         <SetupNote>{note}</SetupNote>
-        <Button onClick={onSkip} variant="outline">
+        <Button onClick={onSkip} variant="secondary">
           Skip this step
         </Button>
       </SetupFooterEnd>
