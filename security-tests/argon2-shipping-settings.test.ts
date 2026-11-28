@@ -105,6 +105,11 @@ test("every Argon2 run outside the tests uses kdf_params or the stored settings"
     "Shipping code calls argon2.strHash only in Lock.setPasswordChecked. Check a new call here."
   );
   assert.deepEqual(
+    filesNaming(shippingCode, /\bargon2\.strVerify\b/g),
+    ["src/lock.zig"],
+    "Shipping code calls argon2.strVerify only in Lock.verify, which reads the settings from the stored hash. Check a new call here."
+  );
+  assert.deepEqual(
     filesNaming(shippingCode, /\bwrapWithSecretParams\b/g),
     ["src/vault.zig", "src/vault.zig"],
     "Shipping code names wrapWithSecretParams only at its declaration and in wrapWithSecret. Only tests pass it other settings."
