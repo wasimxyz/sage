@@ -52,9 +52,9 @@ Database work runs on the app’s loop thread, the same rule as the bridge. When
 
 ## The Chat port
 
-The same token guards the Chat server: `127.0.0.1:2001` in a packaged app, and port 2000 in `make dev`. Session routes need `Authorization: Bearer <token>`, and a missing or wrong token returns 401. `GET /eve/v1/health` stays public and reports only that the agent is up.
+The same token guards the Chat server: `127.0.0.1:2001` in a packaged app, `127.0.0.1:2002` in Sage Local, and port 2000 in `make dev`. Session routes need `Authorization: Bearer <token>`, and a missing or wrong token returns 401. `GET /eve/v1/health` stays public and reports only that the agent is up.
 
-Because health is public, a healthy answer does not prove the process on port 2001 is Sage’s agent. Only the `chat.agent` bridge command knows whether Sage started that server, so Chat checks both.
+Because health is public, a healthy answer does not prove the process on port 2001 (2002 in Sage Local) is Sage’s agent. Only the `chat.agent` bridge command knows whether Sage started that server, so Chat checks both.
 
 Each Chat caller gets the token its own way:
 

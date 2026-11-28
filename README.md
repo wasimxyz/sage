@@ -30,9 +30,13 @@ The pinned CLI version is in `.native-sdk-version`, and CI installs exactly that
 
 `make dev` starts the Chat agent on port 2000, then opens the app window. It also fetches the pinned copy of Ollama into `third_party/ollama/` and runs it on port 11436 for the dev app. If the agent is already running, Sage leaves it alone. Stopping `make dev` stops only the agent it started.
 
-Memory is off by default. To build with memory on, add `SAGE_MEMORY=true` in front of `make dev`, `make build`, or `make package`. [Memories](docs/agent/memories.md) explains the feature.
+Memory is off by default. To build with memory on, add `SAGE_MEMORY=true` in front of `make dev`, `make build`, or `make package-local`. `make package` refuses it. [Memories](docs/agent/memories.md) explains the feature.
 
 A packaged app starts the agent itself on port 2001, using the Node.js bundled inside the app. It also starts the bundled Ollama on port 11435. If the agent cannot start, the Chat screen says why, and the journal still works.
+
+`make package` builds the real app, which opens your own journal. To try a change in a packaged app, run `make package-local` instead. It builds Sage Local, which has a journal, Keychain item, and web storage of its own.
+
+Sage Local uses Chat port 2002 and Ollama port 11437, so it runs beside your installed Sage and `make dev`. [Scripts](scripts/README.md#sage-local) has the rest.
 
 ## Commands
 
@@ -46,7 +50,7 @@ A packaged app starts the agent itself on port 2001, using the Node.js bundled i
 | `make test` | Run the Zig, frontend, agent, eval-viewer, script, and security tests, all at once |
 | `make test-zig` | Run only the Zig tests |
 | `make test-js` | Run every test but the Zig tests |
-| `make precommit` | Run `make check`, `make test`, and `make package` |
+| `make precommit` | Run `make check`, `make test`, and `make package-local` |
 | `make eval` | Run a sweep: seed made-up people into throwaway journals, run Dream, ask Chat questions, and grade them with a cloud judge. It needs an AI Gateway key and spends money. |
 | `make eval SWEEP=smoke` | Check the runner with one person and one setup, for under $1 |
 | `make eval ARGS='--tag example'` | Run only the Sam format-template cases |
@@ -54,7 +58,9 @@ A packaged app starts the agent itself on port 2001, using the Node.js bundled i
 | `make eval-viewer-dev` | Start the eval report viewer in development |
 | `make eval-viewer-build` | Build the eval report viewer for production |
 | `make eval-viewer-start` | Serve the production eval report viewer (run `make eval-viewer-build` first) |
-| `make package` | Build a Mac `.app` bundle with the Chat agent, Node.js, and Ollama inside. The first run downloads Node.js into `third_party/node/` and Ollama into `third_party/ollama/`, and reuses both after that. |
+| `make package` | Build the real Mac `.app` bundle with the Chat agent, Node.js, and Ollama inside. Its app opens your own journal, so use `make package-local` to try changes. It refuses `SAGE_MEMORY=true`. The first run downloads Node.js into `third_party/node/` and Ollama into `third_party/ollama/`, and reuses both after that. |
+| `make package-local` | Build Sage Local in `zig-out/local/Sage Local.app`. It has its own journal, Keychain item, web storage, and ports, so it runs beside your installed Sage and `make dev`. It takes `SAGE_MEMORY=true`. |
+| `make seed-local` | Replace Sage Local’s journal with a copy of the dev journal that `make seed-dev` wrote. Quit Sage Local first. |
 | `make package-archive` | Package the `.app`, then build a `.dmg` and the update `.zip` from it |
 
 ## Project structure
@@ -65,7 +71,7 @@ The app is a Zig core built on the Vercel Native SDK, a React frontend, and a No
 - `frontend/`: the React app with the TipTap editor, built with Vite
 - `agent/`: the eve agent behind Chat, a Node.js program that talks to Ollama
 - `eval-viewer/`: the Next.js app that lists eval reports from Vercel Blob
-- `scripts/`: shell scripts that package the app, upload eval reports, and reset and seed the dev app
+- `scripts/`: shell scripts that package the app, upload eval reports, reset and seed the dev app, and seed Sage Local
 - `security-tests/`: tests for the token, origin, and packaging rules, run by `make test`
 - `docs/`: how Sage works, including [how to release it](docs/release.md)
 - `app.json`: app identity, window size, and bridge allowlists

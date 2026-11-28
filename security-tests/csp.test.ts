@@ -69,3 +69,32 @@ test("the dispose shim ships as a file the page loads, not as inline script", ()
     "desired: the shim defines Symbol.asyncDispose too."
   );
 });
+
+// A packaged page reads Chat from 127.0.0.1:2001, and Sage Local's page from
+// 127.0.0.1:2002. Each build runs its own Chat, so each address stays allowed.
+test("the page may reach the Chat address of the release app and of Sage Local", () => {
+  const html = readPage("frontend/index.html");
+  const connect = html
+    .match(/content="([^"]*default-src[^"]*)"\s*http-equiv="Content-Security-Policy"/)?.[1]
+    ?.split(";")
+    .map((directive) => directive.trim())
+    .find((directive) => directive.startsWith("connect-src"));
+  assert.ok(connect, "frontend/index.html must keep its connect-src.");
+  const sources = connect.split(/\s+/).slice(1);
+
+  assert.ok(
+    sources.includes("http://127.0.0.1:2001"),
+    "desired: the release app's Chat at 127.0.0.1:2001 stays allowed."
+  );
+  assert.ok(
+    sources.includes("http://127.0.0.1:2002"),
+    "desired: Sage Local's Chat at 127.0.0.1:2002 is allowed."
+  );
+  for (const source of sources) {
+    assert.doesNotMatch(
+      source,
+      /^https?:\/\/(?!127\.0\.0\.1)/,
+      `desired: connect-src names only loopback addresses, not ${source}.`
+    );
+  }
+});

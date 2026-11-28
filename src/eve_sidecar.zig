@@ -1,14 +1,30 @@
 const std = @import("std");
+const build_options = @import("build_options");
 const native_sdk = @import("native_sdk");
 const agent_server = @import("agent_server.zig");
 const ollama = @import("ollama.zig");
 
 pub const host = "127.0.0.1";
-pub const port: u16 = 2001;
-pub const origin = "http://127.0.0.1:2001";
+/// Chat's port: 2001 in a release build and 2002 in Sage Local
+/// (`-Dlocal=true`). `make dev` runs the agent on 2000, so all three can run
+/// at once.
+pub const release_port: u16 = 2001;
+pub const local_port: u16 = 2002;
+
+pub fn portFor(local: bool) u16 {
+    return if (local) local_port else release_port;
+}
+
+/// The one port this build uses: the child's `PORT`, the session controls,
+/// the address the page reads, and the busy message all come from it. A
+/// Sage Local that sent a control to 2001 would hand its agent token to the
+/// installed Sage's Chat.
+pub const port: u16 = portFor(build_options.local);
+pub const origin = std.fmt.comptimePrint("http://{s}:{d}", .{ host, port });
 pub const retry_interval_ms: i64 = 10_000;
 
-const port_text = "2001";
+const port_text = std.fmt.comptimePrint("{d}", .{port});
+const port_busy_message = std.fmt.comptimePrint("Port {d} is already in use, so Chat cannot start.", .{port});
 const macos_dir_name = "MacOS";
 const node_major_required: u32 = 24;
 const missing_node_message = "This copy of Sage is incomplete.";
@@ -138,7 +154,7 @@ pub const Sidecar = struct {
             return;
         }
         if (!portIsFree(io, port)) {
-            self.fail(.port_busy, "Port 2001 is already in use, so Chat cannot start.");
+            self.fail(.port_busy, port_busy_message);
             return;
         }
 
@@ -1469,11 +1485,45 @@ test "spawnPayload writes token then world key" {
     try std.testing.expectEqualStrings(token ++ "\n\n", without_key);
 }
 
+test "portFor picks 2001 for a release and 2002 for Sage Local" {
+    try std.testing.expectEqual(@as(u16, 2001), portFor(false));
+    try std.testing.expectEqual(@as(u16, 2002), portFor(true));
+    try std.testing.expectEqual(portFor(build_options.local), port);
+}
+
+test "the origin, the child's port, and the busy message all come from the one port" {
+    var expected_origin: [32]u8 = undefined;
+    try std.testing.expectEqualStrings(
+        try std.fmt.bufPrint(&expected_origin, "http://{s}:{d}", .{ host, port }),
+        origin,
+    );
+    var expected_text: [8]u8 = undefined;
+    try std.testing.expectEqualStrings(try std.fmt.bufPrint(&expected_text, "{d}", .{port}), port_text);
+    var expected_busy: [64]u8 = undefined;
+    try std.testing.expectEqualStrings(
+        try std.fmt.bufPrint(&expected_busy, "Port {d} is already in use, so Chat cannot start.", .{port}),
+        port_busy_message,
+    );
+    // A release build keeps the text the frontend tests pin.
+    if (!build_options.local) {
+        try std.testing.expectEqualStrings("Port 2001 is already in use, so Chat cannot start.", port_busy_message);
+    }
+}
+
+test "session controls go to the build's own port" {
+    var buf: [cancel_header_max]u8 = undefined;
+    const header = controlRequestHeader(&buf, "wrun_01ARZ3NDEKTSV4RRFFQ69G5FAV", "token", .cancel).?;
+    var expected_host: [32]u8 = undefined;
+    const expected = try std.fmt.bufPrint(&expected_host, "Host: {s}:{d}\r\n", .{ host, port });
+    try std.testing.expect(std.mem.indexOf(u8, header, expected) != null);
+}
+
 test "writeStatusJson includes host only when ready" {
     var buf: [256]u8 = undefined;
     const ready = try writeStatusJson(&buf, .ready, "");
+    var expected_ready: [256]u8 = undefined;
     try std.testing.expectEqualStrings(
-        "{\"status\":\"ready\",\"host\":\"http://127.0.0.1:2001\",\"message\":\"\"}",
+        try std.fmt.bufPrint(&expected_ready, "{{\"status\":\"ready\",\"host\":\"{s}\",\"message\":\"\"}}", .{origin}),
         ready,
     );
     const missing = try writeStatusJson(&buf, .missing_node, missing_node_message);

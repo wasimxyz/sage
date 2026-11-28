@@ -6,7 +6,7 @@ A memory build keeps profile facts about you, topic facts about people and subje
 
 ## Turning memory on
 
-Memory is off by default. Add `SAGE_MEMORY=true` in front of `make dev`, `make build`, or `make package` to build with memory on. The value is compiled into Sage, so changing it takes a new build.
+Memory is off by default. Add `SAGE_MEMORY=true` in front of `make dev`, `make build`, or `make package-local` to build with memory on. The value is compiled into Sage, so changing it takes a new build. `make package` refuses it, because its app opens your real journal, and the next build with memory off would delete your chats.
 
 With memory off, Sage hides the Memories screen and rejects memory commands. Dream skips memory extraction. Chat summaries and the message index that `search_chats` reads stay on in every build.
 

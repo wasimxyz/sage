@@ -1,4 +1,4 @@
-.PHONY: setup check check-native-sdk-version test test-js test-zig test-frontend test-agent test-eval-viewer test-scripts test-security fe-build build dev reset-dev seed-dev screenshots eval eval-upload eval-viewer-build eval-viewer-dev eval-viewer-start package package-archive precommit
+.PHONY: setup check check-native-sdk-version test test-js test-zig test-frontend test-agent test-eval-viewer test-scripts test-security fe-build build dev reset-dev seed-dev seed-local screenshots eval eval-upload eval-viewer-build eval-viewer-dev eval-viewer-start package package-local package-archive precommit
 
 # `native build` / `native test` drive this repo's ejected build.zig.
 # Pass the global CLI only when it is actually installed; otherwise
@@ -11,9 +11,13 @@ NATIVE_SDK_FLAG := $(if $(wildcard $(NATIVE_SDK_PATH)/src/root.zig),-Dnative-sdk
 NATIVE_OPTIMIZE ?= ReleaseSafe
 
 # Memory is a build-and-release option, not a user-facing setting. Enable it
-# with `SAGE_MEMORY=true make dev|build|package`.
+# with `SAGE_MEMORY=true make dev|build|package-local`. `make package` refuses
+# it: that app opens your real journal, and a release that follows a Memory
+# build deletes every chat. The message sits in a variable because a comma in
+# the text would split the arguments of `$(error)`. Make adds the final period.
 SAGE_MEMORY ?= false
 MEMORY_FLAG := -Dmemory=$(SAGE_MEMORY)
+package_memory_error := make package builds the real Sage, which opens your journal. A Memory build on it, followed by a release, deletes every chat. Run SAGE_MEMORY=true make package-local instead
 
 # The pinned Native SDK CLI. CI installs exactly this version, and the
 # record lives in the repo so the build is reproducible.
@@ -76,12 +80,14 @@ test-scripts:
 	$(HOLD) sh scripts/release-version.test.sh
 	$(HOLD) sh scripts/reset-dev.test.sh
 	$(HOLD) sh scripts/held-output.test.sh
+	$(HOLD) sh scripts/seed-local.test.sh
 
 test-security:
 	$(HOLD) node --test --experimental-strip-types security-tests/*.test.ts
 	$(HOLD) sh security-tests/seed-dev-dev-only.sh
 	$(HOLD) sh security-tests/screenshots-isolated.sh
 	$(HOLD) sh security-tests/agent-dev-modules.sh
+	$(HOLD) sh security-tests/package-local-isolated.sh
 
 # Runs a sweep file from agent/evals/content/sweeps. SWEEP picks the file. ARGS adds
 # runner options (--dry-run, --yes) and eve filters (--tag example).
@@ -144,6 +150,12 @@ seed-dev:
 	@ollama_bin="$$(sh scripts/fetch-ollama.sh)" || exit 1; \
 	YES="$(YES)" SEED="$(SEED)" CHATS="$(CHATS)" SAGE_MEMORY="$(SAGE_MEMORY)" SAGE_OLLAMA_PATH="$$ollama_bin" sh scripts/seed-dev.sh
 
+# Replace Sage Local's journal with a copy of the dev journal that make
+# seed-dev wrote. Never touches the installed Sage's data. YES=1 skips the
+# prompt.
+seed-local:
+	@YES="$(YES)" sh scripts/seed-local.sh
+
 # Build a throwaway packaged Sage with automation on, start it on a copy of the
 # dev journal (run make seed-dev CHATS=1 first), and capture each screen, entry,
 # and chat in light and dark into zig-out/screenshots, or OUT. Never opens your
@@ -151,13 +163,35 @@ seed-dev:
 screenshots:
 	@OUT="$(OUT)" NATIVE_OPTIMIZE="$(NATIVE_OPTIMIZE)" sh scripts/screenshots.sh
 
+# The real app, which opens your journal and its Keychain item. Try a change
+# with `make package-local` instead. The empty VITE_SAGE_CHAT_ORIGIN keeps
+# Chat on 2001: Vite prefers the environment, so it also beats a value in a
+# frontend/.env file.
 package:
-	npm --prefix frontend run build
+	$(if $(filter-out false,$(SAGE_MEMORY)),$(error $(package_memory_error)))
+	VITE_SAGE_CHAT_ORIGIN= npm --prefix frontend run build
 	npm --prefix agent install --omit=dev
 	npm --prefix agent run build
 	native build $(NATIVE_SDK_FLAG) $(MEMORY_FLAG) -Doptimize=$(NATIVE_OPTIMIZE)
 	native package --target macos --binary zig-out/bin/Sage
 	sh scripts/copy-agent-into-app.sh zig-out/package/Sage.app zig-out/lib/libSageSpeech.dylib
+	@echo "zig-out/package/Sage.app opens your real journal. Use make package-local to try changes."
+
+# Sage Local: the same app with its own id, journal, Keychain item, web
+# storage, and ports (Ollama 11437, Chat 2002), and no update feed. It runs
+# beside the installed Sage and make dev. Everything lands in zig-out/local, so
+# zig-out/bin and zig-out/package stay as they are. The Info.plist edits come
+# before copy-agent-into-app.sh, which signs the app.
+package-local:
+	VITE_SAGE_CHAT_ORIGIN=http://127.0.0.1:2002 npm --prefix frontend run build
+	npm --prefix agent install --omit=dev
+	npm --prefix agent run build
+	native build $(NATIVE_SDK_FLAG) $(MEMORY_FLAG) -Dlocal=true -Dinstall-prefix="$(CURDIR)/zig-out/local" -Doptimize=$(NATIVE_OPTIMIZE)
+	native package --target macos --binary zig-out/local/bin/Sage --output "zig-out/local/Sage Local.app"
+	/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.wasimxyz.sage-local" "zig-out/local/Sage Local.app/Contents/Info.plist"
+	/usr/libexec/PlistBuddy -c "Set :CFBundleName Sage Local" "zig-out/local/Sage Local.app/Contents/Info.plist"
+	/usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Sage Local" "zig-out/local/Sage Local.app/Contents/Info.plist"
+	sh scripts/copy-agent-into-app.sh "zig-out/local/Sage Local.app" zig-out/local/lib/libSageSpeech.dylib
 
 package-archive: package
 	sh scripts/archive-packaged-app.sh
@@ -166,4 +200,4 @@ package-archive: package
 precommit:
 	make check
 	make test
-	make package
+	make package-local

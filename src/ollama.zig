@@ -4,17 +4,21 @@ const ollama_server = @import("ollama_server.zig");
 
 pub const host = "127.0.0.1";
 /// The port a Sage that carries its own Ollama binds. Every other launch (the
-/// dev app, the eval runner, the seed script) uses `dev_port`, so a packaged
-/// Sage and a dev Sage can run at the same time.
+/// dev app, the eval runner, the seed script) uses `dev_port`, and Sage Local
+/// (`-Dlocal=true`) uses `local_port`, so a packaged Sage, a dev Sage, and a
+/// Sage Local can run at the same time.
 pub const packaged_port: u16 = 11435;
 pub const dev_port: u16 = 11436;
+pub const local_port: u16 = 11437;
 /// The port every call uses. `main` sets it once, before any thread starts.
 pub var port: u16 = packaged_port;
 
 /// `bundled` is true when the executable sits inside an app bundle that has
-/// its own Ollama (see `ollama_server.runsFromBundle`).
-pub fn portForMode(bundled: bool) u16 {
-    return if (bundled) packaged_port else dev_port;
+/// its own Ollama (see `ollama_server.runsFromBundle`). `local` is true in a
+/// Sage Local build, which only changes the port of a bundled app.
+pub fn portForMode(bundled: bool, local: bool) u16 {
+    if (!bundled) return dev_port;
+    return if (local) local_port else packaged_port;
 }
 
 /// Any pulled tag of the embedding model counts (e.g. `nomic-embed-text:latest`);
@@ -2835,9 +2839,11 @@ test "a prompt file that cannot be used keeps its built-in and leaves the others
     );
 }
 
-test "portForMode picks 11435 for a bundled app and 11436 for any other launch" {
-    try std.testing.expectEqual(@as(u16, 11435), portForMode(true));
-    try std.testing.expectEqual(@as(u16, 11436), portForMode(false));
+test "portForMode picks 11435 for a bundled app, 11437 for a bundled Sage Local, and 11436 for any other launch" {
+    try std.testing.expectEqual(@as(u16, 11435), portForMode(true, false));
+    try std.testing.expectEqual(@as(u16, 11437), portForMode(true, true));
+    try std.testing.expectEqual(@as(u16, 11436), portForMode(false, false));
+    try std.testing.expectEqual(@as(u16, 11436), portForMode(false, true));
 }
 
 test "the unload request names the model with keep_alive 0" {

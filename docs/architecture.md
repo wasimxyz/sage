@@ -25,7 +25,10 @@ Journal entries, chats, and memories live in one SQLite file named `app.db`. The
 
 - Development: `~/Library/Application Support/com.wasimxyz.sage-dev`
 - Packaged builds: `~/Library/Application Support/com.wasimxyz.sage`
-- Either build: the folder in `SAGE_DATA_DIR` when that variable is set
+- Sage Local, the packaged build that `make package-local` makes: `~/Library/Application Support/com.wasimxyz.sage-local`
+- Any build: the folder in `SAGE_DATA_DIR` when that variable is set
+
+The app that `make package` makes opens the real journal. So do the app that `zig build package` makes and `zig-out/bin/Sage` run by hand, since all three have the id `com.wasimxyz.sage`. Use `make package-local` to try a change in a packaged app.
 
 SQLite may also write `app.db-wal` and `app.db-shm` next to it. Migrations are append-only files under `src/schema/`. `src/journal.zig` owns every read and write through its `Store` type.
 
@@ -49,7 +52,7 @@ Dictation has a fifth path that is not a job queue, because audio arrives contin
 
 ## Ollama
 
-Ollama is the local model server that runs the models. Sage ships a pinned copy, starts it at launch, and stops it on quit. The mode follows where the executable sits, the way Chat and Node are found. A Sage inside an app bundle runs its own copy on `127.0.0.1:11435`. Every other launch, such as `make dev` and `make eval`, runs the copy named by `SAGE_OLLAMA_PATH` on `127.0.0.1:11436`, so a packaged and a dev Sage can run at once. Sage does not use port 11434, where an Ollama you run yourself listens. Sage uses it for these jobs:
+Ollama is the local model server that runs the models. Sage ships a pinned copy, starts it at launch, and stops it on quit. The mode follows where the executable sits, the way Chat and Node are found. A Sage inside an app bundle runs its own copy on `127.0.0.1:11435`, and Sage Local runs its copy on `127.0.0.1:11437`. Every other launch, such as `make dev` and `make eval`, runs the copy named by `SAGE_OLLAMA_PATH` on `127.0.0.1:11436`, so a packaged, a Sage Local, and a dev Sage can run at once. Sage does not use port 11434, where an Ollama you run yourself listens. Sage uses it for these jobs:
 
 - **Embeddings**: `nomic-embed-text` turns entries, chat messages, summaries, and memories into vectors, so Chat can find them by meaning. Any pulled tag works, and `SAGE_EMBED_MODEL` changes the name Sage looks for.
 - **Dream**: the summary model writes entry and chat summaries and chat titles, and in a memory build it extracts memories. The default is `qwen3.5:9b`, and `SAGE_SUMMARY_MODEL` changes it.
@@ -71,7 +74,7 @@ Sage starts the server at launch, before you unlock, and stops it on quit. Locki
 
 - **Binary**: `Contents/Resources/ollama/ollama` in the app, with its libraries beside it. An app bundle ignores `SAGE_OLLAMA_PATH`. Any other launch runs the copy that variable names, which `make dev`, `make seed-dev`, and `make eval` set to the pinned build in `third_party/ollama/`. With no copy, Sage shows “Sage’s local AI files are missing. Reinstall Sage.”
 - **Restart**: when the server exits, the next status check (`embeddings.status`, or `ollama.setupStatus` during setup) or start brings it back, at most once every 10s. The status checks run only while Sage is unlocked.
-- **Leftover servers**: `ollama/serve.pid` names a server that a crashed Sage left running. Sage stops that server only when its executable is the same binary, then starts its own. If another app holds the port, Sage shows “Port 11435 is in use by another app.”
+- **Leftover servers**: `ollama/serve.pid` names a server that a crashed Sage left running. Sage stops that server only when its executable is the same binary, then starts its own. If another app holds the port, Sage shows “Port 11435 is in use by another app.” Sage Local names port 11437.
 - **Environment**: the server starts with the same allowlist as Chat (`HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG`, `LC_ALL`, `LC_CTYPE`, and `TZ`), plus `PATH=/usr/bin:/bin`, `OLLAMA_HOST=127.0.0.1:<port>`, `OLLAMA_NO_CLOUD=1`, and `OLLAMA_NOPRUNE=1`. It gets `OLLAMA_MODELS` only when Sage's own environment sets it. No other `OLLAMA_*` setting reaches it.
 - **Log**: `ollama/serve.log` in the data folder. Sage empties it at each start and cuts it back once it passes about 1 MB, so the cap is approximate. The last line appears in the “did not start in time” and “port in use” errors.
 
@@ -87,7 +90,7 @@ Ollama does not save Sage’s prompts as chats. Sage never writes to the Ollama 
 
 ## The eve agent
 
-Chat adds a second process: an eve agent, a Node.js program in `agent/`. During `make dev` it runs as `eve dev` on port 2000. A packaged app starts the built Chat server on `127.0.0.1:2001` with the Node.js bundled inside the app.
+Chat adds a second process: an eve agent, a Node.js program in `agent/`. During `make dev` it runs as `eve dev` on port 2000. A packaged app starts the built Chat server on `127.0.0.1:2001` with the Node.js bundled inside the app, and Sage Local starts it on `127.0.0.1:2002`.
 
 The agent calls the chat model through Ollama’s `/api/chat` and reads the journal through the local agent server in `src/agent_server.zig`. [Chat at a glance](agent/README.md) covers the feature, and [Local agent server](security/agent-server.md) covers how the server checks callers.
 

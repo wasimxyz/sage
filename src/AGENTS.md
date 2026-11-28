@@ -7,6 +7,7 @@ Read `docs/architecture.md` first, then the docs page for the feature you are ch
 - Sage pins Native SDK 0.11.0 in `.native-sdk-version` and Zig 0.16. It has a Zig core and an ejected `build.zig`, so never run `native eject`.
 - The `native-sdk` skill and native-sdk.dev describe newer releases, where apps have TypeScript cores. For the pinned SDK, read the CLI's own guides: `native skills get zig`, `native skills get core --full` (bridge, web view, security, packaging), and `native skills get automation`.
 - Build with `make build`. A bare `native build` builds ReleaseFast, and `-Dautomation=true` overwrites `zig-out/bin/Sage`.
+- Sage Local is `-Dlocal=true`, which Zig reads as `build_options.local`. It changes the app id, the display name, the Ollama and Chat ports, and the update feed. `make test` compiles only `local=false`, so keep each local branch in a pure function that takes `local`, and test both values.
 
 ## Bridge commands
 

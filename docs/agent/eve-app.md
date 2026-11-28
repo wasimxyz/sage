@@ -155,7 +155,7 @@ Packaged Chat loads from `zero://app`, so the channel allows cross-origin reques
 - `OLLAMA_MODEL`: the fallback chat model
 - `OLLAMA_CONTEXT_WINDOW`: the fallback context length
 
-Packaged Chat does not read `agent/.env.local` or inherit Sage’s environment. It always calls Sage’s bundled server at `http://127.0.0.1:11435/api`, with the port Sage sets, and it sends no Ollama API key. The model and context length come from the Chat request, then from the defaults in `agent.ts`.
+Packaged Chat does not read `agent/.env.local` or inherit Sage’s environment. It always calls Sage’s bundled server at `http://127.0.0.1:11435/api` (`11437` in Sage Local), with the port Sage sets, and it sends no Ollama API key. The model and context length come from the Chat request, then from the defaults in `agent.ts`.
 
 Memory is a build option, not an agent setting, as [Memories](memories.md#turning-memory-on) explains.
 
@@ -167,12 +167,12 @@ Memory is a build option, not an agent setting, as [Memories](memories.md#turnin
 
 ## How Chat starts in a packaged app
 
-A packaged app starts the built Chat server, `.output/server/index.mjs`, on `127.0.0.1:2001` with the bundled Node.js. That is the same server `eve start` runs. Sage starts the file itself so it can pass the token to that process through a pipe and check its process id on each journal call.
+A packaged app starts the built Chat server, `.output/server/index.mjs`, on `127.0.0.1:2001` with the bundled Node.js. Sage Local uses `127.0.0.1:2002`. That is the same server `eve start` runs. Sage starts the file itself so it can pass the token to that process through a pipe and check its process id on each journal call.
 
-The working directory is `~/Library/Application Support/com.wasimxyz.sage/eve/`. It points at the agent source, `.output/`, and `node_modules`, all copied into the app bundle.
+The working directory is `~/Library/Application Support/com.wasimxyz.sage/eve/`, or the same folder in `com.wasimxyz.sage-local` for Sage Local. It points at the agent source, `.output/`, and `node_modules`, all copied into the app bundle.
 
-That `node_modules` is a production install: `make package` runs `npm --prefix agent install --omit=dev`, so `typescript`, `@types`, Biome, and `@vercel/blob` never reach the bundle. Run `npm --prefix agent install` again before `make check`, which needs `typescript` and Biome.
+That `node_modules` is a production install: `make package` and `make package-local` run `npm --prefix agent install --omit=dev`, so `typescript`, `@types`, Biome, and `@vercel/blob` never reach the bundle. Run `npm --prefix agent install` again before `make check`, which needs `typescript` and Biome.
 
-Chat calls `http://127.0.0.1:2001` through `useEveAgent({ host })`. If the bundled Node.js is missing, the port is in use, or the bundle has no built agent, Chat shows the reason from the `chat.agent` bridge command. Chat waits for both that command and the health check, so another program answering on port 2001 cannot make Chat ready.
+Chat calls `http://127.0.0.1:2001` (`2002` in Sage Local) through `useEveAgent({ host })`. If the bundled Node.js is missing, the port is in use, or the bundle has no built agent, Chat shows the reason from the `chat.agent` bridge command. Chat waits for both that command and the health check, so another program answering on port 2001 cannot make Chat ready.
 
 While the app lock is on, the packaged agent does not start until you unlock Sage. With encryption on, Sage also passes a world key through the same pipe, so eve’s session files are encrypted on disk. [Encryption at rest](../security/encryption.md#chat-workflow-files) covers that key.
