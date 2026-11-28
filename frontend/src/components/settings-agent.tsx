@@ -8,7 +8,10 @@ import {
 import { toast } from "sonner";
 
 import { getAgentInstructions, saveAgentInstructions } from "@/bridge";
-import { SettingsSection } from "@/components/settings-section";
+import {
+  SettingsSection,
+  settingsFieldClassName,
+} from "@/components/settings-section";
 import { Button } from "@/components/ui/button";
 import {
   Field,
@@ -23,7 +26,6 @@ import { cn } from "@/lib/utils";
 
 const maxUserBytes = 8 * 1024;
 const encoder = new TextEncoder();
-const textareaClassName = "bg-surface dark:bg-surface";
 
 export function AgentSettings() {
   const [builtin, setBuiltin] = useState("");
@@ -103,7 +105,7 @@ export function AgentSettings() {
               Built-in instructions
             </FieldLabel>
             <Textarea
-              className={cn("min-h-40", textareaClassName)}
+              className={cn("min-h-40", settingsFieldClassName)}
               id="settings-agent-builtin"
               readOnly
               value={builtin}
@@ -118,7 +120,7 @@ export function AgentSettings() {
             </FieldDescription>
             <Textarea
               aria-invalid={error ? true : undefined}
-              className={cn("min-h-32", textareaClassName)}
+              className={cn("min-h-32", settingsFieldClassName)}
               disabled={!ready}
               id="settings-agent-user"
               onChange={handleDraftChange}

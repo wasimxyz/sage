@@ -27,9 +27,9 @@ A module that fails to load stays failed until the page reloads, so a retry in p
 
 ## The Chat tab
 
-The Chat tab’s rows are New chat, Search, and, in a memory build, Memories. Search shows ⌘K and New chat shows ⌘N when you hover over the row or focus it. Under the rows, a gray Conversations label heads the chat list. Dream and Settings sit at the bottom, as on the Journal tab. [The journal](../journal.md) covers the sidebar as a whole.
+The Chat tab’s rows are New chat, Search, and, in a memory build, Memories. Search shows ⌘K and New chat shows ⌘N when you hover over the row or focus it. Under the rows, the chat list groups chats by the day each last changed, under gray headings such as Today or 2 weeks ago. Dream and Settings sit at the bottom, as on the Journal tab. [The journal](../journal.md) covers the sidebar as a whole.
 
-Each row shows the chat’s title and the day it last changed, such as Today, 3 days ago, or Nov 8, as [How dates read](../journal.md#how-dates-read) explains. Click a row to open that chat in the main pane. The open chat’s row is highlighted while Chat is on screen. While the list loads, it shows placeholder rows, and with no chats it says “No conversations yet.” If the list cannot load, it says “Could not load chats.” with a Try again button, so a failed read never looks like an empty list.
+Each row shows the chat’s title. Its date, such as Sun, Sep 27, shows only while you hover over the row or focus it, and [How dates read](../journal.md#how-dates-read) explains the headings. Click a row to open that chat in the main pane. The open chat’s row is highlighted while Chat is on screen. While the list loads, it shows placeholder rows, and with no chats it says “No conversations yet.” If the list cannot load, it says “Could not load chats.” with a Try again button, so a failed read never looks like an empty list.
 
 New chat opens an empty conversation, and so does ⌘N in the Chat tab.
 
@@ -113,15 +113,41 @@ A reopened conversation waits for the token before it resumes the stream. After 
 
 When the model searches the journal or past chats, or reads an entry or a chat, Chat draws one row for the step. A row stays closed until you click it. While the step runs, its label shimmers and there is nothing to open.
 
-A search row opens to a card. The first line says what the model searched for: the words in quotes, the days when it searched by time, or both. Each entry it found follows, with its title and a short date such as “Sun, Sep 27”. A search with no matches says “No matching entries”. The note the model reads about its results stays out of the card.
+A search row’s label quotes the words the model searched for, such as ‘Searched journal for “sad”’. A search by time alone says “Searched journal”.
+
+The row opens to a card. When the model searched by time, the card’s first line names the days, such as “Entries from Thu, Oct 1 to Sat, Oct 31”. Each entry it found follows, with its title and a short date such as “Sun, Sep 27”.
+
+A search with no matches says “No matching entries”. The note the model reads about its results stays out of the card.
 
 Reads that come one after the other share one row, such as “Read 3 entries”. Thinking or text between two reads starts a new row. An entry the model reads twice shows once. Click an entry to open it in the Journal tab. Thinking from one model step shares a row, and each step's thinking gets its own.
 
-A search of past chats works the same way. Its row says “Searched past chats”, and each chat it found shows its title and the date of its best match. Reads of chats share a row such as “Read 2 past chats”, apart from reads of entries. Click a chat to open it, scrolled to the message the model found. A search with no matches says “No matching chats”.
+A search of past chats works the same way, with a label such as ‘Searched chats for “Jason”’, or “Searched chats” for a search by time alone. Each chat it found shows its title and the date of its best match. A search with no matches says “No matching chats”.
+
+Reads of chats share a row such as “Read 2 past chats”, apart from reads of entries. Click a chat to open it, scrolled to the message the model found.
 
 A failed step shows its error as one sentence inside the row. A failed read in a group shows as “Could not read 1 entry”. A read you stopped is not a failure: it leaves the group, and a group of stopped reads shows “Stopped”. Other tools, such as `facts__search_memories`, show their parameters and result as plain text.
 
-`frontend/src/lib/chat/assistant-runs.ts` decides which parts share a row. `frontend/src/components/chat/journal-tool-cards.tsx` and `chat-tool-cards.tsx` draw the cards.
+### Tool groups
+
+Tool rows that come one after the other fold into one closed row, with the thinking before, between, and after them. A single tool row with thinking next to it is a group. Text ends a group, and a tool row with only text around it stays a row of its own.
+
+eve lists a model step’s thinking after the step’s tool calls, because it marks the thinking done only once the calls are written. Chat moves each step’s thinking back before the rest of its step, where the model wrote it. `thinkingFirst` in `frontend/src/lib/chat/assistant-runs.ts` does this.
+
+While the reply can still add to the group, its title shimmers and says what the model does now. That is the label of its last tool row, such as ‘Searching journal for “sad”…’ or “Reading 2 entries…”, or “Thinking…” while thinking streams.
+
+Once text follows the group, or the reply ends, the title sums up the group instead. It has one phrase per tool, in the order the model first called it, such as “Searched journal, read 2 entries, searched memories”. A tool called more than once says how many times, such as “Searched journal 2 times”.
+
+The summary shows no failures. A failed call counts like any other, and its own row in the group shows the error. A stopped call reads unfinished, such as “Searched journal, reading 1 entry”, with “Stopped”.
+
+Click the title to see each row below it, at the same indent.
+
+`frontend/src/lib/chat/assistant-runs.ts` decides which parts share a row, and which rows share a group. `frontend/src/lib/chat/tool-group-title.ts` writes a group’s title, and `frontend/src/components/chat/tool-group.tsx` draws the group. `journal-tool-cards.tsx` and `chat-tool-cards.tsx` draw the cards.
+
+### Thinking times
+
+A thinking row says “Thinking...” while it streams, then a time such as “Thought for 7 seconds”. The time runs from the start of the model step, eve’s `model.started` event, to the end of the thinking, its `content.completed` event. So it includes the wait before the model’s first token.
+
+Chat reads both times from the chat’s saved events, so a reopened chat shows the same times, and so does a chat saved before eve 1.0. A row with no time, such as thinking that took under half a second, says “Reasoning”. `frontend/src/lib/chat/thought-times.ts` works out the times.
 
 ## When the screen saves
 
@@ -169,9 +195,11 @@ The saved log then holds two sessions, each from its `session.started`. Chat dra
 
 The picker lists pulled chat models from `ollama.models`, without the embedding model or cloud models. It has three rows:
 
-- **Context length**: opens a menu from 4K to 256K. You can change it only on a new chat, before the first message.
+- **Context length**: opens a menu from 4K to 256K. You can change it only on a new chat, before the first message. After that, the row shows a lock where the other rows show a chevron.
 - **Thinking**: a switch
 - **Model**: opens a menu with a search box and the model list
+
+The picker shows each model by name, such as Qwen 3.5 9B MLX for `qwen3.5:9b-mlx`, and hovering a row shows its tag. The search box matches both. [Model names](../models.md#model-names) explains where the names come from.
 
 A new chat starts with the last model, Thinking setting, and context length, saved in local storage under `sage-chat-prefs:v1`. With nothing saved yet, it uses `qwen3.5:9b` if that model is pulled, otherwise the first chat model, with a context length of `32768`. Delete all data clears that storage.
 

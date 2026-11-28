@@ -31,6 +31,12 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 
+/**
+ * The picker's rows stay tighter than other menus' items: 28px tall, with
+ * 8px each side.
+ */
+export const modelSelectorRowSize = "min-h-7 px-2";
+
 const modelsCollisionAvoidance = {
   align: "none",
   fallbackAxisSide: "none",
@@ -88,7 +94,7 @@ export const ModelSelectorContent = ({
   return (
     <DropdownMenuContent
       align={align}
-      className={cn("flex w-64 min-w-64 flex-col gap-1.5 p-1.5", className)}
+      className={cn("flex w-64 min-w-64 flex-col gap-1 p-1.5", className)}
       ref={panelRef}
       side={side}
       sideOffset={sideOffset}
@@ -107,7 +113,9 @@ export const ModelSelectorRow = ({
 }: ModelSelectorRowProps) => (
   <DropdownMenuCheckboxItem
     className={cn(
-      "hover:!bg-foreground/6 data-state-checked:!bg-foreground/9 w-full justify-between gap-3 pr-2 [&_[data-slot=dropdown-menu-checkbox-item-indicator]]:hidden",
+      "hover:!bg-foreground/6 data-state-checked:!bg-foreground/9 w-full justify-between gap-3",
+      modelSelectorRowSize,
+      "[&_[data-slot=dropdown-menu-checkbox-item-indicator]]:hidden",
       className
     )}
     {...props}
@@ -136,6 +144,7 @@ export const ModelSelectorModelsTrigger = ({
   <DropdownMenuSubTrigger
     className={cn(
       "hover:!bg-foreground/6 aria-expanded:!bg-foreground/9 w-full",
+      modelSelectorRowSize,
       className
     )}
     {...props}

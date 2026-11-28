@@ -10,6 +10,7 @@ import {
   JournalToolList,
   JournalToolNote,
   type ListRow,
+  searchRangeRows,
   toolHeaderClassName,
 } from "@/components/chat/journal-tool-cards";
 import {
@@ -26,7 +27,8 @@ import {
 import {
   journalSearchQuery,
   journalSearchRange,
-  journalSearchSummary,
+  journalSearchRangeText,
+  searchLabel,
 } from "@/lib/chat/journal-tool-output";
 import {
   readChatToolName,
@@ -67,13 +69,13 @@ function PastChatRow({ date, id, seq, text, title }: ChatToolHit) {
           ? `Open chat: ${name}`
           : `Open chat: ${name}, ${formatEntryDate(date)}`
       }
-      className="h-10 w-full justify-between gap-3 rounded-none px-4 text-left text-sm font-normal"
+      className="h-9 w-full justify-between gap-3 rounded-none px-4 text-left text-sm"
       data-chat-id={id}
       onClick={open}
       type="button"
       variant="ghost"
     >
-      <span className="text-foreground min-w-0 truncate">{name}</span>
+      <span className="min-w-0 truncate">{name}</span>
       {date === null ? null : (
         <time className="text-muted-foreground shrink-0" dateTime={date}>
           {formatShortEntryDate(date)}
@@ -91,15 +93,15 @@ function chatRows(chats: ChatToolHit[]): ListRow[] {
 }
 
 /**
- * One `search_chats` call: what was searched for, then the chats found. Null
- * when the result is not one this card knows, so the caller can show the raw
- * call instead.
+ * One `search_chats` call. Its label says what was searched for, and its card
+ * lists the chats found. Null when the result is not one this card knows, so
+ * the caller can show the raw call instead.
  */
 export function renderChatSearchCard(part: EveToolPart): ReactNode | null {
   if (toolPartRunning(part)) {
     return (
       <JournalRunningRow
-        label="Searching past chats…"
+        label={searchLabel("chats", journalSearchQuery(part.input), true)}
         state={part.state}
         toolName={searchChatsToolName}
       />
@@ -123,29 +125,9 @@ export function renderChatSearchCard(part: EveToolPart): ReactNode | null {
     return null;
   }
 
-  const summary = journalSearchSummary(
-    journalSearchQuery(part.input),
-    journalSearchRange(part.output),
-    new Date(),
-    "Chats"
+  const rows = searchRangeRows(
+    journalSearchRangeText(journalSearchRange(part.output), new Date(), "Chats")
   );
-  const rows: ListRow[] = [];
-  if (summary !== null) {
-    rows.push({
-      key: "summary",
-      node: (
-        <JournalToolNote>
-          <span className="min-w-0 truncate">
-            {summary.lead}
-            {summary.query === null ? null : (
-              <span className="text-foreground">{summary.query}</span>
-            )}
-            {summary.rest}
-          </span>
-        </JournalToolNote>
-      ),
-    });
-  }
   if (chats.length === 0) {
     rows.push({
       key: "empty",
@@ -160,7 +142,7 @@ export function renderChatSearchCard(part: EveToolPart): ReactNode | null {
       <ToolHeader
         className={toolHeaderClassName}
         state={part.state}
-        title="Searched past chats"
+        title={searchLabel("chats", journalSearchQuery(part.input))}
         toolName={searchChatsToolName}
       />
       <JournalToolList rows={rows} />

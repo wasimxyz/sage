@@ -240,7 +240,7 @@ export function DataSettings() {
             disabled={exportBusy}
             onClick={handleExport}
             size="sm"
-            variant="outline"
+            variant="secondary"
           >
             {exportBusy ? <Spinner data-icon="inline-start" /> : null}
             Export
@@ -428,7 +428,7 @@ function TypedConfirmDialog({
           />
         </Field>
         <DialogActions>
-          <DialogClose disabled={busy} render={<Button variant="outline" />}>
+          <DialogClose disabled={busy} render={<Button variant="secondary" />}>
             Cancel
           </DialogClose>
           <Button

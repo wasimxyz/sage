@@ -104,11 +104,11 @@ export function ProtectReminder({ ready }: { ready: boolean }) {
             </p>
           )}
           {last ? (
-            <Button onClick={handleStop} variant="outline">
+            <Button onClick={handleStop} variant="secondary">
               Don&apos;t ask again
             </Button>
           ) : (
-            <DialogClose render={<Button variant="outline" />}>
+            <DialogClose render={<Button variant="secondary" />}>
               Not now
             </DialogClose>
           )}

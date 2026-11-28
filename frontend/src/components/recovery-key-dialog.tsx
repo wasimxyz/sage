@@ -7,7 +7,7 @@ import {
   useState,
 } from "react";
 import {
-  RecoveryKeyGrid,
+  RecoveryKeyBox,
   useRecoveryKeyClipboard,
 } from "@/components/recovery-key-display";
 import { Button } from "@/components/ui/button";
@@ -208,7 +208,7 @@ export function RecoveryKeyDialog({
             <DialogActions>
               <DialogClose
                 disabled={busy}
-                render={<Button type="button" variant="outline" />}
+                render={<Button type="button" variant="secondary" />}
               >
                 Cancel
               </DialogClose>
@@ -234,13 +234,15 @@ export function RecoveryKeyDialog({
                   : "It opens your journal if you forget your password or Touch ID can no longer open it."}
               </DialogDescription>
             </DialogHeader>
-            <RecoveryKeyGrid
+            <RecoveryKeyBox
               copied={copied}
               onCopy={handleCopy}
               recoveryKey={recoveryKey}
             />
             <DialogActions>
-              <DialogClose render={<Button type="button" variant="outline" />}>
+              <DialogClose
+                render={<Button type="button" variant="secondary" />}
+              >
                 Cancel
               </DialogClose>
               <Button onClick={handleSaved} type="button">
@@ -279,7 +281,7 @@ export function RecoveryKeyDialog({
                 disabled={busy}
                 onClick={handleBack}
                 type="button"
-                variant="outline"
+                variant="secondary"
               >
                 Show it again
               </Button>

@@ -326,7 +326,7 @@ function SidebarTrigger({
       variant="ghost"
       {...props}
     >
-      <PanelLeftIcon className="size-3.5" />
+      <PanelLeftIcon className="size-[15px]" />
       <span className="sr-only">Toggle Sidebar</span>
     </Button>
   );

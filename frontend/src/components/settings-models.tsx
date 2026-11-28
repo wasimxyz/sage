@@ -1,4 +1,5 @@
 import {
+  type ComponentProps,
   type ReactNode,
   Suspense,
   use,
@@ -21,6 +22,7 @@ import {
 } from "@/bridge";
 import { useChat } from "@/components/chat-provider";
 import { useSpeechModel } from "@/components/dictation-provider";
+import { Hint } from "@/components/hint";
 import { useModelDownloads } from "@/components/model-downloads-provider";
 import { OllamaStartNotice } from "@/components/ollama-notice";
 import { SettingsSection } from "@/components/settings-section";
@@ -45,6 +47,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { speechModelPercent } from "@/lib/dictation-session";
+import { modelDisplayName } from "@/lib/model-names";
 import {
   compareScoresDescending,
   findCanirunModelId,
@@ -53,6 +56,7 @@ import {
   type RecommendedModel,
   recommendModels,
 } from "@/lib/models";
+import { cn } from "@/lib/utils";
 
 const canirunUrl = "https://www.canirun.ai";
 const canirunLinkClassName =
@@ -375,7 +379,7 @@ function SpeechModelSection() {
             <TableCell className={actionCellClassName}>
               {status.model.state === "missing" ||
               status.model.state === "failed" ? (
-                <Button onClick={handleDownload} size="sm" variant="outline">
+                <Button onClick={handleDownload} size="sm" variant="secondary">
                   {status.model.state === "failed" ? "Try again" : "Download"}
                 </Button>
               ) : null}
@@ -464,11 +468,14 @@ function ModelTableRow({
     <TableRow aria-busy={row.downloading} className="hover:bg-transparent">
       <TableCell className={nameCellClassName}>
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          {row.href ? (
-            <CanirunLink href={row.href}>{row.name}</CanirunLink>
-          ) : (
-            row.name
-          )}
+          {/* Hovering the name shows the Ollama tag. */}
+          <Hint label={row.installedName ?? row.ollamaTag} side="top">
+            {row.href ? (
+              <CanirunLink href={row.href}>{row.name}</CanirunLink>
+            ) : (
+              <span>{row.name}</span>
+            )}
+          </Hint>
           {row.downloading ? <DownloadStatus progress={row.progress} /> : null}
         </div>
       </TableCell>
@@ -507,16 +514,17 @@ function RecommendedRowAction({
   );
 }
 
+/** Takes other props, such as the hover handlers of the tooltip around it. */
 function CanirunLink({
   children,
+  className,
   href,
-}: {
-  children: ReactNode;
-  href: string;
-}) {
+  ...props
+}: ComponentProps<"a"> & { href: string }) {
   return (
     <a
-      className={canirunLinkClassName}
+      {...props}
+      className={cn(canirunLinkClassName, className)}
       href={href}
       rel="noreferrer"
       target="_blank"
@@ -545,7 +553,7 @@ function DownloadAction({
       disabled={disabled}
       onClick={handleClick}
       size="sm"
-      variant="outline"
+      variant="secondary"
     >
       Download
     </Button>
@@ -566,7 +574,7 @@ function DownloadStatus({ progress }: { progress: OllamaPullProgress | null }) {
 
 function DownloadingAction({ onCancel }: { onCancel: () => void }) {
   return (
-    <Button onClick={onCancel} size="sm" variant="outline">
+    <Button onClick={onCancel} size="sm" variant="secondary">
       Cancel
     </Button>
   );
@@ -618,7 +626,7 @@ function DeleteModelDialog({
           </DialogDescription>
         </DialogHeader>
         <DialogActions>
-          <DialogClose render={<Button variant="outline" />}>
+          <DialogClose render={<Button variant="secondary" />}>
             Cancel
           </DialogClose>
           <Button onClick={onConfirm} variant="destructive">
@@ -641,7 +649,7 @@ function toRecommendedRow(
     downloading,
     href: canirunModelUrl(row.modelId),
     installedName: null,
-    name: row.name,
+    name: modelDisplayName(row.ollamaTag),
     ollamaTag: row.ollamaTag,
     progress: downloading ? pull : null,
     ...modelStats(row),
@@ -661,7 +669,7 @@ function toInstalledRow(
       downloading: false,
       href: canirunModelUrl(row.modelId),
       installedName,
-      name: row.name,
+      name: modelDisplayName(installedName),
       ollamaTag: row.ollamaTag,
       progress: null,
       ...modelStats(row),
@@ -671,7 +679,7 @@ function toInstalledRow(
     downloading: false,
     href: modelId ? canirunModelUrl(modelId) : null,
     installedName,
-    name: installedName,
+    name: modelDisplayName(installedName),
     ollamaTag: installedName,
     progress: null,
     score: "—",

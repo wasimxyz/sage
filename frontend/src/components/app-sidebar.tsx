@@ -32,7 +32,6 @@ import {
   SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
-  SidebarGroupLabel,
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
@@ -185,7 +184,7 @@ function TabSidebar({ tab }: { tab: SidebarTab }) {
 }
 
 /**
- * One tab's rows, label, and list. They scroll together, under the switch
+ * One tab's rows and list. They scroll together, under the switch
  * and above Dream and Settings, which stay put.
  */
 function TabPage({
@@ -208,12 +207,8 @@ function TabPage({
             <TabActions tab={tab} />
           </SidebarGroupContent>
         </SidebarGroup>
-        <SidebarGroup className="pb-0">
-          <SidebarGroupLabel>
-            {tab === "chat" ? "Conversations" : "Entries"}
-          </SidebarGroupLabel>
-          {children}
-        </SidebarGroup>
+        {/* The list heads its own rows with the day, such as Today. */}
+        <SidebarGroup className="pb-0">{children}</SidebarGroup>
       </SidebarContent>
     </ScreenActiveProvider>
   );

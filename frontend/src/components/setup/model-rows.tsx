@@ -66,7 +66,7 @@ export function ModelDownloadRow({
             </span>
           )}
           {state.kind === "downloading" ? (
-            <Button onClick={onCancel} size="sm" variant="outline">
+            <Button onClick={onCancel} size="sm" variant="secondary">
               Cancel
             </Button>
           ) : null}
@@ -91,7 +91,7 @@ function RetryButton({
 }) {
   const handleClick = useCallback(() => onRetry(name), [name, onRetry]);
   return (
-    <Button onClick={handleClick} size="sm" variant="outline">
+    <Button onClick={handleClick} size="sm" variant="secondary">
       Download
     </Button>
   );

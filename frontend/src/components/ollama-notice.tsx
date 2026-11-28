@@ -64,14 +64,11 @@ function OllamaNoticeAction({ children }: { children: ReactNode }) {
 function OllamaStartButton({ onStart }: { onStart: () => void }) {
   return (
     <Button
-      className={cn(
-        ollamaStartButtonClass,
-        "[&:hover]:bg-foreground/6 rounded-lg"
-      )}
+      className={ollamaStartButtonClass}
       onClick={onStart}
       size="sm"
       type="button"
-      variant="outline"
+      variant="secondary"
     >
       Start local AI
     </Button>
@@ -85,7 +82,7 @@ function OllamaStartingButton() {
       disabled
       size="sm"
       type="button"
-      variant="outline"
+      variant="secondary"
     >
       Starting…
     </Button>

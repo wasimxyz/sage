@@ -91,7 +91,7 @@ function ChatFailed() {
         </EmptyDescription>
       </EmptyHeader>
       <EmptyContent>
-        <Button onClick={reloadSage} size="sm" variant="outline">
+        <Button onClick={reloadSage} size="sm" variant="secondary">
           Reload
         </Button>
       </EmptyContent>

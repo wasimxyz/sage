@@ -336,7 +336,12 @@ function ScrubScreen({
             <p className="text-destructive text-sm" role="alert">
               {error}
             </p>
-            <Button disabled={busy} onClick={onRetry} variant="outline">
+            <Button
+              disabled={busy}
+              onClick={onRetry}
+              size="sm"
+              variant="secondary"
+            >
               {busy ? <Spinner data-icon="inline-start" /> : null}
               Retry
             </Button>

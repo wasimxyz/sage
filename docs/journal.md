@@ -10,7 +10,9 @@ Each tab keeps what was last open in it until Sage locks or quits. Journal comes
 
 ## The Journal tab
 
-The Journal tab’s rows are New entry, Search, and Import. Import opens the same picker and preview as File > Import. Under them, a gray Entries label heads the list, which shows each entry’s title and date, as [How dates read](#how-dates-read) explains. Click a row to open the entry in the main pane, and right-click it for Delete. With no entries, the list says “No entries yet.”
+The Journal tab’s rows are New entry, Search, and Import. Import opens the same picker and preview as File > Import. Under them, the list groups entries by their day, newest first, under gray headings such as Today or 2 weeks ago, as [How dates read](#how-dates-read) explains.
+
+Each row shows the entry’s title. Its date, such as Sun, Sep 27, shows only while you hover over the row or focus it. Click a row to open the entry in the main pane, and right-click it for Delete. With no entries, the list says “No entries yet.”
 
 Journal always holds an entry. The first visit shows a blank new entry, which saves only once you type in it. New entry and ⌘N start another. Deleting the open entry shows a blank new entry in its place.
 
@@ -53,7 +55,9 @@ Saving also marks the entry for the next [Dream](dream.md), which refreshes its 
 
 ## How dates read
 
-The Entries and Conversations lists in the sidebar show recent days as Today, Yesterday, 3 days ago, or 1 week ago. The 1 week ago label covers 7 to 13 days back. An older day shows a short date, such as Nov 8, and adds the year when it is not this year, such as Nov 8, 2025. A day after today shows the same short date. The labels turn over at midnight. `formatSidebarDate` in `frontend/src/lib/format-date.ts` holds the rules.
+The headings in the sidebar’s Entries and Conversations lists read by day for the last week: Today, Yesterday, or 3 days ago. Older rows group by week up to a month, such as 2 weeks ago, then by month up to a year, such as 3 months ago, then by year, such as 2 years ago. Each counts back from today, so 1 week ago covers 7 to 13 days back.
+
+A day after today shows a short date, such as Nov 8, with the year when it is not this year, such as Jan 2, 2027. The headings turn over at midnight. `formatSidebarAge` in `frontend/src/lib/format-date.ts` holds the rules, and `groupByAge` in `frontend/src/lib/age-groups.ts` puts the rows that share a heading together.
 
 The editor shows the full date under the title, such as Friday, October 2, 2026, followed by when you last edited the entry. An open chat shows the day it last changed in lighter text next to its title, in the same full form. The code is `frontend/src/lib/format-date.ts`. Memories show the weekday and a short month in their Updated dates, such as Updated Friday, Oct 2, from `frontend/src/lib/format-relative-age.ts`.
 

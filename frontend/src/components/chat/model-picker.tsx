@@ -1,4 +1,4 @@
-import { ChevronDownIcon } from "lucide-react";
+import { ChevronDownIcon, LockIcon } from "lucide-react";
 import { useCallback, useState } from "react";
 
 import {
@@ -15,6 +15,7 @@ import {
   ModelSelectorName,
   ModelSelectorRow,
   ModelSelectorTrigger,
+  modelSelectorRowSize,
 } from "@/components/ai-elements/model-selector";
 import { PromptInputButton } from "@/components/ai-elements/prompt-input";
 import { useChat } from "@/components/chat-provider";
@@ -23,6 +24,8 @@ import { useOnScreenHide } from "@/components/screen-active";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Switch } from "@/components/ui/switch";
 import { CONTEXT_LENGTHS, formatContextLength } from "@/lib/chat/model-prefs";
+import { modelDisplayName } from "@/lib/model-names";
+import { cn } from "@/lib/utils";
 
 const MODEL_PILL_CLASS =
   "h-8 max-w-48 shrink-0 gap-1.5 px-2 text-muted-foreground hover:text-foreground hover:!bg-foreground/6 aria-expanded:!bg-foreground/9";
@@ -54,7 +57,9 @@ function ModelPickerDisabled() {
       size="sm"
       variant="ghost"
     >
-      <span className="truncate font-medium">{selectedModel || "Model"}</span>
+      <span className="truncate">
+        {selectedModel ? modelDisplayName(selectedModel) : "Model"}
+      </span>
       <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
     </PromptInputButton>
   );
@@ -83,8 +88,8 @@ function ModelPickerReady({ names }: { names: string[] }) {
             />
           }
         >
-          <span className="truncate font-medium">
-            {selectedModel || "Model"}
+          <span className="truncate">
+            {selectedModel ? modelDisplayName(selectedModel) : "Model"}
           </span>
           <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
         </ModelSelectorTrigger>
@@ -108,7 +113,7 @@ function ModelPickerReady({ names }: { names: string[] }) {
           <ModelSelectorModelsTrigger>
             <span className="shrink-0">Model</span>
             <span className="text-muted-foreground min-w-0 flex-1 truncate text-right">
-              {selectedModel || "Choose"}
+              {selectedModel ? modelDisplayName(selectedModel) : "Choose"}
             </span>
           </ModelSelectorModelsTrigger>
           <ModelSelectorModelsContent>
@@ -142,17 +147,22 @@ function ContextLengthMenu({
     state: { contextLength, contextLengthLocked },
   } = useChat();
   const label = formatContextLength(contextLength);
+  // Once the chat has a message, the row can't open. It keeps the other rows'
+  // color and spacing, with a lock where they show a chevron, so its value
+  // lines up with the model's.
   if (contextLengthLocked) {
     return (
       <DropdownMenuItem
         aria-disabled
-        className="w-full justify-between gap-3"
+        className={cn("w-full data-disabled:opacity-100", modelSelectorRowSize)}
         disabled
       >
         <span className="shrink-0">Context length</span>
         <span className="text-muted-foreground min-w-0 flex-1 truncate text-right">
           {label}
         </span>
+        {/* 12px with 1px each side, so it takes the 14px a chevron does. */}
+        <LockIcon aria-hidden className="mx-px size-3" />
       </DropdownMenuItem>
     );
   }
@@ -190,7 +200,7 @@ function ModelPickerLoading() {
       size="sm"
       variant="ghost"
     >
-      <span className="font-medium">Loading models</span>
+      <span>Loading models</span>
       <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
     </PromptInputButton>
   );
@@ -212,7 +222,7 @@ function ModelPickerUnavailable() {
         size="sm"
         variant="ghost"
       >
-        <span className="font-medium">No models</span>
+        <span>No models</span>
         <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
       </PromptInputButton>
     </Hint>
@@ -235,14 +245,20 @@ function ModelCommandItem({
     selectModel(name);
     onPicked(false);
   }, [name, onPicked, selectModel]);
+  const label = modelDisplayName(name);
+  // The search matches the name shown and the Ollama tag, and hovering the
+  // row shows the tag.
   return (
-    <ModelSelectorItem
-      data-checked={selected ? "true" : undefined}
-      onSelect={onSelect}
-      value={name}
-    >
-      <ModelSelectorName>{name}</ModelSelectorName>
-    </ModelSelectorItem>
+    <Hint label={name} side="right">
+      <ModelSelectorItem
+        data-checked={selected ? "true" : undefined}
+        keywords={[label]}
+        onSelect={onSelect}
+        value={name}
+      >
+        <ModelSelectorName>{label}</ModelSelectorName>
+      </ModelSelectorItem>
+    </Hint>
   );
 }
 

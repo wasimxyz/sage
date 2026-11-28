@@ -51,6 +51,7 @@ import {
 } from "@/components/chat/chat-error-alert";
 import { MessageBubble } from "@/components/chat/message-bubble";
 import { ModelPicker } from "@/components/chat/model-picker";
+import { ThoughtSecondsContext } from "@/components/chat/thought-seconds-context";
 import {
   ASSISTANT_PROSE_INSET,
   ASSISTANT_PROSE_SPACING,
@@ -119,6 +120,11 @@ import {
   historyClientContext,
   isEndedSessionError,
 } from "@/lib/chat/session-recovery";
+import {
+  joinThoughtSeconds,
+  sameThoughtSeconds,
+  thoughtSeconds,
+} from "@/lib/chat/thought-times";
 import { formatTodayHeading } from "@/lib/format-date";
 import { greetingFor } from "@/lib/greeting";
 import { spring } from "@/lib/motion";
@@ -704,6 +710,7 @@ function ChatTurnSession({
     () => new Set(messages.map((item) => item.id))
   );
   const pending = shouldShowAssistantPending(messages, agent.status);
+  const thoughtTimes = useThoughtTimes(log.history, agent.events);
   // eve reports "resuming" while a reattached session catches up; submission
   // would fail against the open resume stream, so block it until ready.
   const resuming = agent.status === "resuming";
@@ -796,29 +803,31 @@ function ChatTurnSession({
             />
           }
         >
-          {messages.map((item, index) => (
-            <MessageScrollerItem
-              className={TRANSCRIPT_ITEM_CLASS}
-              // eve shows a sent message under a temporary id, then swaps in
-              // the server's. Keyed by id, the row would be replaced, and the
-              // scroller jumps to the chat's first message when a row is
-              // replaced. Messages only ever arrive at the end, so the
-              // position is stable.
-              // biome-ignore lint/suspicious/noArrayIndexKey: see above
-              key={index}
-              messageId={item.id}
-              scrollAnchor={item.role === "user"}
-            >
-              <MessageArrival
-                arriving={busy && !openingMessageIds.has(item.id)}
+          <ThoughtSecondsContext value={thoughtTimes}>
+            {messages.map((item, index) => (
+              <MessageScrollerItem
+                className={TRANSCRIPT_ITEM_CLASS}
+                // eve shows a sent message under a temporary id, then swaps in
+                // the server's. Keyed by id, the row would be replaced, and the
+                // scroller jumps to the chat's first message when a row is
+                // replaced. Messages only ever arrive at the end, so the
+                // position is stable.
+                // biome-ignore lint/suspicious/noArrayIndexKey: see above
+                key={index}
+                messageId={item.id}
+                scrollAnchor={item.role === "user"}
               >
-                <MessageBubble message={item} />
-              </MessageArrival>
-              {pending && index === messages.length - 1 ? (
-                <AssistantPending />
-              ) : null}
-            </MessageScrollerItem>
-          ))}
+                <MessageArrival
+                  arriving={busy && !openingMessageIds.has(item.id)}
+                >
+                  <MessageBubble message={item} />
+                </MessageArrival>
+                {pending && index === messages.length - 1 ? (
+                  <AssistantPending />
+                ) : null}
+              </MessageScrollerItem>
+            ))}
+          </ThoughtSecondsContext>
         </ChatTranscriptShell>
       ) : null}
       <ChatComposerBar welcome={welcome}>
@@ -1288,6 +1297,27 @@ function AssistantProseSkeleton({ children }: { children: ReactNode }) {
 
 function ignoreSubmit(_message: PromptInputMessage) {
   // Pending and failed panes keep the composer visible but cannot send.
+}
+
+/**
+ * Thinking times for the transcript, by part id. The saved sessions are read
+ * once. The map keeps its identity until a time changes, so thinking rows
+ * re-render only when one does, not on every streamed token.
+ */
+function useThoughtTimes(
+  history: readonly SessionStreamEvent[],
+  live: readonly SessionStreamEvent[]
+): ReadonlyMap<string, number> {
+  const [saved] = useState(() => thoughtSeconds(history));
+  const next = useMemo(
+    () => joinThoughtSeconds(saved, thoughtSeconds(live)),
+    [saved, live]
+  );
+  const [times, setTimes] = useState<ReadonlyMap<string, number>>(next);
+  if (times !== next && !sameThoughtSeconds(times, next)) {
+    setTimes(next);
+  }
+  return times;
 }
 
 function isPaneAlive(aliveRef: RefObject<boolean>): boolean {

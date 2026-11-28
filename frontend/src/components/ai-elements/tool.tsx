@@ -4,7 +4,7 @@ import type { EveToolPart } from "eve/react";
 import {
   CheckCircleIcon,
   CheckIcon,
-  ChevronDown,
+  ChevronRight,
   ClockIcon,
   CopyIcon,
   X,
@@ -128,7 +128,7 @@ export const ToolHeader = ({
         ))}
       {getStatusBadge(state, isError)}
       {showChevron ? (
-        <ChevronDown className="text-muted-foreground size-3.5 shrink-0 transition-transform group-data-open/tool-trigger:rotate-180" />
+        <ChevronRight className="text-muted-foreground size-3.5 shrink-0 transition-transform group-data-panel-open/tool-trigger:rotate-90" />
       ) : null}
     </CollapsibleTrigger>
   );
@@ -144,7 +144,7 @@ export const ToolContent = ({
   <CollapsibleContent className={collapsibleHeightMotion} {...props}>
     <div
       className={cn(
-        "border-input bg-surface text-popover-foreground mt-1 rounded-2xl border px-4 py-3",
+        "border-input bg-surface text-popover-foreground mt-1 rounded-xl border px-4 py-3",
         className
       )}
     >

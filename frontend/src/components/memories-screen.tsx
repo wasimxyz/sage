@@ -335,7 +335,7 @@ function ProfileSubjectHeader() {
         onClick={handleDeleteGroup}
         size="sm"
         type="button"
-        variant="outline"
+        variant="destructive"
       >
         Delete
       </Button>
@@ -371,7 +371,7 @@ function TopicSubjectHeader() {
         onClick={handleDeleteGroup}
         size="sm"
         type="button"
-        variant="outline"
+        variant="destructive"
       >
         Delete
       </Button>
@@ -1192,11 +1192,10 @@ function EventEditActions({
   return (
     <DialogActions className="sm:justify-between">
       <Button
-        className="text-destructive hover:bg-destructive/10 hover:text-destructive"
         disabled={busy}
         onClick={onDelete}
         type="button"
-        variant="ghost"
+        variant="destructive"
       >
         Delete
       </Button>
@@ -1216,7 +1215,7 @@ function EditorActionPair({
 }) {
   return (
     <>
-      <DialogClose disabled={busy} render={<Button variant="outline" />}>
+      <DialogClose disabled={busy} render={<Button variant="secondary" />}>
         Cancel
       </DialogClose>
       <Button disabled={!canSave} type="submit">
@@ -1267,7 +1266,7 @@ function MemoriesDeleteDialog() {
           <DialogDescription>{copy.description}</DialogDescription>
         </DialogHeader>
         <DialogActions>
-          <DialogClose disabled={busy} render={<Button variant="outline" />}>
+          <DialogClose disabled={busy} render={<Button variant="secondary" />}>
             Cancel
           </DialogClose>
           <Button disabled={busy} onClick={handleConfirm} variant="destructive">

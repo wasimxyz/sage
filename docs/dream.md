@@ -35,7 +35,7 @@ Dream also repairs sources whose embeddings or summaries are missing, for exampl
 2. `dream.start` checks that Ollama is running and that the summary and embedding models are pulled.
 3. Sage lists the pending entries and chats, entries first, and answers with how many there are in all.
 4. A worker thread handles one item at a time, and the loop thread saves each result.
-5. The sidebar shows Dreaming… and the percent complete, from `dream:progress` events.
+5. The sidebar shows Dreaming… with a ring that fills from `dream:progress` events, and hovering the row shows the percent complete.
 6. A message reports how many facts and events Dream saved, and how many items failed.
 
 Sage lists at most 4,096 sources at a time, because the store refuses a longer list. When a batch runs out, it lists the next one after the last source of the batch, so one run reaches every pending source. A source that fails stays pending for the next Dream.
@@ -65,7 +65,7 @@ The eval suite sets the variable for you. A sweep lists folders from `agent/eval
 
 While Dream is idle, a blue dot sits at the right edge of the Dream item when there is work to do. `dream.status` counts that work with the same query `dream.start` uses, so the dot matches what a run would do. Edits to entries and chats do not reach the Dream provider, so it asks again every 15 seconds. The dot can take that long to appear after an edit. A hidden window skips the check and runs it once when it comes back.
 
-Hover Dream to see when it last finished.
+Hover Dream to see when it last finished. While Dream runs, a ring takes the dot’s place and fills as Dream works, and hovering shows the percent complete, such as “42% complete”.
 
 ## When Dream cannot run
 

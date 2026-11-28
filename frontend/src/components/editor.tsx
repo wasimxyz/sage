@@ -2,7 +2,7 @@ import { Markdown } from "@tiptap/markdown";
 import { Selection } from "@tiptap/pm/state";
 import { Tiptap, useEditor, useTiptap } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
-import { MoreHorizontalIcon, Trash2Icon } from "lucide-react";
+import { MoreHorizontalIcon } from "lucide-react";
 import {
   type ChangeEvent,
   type KeyboardEvent,
@@ -157,7 +157,6 @@ function EntryMenu() {
       <DropdownMenuContent align="end" className="min-w-36">
         <DropdownMenuGroup>
           <DropdownMenuItem onClick={deleteOpenEntry} variant="destructive">
-            <Trash2Icon />
             Delete
           </DropdownMenuItem>
         </DropdownMenuGroup>

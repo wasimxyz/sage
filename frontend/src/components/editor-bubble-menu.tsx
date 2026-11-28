@@ -328,6 +328,8 @@ function TidyButton() {
       <Button
         aria-disabled={!enabled}
         className={cn(
+          // Smaller text than other buttons, to suit the compact menu.
+          "text-xs",
           panelIconHoverClass,
           !enabled && "cursor-default opacity-50"
         )}

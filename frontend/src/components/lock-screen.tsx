@@ -181,7 +181,7 @@ export function LockScreen() {
                   <Label htmlFor={passwordId}>Password</Label>
                   <Input
                     autoFocus
-                    className="h-11"
+                    className="h-9"
                     disabled={passwordBusy || waitSeconds > 0}
                     id={passwordId}
                     onChange={handlePasswordChange}
@@ -190,10 +190,10 @@ export function LockScreen() {
                   />
                 </div>
                 <Button
-                  className="h-11 text-base"
                   disabled={
                     passwordBusy || waitSeconds > 0 || password.length === 0
                   }
+                  size="lg"
                   type="submit"
                 >
                   {passwordBusy ? <Spinner data-icon="inline-start" /> : null}
@@ -210,8 +210,9 @@ export function LockScreen() {
             ) : null}
             {!showRecovery && canUseRecoveryKey && failedAttempt ? (
               <Button
-                className="h-11 w-full text-base"
+                className="w-full"
                 onClick={handleShowRecovery}
+                size="lg"
                 type="button"
                 variant="ghost"
               >
@@ -248,10 +249,11 @@ function TouchIdButton({
 }) {
   return (
     <Button
-      className="h-11 w-full text-base"
+      className="w-full"
       disabled={busy}
       onClick={onClick}
-      variant="outline"
+      size="lg"
+      variant="secondary"
     >
       {busy ? (
         <Spinner data-icon="inline-start" />
@@ -323,7 +325,7 @@ function RecoveryKeyForm({
           autoComplete="off"
           autoCorrect="off"
           autoFocus
-          className="h-11 font-mono tracking-wider"
+          className="h-9 font-mono tracking-wider"
           disabled={busy || waitSeconds > 0}
           id={recoveryId}
           onChange={handleChange}
@@ -334,17 +336,17 @@ function RecoveryKeyForm({
       </div>
       <div className="flex flex-col gap-2">
         <Button
-          className="h-11 text-base"
           disabled={busy || waitSeconds > 0 || !valid}
+          size="lg"
           type="submit"
         >
           {busy ? <Spinner data-icon="inline-start" /> : null}
           {busy ? "Unlocking..." : "Unlock"}
         </Button>
         <Button
-          className="h-11 text-base"
           disabled={busy}
           onClick={onBack}
+          size="lg"
           type="button"
           variant="ghost"
         >
@@ -369,12 +371,7 @@ function LockStatusError({
       <p className="text-destructive text-sm" role="alert">
         {message}
       </p>
-      <Button
-        className="h-11 text-base"
-        disabled={busy}
-        onClick={onRetry}
-        variant="outline"
-      >
+      <Button disabled={busy} onClick={onRetry} size="lg" variant="secondary">
         {busy ? <Spinner data-icon="inline-start" /> : null}
         {busy ? "Checking..." : "Retry"}
       </Button>
