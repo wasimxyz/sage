@@ -199,6 +199,8 @@ The picker lists pulled chat models from `ollama.models`, without the embedding 
 - **Thinking**: a switch
 - **Model**: opens a menu with a search box and the model list
 
+The picker shows each model by name, such as Qwen 3.5 9B MLX for `qwen3.5:9b-mlx`, and hovering a row shows its tag. The search box matches both. [Model names](../models.md#model-names) explains where the names come from.
+
 A new chat starts with the last model, Thinking setting, and context length, saved in local storage under `sage-chat-prefs:v1`. With nothing saved yet, it uses `qwen3.5:9b` if that model is pulled, otherwise the first chat model, with a context length of `32768`. Delete all data clears that storage.
 
 Each saved conversation keeps its own model, Thinking setting, and context length, and opening it restores them:

@@ -15,6 +15,7 @@ import {
   ModelSelectorName,
   ModelSelectorRow,
   ModelSelectorTrigger,
+  modelSelectorRowSize,
 } from "@/components/ai-elements/model-selector";
 import { PromptInputButton } from "@/components/ai-elements/prompt-input";
 import { useChat } from "@/components/chat-provider";
@@ -23,6 +24,8 @@ import { useOnScreenHide } from "@/components/screen-active";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Switch } from "@/components/ui/switch";
 import { CONTEXT_LENGTHS, formatContextLength } from "@/lib/chat/model-prefs";
+import { modelDisplayName } from "@/lib/model-names";
+import { cn } from "@/lib/utils";
 
 const MODEL_PILL_CLASS =
   "h-8 max-w-48 shrink-0 gap-1.5 px-2 text-muted-foreground hover:text-foreground hover:!bg-foreground/6 aria-expanded:!bg-foreground/9";
@@ -54,7 +57,9 @@ function ModelPickerDisabled() {
       size="sm"
       variant="ghost"
     >
-      <span className="truncate">{selectedModel || "Model"}</span>
+      <span className="truncate">
+        {selectedModel ? modelDisplayName(selectedModel) : "Model"}
+      </span>
       <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
     </PromptInputButton>
   );
@@ -83,7 +88,9 @@ function ModelPickerReady({ names }: { names: string[] }) {
             />
           }
         >
-          <span className="truncate">{selectedModel || "Model"}</span>
+          <span className="truncate">
+            {selectedModel ? modelDisplayName(selectedModel) : "Model"}
+          </span>
           <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
         </ModelSelectorTrigger>
       </Hint>
@@ -106,7 +113,7 @@ function ModelPickerReady({ names }: { names: string[] }) {
           <ModelSelectorModelsTrigger>
             <span className="shrink-0">Model</span>
             <span className="text-muted-foreground min-w-0 flex-1 truncate text-right">
-              {selectedModel || "Choose"}
+              {selectedModel ? modelDisplayName(selectedModel) : "Choose"}
             </span>
           </ModelSelectorModelsTrigger>
           <ModelSelectorModelsContent>
@@ -147,7 +154,7 @@ function ContextLengthMenu({
     return (
       <DropdownMenuItem
         aria-disabled
-        className="w-full data-disabled:opacity-100"
+        className={cn("w-full data-disabled:opacity-100", modelSelectorRowSize)}
         disabled
       >
         <span className="shrink-0">Context length</span>
@@ -238,14 +245,20 @@ function ModelCommandItem({
     selectModel(name);
     onPicked(false);
   }, [name, onPicked, selectModel]);
+  const label = modelDisplayName(name);
+  // The search matches the name shown and the Ollama tag, and hovering the
+  // row shows the tag.
   return (
-    <ModelSelectorItem
-      data-checked={selected ? "true" : undefined}
-      onSelect={onSelect}
-      value={name}
-    >
-      <ModelSelectorName>{name}</ModelSelectorName>
-    </ModelSelectorItem>
+    <Hint label={name} side="right">
+      <ModelSelectorItem
+        data-checked={selected ? "true" : undefined}
+        keywords={[label]}
+        onSelect={onSelect}
+        value={name}
+      >
+        <ModelSelectorName>{label}</ModelSelectorName>
+      </ModelSelectorItem>
+    </Hint>
   );
 }
 

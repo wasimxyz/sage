@@ -38,6 +38,14 @@ A model appears under Recommended when it meets all of these:
 
 The list is sorted by score, then by size, and capped at 25 models. To refresh the saved grades, run `npm --prefix frontend run catalog` and commit the new JSON.
 
+## Model names
+
+Settings > Models and the Chat model picker show each model by a name from Sage’s own list, such as Qwen 3.5 9B for `qwen3.5:9b`. The list names every model family on ollama.com that you can download, and leaves out models that run only in Ollama’s cloud. It started from the canirun.ai names and ollama.com, and you update it by hand in `frontend/src/lib/model-names.ts`.
+
+A tag reads as its family’s name, then the rest of its parts, so `qwen3.5:9b-mlx` reads Qwen 3.5 9B MLX. A few tags need more than that, such as DeepSeek R1 Distill 14B for `deepseek-r1:14b`, and the list names them whole. A tag whose family isn’t on the list shows as it is.
+
+Hovering a model’s name shows its tag.
+
 ## Downloading and deleting
 
 - **Download**: `ollama.pull` starts a download. Only one download runs at a time, so the other Download buttons are off until it ends.
