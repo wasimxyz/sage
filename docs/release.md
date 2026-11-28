@@ -97,6 +97,6 @@ When a newer version exists, Sage offers **Install Update**. It checks the feed 
 Some limits to know:
 
 - The folder that holds Sage must be writable. Otherwise Sage asks you to move it or update by hand.
-- Every update downloads the full app. There are no delta updates, channels, or staged rollouts. Measured with Ollama 0.40.15 in Sage 0.2.2, the installed app is 758 MB, the DMG is 326 MB, and the update ZIP is 237 MB. The bundled Ollama accounts for 494 MB of the app, 168 MB of the DMG, and 148 MB of the ZIP. The speech library adds about 140 KB to each.
+- Every update downloads the full app. There are no delta updates, channels, or staged rollouts. Measured with Ollama 0.40.19 in Sage 0.6.1, the installed app is 755 MB, the DMG is 314 MB, and the update ZIP is 230 MB. The bundled Ollama accounts for 500 MB of the app, 178 MB of the DMG, and 150 MB of the ZIP. The speech library adds about 150 KB to each.
 - Updates run only from a packaged `.app`, not from `make dev`.
 - macOS asks for microphone access again after an update, because each build is signed ad hoc and macOS sees it as a new app. Dictation works once you allow it.

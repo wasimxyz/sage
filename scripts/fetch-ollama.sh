@@ -12,15 +12,15 @@
 # files are deleted, and so are the symlinks left pointing at them.
 set -eu
 
-OLLAMA_VERSION="0.40.15"
+OLLAMA_VERSION="0.40.19"
 
 # SHA256 of ollama-darwin.tgz from
-# https://github.com/ollama/ollama/releases/download/v0.40.15/sha256sum.txt
-expected_sha="607c79d5d6315ef9d896db83adde736a4c0057196329843544e79b95afb260a8"
+# https://github.com/ollama/ollama/releases/download/v0.40.19/sha256sum.txt
+expected_sha="c335802128e9ac33fc0599fa9da661c3d44fbe0dc0176bb6a2f4134386205942"
 
 # The archive has no LICENSE file. When it is missing, the MIT license comes
 # from the same tag. SHA256 of
-# https://raw.githubusercontent.com/ollama/ollama/v0.40.15/LICENSE
+# https://raw.githubusercontent.com/ollama/ollama/v0.40.19/LICENSE
 license_sha="5934ed2ce0d15154bcdb9c85203210abac0da4314af34081e36df4599f90b226"
 
 root="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"
