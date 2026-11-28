@@ -106,9 +106,7 @@ function ChatMenu({ row }: { row: ChatConversationMeta }) {
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-36">
         <DropdownMenuGroup>
-          <DropdownMenuItem onClick={handleRename}>
-            Rename
-          </DropdownMenuItem>
+          <DropdownMenuItem onClick={handleRename}>Rename</DropdownMenuItem>
           <DropdownMenuItem onClick={handleDelete} variant="destructive">
             Delete
           </DropdownMenuItem>
