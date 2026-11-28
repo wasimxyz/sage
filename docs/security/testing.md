@@ -91,6 +91,8 @@ native build -Dautomation=true
 
 That replaces `zig-out/bin/Sage` with an automation build, so run `make build` afterward for a normal binary. `make eval`, `make seed-dev`, and `make screenshots` avoid this. Each installs its own automation build, under `zig-out/eval-mem0` and `zig-out/eval-mem1` (one for each memory value), `zig-out/seed`, and `zig-out/screenshots-build`, as [Eval suite](../agent/evals.md#what-a-run-does) and [Scripts](../../scripts/README.md#seeding-the-dev-app) explain.
 
+`native build` makes a ReleaseFast binary, so Safari’s Develop menu can’t attach to it. Add `-Dwebview-inspect=true` to inspect the page while you drive it, as [Safari’s Web Inspector](README.md#safaris-web-inspector) explains.
+
 `make eval` and `make screenshots` set `SAGE_DATA_DIR`. Sage then keeps the window's saved size and place in that folder too, so they never move the window of the Sage you use. It also keeps the Touch ID key under a Keychain service of its own, as [The Keychain item](keychain.md#the-keychain-item) explains. Automation builds never check for updates at launch, so no update sheet covers the window a script drives.
 
 The automation server watches `.zig-cache/native-sdk-automation/` under the app’s working directory for command files. Call the CLI from that same directory, which is the project directory for a local smoke test:

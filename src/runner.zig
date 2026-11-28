@@ -65,6 +65,7 @@ pub const RunOptions = struct {
             .version = manifestStringField("version"),
             .description = manifestStringField("description"),
             .has_web_content = manifestHasWebContent(),
+            .webview_inspection = webviewInspection(build_options.webview_inspection, @import("builtin").mode),
             .declares_tray = manifestDeclaresTrayCapability(),
             .dock_visible = manifestDockVisible(),
             .window_title = self.window_title,
@@ -170,6 +171,27 @@ test "automation builds and Sage Local never check for updates at launch" {
     try std.testing.expect(!checksForUpdatesOnStart(true, true, true));
     try std.testing.expect(!checksForUpdatesOnStart(false, false, false));
     try std.testing.expect(!checksForUpdatesOnStart(false, true, false));
+}
+
+/// Safari's Develop menu can attach to an inspectable web view and run script
+/// as the page. The Debug dev exe stays inspectable for debugging, and the
+/// ReleaseSafe packaged app is not. `-Dwebview-inspect` overrides either.
+fn webviewInspection(requested: ?bool, mode: std.builtin.OptimizeMode) bool {
+    return requested orelse (mode == .Debug);
+}
+
+test "only Debug builds are inspectable unless -Dwebview-inspect says otherwise" {
+    try std.testing.expect(webviewInspection(null, .Debug));
+    try std.testing.expect(!webviewInspection(null, .ReleaseSafe));
+    try std.testing.expect(!webviewInspection(null, .ReleaseFast));
+    try std.testing.expect(webviewInspection(true, .ReleaseSafe));
+    try std.testing.expect(!webviewInspection(false, .Debug));
+}
+
+test "the app info carries this build's inspection setting" {
+    var buffers: StateBuffers = .{};
+    const info = (RunOptions{ .app_name = "inspection-test", .bundle_id = "com.wasimxyz.sage-inspection-test" }).appInfo(&buffers);
+    try std.testing.expectEqual(webviewInspection(build_options.webview_inspection, @import("builtin").mode), info.webview_inspection);
 }
 
 test "Sage Local has no update feed or public key" {

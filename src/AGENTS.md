@@ -4,7 +4,8 @@ Read `docs/architecture.md` first, then the docs page for the feature you are ch
 
 ## Toolchain
 
-- Sage pins Native SDK 0.11.0 in `.native-sdk-version` and Zig 0.16. It has a Zig core and an ejected `build.zig`, so never run `native eject`.
+- Sage pins Native SDK 0.11.1 in `.native-sdk-version` and Zig 0.16. It has a Zig core and an ejected `build.zig`, so never run `native eject`.
+- `build.zig` and `src/runner.zig` are copies of the SDK's templates. When you bump the SDK, diff `src/tooling/templates.zig` between the two versions and copy what changed. A new `AppInfo` field that the template sets keeps its default here until you do.
 - The `native-sdk` skill and native-sdk.dev describe newer releases, where apps have TypeScript cores. For the pinned SDK, read the CLI's own guides: `native skills get zig`, `native skills get core --full` (bridge, web view, security, packaging), and `native skills get automation`.
 - Build with `make build`. A bare `native build` builds ReleaseFast, and `-Dautomation=true` overwrites `zig-out/bin/Sage`.
 - Sage Local is `-Dlocal=true`, which Zig reads as `build_options.local`. It changes the app id, the display name, the Ollama and Chat ports, and the update feed. `make test` compiles only `local=false`, so keep each local branch in a pure function that takes `local`, and test both values.
@@ -46,13 +47,13 @@ A removed command gets a test that says it is gone.
 
 ## Running the app
 
-- View > Toggle Web Inspector does nothing on macOS. Use Safari's Develop menu.
+- View > Toggle Web Inspector does nothing on macOS. Use Safari's Develop menu. Only Debug builds, such as `make dev`, are inspectable. Pass `-Dwebview-inspect=true` to inspect another build.
 - Agents can't click, focus the window, or answer Touch ID in the native app. Ask the user.
 
 ## Docs
 
 - Ollama: https://docs.ollama.com/llms.txt. Fetch it on any Ollama change. `src/ollama.zig` calls `/api/generate`, `/api/embed`, `/api/tags`, `/api/ps`, `/api/pull`, and `/api/delete`.
-- Native SDK: https://native-sdk.dev/llms.txt. It describes the newest release, not 0.11.0.
+- Native SDK: https://native-sdk.dev/llms.txt. It describes the newest release, not 0.11.1.
 
 ## Skills
 

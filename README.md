@@ -18,7 +18,7 @@ Sage is a native desktop app built with the Vercel Native SDK and eve.
 
 - macOS, with the macOS 26 SDK (Xcode 26) to build the dictation library. Without that SDK, run `native build -Dspeech=false` to skip the library. Sage then has no mic.
 - Node.js 24, for `make setup` and `make dev`
-- Native SDK CLI: `npm install -g @native-sdk/cli@0.11.0`
+- Native SDK CLI: `npm install -g @native-sdk/cli@0.11.1`
 - Chat and Dream models: `qwen3.5:9b` and `nomic-embed-text` by default. Setup and Settings > Models download them. You don’t install Ollama, because Sage ships a pinned copy and runs it itself.
 
 The pinned CLI version is in `.native-sdk-version`, and CI installs exactly that version. Keep the two in step when you upgrade. The first build downloads Zig 0.16 if it is not already installed.

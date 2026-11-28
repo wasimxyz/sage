@@ -33,6 +33,12 @@ With encryption on, a person who copies the database file cannot read your entri
 - **Embedding and summary vectors**: these stay readable so search by meaning keeps working.
 - **Old copies**: a copy made before encryption, such as an APFS snapshot or a Time Machine backup, can still hold old text. [Encryption at rest](encryption.md#scrubbing-old-bytes) covers what Sage removes from the live file.
 
+## Safari’s Web Inspector
+
+Safari’s Develop menu can attach to an inspectable web view and run script in the page. That script can call any bridge command the page can, such as `journal.readFile` and `journal.export`. Packaged Sage and Sage Local are not inspectable, so the Develop menu does not list them.
+
+Only Debug builds, such as `make dev`, are inspectable, so you can debug the frontend in Safari. Inspection there is out of scope, because an inspector has the same power as the dev window itself. `src/runner.zig` picks the setting from the build mode, and `-Dwebview-inspect=true` or `false` overrides it.
+
 ## Where each part lives
 
 - `src/lock.zig`: the password check, the wrong-guess wait, the Touch ID flag, and removing the password
