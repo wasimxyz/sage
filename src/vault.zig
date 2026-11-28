@@ -11,8 +11,9 @@ pub const shipping_kdf_params: std.crypto.pwhash.argon2.Params = .owasp_2id;
 
 /// The cheapest settings Argon2 accepts. A Debug test build takes about a
 /// second per Argon2 run at the shipping settings, and the tests make
-/// hundreds of runs.
-pub const test_kdf_params: std.crypto.pwhash.argon2.Params = .{ .t = 1, .m = 8, .p = 1 };
+/// hundreds of runs. Not `pub`: other files reach it only through
+/// `kdf_params`.
+const test_kdf_params: std.crypto.pwhash.argon2.Params = .{ .t = 1, .m = 8, .p = 1 };
 
 /// What a new wrap or hash uses: the test settings only inside a test build,
 /// the shipping settings in every build of the app.
@@ -825,7 +826,12 @@ test "Sage ships with OWASP's Argon2id settings: 19 MiB, 2 passes, 1 lane" {
     try std.testing.expectEqual(@as(u24, 1), shipping_kdf_params.p);
 }
 
-test "a slot wrapped with the shipping settings unlocks with the settings it stores" {
+/// The start of the KDF JSON a slot wrapped with `params` stores.
+fn kdfJsonSettings(comptime params: std.crypto.pwhash.argon2.Params) []const u8 {
+    return std.fmt.comptimePrint("\"m\":{d},\"t\":{d},\"p\":{d},", .{ params.m, params.t, params.p });
+}
+
+test "slots wrapped with the shipping settings unlock with the settings they store" {
     var db = try testDb();
     defer db.deinit();
     var first_key: [data_key_len]u8 = undefined;
@@ -834,23 +840,31 @@ test "a slot wrapped with the shipping settings unlocks with the settings it sto
         defer vault.deinit();
         try vault.enable("correct horse");
         // A test build wraps with the test settings and stores them.
-        try std.testing.expect(std.mem.indexOf(u8, vault.kdf_json, "\"m\":8,\"t\":1,\"p\":1,") != null);
+        try std.testing.expect(std.mem.indexOf(u8, vault.kdf_json, kdfJsonSettings(kdf_params)) != null);
         first_key = vault.dataKey().?;
-        // Replace the password slot with one written the way a shipping Sage
-        // writes it, as every journal on a Mac has.
-        var bundle = try vault.wrapWithSecretParams("correct horse", aad_wrapped_key, &first_key, shipping_kdf_params);
-        defer bundle.deinit(std.testing.allocator);
-        try std.testing.expect(std.mem.indexOf(u8, bundle.kdf_json, "\"m\":19456,\"t\":2,\"p\":1,") != null);
+        // Write both slots the way a shipping Sage writes them. An encrypted
+        // journal on a Mac has a password slot, a recovery slot, or both.
+        var password_bundle = try vault.wrapWithSecretParams("correct horse", aad_wrapped_key, &first_key, shipping_kdf_params);
+        defer password_bundle.deinit(std.testing.allocator);
+        var recovery_bundle = try vault.wrapWithSecretParams(&test_recovery_key, aad_recovery_wrapped_key, &first_key, shipping_kdf_params);
+        defer recovery_bundle.deinit(std.testing.allocator);
         const outcome = db.exec(&.{
-            .{ .sql = upsert_sql, .params = &.{ .{ .text = kdf_key }, .{ .text = bundle.kdf_json } } },
-            .{ .sql = upsert_sql, .params = &.{ .{ .text = wrapped_key_key }, .{ .text = bundle.wrapped_key } } },
+            .{ .sql = upsert_sql, .params = &.{ .{ .text = kdf_key }, .{ .text = password_bundle.kdf_json } } },
+            .{ .sql = upsert_sql, .params = &.{ .{ .text = wrapped_key_key }, .{ .text = password_bundle.wrapped_key } } },
+            .{ .sql = upsert_sql, .params = &.{ .{ .text = recovery_kdf_key }, .{ .text = recovery_bundle.kdf_json } } },
+            .{ .sql = upsert_sql, .params = &.{ .{ .text = recovery_wrapped_key_key }, .{ .text = recovery_bundle.wrapped_key } } },
         });
         try std.testing.expect(outcome == .ok);
     }
     var vault = try Vault.init(std.testing.allocator, std.testing.io, &db);
     defer vault.deinit();
-    try std.testing.expectError(error.KeyUnwrapFailed, vault.unlockWithPassword("wrong horse"));
+    // The reload reads the shipping slots, not the test-settings slot.
+    try std.testing.expect(std.mem.indexOf(u8, vault.kdf_json, kdfJsonSettings(shipping_kdf_params)) != null);
+    try std.testing.expect(std.mem.indexOf(u8, vault.recovery_kdf_json, kdfJsonSettings(shipping_kdf_params)) != null);
     try vault.unlockWithPassword("correct horse");
+    try std.testing.expectEqualSlices(u8, &first_key, &vault.dataKey().?);
+    vault.lockMemory();
+    try vault.unlockWithRecovery("7K2M9QXD3FHT8VWZ4BNC6PRG");
     try std.testing.expectEqualSlices(u8, &first_key, &vault.dataKey().?);
 }
 

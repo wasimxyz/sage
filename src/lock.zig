@@ -260,9 +260,11 @@ pub const Lock = struct {
                 else => return err,
             };
         }
-        // ~50-100 ms on the loop thread at the shipping settings (OWASP's,
-        // see `vault_mod.shipping_kdf_params`); acceptable for a settings
-        // action and a lock screen.
+        // Each Argon2 run takes ~50-100 ms on the loop thread in an optimized
+        // build at the shipping settings (OWASP's, see
+        // `vault_mod.shipping_kdf_params`). With encryption on, a change makes
+        // up to three: the verify above, this hash, and the new password wrap.
+        // Acceptable for a settings action.
         var hash_buf: [256]u8 = undefined;
         const phc = try std.crypto.pwhash.argon2.strHash(next, .{
             .allocator = self.allocator,
