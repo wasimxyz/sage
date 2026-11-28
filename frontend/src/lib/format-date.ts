@@ -3,7 +3,9 @@ import { secondsInMonth } from "date-fns/constants";
 import { differenceInCalendarDays } from "date-fns/differenceInCalendarDays";
 import { differenceInCalendarMonths } from "date-fns/differenceInCalendarMonths";
 import { differenceInCalendarWeeks } from "date-fns/differenceInCalendarWeeks";
+import { differenceInMonths } from "date-fns/differenceInMonths";
 import { differenceInSeconds } from "date-fns/differenceInSeconds";
+import { differenceInYears } from "date-fns/differenceInYears";
 import { format } from "date-fns/format";
 import { intlFormat } from "date-fns/intlFormat";
 import { intlFormatDistance } from "date-fns/intlFormatDistance";
@@ -132,34 +134,49 @@ export function formatTodayHeading(now = new Date()): string {
   );
 }
 
+function ago(count: number, unit: string): string {
+  return `${count} ${unit}${count === 1 ? "" : "s"} ago`;
+}
+
 /**
- * The date on a sidebar row. Recent days read Today, Yesterday, 3 days ago, or
- * 1 week ago. Older days, and days ahead, read short, such as "Nov 8", with
- * the year when it is not the year of `now`.
+ * The heading over a group of sidebar rows. The last week reads by day: Today,
+ * Yesterday, or 3 days ago. Older days read by week up to a month, such as
+ * 2 weeks ago, then by month up to a year, such as 3 months ago, then by
+ * year, such as 2 years ago. Weeks, months, and years count back from today.
+ * A day after today reads short, such as "Nov 8", with the year when it is
+ * not the year of `now`.
  */
-export function formatSidebarDate(value: string, now = new Date()): string {
+export function formatSidebarAge(value: string, now = new Date()): string {
   const date = parseCalendarDate(value);
   if (!date) {
     return value;
   }
-  const diffDays = differenceInCalendarDays(now, date);
-  if (diffDays === 0) {
+  const days = differenceInCalendarDays(now, date);
+  if (days < 0) {
+    return intlFormat(date, {
+      day: "numeric",
+      month: "short",
+      year: isSameYear(date, now) ? undefined : "numeric",
+    });
+  }
+  if (days === 0) {
     return "Today";
   }
-  if (diffDays === 1) {
+  if (days === 1) {
     return "Yesterday";
   }
-  if (diffDays > 1 && diffDays < 7) {
-    return `${diffDays} days ago`;
+  if (days < 7) {
+    return `${days} days ago`;
   }
-  if (diffDays >= 7 && diffDays < 14) {
-    return "1 week ago";
+  const today = startOfDay(now);
+  const months = differenceInMonths(today, date);
+  if (months < 1) {
+    return ago(Math.floor(days / 7), "week");
   }
-  return intlFormat(date, {
-    day: "numeric",
-    month: "short",
-    year: isSameYear(date, now) ? undefined : "numeric",
-  });
+  if (months < 12) {
+    return ago(months, "month");
+  }
+  return ago(differenceInYears(today, date), "year");
 }
 
 /**

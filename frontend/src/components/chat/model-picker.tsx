@@ -1,4 +1,4 @@
-import { ChevronDownIcon } from "lucide-react";
+import { ChevronDownIcon, LockIcon } from "lucide-react";
 import { useCallback, useState } from "react";
 
 import {
@@ -142,17 +142,22 @@ function ContextLengthMenu({
     state: { contextLength, contextLengthLocked },
   } = useChat();
   const label = formatContextLength(contextLength);
+  // Once the chat has a message, the row can't open. It keeps the other rows'
+  // color and spacing, with a lock where they show a chevron, so its value
+  // lines up with the model's.
   if (contextLengthLocked) {
     return (
       <DropdownMenuItem
         aria-disabled
-        className="w-full justify-between gap-3"
+        className="w-full data-disabled:opacity-100"
         disabled
       >
         <span className="shrink-0">Context length</span>
         <span className="text-muted-foreground min-w-0 flex-1 truncate text-right">
           {label}
         </span>
+        {/* 12px with 1px each side, so it takes the 14px a chevron does. */}
+        <LockIcon aria-hidden className="mx-px size-3" />
       </DropdownMenuItem>
     );
   }

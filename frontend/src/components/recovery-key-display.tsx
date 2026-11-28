@@ -80,11 +80,12 @@ function RecoveryKeyClipboardNote({ copied }: { copied: boolean }) {
 }
 
 /**
- * The key in its six groups, one per column, three to a row. Used by the
- * Settings dialogs, where the Copy button sits beside it. Sage generates the
- * key and the page only shows it.
+ * The key as it is written, with its dashes, on one line in a gray box, and
+ * the Copy button under it. Used by the Settings dialogs, which are too
+ * narrow to fit the button beside the key. Sage generates the key and the
+ * page only shows it.
  */
-export function RecoveryKeyGrid({
+export function RecoveryKeyBox({
   copied,
   onCopy,
   recoveryKey,
@@ -95,18 +96,11 @@ export function RecoveryKeyGrid({
 }) {
   return (
     <>
-      <div className="bg-muted flex items-center justify-between gap-3 rounded-lg px-4 py-3">
-        <div className="grid grid-cols-3 gap-x-4 gap-y-1 font-mono text-base tracking-wider select-all">
-          {recoveryKey
-            .split("-")
-            .map((text, position) => ({
-              position,
-              text,
-            }))
-            .map((group) => (
-              <span key={group.position}>{group.text}</span>
-            ))}
-        </div>
+      <div className="bg-muted flex flex-col items-center gap-3 rounded-lg px-4 py-3">
+        {/* No line break at a dash. */}
+        <p className="font-mono text-base tracking-wider whitespace-nowrap select-all">
+          {recoveryKey}
+        </p>
         <RecoveryKeyCopyButton copied={copied} label="Copy" onCopy={onCopy} />
       </div>
       <RecoveryKeyClipboardNote copied={copied} />

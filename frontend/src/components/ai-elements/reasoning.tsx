@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import {
   type ComponentProps,
   createContext,
@@ -173,10 +173,10 @@ export const ReasoningTrigger = memo(
         {children ?? (
           <>
             <span>{label}</span>
-            <ChevronDown
+            <ChevronRight
               className={cn(
                 "text-muted-foreground size-3.5 transition-transform",
-                isOpen ? "rotate-180" : "rotate-0"
+                isOpen ? "rotate-90" : "rotate-0"
               )}
             />
           </>
@@ -198,13 +198,8 @@ export type ReasoningContentProps = Omit<
 export const ReasoningContent = memo(
   ({ className, children, ...props }: ReasoningContentProps) => (
     <CollapsibleContent className={collapsibleHeightMotion} {...props}>
-      <div
-        className={cn(
-          "border-muted-foreground/20 text-muted-foreground my-3 border-l-2 pl-3 text-sm",
-          className
-        )}
-      >
-        <MessageResponse className="grid gap-2">{children}</MessageResponse>
+      <div className={cn("text-muted-foreground my-3 text-sm", className)}>
+        <MessageResponse>{children}</MessageResponse>
       </div>
     </CollapsibleContent>
   )

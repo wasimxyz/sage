@@ -9,6 +9,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { idleTimeoutOptions } from "@/lib/idle-timeout";
+import { cn } from "@/lib/utils";
 
 const selectItems = idleTimeoutOptions.map(({ label, value }) => ({
   label,
@@ -21,12 +22,15 @@ const selectItems = idleTimeoutOptions.map(({ label, value }) => ({
  * lists.
  */
 export function IdleTimeoutSelect({
+  className,
   disabled,
   id,
   label,
   onChange,
   value,
 }: {
+  /** Classes for the trigger, such as Settings' gray fill. */
+  className?: string;
   disabled?: boolean;
   id?: string;
   /** The accessible name when no visible label points at the field. */
@@ -50,7 +54,12 @@ export function IdleTimeoutSelect({
       onValueChange={handleValueChange}
       value={String(value)}
     >
-      <SelectTrigger aria-label={label} className="bg-card" id={id} size="sm">
+      <SelectTrigger
+        aria-label={label}
+        className={cn("bg-card", className)}
+        id={id}
+        size="sm"
+      >
         <SelectValue />
       </SelectTrigger>
       <SelectContent>

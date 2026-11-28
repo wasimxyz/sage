@@ -6,8 +6,9 @@ import {
   journalSearchHits,
   journalSearchQuery,
   journalSearchRange,
-  journalSearchSummary,
+  journalSearchRangeText,
   readEntryId,
+  searchLabel,
 } from "./journal-tool-output.ts";
 
 const now = new Date(2026, 9, 26, 9, 0);
@@ -76,48 +77,43 @@ test("journal search range comes from a dated result", () => {
   );
 });
 
-test("the summary row sets apart only the words searched for", () => {
-  assert.deepEqual(journalSearchSummary("sad, low", null, now), {
-    lead: "Searched for ",
-    query: "“sad, low”",
-    rest: "",
-  });
-});
-
-test("a date-only summary is one plain run of text", () => {
-  const range = { from: "2026-10-01", to: "2026-10-31" };
-  assert.deepEqual(journalSearchSummary(null, range, now), {
-    lead: "Entries from Thu, Oct 1 to Sat, Oct 31",
-    query: null,
-    rest: "",
-  });
-  assert.deepEqual(
-    journalSearchSummary(null, { from: "2026-09-27", to: "2026-09-27" }, now),
-    { lead: "Entries on Sun, Sep 27", query: null, rest: "" }
-  );
-});
-
-test("a summary with words and dates puts the dates after the words", () => {
-  assert.deepEqual(
-    journalSearchSummary("sad", { from: "2026-09-21", to: "2026-09-27" }, now),
-    {
-      lead: "Searched for ",
-      query: "“sad”",
-      rest: " from Mon, Sep 21 to Sun, Sep 27",
-    }
-  );
-});
-
-test("a summary adds the year to dates outside this year", () => {
+test("a search label names the words searched for", () => {
   assert.equal(
-    journalSearchSummary(null, { from: "2025-12-30", to: "2026-01-02" }, now)
-      ?.lead,
+    searchLabel("journal", "sad, low"),
+    "Searched journal for “sad, low”"
+  );
+  assert.equal(searchLabel("chats", "Jason"), "Searched chats for “Jason”");
+  assert.equal(searchLabel("journal", null), "Searched journal");
+});
+
+test("a running search label says so", () => {
+  assert.equal(
+    searchLabel("journal", "sad", true),
+    "Searching journal for “sad”…"
+  );
+  assert.equal(searchLabel("chats", null, true), "Searching chats…");
+});
+
+test("a dated search's first row names its days", () => {
+  assert.equal(
+    journalSearchRangeText({ from: "2026-10-01", to: "2026-10-31" }, now),
+    "Entries from Thu, Oct 1 to Sat, Oct 31"
+  );
+  assert.equal(
+    journalSearchRangeText({ from: "2026-09-27", to: "2026-09-27" }, now),
+    "Entries on Sun, Sep 27"
+  );
+});
+
+test("the days add the year outside this year", () => {
+  assert.equal(
+    journalSearchRangeText({ from: "2025-12-30", to: "2026-01-02" }, now),
     "Entries from Tue, Dec 30, 2025 to Fri, Jan 2"
   );
 });
 
-test("a search with no words and no dates has no summary row", () => {
-  assert.equal(journalSearchSummary(null, null, now), null);
+test("a search with no dates has no first row", () => {
+  assert.equal(journalSearchRangeText(null, now), null);
 });
 
 test("journal entry output needs an id, a title, and a date", () => {
@@ -171,14 +167,13 @@ test("an entry id past the safe integer range is null, not a rounded number", ()
   );
 });
 
-test("a date-only summary can name chats instead of entries", () => {
-  assert.deepEqual(
-    journalSearchSummary(
-      null,
+test("the days can name chats instead of entries", () => {
+  assert.equal(
+    journalSearchRangeText(
       { from: "2026-10-19", to: "2026-10-25" },
       now,
       "Chats"
-    )?.lead.startsWith("Chats from "),
+    )?.startsWith("Chats from "),
     true
   );
 });

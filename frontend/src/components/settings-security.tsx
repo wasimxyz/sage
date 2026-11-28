@@ -24,7 +24,11 @@ import { IdleTimeoutSelect } from "@/components/idle-timeout-select";
 import { useLock } from "@/components/lock-provider";
 import { RecoveryKeyDialog } from "@/components/recovery-key-dialog";
 import { SettingsRow } from "@/components/settings-row";
-import { SettingsSection } from "@/components/settings-section";
+import {
+  SettingsSection,
+  settingsFieldClassName,
+  settingsSelectClassName,
+} from "@/components/settings-section";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -159,6 +163,7 @@ function IdleTimeoutGroup({
       title="Lock after inactivity"
     >
       <IdleTimeoutSelect
+        className={settingsSelectClassName}
         disabled={busy}
         label="Lock after inactivity"
         onChange={handleValueChange}
@@ -239,7 +244,7 @@ function LockOnStatus({
           <LockIcon className="size-4" />
           <p className="text-sm">Lock is on</p>
         </div>
-        <Button onClick={handleTurnOffClick} size="sm" variant="outline">
+        <Button onClick={handleTurnOffClick} size="sm" variant="fill">
           Turn off
         </Button>
       </div>
@@ -393,7 +398,7 @@ function PasswordGroup({
             {passwordSet && status.touchIdEnabled ? (
               <RemovePasswordControl refresh={refresh} status={status} />
             ) : null}
-            <Button onClick={handleExpand} size="sm" variant="outline">
+            <Button onClick={handleExpand} size="sm" variant="fill">
               {passwordSet ? "Change password" : "Set password"}
             </Button>
           </div>
@@ -411,6 +416,7 @@ function PasswordGroup({
               </FieldLabel>
               <Input
                 autoComplete="current-password"
+                className={settingsFieldClassName}
                 disabled={busy}
                 id="settings-current-password"
                 onChange={handleCurrentChange}
@@ -425,6 +431,7 @@ function PasswordGroup({
             </FieldLabel>
             <Input
               autoComplete="new-password"
+              className={settingsFieldClassName}
               disabled={busy}
               id="settings-new-password"
               onChange={handleNextChange}
@@ -438,6 +445,7 @@ function PasswordGroup({
             </FieldLabel>
             <Input
               autoComplete="new-password"
+              className={settingsFieldClassName}
               disabled={busy}
               id="settings-confirm-password"
               onChange={handleConfirmChange}
@@ -452,7 +460,7 @@ function PasswordGroup({
               onClick={handleCancel}
               size="sm"
               type="button"
-              variant="outline"
+              variant="fill"
             >
               Cancel
             </Button>
@@ -538,7 +546,7 @@ function RemovePasswordControl({
 
   return (
     <>
-      <Button onClick={handleOpenClick} size="sm" variant="outline">
+      <Button onClick={handleOpenClick} size="sm" variant="fill">
         Remove password
       </Button>
       {status.encrypted ? (
@@ -723,7 +731,7 @@ function TouchIdGroup({
           disabled={busy}
           onClick={status.touchIdEnabled ? handleTurnOffClick : handleTurnOn}
           size="sm"
-          variant="outline"
+          variant="fill"
         >
           {busy ? <Spinner data-icon="inline-start" /> : null}
           {status.touchIdEnabled ? "Turn off" : "Turn on"}
@@ -793,7 +801,7 @@ function EncryptionGroup({
         muted
         title="Encryption"
       >
-        <Button disabled size="sm" variant="outline">
+        <Button disabled size="sm" variant="fill">
           Encrypt journal
         </Button>
       </SettingsRow>
@@ -885,7 +893,7 @@ function PasswordEncryption({
         <Button
           onClick={handleOpenClick}
           size="sm"
-          variant={status.encrypted ? "destructive" : "outline"}
+          variant={status.encrypted ? "destructive" : "fill"}
         >
           {status.encrypted ? "Remove encryption" : "Encrypt journal"}
         </Button>
@@ -1018,7 +1026,7 @@ function TouchIdEncryption({
             Remove encryption
           </Button>
         ) : (
-          <Button onClick={handleEncryptClick} size="sm" variant="outline">
+          <Button onClick={handleEncryptClick} size="sm" variant="fill">
             Encrypt journal
           </Button>
         )}
@@ -1092,7 +1100,7 @@ function RecoveryKeyRow({
         }
         title="Recovery key"
       >
-        <Button onClick={handleOpenClick} size="sm" variant="outline">
+        <Button onClick={handleOpenClick} size="sm" variant="fill">
           {status.recoveryKeySet
             ? "Make a new recovery key"
             : "Make a recovery key"}

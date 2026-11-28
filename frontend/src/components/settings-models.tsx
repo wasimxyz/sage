@@ -375,7 +375,7 @@ function SpeechModelSection() {
             <TableCell className={actionCellClassName}>
               {status.model.state === "missing" ||
               status.model.state === "failed" ? (
-                <Button onClick={handleDownload} size="sm" variant="outline">
+                <Button onClick={handleDownload} size="sm" variant="fill">
                   {status.model.state === "failed" ? "Try again" : "Download"}
                 </Button>
               ) : null}
@@ -541,12 +541,7 @@ function DownloadAction({
 }) {
   const handleClick = useCallback(() => onDownload(tag), [onDownload, tag]);
   return (
-    <Button
-      disabled={disabled}
-      onClick={handleClick}
-      size="sm"
-      variant="outline"
-    >
+    <Button disabled={disabled} onClick={handleClick} size="sm" variant="fill">
       Download
     </Button>
   );
@@ -566,7 +561,7 @@ function DownloadStatus({ progress }: { progress: OllamaPullProgress | null }) {
 
 function DownloadingAction({ onCancel }: { onCancel: () => void }) {
   return (
-    <Button onClick={onCancel} size="sm" variant="outline">
+    <Button onClick={onCancel} size="sm" variant="fill">
       Cancel
     </Button>
   );

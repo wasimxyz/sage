@@ -1,4 +1,4 @@
-import { MoreHorizontalIcon, PencilIcon, Trash2Icon } from "lucide-react";
+import { MoreHorizontalIcon } from "lucide-react";
 import { useCallback } from "react";
 
 import type { ChatConversationMeta } from "@/bridge";
@@ -107,11 +107,9 @@ function ChatMenu({ row }: { row: ChatConversationMeta }) {
       <DropdownMenuContent align="end" className="min-w-36">
         <DropdownMenuGroup>
           <DropdownMenuItem onClick={handleRename}>
-            <PencilIcon />
             Rename
           </DropdownMenuItem>
           <DropdownMenuItem onClick={handleDelete} variant="destructive">
-            <Trash2Icon />
             Delete
           </DropdownMenuItem>
         </DropdownMenuGroup>

@@ -100,8 +100,10 @@ function SettingsNavItem({
       aria-current={active ? "page" : undefined}
       className={cn(
         "hover:bg-foreground/6 dark:hover:bg-foreground/6 h-8 w-full justify-start gap-2 px-2 font-normal",
+        // A step darker than the fields' gray in light mode, and lighter in
+        // dark mode.
         active &&
-          "bg-foreground/8 hover:bg-foreground/8 dark:hover:bg-foreground/8"
+          "bg-foreground/10 hover:bg-foreground/10 dark:bg-foreground/12 dark:hover:bg-foreground/12"
       )}
       onClick={handleClick}
       variant="ghost"

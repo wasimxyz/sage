@@ -4,6 +4,7 @@ import type { EveToolPart } from "eve/client";
 import { Fragment, type ReactNode, useCallback } from "react";
 
 import { Tool, ToolContent, ToolHeader } from "@/components/ai-elements/tool";
+import { ASSISTANT_CARD_MARGIN } from "@/components/chat/transcript-column";
 import { useJournalActions } from "@/components/journal-context";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
@@ -13,7 +14,8 @@ import {
   journalSearchHits,
   journalSearchQuery,
   journalSearchRange,
-  journalSearchSummary,
+  journalSearchRangeText,
+  searchLabel,
 } from "@/lib/chat/journal-tool-output";
 import {
   readEntryToolName,
@@ -47,8 +49,13 @@ export interface ListRow {
 // The open card: rows in a rounded box, as in a list in Journal.
 export function JournalToolList({ rows }: { rows: ListRow[] }) {
   return (
-    <ToolContent className="text-foreground border-0 bg-transparent p-0">
-      <div className="border-input bg-surface overflow-hidden rounded-2xl border">
+    <ToolContent
+      className={cn(
+        "text-muted-foreground border-0 bg-transparent p-0",
+        ASSISTANT_CARD_MARGIN
+      )}
+    >
+      <div className="border-input bg-surface overflow-hidden rounded-xl border">
         {rows.map((row, index) => (
           <Fragment key={row.key}>
             {index > 0 ? <Separator /> : null}
@@ -69,6 +76,23 @@ export function JournalToolNote({ children }: { children: ReactNode }) {
   );
 }
 
+// A dated search's card starts with the days it covered.
+export function searchRangeRows(text: string | null): ListRow[] {
+  if (text === null) {
+    return [];
+  }
+  return [
+    {
+      key: "range",
+      node: (
+        <JournalToolNote>
+          <span className="min-w-0 truncate">{text}</span>
+        </JournalToolNote>
+      ),
+    },
+  ];
+}
+
 function JournalEntryRow({ date, id, title }: JournalToolEntry) {
   const openEntry = useOpenEntry(id);
   const name = title.trim() || "Untitled";
@@ -76,13 +100,13 @@ function JournalEntryRow({ date, id, title }: JournalToolEntry) {
   return (
     <Button
       aria-label={`Open journal entry: ${name}, ${formatEntryDate(date)}`}
-      className="h-10 w-full justify-between gap-3 rounded-none px-4 text-left text-sm font-normal"
+      className="h-9 w-full justify-between gap-3 rounded-none px-4 text-left text-sm font-normal"
       data-entry-id={id}
       onClick={openEntry}
       type="button"
       variant="ghost"
     >
-      <span className="text-foreground min-w-0 truncate">{name}</span>
+      <span className="min-w-0 truncate">{name}</span>
       <time className="text-muted-foreground shrink-0" dateTime={date}>
         {formatShortEntryDate(date)}
       </time>
@@ -154,15 +178,16 @@ export function JournalFailedRow({
 }
 
 /**
- * One `search_journal` call: what was searched for, then the entries found.
- * Null when the result is not one this card knows, so the caller can show the
- * raw call instead. It is a function and not a component for that reason.
+ * One `search_journal` call. Its label says what was searched for, and its
+ * card lists the entries found. Null when the result is not one this card
+ * knows, so the caller can show the raw call instead. It is a function and not
+ * a component for that reason.
  */
 export function renderJournalSearchCard(part: EveToolPart): ReactNode | null {
   if (toolPartRunning(part)) {
     return (
       <JournalRunningRow
-        label="Searching journal…"
+        label={searchLabel("journal", journalSearchQuery(part.input), true)}
         state={part.state}
         toolName={searchJournalToolName}
       />
@@ -186,27 +211,9 @@ export function renderJournalSearchCard(part: EveToolPart): ReactNode | null {
     return null;
   }
 
-  const summary = journalSearchSummary(
-    journalSearchQuery(part.input),
-    journalSearchRange(part.output)
+  const rows = searchRangeRows(
+    journalSearchRangeText(journalSearchRange(part.output))
   );
-  const rows: ListRow[] = [];
-  if (summary !== null) {
-    rows.push({
-      key: "summary",
-      node: (
-        <JournalToolNote>
-          <span className="min-w-0 truncate">
-            {summary.lead}
-            {summary.query === null ? null : (
-              <span className="text-foreground">{summary.query}</span>
-            )}
-            {summary.rest}
-          </span>
-        </JournalToolNote>
-      ),
-    });
-  }
   if (hits.length === 0) {
     rows.push({
       key: "empty",
@@ -221,7 +228,7 @@ export function renderJournalSearchCard(part: EveToolPart): ReactNode | null {
       <ToolHeader
         className={toolHeaderClassName}
         state={part.state}
-        title="Searched journal"
+        title={searchLabel("journal", journalSearchQuery(part.input))}
         toolName={searchJournalToolName}
       />
       <JournalToolList rows={rows} />

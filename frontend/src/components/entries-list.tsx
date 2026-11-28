@@ -1,4 +1,3 @@
-import { Trash2Icon } from "lucide-react";
 import { type KeyboardEvent, memo, useCallback, useMemo } from "react";
 import type { JournalEntryMeta } from "@/bridge";
 import {
@@ -6,11 +5,17 @@ import {
   ListRow,
   ListRows,
   ListRowsSkeleton,
+  useAgeGroups,
 } from "@/components/list-row";
 import { ContextMenuItem } from "@/components/ui/context-menu";
 import { useAppearingIds } from "@/hooks/use-appearing-ids";
 import { focusNeighborRow, isDeleteKey } from "@/lib/row-keys";
 
+function entryDay(entry: JournalEntryMeta): string {
+  return entry.date;
+}
+
+/** The journal's entries in the sidebar, under the day each is for. */
 export function EntriesList({
   entries,
   selectedId,
@@ -26,6 +31,7 @@ export function EntriesList({
 }) {
   const ids = useMemo(() => entries.map((entry) => entry.id), [entries]);
   const appearing = useAppearingIds(ids);
+  const groups = useAgeGroups(entries, entryDay);
   if (loading) {
     return <ListRowsSkeleton label="Loading journal entries" />;
   }
@@ -35,16 +41,21 @@ export function EntriesList({
   return (
     <>
       <ListRows label="Journal entries">
-        {entries.map((entry) => (
-          <EntryRow
-            animateIn={appearing.has(entry.id)}
-            entry={entry}
-            key={entry.id}
-            onDelete={onDelete}
-            onSelect={onSelect}
-            selected={entry.id === selectedId}
-          />
-        ))}
+        {groups.flatMap((group, index) => [
+          <ListRow.Heading first={index === 0} key={`day-${group.label}`}>
+            {group.label}
+          </ListRow.Heading>,
+          ...group.rows.map((entry) => (
+            <EntryRow
+              animateIn={appearing.has(entry.id)}
+              entry={entry}
+              key={entry.id}
+              onDelete={onDelete}
+              onSelect={onSelect}
+              selected={entry.id === selectedId}
+            />
+          )),
+        ])}
       </ListRows>
       {entries.length === 0 ? <ListEmpty>No entries yet.</ListEmpty> : null}
     </>
@@ -96,7 +107,6 @@ function EntryRowView({
       </ListRow.Trigger>
       <ListRow.Menu>
         <ContextMenuItem onClick={handleDelete} variant="destructive">
-          <Trash2Icon />
           Delete
         </ContextMenuItem>
       </ListRow.Menu>

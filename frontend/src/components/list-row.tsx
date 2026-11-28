@@ -1,5 +1,10 @@
 import { AnimatePresence, m, useIsPresent } from "motion/react";
-import type { ComponentProps, KeyboardEvent, ReactNode } from "react";
+import {
+  type ComponentProps,
+  type KeyboardEvent,
+  type ReactNode,
+  useMemo,
+} from "react";
 
 import {
   ContextMenu,
@@ -7,15 +12,18 @@ import {
   ContextMenuGroup,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import { SidebarGroupLabel } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useCalendarDay } from "@/hooks/use-calendar-day";
-import { formatSidebarDate, parseCalendarDate } from "@/lib/format-date";
+import { type AgeGroup, groupByAge } from "@/lib/age-groups";
+import { formatShortEntryDate, parseCalendarDate } from "@/lib/format-date";
 import { spring } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 
 /**
- * One row of a list in the sidebar: a title and a date on a button, with a
- * right-click menu. Rows grow in and shrink out inside `AnimatePresence`.
+ * One row of a list in the sidebar: a title on a button, with a right-click
+ * menu. Rows sit under date headings and grow in and shrink out inside
+ * `AnimatePresence`.
  */
 
 const skeletonRows = [0, 1, 2, 3, 4];
@@ -96,18 +104,66 @@ function ListRowTitle({ children }: { children: ReactNode }) {
   return <span className="min-w-0 truncate">{children}</span>;
 }
 
-/** `date` is a calendar day, `yyyy-MM-dd`. */
+/**
+ * `date` is a calendar day, `yyyy-MM-dd`, such as "Sun, Sep 27". The heading
+ * above already says how long ago it was, so the date shows only while the
+ * row is hovered or has keyboard focus, and takes no room otherwise.
+ */
 function ListRowDate({ date }: { date: string }) {
-  // Today and Yesterday turn over at midnight, even if the row does not change.
+  // The year shows for a date outside this year, which changes at midnight.
   const today = useCalendarDay();
   // The open row's gray background needs a darker date to stay readable.
   return (
     <time
-      className="text-muted-foreground group-aria-[current=page]/row:text-sidebar-foreground/75 shrink-0 text-xs"
+      className="text-muted-foreground group-aria-[current=page]/row:text-sidebar-foreground/75 hidden shrink-0 text-xs group-hover/row:block group-focus-visible/row:block"
       dateTime={date}
     >
-      {formatSidebarDate(date, parseCalendarDate(today) ?? new Date())}
+      {formatShortEntryDate(date, parseCalendarDate(today) ?? new Date())}
     </time>
+  );
+}
+
+/**
+ * Splits a list's rows under date headings. `dayOf` gives a row's calendar
+ * day and must be stable. Today and Yesterday turn over at midnight, even if
+ * no row changes.
+ */
+export function useAgeGroups<T>(
+  rows: readonly T[],
+  dayOf: (row: T) => string
+): AgeGroup<T>[] {
+  const today = useCalendarDay();
+  return useMemo(
+    () => groupByAge(rows, dayOf, parseCalendarDate(today) ?? new Date()),
+    [dayOf, rows, today]
+  );
+}
+
+/**
+ * A date heading, such as Today or 2 weeks ago, in the style of the
+ * sidebar's group labels. It sits in the list among the rows, so a row that
+ * moves under another heading keeps its place in the list. It grows in and
+ * shrinks out like a row.
+ */
+function ListRowsHeading({
+  children,
+  first,
+}: {
+  children: string;
+  first: boolean;
+}) {
+  return (
+    <m.li
+      animate={rowOpen}
+      exit={rowClosed}
+      initial={rowClosed}
+      transition={spring}
+    >
+      {/* The space above lives inside, so the heading can shrink to nothing. */}
+      <div className={cn(!first && "pt-2")}>
+        <SidebarGroupLabel>{children}</SidebarGroupLabel>
+      </div>
+    </m.li>
   );
 }
 
@@ -121,6 +177,7 @@ function ListRowMenu({ children }: { children: ReactNode }) {
 
 export const ListRow = {
   Date: ListRowDate,
+  Heading: ListRowsHeading,
   Menu: ListRowMenu,
   Root: ListRowRoot,
   Title: ListRowTitle,
@@ -146,13 +203,12 @@ export function ListRowsSkeleton({ label }: { label: string }) {
   return (
     <div role="status">
       <span className="sr-only">{label}</span>
+      <div className="flex h-8 items-center px-2">
+        <Skeleton className="h-3 w-14" />
+      </div>
       {skeletonRows.map((row) => (
-        <div
-          className="flex h-8.5 items-center justify-between gap-3 px-2.5"
-          key={row}
-        >
+        <div className="flex h-8.5 items-center px-2.5" key={row}>
           <Skeleton className="h-3.5 w-32" />
-          <Skeleton className="h-3 w-12" />
         </div>
       ))}
     </div>

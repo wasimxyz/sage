@@ -24,14 +24,14 @@ import { cn } from "@/lib/utils";
 const ageTickMs = 60_000;
 
 /**
- * Dream's row at the bottom of the sidebar, on both tabs. While Dream runs,
- * the percent shows under it.
+ * Dream's row at the bottom of the sidebar, on both tabs. While Dream runs, a
+ * ring at its right edge fills as it works, and hovering the row shows the
+ * percent.
  */
 export function DreamNavItem({ className }: { className?: string }) {
   return (
     <SidebarMenuItem>
       <DreamMenu className={className} />
-      <DreamStatusLine />
     </SidebarMenuItem>
   );
 }
@@ -77,7 +77,11 @@ function IdleDreamMenuButton({ className }: { className?: string }) {
   if (!age) {
     return button;
   }
-  return <Hint label={`Last dreamed ${age}`}>{button}</Hint>;
+  return (
+    <Hint label={`Last dreamed ${age}`} side="top">
+      {button}
+    </Hint>
+  );
 }
 
 // Sits in a 14px box, the same size as the row's icons, so it lines up with
@@ -91,17 +95,80 @@ function PendingDot() {
   );
 }
 
+// The row can't be clicked while Dream runs. Its label dims as a disabled row
+// does, but the ring stays at full strength. A disabled button gets no hover,
+// so the tooltip hangs on a wrapper around it.
 function DreamingMenuButton({ className }: { className?: string }) {
+  const {
+    state: { done, total },
+  } = useDream();
+  const progress = formatDreamProgress(done, total);
   return (
-    <SidebarMenuButton aria-busy className={className} disabled>
-      <DreamMenuLabel>Dreaming…</DreamMenuLabel>
-    </SidebarMenuButton>
+    <Hint label={progress} side="top">
+      <div>
+        <SidebarMenuButton
+          aria-busy
+          className={cn("justify-between disabled:opacity-100", className)}
+          disabled
+        >
+          <DreamMenuLabel className="opacity-50">Dreaming…</DreamMenuLabel>
+          <DreamProgressRing done={done} label={progress} total={total} />
+        </SidebarMenuButton>
+      </div>
+    </Hint>
   );
 }
 
-function DreamMenuLabel({ children }: { children: ReactNode }) {
+const ringRadius = 6;
+const ringLength = 2 * Math.PI * ringRadius;
+
+// Fills clockwise from the top as Dream works through its items. It sits in
+// the pending dot's 14px box.
+function DreamProgressRing({
+  done,
+  label,
+  total,
+}: {
+  done: number;
+  label: string;
+  total: number;
+}) {
+  const fraction = total > 0 ? Math.min(1, Math.max(0, done / total)) : 0;
   return (
-    <span className="flex min-w-0 items-center gap-2">
+    <span className="flex size-3.5 shrink-0 items-center justify-center">
+      <svg aria-hidden className="-rotate-90" fill="none" viewBox="0 0 14 14">
+        <circle
+          className="stroke-sidebar-foreground/15"
+          cx="7"
+          cy="7"
+          r={ringRadius}
+          strokeWidth="2"
+        />
+        <circle
+          className="stroke-brand transition-[stroke-dashoffset] duration-300 motion-reduce:transition-none"
+          cx="7"
+          cy="7"
+          r={ringRadius}
+          strokeDasharray={ringLength}
+          strokeDashoffset={ringLength * (1 - fraction)}
+          strokeLinecap="round"
+          strokeWidth="2"
+        />
+      </svg>
+      <span className="sr-only">{label}</span>
+    </span>
+  );
+}
+
+function DreamMenuLabel({
+  children,
+  className,
+}: {
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <span className={cn("flex min-w-0 items-center gap-2", className)}>
       <MoonStarIcon />
       <span className="truncate">{children}</span>
     </span>
@@ -181,33 +248,6 @@ function StartOllamaContent() {
         </Button>
       </DialogActions>
     </>
-  );
-}
-
-function DreamStatusLine() {
-  const {
-    state: { running },
-  } = useDream();
-  if (running) {
-    return <DreamingCaption />;
-  }
-  return null;
-}
-
-function DreamingCaption() {
-  const {
-    state: { done, total },
-  } = useDream();
-  return (
-    <DreamCaption>
-      <span className="tabular-nums">{formatDreamProgress(done, total)}</span>
-    </DreamCaption>
-  );
-}
-
-function DreamCaption({ children }: { children: ReactNode }) {
-  return (
-    <p className="text-sidebar-foreground/70 px-2 pt-1 text-xs">{children}</p>
   );
 }
 

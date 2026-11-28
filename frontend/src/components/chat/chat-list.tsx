@@ -1,4 +1,3 @@
-import { PencilIcon, Trash2Icon } from "lucide-react";
 import {
   type KeyboardEvent,
   memo,
@@ -16,6 +15,7 @@ import {
   ListRow,
   ListRows,
   ListRowsSkeleton,
+  useAgeGroups,
 } from "@/components/list-row";
 import { useCloseOnScreenHide } from "@/components/screen-active";
 import { Button } from "@/components/ui/button";
@@ -24,9 +24,15 @@ import { useAppearingIds } from "@/hooks/use-appearing-ids";
 import { localDateKey } from "@/lib/format-date";
 import { focusNeighborRow, isDeleteKey, isReturnKey } from "@/lib/row-keys";
 
+// `updatedAt` is a UTC instant. The list shows the local day.
+function chatDay(row: ChatConversationMeta): string {
+  return localDateKey(row.updatedAt);
+}
+
 /**
- * The chats in the sidebar's Chat tab. `onScreen` is false while Memories
- * fills the pane, so no row reads as the open one then.
+ * The chats in the sidebar's Chat tab, under the day each last changed.
+ * `onScreen` is false while Memories fills the pane, so no row reads as the
+ * open one then.
  */
 export function ChatList({ onScreen }: { onScreen: boolean }) {
   const {
@@ -44,6 +50,7 @@ export function ChatList({ onScreen }: { onScreen: boolean }) {
     [conversations]
   );
   const appearing = useAppearingIds(ids);
+  const groups = useAgeGroups(conversations, chatDay);
 
   useEffect(() => {
     refreshList().catch(() => undefined);
@@ -77,17 +84,22 @@ export function ChatList({ onScreen }: { onScreen: boolean }) {
   return (
     <>
       <ListRows label="Conversations">
-        {conversations.map((row) => (
-          <ChatRow
-            animateIn={appearing.has(row.id)}
-            key={row.id}
-            onDelete={deleteConversation}
-            onRename={startRename}
-            onSelect={handleSelect}
-            row={row}
-            selected={row.id === activeId}
-          />
-        ))}
+        {groups.flatMap((group, index) => [
+          <ListRow.Heading first={index === 0} key={`day-${group.label}`}>
+            {group.label}
+          </ListRow.Heading>,
+          ...group.rows.map((row) => (
+            <ChatRow
+              animateIn={appearing.has(row.id)}
+              key={row.id}
+              onDelete={deleteConversation}
+              onRename={startRename}
+              onSelect={handleSelect}
+              row={row}
+              selected={row.id === activeId}
+            />
+          )),
+        ])}
       </ListRows>
       {conversations.length === 0 ? (
         <ListEmpty>No conversations yet.</ListEmpty>
@@ -159,16 +171,11 @@ function ChatRowView({
         selected={selected}
       >
         <ListRow.Title>{row.title}</ListRow.Title>
-        {/* `updatedAt` is a UTC instant. The list shows the local day. */}
-        <ListRow.Date date={localDateKey(row.updatedAt)} />
+        <ListRow.Date date={chatDay(row)} />
       </ListRow.Trigger>
       <ListRow.Menu>
-        <ContextMenuItem onClick={handleRename}>
-          <PencilIcon />
-          Rename
-        </ContextMenuItem>
+        <ContextMenuItem onClick={handleRename}>Rename</ContextMenuItem>
         <ContextMenuItem onClick={handleDelete} variant="destructive">
-          <Trash2Icon />
           Delete
         </ContextMenuItem>
       </ListRow.Menu>

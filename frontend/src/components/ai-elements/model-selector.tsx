@@ -88,7 +88,7 @@ export const ModelSelectorContent = ({
   return (
     <DropdownMenuContent
       align={align}
-      className={cn("flex w-64 min-w-64 flex-col gap-1.5 p-1.5", className)}
+      className={cn("flex w-64 min-w-64 flex-col gap-1 p-1.5", className)}
       ref={panelRef}
       side={side}
       sideOffset={sideOffset}
@@ -135,7 +135,8 @@ export const ModelSelectorModelsTrigger = ({
 }: ModelSelectorModelsTriggerProps) => (
   <DropdownMenuSubTrigger
     className={cn(
-      "hover:!bg-foreground/6 aria-expanded:!bg-foreground/9 w-full",
+      // The rows show no icons, so the submenu chevron is hidden.
+      "hover:!bg-foreground/6 aria-expanded:!bg-foreground/9 w-full [&>svg]:hidden",
       className
     )}
     {...props}

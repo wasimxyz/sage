@@ -24,12 +24,6 @@ export interface JournalSearchRange {
  * row sets apart. The rest is plain text, so the dates read like the words
  * around them: `lead` comes before the query and `rest` after it.
  */
-export interface JournalSearchSummary {
-  lead: string;
-  query: string | null;
-  rest: string;
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -121,27 +115,32 @@ function rangeText(range: JournalSearchRange, now: Date): string {
 }
 
 /**
- * What the first row of a search card says: the words searched for and the
- * days covered. Null when the search had neither. `things` names what a
- * search by dates alone lists, such as Entries or Chats.
+ * A search row's label: where it searched and, when it had words, what it
+ * searched for, such as Searched journal for “sad”. `place` names where,
+ * such as journal or chats.
  */
-export function journalSearchSummary(
+export function searchLabel(
+  place: string,
   query: string | null,
+  running = false
+): string {
+  const verb = running ? "Searching" : "Searched";
+  const label =
+    query === null ? `${verb} ${place}` : `${verb} ${place} for “${query}”`;
+  return running ? `${label}…` : label;
+}
+
+/**
+ * The first row of a search card: the days a search covered, such as
+ * Entries from Thu, Oct 1 to Sat, Oct 31. Null when it had no dates. `things`
+ * names what the card lists, such as Entries or Chats.
+ */
+export function journalSearchRangeText(
   range: JournalSearchRange | null,
   now = new Date(),
   things = "Entries"
-): JournalSearchSummary | null {
-  if (query !== null) {
-    return {
-      lead: "Searched for ",
-      query: `“${query}”`,
-      rest: range === null ? "" : ` ${rangeText(range, now)}`,
-    };
-  }
-  if (range === null) {
-    return null;
-  }
-  return { lead: `${things} ${rangeText(range, now)}`, query: null, rest: "" };
+): string | null {
+  return range === null ? null : `${things} ${rangeText(range, now)}`;
 }
 
 export function journalEntryOutput(output: unknown): JournalToolEntry | null {

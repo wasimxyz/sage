@@ -240,7 +240,7 @@ export function DataSettings() {
             disabled={exportBusy}
             onClick={handleExport}
             size="sm"
-            variant="outline"
+            variant="fill"
           >
             {exportBusy ? <Spinner data-icon="inline-start" /> : null}
             Export

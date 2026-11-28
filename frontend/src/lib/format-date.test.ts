@@ -4,7 +4,7 @@ import test from "node:test";
 import {
   formatEntryDate,
   formatShortEntryDate,
-  formatSidebarDate,
+  formatSidebarAge,
   formatTodayHeading,
   localDateKey,
   msUntilNextDay,
@@ -29,10 +29,10 @@ test("a chat saved this evening reads Today in the sidebar", () => {
   const savedLastNight = new Date(2026, 9, 17, 23, 30).toISOString();
   const savedThisMorning = new Date(2026, 9, 18, 0, 30).toISOString();
   assert.equal(
-    formatSidebarDate(localDateKey(savedLastNight), now),
+    formatSidebarAge(localDateKey(savedLastNight), now),
     "Yesterday"
   );
-  assert.equal(formatSidebarDate(localDateKey(savedThisMorning), now), "Today");
+  assert.equal(formatSidebarAge(localDateKey(savedThisMorning), now), "Today");
 });
 
 test("formatEntryDate leads with the weekday unless asked not to", () => {
@@ -43,28 +43,36 @@ test("formatEntryDate leads with the weekday unless asked not to", () => {
   );
 });
 
-test("an older date in the sidebar is short, with the year when it is not this one", () => {
-  const now = new Date(2026, 9, 18, 9, 0);
-  assert.equal(formatSidebarDate("2026-10-04", now), "Oct 4");
-  assert.equal(formatSidebarDate("2026-01-02", now), "Jan 2");
-  assert.equal(formatSidebarDate("2025-11-28", now), "Nov 28, 2025");
-});
-
 test("a day ahead in the sidebar reads as a short date", () => {
   const now = new Date(2026, 9, 18, 9, 0);
-  assert.equal(formatSidebarDate("2026-10-19", now), "Oct 19");
-  assert.equal(formatSidebarDate("2027-01-02", now), "Jan 2, 2027");
+  assert.equal(formatSidebarAge("2026-10-19", now), "Oct 19");
+  assert.equal(formatSidebarAge("2027-01-02", now), "Jan 2, 2027");
 });
 
-test("a recent date in the sidebar reads in words", () => {
+test("the last week in the sidebar reads by day", () => {
   const now = new Date(2026, 9, 18, 9, 0);
-  assert.equal(formatSidebarDate("2026-10-18", now), "Today");
-  assert.equal(formatSidebarDate("2026-10-17", now), "Yesterday");
-  assert.equal(formatSidebarDate("2026-10-15", now), "3 days ago");
-  assert.equal(formatSidebarDate("2026-10-12", now), "6 days ago");
-  assert.equal(formatSidebarDate("2026-10-11", now), "1 week ago");
-  assert.equal(formatSidebarDate("2026-10-05", now), "1 week ago");
-  assert.equal(formatSidebarDate("2026-10-04", now), "Oct 4");
+  assert.equal(formatSidebarAge("2026-10-18", now), "Today");
+  assert.equal(formatSidebarAge("2026-10-17", now), "Yesterday");
+  assert.equal(formatSidebarAge("2026-10-15", now), "3 days ago");
+  assert.equal(formatSidebarAge("2026-10-12", now), "6 days ago");
+});
+
+test("older days in the sidebar read by week up to a month", () => {
+  const now = new Date(2026, 9, 18, 9, 0);
+  assert.equal(formatSidebarAge("2026-10-11", now), "1 week ago");
+  assert.equal(formatSidebarAge("2026-10-05", now), "1 week ago");
+  assert.equal(formatSidebarAge("2026-10-04", now), "2 weeks ago");
+  assert.equal(formatSidebarAge("2026-09-27", now), "3 weeks ago");
+  assert.equal(formatSidebarAge("2026-09-20", now), "4 weeks ago");
+});
+
+test("then by month up to a year, then by year", () => {
+  const now = new Date(2026, 9, 18, 9, 0);
+  assert.equal(formatSidebarAge("2026-09-18", now), "1 month ago");
+  assert.equal(formatSidebarAge("2026-08-01", now), "2 months ago");
+  assert.equal(formatSidebarAge("2025-11-28", now), "10 months ago");
+  assert.equal(formatSidebarAge("2025-10-18", now), "1 year ago");
+  assert.equal(formatSidebarAge("2024-01-02", now), "2 years ago");
 });
 
 test("today's heading names the weekday, month, and day", () => {
