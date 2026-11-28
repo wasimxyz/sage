@@ -32,6 +32,9 @@ pub const StdoutTraceSink = struct {
 pub const RunOptions = struct {
     app_name: []const u8,
     window_title: []const u8 = "",
+    /// The name the menu bar shows for About, Hide, and Quit. Empty keeps the
+    /// manifest's `display_name`.
+    display_name: []const u8 = "",
     bundle_id: []const u8,
     /// The app's already-resolved data directory. `main` resolves the platform
     /// app data dir and any override such as `SAGE_DATA_DIR` before it opens
@@ -58,7 +61,7 @@ pub const RunOptions = struct {
     fn appInfo(self: RunOptions, buffers: *StateBuffers) native_sdk.AppInfo {
         var info: native_sdk.AppInfo = .{
             .app_name = self.app_name,
-            .display_name = manifestStringField("display_name"),
+            .display_name = if (self.display_name.len > 0) self.display_name else manifestStringField("display_name"),
             .version = manifestStringField("version"),
             .description = manifestStringField("description"),
             .has_web_content = manifestHasWebContent(),
@@ -133,30 +136,46 @@ fn manifestUpdateString(comptime field: []const u8) []const u8 {
     const updates = app_manifest.updates;
     if (comptime !@hasField(@TypeOf(updates), field)) return "";
     const value = @field(updates, field);
-    return switch (@typeInfo(@TypeOf(value))) {
+    const text: []const u8 = switch (@typeInfo(@TypeOf(value))) {
         .optional => value orelse "",
         else => value,
     };
+    return updateFeedText(build_options.local, text);
+}
+
+/// Sage Local has no update feed and no public key. The host then adds no
+/// "Check for Updates…" item and checks nothing, so an update can never swap
+/// Sage Local for the real app.
+fn updateFeedText(local: bool, manifest_text: []const u8) []const u8 {
+    return if (local) "" else manifest_text;
 }
 
 fn manifestUpdateCheckOnStart() bool {
     if (comptime !@hasField(@TypeOf(app_manifest), "updates")) return false;
     if (comptime !@hasField(@TypeOf(app_manifest.updates), "check_on_start")) return false;
-    return checksForUpdatesOnStart(app_manifest.updates.check_on_start, build_options.automation);
+    return checksForUpdatesOnStart(app_manifest.updates.check_on_start, build_options.automation, build_options.local);
 }
 
 /// Automation builds drive a throwaway copy for `make eval`, `make seed-dev`,
 /// and `make screenshots`. An update sheet would cover the window they drive,
-/// so they never check at launch.
-fn checksForUpdatesOnStart(manifest_setting: bool, automation: bool) bool {
-    return manifest_setting and !automation;
+/// so they never check at launch. Sage Local never does either.
+fn checksForUpdatesOnStart(manifest_setting: bool, automation: bool, local: bool) bool {
+    return manifest_setting and !automation and !local;
 }
 
-test "automation builds never check for updates at launch" {
-    try std.testing.expect(checksForUpdatesOnStart(true, false));
-    try std.testing.expect(!checksForUpdatesOnStart(true, true));
-    try std.testing.expect(!checksForUpdatesOnStart(false, false));
-    try std.testing.expect(!checksForUpdatesOnStart(false, true));
+test "automation builds and Sage Local never check for updates at launch" {
+    try std.testing.expect(checksForUpdatesOnStart(true, false, false));
+    try std.testing.expect(!checksForUpdatesOnStart(true, true, false));
+    try std.testing.expect(!checksForUpdatesOnStart(true, false, true));
+    try std.testing.expect(!checksForUpdatesOnStart(true, true, true));
+    try std.testing.expect(!checksForUpdatesOnStart(false, false, false));
+    try std.testing.expect(!checksForUpdatesOnStart(false, true, false));
+}
+
+test "Sage Local has no update feed or public key" {
+    try std.testing.expectEqualStrings("https://example.com/feed.json", updateFeedText(false, "https://example.com/feed.json"));
+    try std.testing.expectEqualStrings("", updateFeedText(true, "https://example.com/feed.json"));
+    try std.testing.expectEqualStrings("", updateFeedText(true, ""));
 }
 
 const CommandStorage = struct {

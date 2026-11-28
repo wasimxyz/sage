@@ -42,6 +42,12 @@ test("connect-src reaches only this app and the local servers", () => {
   }
 });
 
+test("connect-src reaches Chat in the release app and in Sage Local", () => {
+  const connect = sources("connect-src");
+  assert.ok(connect.includes("http://127.0.0.1:2001"), "the release Chat");
+  assert.ok(connect.includes("http://127.0.0.1:2002"), "Sage Local's Chat");
+});
+
 test("the policy keeps the rest of the page local", () => {
   assert.deepEqual(sources("default-src"), ["'self'"]);
   assert.deepEqual(sources("img-src"), ["'self'", "data:"]);

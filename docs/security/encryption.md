@@ -144,7 +144,7 @@ If Sage quits during the walk, the next unlock finishes the disable. A field tha
 
 ## Chat workflow files
 
-A packaged app stores eve session state under `~/Library/Application Support/com.wasimxyz.sage/eve/.eve/.workflow-data`. Since eve 1.0, Workflow’s local store keeps it in one SQLite file there, `world.db`. The agent uses `@sage/world-encrypted-local`, a thin wrapper around Workflow’s local storage.
+A packaged app stores eve session state under `~/Library/Application Support/com.wasimxyz.sage/eve/.eve/.workflow-data`, or under `com.wasimxyz.sage-local` in Sage Local. Since eve 1.0, Workflow’s local store keeps it in one SQLite file there, `world.db`. The agent uses `@sage/world-encrypted-local`, a thin wrapper around Workflow’s local storage.
 
 When encryption is on, Sage derives a separate 32-byte world key from the data key and passes it to the packaged Chat server:
 

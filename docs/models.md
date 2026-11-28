@@ -60,7 +60,7 @@ Start local AI calls `ollama.start`:
 While the call runs, the notice reads “Starting local AI…” and the button reads “Starting…”. If the start fails, the notice shows the reason and the button comes back. The reasons are:
 
 - “Sage’s local AI files are missing. Reinstall Sage.” The app has no bundled copy of Ollama. Outside an app bundle, `SAGE_OLLAMA_PATH` names no binary.
-- “Port 11435 is in use by another app.” Outside an app bundle, such as `make dev`, the port is 11436.
+- “Port 11435 is in use by another app.” In Sage Local the port is 11437, and outside an app bundle, such as `make dev`, it is 11436.
 - “Local AI did not start in time.” When the server wrote a last log line, it follows the message.
 - “Could not start local AI.” Any other failure.
 

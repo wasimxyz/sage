@@ -103,7 +103,7 @@ Choosing a hit opens it:
 - A `headers` callback that sends the agent-server token as `Authorization: Bearer`, plus the headers described in [The eve app](eve-app.md#choosing-the-model-for-each-request)
 - The saved events and session of the conversation's last eve session, when you reopen it
 - Lifecycle callbacks that save the turn
-- A `baseUrl`: empty during `make dev` so `/eve` goes through the Vite proxy, or `http://127.0.0.1:2001` in a packaged app
+- A `baseUrl`: empty during `make dev` so `/eve` goes through the Vite proxy, or `http://127.0.0.1:2001` in a packaged app. A build that sets `VITE_SAGE_CHAT_ORIGIN` to `http://127.0.0.1:<port>` uses that address instead, and `make package-local` sets it to `http://127.0.0.1:2002`. `make package` sets it empty, which also overrides a `frontend/.env` file.
 
 Once a chat has saved, each request also sends `x-sage-chat-id`, so `search_chats` leaves that chat out.
 
@@ -192,11 +192,11 @@ Chat checks `/eve/v1/health` every 4 seconds while the window is visible and nee
 
 While a packaged Chat server is starting, Chat checks every 250 ms and stays in its checking state, so the first page load does not flash a warning. After 8 seconds with no healthy answer, Chat shows the warning. A `chat.agent` status other than `ready` shows it at once.
 
-A packaged app also asks `chat.agent` on every check, and Chat is ready only when that command reports `ready` and health answers. Health is public, so another program on port 2001 could answer it, but only `chat.agent` knows whether Sage started its own server. A `port_busy` status keeps Chat down with “Port 2001 is already in use, so Chat cannot start.”
+A packaged app also asks `chat.agent` on every check, and Chat is ready only when that command reports `ready` and health answers. Health is public, so another program on port 2001 could answer it, but only `chat.agent` knows whether Sage started its own server. A `port_busy` status keeps Chat down with “Port 2001 is already in use, so Chat cannot start.” Sage Local names port 2002.
 
 When the agent is down, a warning above the prompt says why and the composer stays off:
 
 - **During `make dev`**: start the agent with `npm --prefix agent run dev`. Health alone decides, because the agent runs on its own.
-- **In a packaged app**: the reason comes from `chat.agent`. This copy may be incomplete, the app may need a rebuild so the agent is inside the bundle, or port 2001 may be taken.
+- **In a packaged app**: the reason comes from `chat.agent`. This copy may be incomplete, the app may need a rebuild so the agent is inside the bundle, or port 2001 (2002 in Sage Local) may be taken.
 
-A packaged build has no Vite proxy, so the page’s `connect-src` list includes the exact origin `http://127.0.0.1:2001`.
+A packaged build has no Vite proxy, so the page’s `connect-src` list includes the exact origins `http://127.0.0.1:2001` and `http://127.0.0.1:2002`, the Chat addresses of the packaged app and of Sage Local.

@@ -1,12 +1,14 @@
 # Scripts
 
-These shell scripts package the Mac app, upload eval reports, reset and seed the dev app, and capture screenshots. Each section names the `make` command that runs them.
+These shell scripts package the Mac app, upload eval reports, reset and seed the dev app, seed Sage Local, and capture screenshots. Each section names the `make` command that runs them.
 
 The eval runner is TypeScript, and it lives in `agent/scripts/eval/`. The seeding steps live in `agent/scripts/`. The canirun catalog refresh lives in `frontend/scripts/`, as [Models](../docs/models.md#how-recommendations-work) explains.
 
 ## Packaging
 
 `make package` builds the app and the speech library, then runs `copy-agent-into-app.sh` with the app and `zig-out/lib/libSageSpeech.dylib`. `zig build package` runs that same script and passes the app path and the library it built.
+
+`make package` builds the real app, which opens your own journal, so it prints a warning when it finishes. It also stops at once when `SAGE_MEMORY` is not `false`. `make package-local` runs the same steps for [Sage Local](#sage-local).
 
 `copy-agent-into-app.sh` copies the built Chat agent into `Sage.app`, along with the pinned Node.js and Ollama and the speech library. Before it finishes, it sets the microphone text, checks that the copied Chat channel still allows `zero://app` (the address the packaged app uses to call Chat), and signs the app again so the copy still opens. The scripts it runs first are:
 
@@ -33,6 +35,49 @@ The script then does two things for [dictation](../docs/dictation.md):
 `make dev` also passes `SAGE_SPEECH_LIB_PATH`, the path of the speech library the build installed in `zig-out/lib/`. A packaged app ignores that variable and loads its own copy.
 
 Building the speech library needs the macOS 26 SDK. The release workflow, `.github/workflows/release.yml`, runs on `macos-26` and stops early when the SDK is older. `ci.yml` stays on `macos-latest`, because `native check` and `native test` do not build the library. On a Mac without that SDK, add `-Dspeech=false` to the build, and Sage runs without the mic.
+
+## Sage Local
+
+`make package-local` builds Sage Local, a packaged app that stays apart from your installed Sage. Use it to try a change in a packaged app. Never open the app that `make package` builds for that, because it opens your own journal and its Keychain item.
+
+Sage Local differs from the real app in these ways:
+
+- **Name**: the app is `zig-out/local/Sage Local.app`, with the bundle id `com.wasimxyz.sage-local`. The menu bar, About, Hide, and Quit say “Sage Local”, and the window title stays “Sage”.
+- **Data**: the journal is in `~/Library/Application Support/com.wasimxyz.sage-local`. The Keychain item and macOS’s web storage use the same id. Every worktree’s Sage Local shares them.
+- **Ports**: Sage Local runs Ollama on 11437 and Chat on 2002. The table below has the others.
+- **Updates**: it has no update feed. It checks nothing at launch and has no **Check for updates** item, so an update can never swap it for the real app.
+- **Models**: it uses `~/.ollama/models`, as every Sage does. Deleting a model in Sage Local deletes it for every copy.
+
+| | Ollama | Chat |
+| --- | --- | --- |
+| Installed Sage | 11435 | 2001 |
+| Sage Local | 11437 | 2002 |
+| `make dev` | 11436 | 2000 |
+
+The recipe runs the `package` steps with `-Dlocal=true`, `-Dinstall-prefix` set to `zig-out/local`, and `VITE_SAGE_CHAT_ORIGIN=http://127.0.0.1:2002` for the frontend build. Then it sets the bundle id and the two names in `Info.plist` with PlistBuddy. That must come before `copy-agent-into-app.sh`, which signs the app, because editing the plist after it breaks the seal.
+
+`zig-out/bin` and `zig-out/package` stay as they are. `SAGE_MEMORY=true make package-local` builds with Memory on.
+
+### Seeding Sage Local
+
+`make seed-local` runs `seed-local.sh`. It replaces Sage Local’s journal with a copy of the dev journal that `make seed-dev` wrote, so Sage Local opens the same entries and chats as `make dev`. It writes only Sage Local’s data, and it only reads the dev journal. It ignores `SAGE_DATA_DIR`.
+
+1. It stops with “There is no dev journal to copy. Run make seed-dev first.” when `~/Library/Application Support/com.wasimxyz.sage-dev/app.db` is missing.
+2. It stops while Sage Local runs: when a process has Sage Local’s `app.db` open, or when something listens on port 11437 or 2002.
+3. It copies the dev journal into a scratch folder with `sqlite3 -readonly` and `.backup`, clears each chat’s Chat session, and copies the memory marker.
+4. It runs `PRAGMA quick_check` on the copy. It stops when the dev journal is encrypted with no password, because the Touch ID key stays with the dev app and only the recovery key would open the copy.
+5. It lists what it will delete and asks. With no terminal, it stops unless `YES=1` is set. It asks only when there is something to delete.
+6. It deletes Sage Local’s `journal-data-key` Keychain item first, then its data folder and its web storage, caches, and cookies under `~/Library` and `/var/folders`. Then it moves the copy in.
+
+If memory is on in the dev journal, build Sage Local with `SAGE_MEMORY=true` too. A Sage Local without memory deletes the copy’s chats at its first launch, as [Memories](../docs/agent/memories.md#turning-memory-on) explains.
+
+A few things to know when you run more than one copy:
+
+- Quit one worktree’s Sage Local before you open another’s. They share the ports and the journal.
+- A newer worktree’s Sage Local may migrate the shared journal. An older one then quits at launch. Run `make seed-local` to give it a fresh copy, after `make seed-dev` if a newer `make dev` migrated the dev journal too.
+- Each rebuild is signed again, so macOS asks again for the microphone and may ask for access to the login keychain.
+
+`make test` runs `scripts/seed-local.test.sh`. It runs the script against a fake `HOME`, with stubs for `lsof`, `ps`, `security`, and `getconf`, and checks that each refusal deletes nothing, that a run replaces only Sage Local’s data and its one Keychain item, and that it can run twice in a row. `security-tests/package-local-isolated.sh` checks the recipe and what the script names.
 
 ## Releasing
 
@@ -143,7 +188,7 @@ The shots are the five setup steps, a new chat, every entry, every chat, the fou
 
 - **A seeded dev journal**: run `make seed-dev CHATS=1` first. The script copies `~/Library/Application Support/com.wasimxyz.sage-dev/app.db` and stops if the copy has no entry or no chat. It also stops if the dev journal has a password or encryption, since the copy can't unlock without the dev app's Keychain item. The dev app can stay open.
 - **Screen Recording access**: the terminal you run it in needs it. Without it, `screencapture` saves only the desktop. The script checks first. If access is off, macOS asks for it, and you run the script again after you restart the terminal.
-- **No other Sage running**: the copy it builds is a packaged app, so it uses ports 11435 and 2001, as your installed Sage does. The script stops if either port is in use.
+- **No other Sage running**: the copy it builds is a packaged app, so it uses ports 11435 and 2001, as your installed Sage does. The script stops if either port is in use. A Sage Local on ports 11437 and 2002 can stay open.
 - **Sage's two models**: `nomic-embed-text` and `qwen3.5:9b` must already be in `~/.ollama`. Setup's Local AI step downloads any model that's missing as soon as it opens, so the script checks first and stops if one is missing. Download it in your own Sage under Settings > Models. The script ignores `SAGE_EMBED_MODEL` and `SAGE_SUMMARY_MODEL`.
 - **Hands off**: a Sage window opens, comes to the front, and changes screens by itself for a few minutes. Keep the pointer off it, since a hover changes what the shot shows. If another app comes to the front, the script asks you to click the Sage title bar and waits.
 

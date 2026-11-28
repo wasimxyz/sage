@@ -2,6 +2,20 @@ import type { ChatAgentStatusKind } from "@/bridge";
 
 export const packagedEveHost = "http://127.0.0.1:2001";
 
+const loopbackOrigin = /^http:\/\/127\.0\.0\.1:\d{1,5}$/u;
+
+/**
+ * The Chat address a packaged build uses. Sage Local is built with
+ * `VITE_SAGE_CHAT_ORIGIN=http://127.0.0.1:2002`. Anything that isn't a
+ * loopback origin with a port, or no value at all, keeps the release address,
+ * so a stray variable can never point Chat at another host.
+ */
+export function packagedHostFor(configured: unknown): string {
+  return typeof configured === "string" && loopbackOrigin.test(configured)
+    ? configured
+    : packagedEveHost;
+}
+
 export const eveHealthPollMs = 4000;
 export const eveStartupPollMs = 250;
 export const eveStartupGraceMs = 8000;
@@ -63,7 +77,9 @@ export function sameAgentHealth(
 }
 
 export function eveHost(): string {
-  return import.meta.env.DEV ? "" : packagedEveHost;
+  return import.meta.env.DEV
+    ? ""
+    : packagedHostFor(import.meta.env.VITE_SAGE_CHAT_ORIGIN);
 }
 
 export function withChatAuthorization(

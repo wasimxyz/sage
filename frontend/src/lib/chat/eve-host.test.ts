@@ -4,6 +4,8 @@ import test from "node:test";
 import {
   agentHealthDecision,
   eveStartupGraceMs,
+  packagedEveHost,
+  packagedHostFor,
   sameAgentHealth,
   withChatAuthorization,
 } from "./eve-host.ts";
@@ -139,4 +141,38 @@ test("sameAgentHealth compares kind and down message", () => {
     ),
     false
   );
+});
+
+test("packagedHostFor keeps the release address with no value", () => {
+  assert.equal(packagedEveHost, "http://127.0.0.1:2001");
+  assert.equal(packagedHostFor(undefined), packagedEveHost);
+  assert.equal(packagedHostFor(""), packagedEveHost);
+  assert.equal(packagedHostFor(null), packagedEveHost);
+});
+
+test("packagedHostFor takes a loopback origin with a port", () => {
+  assert.equal(
+    packagedHostFor("http://127.0.0.1:2002"),
+    "http://127.0.0.1:2002"
+  );
+  assert.equal(packagedHostFor("http://127.0.0.1:2001"), packagedEveHost);
+});
+
+test("packagedHostFor refuses an address that is not loopback", () => {
+  for (const configured of [
+    "http://evil.example:2002",
+    "https://127.0.0.1:2002",
+    "http://127.0.0.1",
+    "http://127.0.0.1:",
+    "http://127.0.0.1:123456",
+    "http://127.0.0.1:2002/",
+    "http://127.0.0.1:2002/eve",
+    "http://127.0.0.1:2002@evil.example",
+    "http://localhost:2002",
+    "http://127.0.0.1:2002\n",
+    " http://127.0.0.1:2002",
+    2002,
+  ]) {
+    assert.equal(packagedHostFor(configured), packagedEveHost, `${configured}`);
+  }
 });

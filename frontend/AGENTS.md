@@ -17,7 +17,7 @@ React 19, Vite 8, TypeScript 5.9, Tailwind 4, and shadcn (`base-nova`, on Base U
 - A lazy chunk gets an error boundary, so a failed load can't blank the window.
 - Keep context values stable, and measure re-renders when you change a provider.
 - Date logic uses the local day. Test midnight, waking from sleep, time zones, and daylight saving time.
-- The CSP in `index.html` allows no inline script. The packaged Chat origin, `http://127.0.0.1:2001`, also appears in `src/lib/chat/eve-host.ts` and `src/eve_sidecar.zig`.
+- The CSP in `index.html` allows no inline script. The packaged Chat origin, `http://127.0.0.1:2001`, also appears in `src/lib/chat/eve-host.ts`. Sage Local's origin, `http://127.0.0.1:2002`, is in the CSP and in the `package-local` recipe, which hands it to the build as `VITE_SAGE_CHAT_ORIGIN`. `src/eve_sidecar.zig` builds both from `release_port` and `local_port`.
 - The web view uses no audio APIs: no `getUserMedia`, `MediaRecorder`, or `AudioContext`.
 - `eve` and `ai` move together with `agent/`. Read `agent/AGENTS.md` before you upgrade them.
 

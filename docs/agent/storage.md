@@ -178,7 +178,7 @@ Until a chat is converted, Sage’s core reads both formats, so search, Dream, `
 eve keeps its own copy of each session outside Sage’s SQLite file. Since eve 1.0, Workflow’s local store keeps it in one SQLite file of its own, `world.db`:
 
 - **`make dev`**: under `agent/.eve/.workflow-data/`, always plaintext
-- **Packaged app**: under `.eve/.workflow-data` in `~/Library/Application Support/com.wasimxyz.sage/eve/`, encrypted when journal encryption is on
+- **Packaged app**: under `.eve/.workflow-data` in `~/Library/Application Support/com.wasimxyz.sage/eve/` (`com.wasimxyz.sage-local` in Sage Local), encrypted when journal encryption is on
 
 [Encryption at rest](../security/encryption.md#chat-workflow-files) covers how that file is encrypted. The SQLite rows in Sage’s own file are the record Sage encrypts and shows in the Chat screen.
 

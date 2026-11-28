@@ -16,7 +16,7 @@ Read `scripts/README.md` first. For releases, read `docs/release.md`. Scripts he
 
 ## Dev data
 
-- Dev scripts never read or write the packaged app's data, Keychain item, or window state.
+- Dev scripts never read or write the installed app's data (`com.wasimxyz.sage`), Keychain item, or window state. `seed-local.sh` writes only Sage Local's (`com.wasimxyz.sage-local`) and reads the dev journal.
 - A script that resets data checks every input, and builds, before it deletes anything.
 - There is one seeding path. A tool that needs sample data copies the dev journal that `make seed-dev` wrote, instead of seeding its own fixtures in code.
 - Seed text is used exactly as written, and seeding again adds no duplicates. Tests pin the counts: 25 entries and 5 chats in `agent/scripts/seed-dev.test.ts`, and 15 shots in `agent/scripts/screenshots.test.ts`.

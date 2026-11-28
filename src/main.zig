@@ -3618,16 +3618,45 @@ test "a journal in SAGE_DATA_DIR keeps its Keychain item apart" {
     try std.testing.expect(!std.mem.eql(u8, first, other));
 }
 
+/// The app id picks the journal folder, the Keychain item, the logs, and the
+/// window state. A dev launch wins, so `make dev` keeps its own folder even
+/// from a build made with `-Dlocal=true`. Sage Local has an id of its own, so
+/// it never opens the journal of the Sage you installed.
+fn appId(dev_mode: bool, local: bool) [:0]const u8 {
+    if (dev_mode) return "com.wasimxyz.sage-dev";
+    if (local) return "com.wasimxyz.sage-local";
+    return "com.wasimxyz.sage";
+}
+
+/// The name the menu bar, About, Hide, and Quit show. The window title stays
+/// "Sage".
+fn displayName(local: bool) []const u8 {
+    return if (local) "Sage Local" else "Sage";
+}
+
+test "appId gives each build its own journal folder and Keychain service" {
+    try std.testing.expectEqualStrings("com.wasimxyz.sage", appId(false, false));
+    try std.testing.expectEqualStrings("com.wasimxyz.sage-local", appId(false, true));
+    try std.testing.expectEqualStrings("com.wasimxyz.sage-dev", appId(true, false));
+    try std.testing.expectEqualStrings("com.wasimxyz.sage-dev", appId(true, true));
+}
+
+test "displayName says Sage Local only for Sage Local" {
+    try std.testing.expectEqualStrings("Sage", displayName(false));
+    try std.testing.expectEqualStrings("Sage Local", displayName(true));
+}
+
 pub fn main(init: std.process.Init) !void {
     const dev_mode = if (init.environ_map.get("NATIVE_SDK_MODE")) |mode|
         std.mem.eql(u8, mode, "dev")
     else
         false;
     // Set before any thread starts. The mode follows where the executable sits,
-    // as it does for Chat and Node: a bundled app runs its own Ollama on 11435,
-    // and every other launch uses `SAGE_OLLAMA_PATH` on 11436.
+    // as it does for Chat and Node: a bundled app runs its own Ollama on 11435
+    // (11437 in Sage Local), and every other launch uses `SAGE_OLLAMA_PATH`
+    // on 11436.
     const ollama_bundled = ollama_server.runsFromBundle(init.io);
-    ollama.port = ollama.portForMode(ollama_bundled);
+    ollama.port = ollama.portForMode(ollama_bundled, build_options.local);
     // Also set before any thread starts. Only a build compiled with
     // -Dautomation=true reads SAGE_EVAL_DREAM_PROMPTS, the same flag that adds
     // `zero://inline`. In every other build `resolveDreamPrompts` compiles to
@@ -3638,7 +3667,7 @@ pub fn main(init: std.process.Init) !void {
         std.heap.page_allocator,
         init.environ_map,
     );
-    const app_id: [:0]const u8 = if (dev_mode) "com.wasimxyz.sage-dev" else "com.wasimxyz.sage";
+    const app_id = appId(dev_mode, build_options.local);
 
     var data_dir_buffer: [512]u8 = undefined;
     const app_data_dir = resolveAppDataDir(init.environ_map, app_id, &data_dir_buffer) catch
@@ -3727,6 +3756,7 @@ pub fn main(init: std.process.Init) !void {
     };
     try runner.runWithOptions(app.app(), .{
         .app_name = "Sage",
+        .display_name = displayName(build_options.local),
         .window_title = if (dev_mode) "Sage (dev)" else "Sage",
         .bundle_id = app_id,
         .data_dir = data_dir,

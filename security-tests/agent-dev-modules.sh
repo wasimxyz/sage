@@ -1,5 +1,6 @@
 #!/bin/sh
-# make package must ship a production agent tree, without the dev modules.
+# make package and make package-local must ship a production agent tree,
+# without the dev modules.
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
@@ -16,15 +17,18 @@ fail() {
 [ -f "$copy_script" ] || fail "missing scripts/copy-agent-into-app.sh"
 [ -f "$guard_script" ] || fail "missing scripts/refuse-packaged-dev-modules.sh"
 
-# The package target installs the agent without devDependencies. `make setup`
-# and `make dev` keep the full install, for typecheck and for `eve dev`.
-package_target=$(sed -n '/^package:/,/^$/p' "$makefile")
-install_lines=$(printf '%s\n' "$package_target" | grep -F 'npm --prefix agent install' || true)
-[ -n "$install_lines" ] || fail "Makefile does not install the agent for the package target."
+# The package targets install the agent without devDependencies. `make setup`
+# and `make dev` keep the full install, for typecheck and for `eve dev`. Sage
+# Local is a packaged app too, so `package-local` follows the same rule.
+for target in package package-local; do
+  package_target=$(sed -n "/^$target:/,/^\$/p" "$makefile")
+  install_lines=$(printf '%s\n' "$package_target" | grep -F 'npm --prefix agent install' || true)
+  [ -n "$install_lines" ] || fail "Makefile does not install the agent for the $target target."
 
-if printf '%s\n' "$install_lines" | grep -Fvq -- '--omit=dev'; then
-  fail "Makefile installs the agent with devDependencies for package."
-fi
+  if printf '%s\n' "$install_lines" | grep -Fvq -- '--omit=dev'; then
+    fail "Makefile installs the agent with devDependencies for $target."
+  fi
+done
 
 # Deleting dev modules after the copy hid a dev install. The copy must refuse a
 # tree that still holds them.

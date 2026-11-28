@@ -185,7 +185,7 @@ kill "$other_pid" 2>/dev/null || true
 
 # Automation builds never check for updates at launch, so no sheet covers the
 # window the script captures.
-grep -Fq 'checksForUpdatesOnStart(app_manifest.updates.check_on_start, build_options.automation)' "$runner_zig" ||
+grep -Fq 'checksForUpdatesOnStart(app_manifest.updates.check_on_start, build_options.automation, build_options.local)' "$runner_zig" ||
   fail "src/runner.zig checks for updates at launch in automation builds."
 
 # Window state follows SAGE_DATA_DIR, so the copy never moves your app's window.

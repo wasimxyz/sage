@@ -66,6 +66,7 @@ pub fn build(b: *std.Build) void {
     const live_ollama = b.option(bool, "live-ollama", "Run tests that call a local Ollama server") orelse false;
     const js_bridge_enabled = b.option(bool, "js-bridge", "Enable optional JavaScript bridge stubs") orelse false;
     const memory_enabled = b.option(bool, "memory", "Enable Memories in Chat, Dream, and the UI") orelse false;
+    const local_copy = b.option(bool, "local", "Build Sage Local: its own app id, data, Keychain item, and ports") orelse false;
     const speech_enabled = b.option(bool, "speech", "Build libSageSpeech.dylib for dictation (needs the macOS 26 SDK)") orelse true;
     const web_engine_override = b.option(WebEngineOption, "web-engine", "Override app.zon web engine: system, chromium");
     const web_layer_override = b.option(WebLayerOption, "web-layer", "Override app.zon webview_layer: auto, include, exclude");
@@ -120,7 +121,7 @@ pub fn build(b: *std.Build) void {
         .linux => "linux",
         .windows => "windows",
     };
-    const options_mod = appOptions(b, trace, platform_name, web_engine, debug_overlay, automation_enabled, live_ollama, js_bridge_enabled, web_layer, memory_enabled);
+    const options_mod = appOptions(b, trace, platform_name, web_engine, debug_overlay, automation_enabled, live_ollama, js_bridge_enabled, web_layer, memory_enabled, local_copy);
     const agent_instructions_mod = agentInstructionsModule(b);
 
     const runner_mod = localModule(b, target, optimize, "src/runner.zig");
@@ -206,7 +207,7 @@ pub fn build(b: *std.Build) void {
     // dev exe is reused as-is.
     const package_exe = if (package_optimize == optimize and package_trace == trace) exe else pkg: {
         const package_sdk_mod = nativeSdkModule(b, target, package_optimize, native_sdk_path);
-        const package_options_mod = if (package_trace == trace) options_mod else appOptions(b, package_trace, platform_name, web_engine, debug_overlay, automation_enabled, live_ollama, js_bridge_enabled, web_layer, memory_enabled);
+        const package_options_mod = if (package_trace == trace) options_mod else appOptions(b, package_trace, platform_name, web_engine, debug_overlay, automation_enabled, live_ollama, js_bridge_enabled, web_layer, memory_enabled, local_copy);
         const package_runner_mod = localModule(b, target, package_optimize, "src/runner.zig");
         package_runner_mod.addImport("native_sdk", package_sdk_mod);
         package_runner_mod.addImport("build_options", package_options_mod);
@@ -297,7 +298,7 @@ pub fn build(b: *std.Build) void {
     // in-memory database and do not open a window. Pass `-Dplatform=null`
     // for the app too, and this reuses that module.
     const test_mods: TestModules = if (selected_platform == .@"null") .{ .app = app_mod, .runner = runner_mod } else test_mods: {
-        const test_options_mod = appOptions(b, trace, "null", web_engine, debug_overlay, automation_enabled, live_ollama, js_bridge_enabled, web_layer, memory_enabled);
+        const test_options_mod = appOptions(b, trace, "null", web_engine, debug_overlay, automation_enabled, live_ollama, js_bridge_enabled, web_layer, memory_enabled, local_copy);
         const test_runner_mod = localModule(b, target, optimize, "src/runner.zig");
         test_runner_mod.addImport("native_sdk", native_sdk_mod);
         test_runner_mod.addImport("build_options", test_options_mod);
@@ -440,6 +441,7 @@ fn appOptions(
     js_bridge: bool,
     web_layer: bool,
     memory_enabled: bool,
+    local: bool,
 ) *std.Build.Module {
     const options = b.addOptions();
     options.addOption([]const u8, "platform", platform);
@@ -451,6 +453,7 @@ fn appOptions(
     options.addOption(bool, "js_bridge", js_bridge);
     options.addOption(bool, "web_layer", web_layer);
     options.addOption(bool, "memory_enabled", memory_enabled);
+    options.addOption(bool, "local", local);
     return options.createModule();
 }
 
