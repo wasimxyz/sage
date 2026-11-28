@@ -18,6 +18,8 @@ This page explains how the lock and encryption are tested: the unit suite, the s
 
 The Zig tests run in several processes at once. Each process keeps the test rig’s Touch ID key under its own Keychain service, so two tests never share one Keychain item.
 
+The tests wrap keys and hash passwords with the cheapest Argon2id settings, so they stay fast. Sage itself always uses OWASP’s settings, which a Zig test pins. A password slot, a recovery slot, and a password hash written with those settings still unlock in the tests, because each one stores the settings it was made with.
+
 The Zig tests cover:
 
 - Wrapping and unwrapping the data key
@@ -65,6 +67,7 @@ The Zig tests cover:
 - **Chat readiness**: a program on port 2001 that answers health cannot make Chat ready unless Sage started its own server (`chat-standin-health.test.ts`).
 - **Local models**: the Chat agent pins Ollama to `127.0.0.1` and to the port Sage sets, packaged Chat does not copy Sage’s environment, and the bundled Ollama server gets only its own `OLLAMA_*` settings (`ollama-env.test.ts`, `sidecar-env-passthrough.test.ts`).
 - **Context length**: a request cannot raise the context length above the picker maximum (`context-length-uncapped.test.ts`).
+- **Argon2 settings**: only a test build picks the cheap Argon2id settings. Sage wraps every new slot and hashes every new password with OWASP’s, and opens a slot or checks a password with the settings stored with it. Any other Argon2 call outside the tests fails the check (`argon2-shipping-settings.test.ts`).
 - **Web view**: the page allows no inline script and reaches Chat at both the packaged address and Sage Local’s, and export writes only to the folder you picked (`csp.test.ts`, `export-dest.test.ts`).
 - **Packaging**: the copy targets `Sage.app`, and the bundle ships no dev modules, whether `make package` or `make package-local` built it (`copy-agent-target.test.ts`, `agent-dev-modules.sh`).
 - **Sage Local**: `make package-local` builds under `zig-out/local`, sets the bundle id and names before it signs, and never writes to `zig-out/bin` or `zig-out/package`. Its steps match `make package`. `make package` refuses `SAGE_MEMORY=true` and sets `VITE_SAGE_CHAT_ORIGIN` empty, so a `frontend/.env` file can’t set it either. Every use of Chat’s port in `src/eve_sidecar.zig` follows one constant, so Sage Local never sends its token to 2001. `seed-local.sh` names only Sage Local’s data, reads the dev journal only through a read-only backup, and deletes only paths named for Sage Local (`package-local-isolated.sh`). `scripts/seed-local.test.sh` runs that script against a fake `HOME` with stubs for `lsof`, `ps`, `security`, and `getconf`.

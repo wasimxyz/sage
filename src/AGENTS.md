@@ -30,13 +30,14 @@ A removed command gets a test that says it is gone.
 - The app tests run in several processes at once, one per CPU up to 8. `src/test_runner.zig` gives each process every nth test from `SAGE_TEST_SHARD`. Pass `-Dtest-shards=1` to `native test`, or `NATIVE_TEST_FLAGS=-Dtest-shards=1` to `make test-zig`, for one process.
 - Because other tests run at the same time, a test never uses a fixed Keychain name, port, or path. The test rig takes its app id, which names its Keychain item, from `testRigAppId`.
 - `src/test_runner.zig` is a copy of Zig 0.16's default test runner. Copy it again when you bump Zig.
+- A new slot wrap or password hash uses `vault.kdf_params`. It is OWASP's settings, except in a test build, where it is the cheapest settings so the tests stay fast. Opening a slot or checking a password uses the settings stored with it, never `kdf_params`. `security-tests/argon2-shipping-settings.test.ts` checks that only `vault.zig` names `owasp_2id` or the test settings, and it lists each Argon2 call outside the tests. A new call fails it until you add the call there.
 - Memory (Facts and Events) is off in release builds. When you touch journal, Dream, chat, or memory code, also run `SAGE_MEMORY=true make test`.
 - Automation-only commands and env vars sit behind `build_options.automation`, with a test that a shipping build ignores them.
 - Background work stops when Sage locks. Every child process stops on quit, Ctrl-C, and crash, and frees its port.
 - Window code must not assume Sage is the active app. After an inactive launch, `keyWindow` is nil.
 - The frontend copies some Zig values. When you change one, also change `frontend/src/lib/lock-errors.ts`, `recovery-key.ts`, `idle-timeout.ts`, `onboarding.ts`, or `frontend/src/components/setup/use-setup-models.ts`.
 - `agent/agent/instructions.md` is compiled into the app, which shows it in Settings.
-- `security-tests/` greps `eve_sidecar.zig`, `main.zig`, the `ollama*.zig` files, `dictation.zig`, `export.zig`, and `display_awake.zig`. Run them after you edit those files.
+- `security-tests/` greps `eve_sidecar.zig`, `main.zig`, `vault.zig`, `lock.zig`, the `ollama*.zig` files, `dictation.zig`, `export.zig`, and `display_awake.zig`, and the Argon2 check reads every Zig file in `src/` and `build.zig`. Run them after you edit any of those files.
 - Before you change `speech_apple.zig`, read `src/speech/AGENTS.md`. Before you add a migration, read `src/schema/AGENTS.md`.
 
 ## Ollama
