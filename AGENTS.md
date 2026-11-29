@@ -15,6 +15,7 @@ Don't add a `CLAUDE.md`. Claude Code reads `AGENTS.md` only when no `CLAUDE.md` 
 - Dev, eval, and automation runs set a scratch `SAGE_DATA_DIR`. A packaged build without it opens the real journal and its Keychain item. `make package` builds that real app, so never open its app to try a change. Use `make package-local`, which builds Sage Local with a journal, Keychain item, and ports of its own.
 - The eval suite may send the made-up cases in the eval content (`agent/evals/content/`, a checkout of the private sage-evals repo) to the cloud judge and simulated user. Never send real journal entries, chats, or memories to a cloud model, and never point `SAGE_EVAL_CONTENT` at them.
 - People have used Sage since v0.1.0, so a change must not lose their data. Migrate old rows forward.
+- The gitignored `.private-keywords` file lists words from the user's own journal and chats. `make check` and `make test` fail when one shows up in the repo or in an unpushed commit. Never read the file or a line the check reports. Give the user the locations it prints, and let them fix it.
 
 ## Ollama
 
@@ -22,8 +23,8 @@ Sage runs its own pinned Ollama: on `127.0.0.1:11435` inside an app bundle, on `
 
 ## Checks and tests
 
-- `make check` checks the Native SDK CLI and release versions, then runs `native check` and the lint and type checks for `frontend/`, `agent/`, and `eval-viewer/`.
-- `make test` runs the Zig tests, each package's tests, the script tests, and `security-tests/`.
+- `make check` runs the private keyword check, checks the Native SDK CLI and release versions, then runs `native check` and the lint and type checks for `frontend/`, `agent/`, and `eval-viewer/`.
+- `make test` runs the Zig tests, each package's tests, the script tests, `security-tests/`, and the private keyword check.
 - Run both before you commit and push, and fix failures before you finish. Docs-only changes skip `make test`. If a target can't run, say which one.
 - `sh: ultracite: command not found` means `make package` or `make package-local` installed the agent without its dev packages. Run `npm --prefix agent install`.
 - Never run `make eval`, the eval runner, a dry run, or a sweep, and never ask a subagent to. Only the user runs evals.

@@ -11,3 +11,4 @@ agent/.eval-roots/
 agent/evals/.runs/
 agent/evals/content/
 third_party/dictation-spike/
+.private-keywords

@@ -49,8 +49,9 @@ Each build has its own ports, so Sage, Sage Local, and `make dev` can run at onc
 | `make reset-dev` | Delete the dev app’s journal, Keychain item, and local storage, so the next `make dev` opens first-launch setup |
 | `make seed-dev` | Reset the dev app and fill its journal with the entries in `scripts/seed`, dated up to this week. `CHATS=1` also runs Dream and holds five real chats on `qwen3.5:9b` |
 | `make build` | Build the frontend and the release binary in `zig-out/bin/` |
-| `make check` | Check the pinned CLI version, that every version matches `app.json`, `app.json` itself, and the lint and types for the frontend, agent, and eval viewer |
-| `make test` | Run the Zig, frontend, agent, eval-viewer, script, and security tests, all at once |
+| `make check` | Check for private keywords, the pinned CLI version, that every version matches `app.json`, `app.json` itself, and the lint and types for the frontend, agent, and eval viewer |
+| `make check-private-keywords` | Fail when a keyword from your gitignored `.private-keywords` file is in the repo or in a commit no remote has yet. [Scripts](scripts/README.md#private-keywords) has the file format. |
+| `make test` | Run the Zig, frontend, agent, eval-viewer, script, and security tests, and the private keyword check, all at once |
 | `make test-zig` | Run only the Zig tests |
 | `make test-js` | Run every test but the Zig tests |
 | `make precommit` | Run `make check`, `make test`, and `make package-local` |

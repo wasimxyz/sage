@@ -44,7 +44,7 @@ These pages explain how Sage works once you are past the [README](../README.md).
 
 ## Building and scripts
 
-- [Scripts](../scripts/README.md): packaging the app, Sage Local, resetting and seeding the dev app, screenshots, and uploading eval reports
+- [Scripts](../scripts/README.md): packaging the app, Sage Local, resetting and seeding the dev app, screenshots, uploading eval reports, and the private keyword check
 - [Releasing Sage](release.md): the update key, cutting a release, and how installed copies update
 - [Dictation voice test](../scripts/dictation-spike/README.md): the test that chose the speech engine, and its result
 - [AGENTS.md](../AGENTS.md): rules for coding agents in this repo. The root file holds the rules every change needs, and the folders it lists have their own `AGENTS.md` next to the code.
