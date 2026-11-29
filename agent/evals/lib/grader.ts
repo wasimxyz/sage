@@ -958,7 +958,11 @@ export function createGrader(options: GraderOptions): Grader {
         return;
       }
       const usage = tokenUsageOf(error.usage);
-      const cost = costUsd(modelPrice, usage);
+      // A plan answer in the wrong format carries Claude Code's estimate in
+      // its raw usage, since the error has no provider metadata.
+      const cost = onPlan
+        ? (planCost({ claude: error.usage.raw }) ?? 0)
+        : costUsd(modelPrice, usage);
       settleQuietly(id, {
         ...usage,
         costUsd: cost,
@@ -1105,13 +1109,16 @@ export function createGrader(options: GraderOptions): Grader {
       return reservation;
     }
 
-    const started = Date.now();
-    const startedAt = new Date(started).toISOString();
+    // Reset once the call has its `claude` slot, so the logged time is the call's own.
+    let started = Date.now();
+    let startedAt = new Date(started).toISOString();
     try {
       model ??= newModel();
       const callModel = model;
-      const result = await runCall(() =>
-        generateText({
+      const result = await runCall(() => {
+        started = Date.now();
+        startedAt = new Date(started).toISOString();
+        return generateText({
           maxOutputTokens,
           maxRetries: MAX_RETRIES,
           messages: [
@@ -1131,8 +1138,8 @@ export function createGrader(options: GraderOptions): Grader {
           ...gatewayOptions(),
           system: call.instructions,
           timeout: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-        })
-      );
+        });
+      });
       const usage = tokenUsageOf(result.usage);
       const cost = onPlan
         ? (planCost(result.providerMetadata) ?? 0)

@@ -17,6 +17,10 @@ import {
 import { tempDir } from "./test-fixtures.ts";
 
 const pattern5 = /only head-to-head and calibration read it/u;
+const unusedJudgeModelPattern =
+  /^flat\.yaml sets judge\.model straight under judge\. That is the AI Gateway block now, so this run on the Claude plan doesn't use it\./u;
+const unusedProvidersPattern =
+  /sets simulatedUser\.providers straight under simulatedUser\./u;
 
 const pattern1 = /Thinking "high" is not supported yet/u;
 const pattern2 = /No sweep file .*Sweeps here: smoke/u;
@@ -224,6 +228,22 @@ test("--compare names the sweep to read, and wins over the file", async (t) => {
   );
   // A sweep that reads no other sweep refuses a name for one, and says why.
   await assert.rejects(loadSweep("person", {}, dir, { compare: id }), pattern5);
+});
+
+test("an old flat judge model is named as unused on the Claude plan, and not on AI Gateway", async (t) => {
+  const dir = sweepsIn(t, {
+    blocks: "judge:\n  gateway:\n    model: a/judge\n",
+    flat: "judge:\n  model: a/judge\nsimulatedUser:\n  providers: [one]\n",
+  });
+  const flat = await loadSweep("flat", {}, dir);
+  assert.equal(flat.notes.length, 2);
+  assert.match(flat.notes[0] ?? "", unusedJudgeModelPattern);
+  assert.match(flat.notes[1] ?? "", unusedProvidersPattern);
+  assert.deepEqual(
+    (await loadSweep("flat", {}, dir, { cloud: "gateway" })).notes,
+    []
+  );
+  assert.deepEqual((await loadSweep("blocks", {}, dir)).notes, []);
 });
 
 test("--cloud wins over the file's cloud, and the resolved JSON carries it", async (t) => {

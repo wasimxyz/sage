@@ -933,6 +933,9 @@ async function loadRun(
     cloud: options.cloud,
     compare: options.compare,
   });
+  for (const note of loaded.notes) {
+    log(note);
+  }
   return { loaded, recorded };
 }
 

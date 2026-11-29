@@ -4,8 +4,10 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import {
+  CLAUDE_QUEUE_DIR,
   CLAUDE_SLOTS_DIR,
   clearPlanLimit,
   markPlanLimit,
@@ -81,6 +83,47 @@ test("a slot left by a process that ended is taken over", async () => {
   const slots = join(dir, CLAUDE_SLOTS_DIR);
   mkdirSync(slots, { recursive: true });
   writeFileSync(join(slots, "0.lock"), `${deadPid()} gone 2026-11-28\n`);
+  assert.equal(
+    await withClaudeSlot(dir, () => Promise.resolve("ran"), { slots: 1 }),
+    "ran"
+  );
+});
+
+test("a call that asks between busy graders still gets its turn", async () => {
+  // Eight graders start a new call 2 ms after each one ends. Without the line,
+  // they took every freed slot and the simulated user never got one.
+  const dir = runDir();
+  const done = new AbortController();
+  const grader = async () => {
+    while (!done.signal.aborted) {
+      // biome-ignore lint/performance/noAwaitInLoops: each grader calls one after another.
+      await withClaudeSlot(dir, () => sleep(60));
+      await sleep(2);
+    }
+  };
+  const graders = Array.from({ length: 8 }, grader);
+  await sleep(20);
+  const waits: number[] = [];
+  for (let turn = 0; turn < 5; turn += 1) {
+    const asked = Date.now();
+    // biome-ignore lint/performance/noAwaitInLoops: a conversation's turns come one after another.
+    await withClaudeSlot(dir, async () => {
+      waits.push(Date.now() - asked);
+      await sleep(10);
+    });
+    await sleep(20);
+  }
+  done.abort();
+  await Promise.all(graders);
+  assert.equal(waits.length, 5);
+  assert.ok(Math.max(...waits) < 2000, `waits: ${waits.join(", ")}`);
+});
+
+test("a ticket left by a process that ended does not hold up the line", async () => {
+  const dir = runDir();
+  const queue = join(dir, CLAUDE_QUEUE_DIR);
+  mkdirSync(queue, { recursive: true });
+  writeFileSync(join(queue, `000000000000001-${deadPid()}-gone`), "");
   assert.equal(
     await withClaudeSlot(dir, () => Promise.resolve("ran"), { slots: 1 }),
     "ran"

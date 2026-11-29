@@ -139,7 +139,7 @@ The [report viewer](../../eval-viewer/README.md) shows the same data in the Read
 Every item has one of three statuses:
 
 - **Graded**: the checks ran and have results.
-- **Not graded**: the judge could not give a verdict, or the item never reached the judge. The reason is “not graded: spending cap”, “not graded: Claude usage limit”, “not graded: judge error: …”, or “not graded: no price for …”. A Chat reply with no grade pass counts too. A judge error is never a failure.
+- **Not graded**: the judge could not give a verdict, or the item never reached the judge, as a Chat reply with no grade pass does. The reason is “not graded: spending cap”, “not graded: Claude usage limit”, “not graded: judge error: …”, or “not graded: no price for …”. A judge error is never a failure.
 - **Skipped**: the check does not apply, such as a memory check in a memory-off setup.
 
 A setup with any item that is not graded is marked incomplete in the ranking. Skipped items are left out of the rates.
@@ -285,7 +285,7 @@ These are listed in the order you are likely to hit them:
 - **“Entry N summary is encrypted.”**: the eval read an encrypted row. Eval runs use a throwaway journal with encryption off, so something pointed the run at a real data directory.
 - **“not graded: spending cap”**: the sweep passed `spendingCapUsd`, so the rest went ungraded. Raise the cap and run again.
 - **“not graded: Claude usage limit”**: a call reached your Claude plan’s usage limit, so the rest went ungraded. Run again once the limit resets, or use `CLOUD=gateway`.
-- **“not graded: judge error: …”**: the judge call failed. If every item says this, check the sign-in or gateway key and your connection. The text after it is the message from Claude Code or the gateway. “Claude Code: Failed to authenticate …” means the sign-in expired, so run `claude auth login`.
+- **“not graded: judge error: …”**: the judge call failed, and the text after it is the message from Claude Code or the gateway. If every item says this, check the sign-in or gateway key and your connection. “Claude Code: Failed to authenticate …” means the sign-in expired, so run `claude auth login`.
 - **Old results after you edit a person’s entries**: the Dream cache key covers the person’s entries, so editing them runs Dream again. If you suspect a bad snapshot, skip it once with `SAGE_EVAL_CACHE=0 make eval` or delete `agent/evals/.cache/`.
 
 ## Viewing reports

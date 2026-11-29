@@ -7,7 +7,7 @@ import test, { mock } from "node:test";
 import { MockLanguageModelV4 } from "ai/test";
 import { z } from "zod";
 
-import { ClaudePlanLimitError } from "./claude-cli.ts";
+import { ClaudePlanLimitError, createClaudeCliModel } from "./claude-cli.ts";
 import { NOT_GRADED_PLAN_LIMIT, planLimitReached } from "./claude-plan.ts";
 import {
   loadJudgeCalls,
@@ -575,6 +575,59 @@ test("the plan's usage limit marks the run, and later calls are not made", async
   const second = await next.factuality(factInput);
   assert.equal(second.reason, NOT_GRADED_PLAN_LIMIT);
   assert.equal(fresh.doGenerateCalls.length, 0);
+});
+
+test("a plan answer in the wrong format is billed at Claude Code's estimate, not $0", async () => {
+  // What claude -p prints when it runs out of structured-output retries.
+  const stdout = JSON.stringify({
+    is_error: true,
+    result: "I could not produce the format.",
+    subtype: "error_max_structured_output_retries",
+    total_cost_usd: 0.05,
+    type: "result",
+    usage: { input_tokens: 9000, output_tokens: 3000 },
+  });
+  const model = createClaudeCliModel({
+    cwd: tmpdir(),
+    env: { PATH: "/usr/bin" },
+    model: "claude-sonnet-5-5",
+    spawn: () => Promise.resolve({ code: 1, stderr: "", stdout }),
+  });
+  const runDir = tempRunDir();
+  const grader = createGrader({
+    capUsd: 50,
+    cloud: "claude",
+    effort: "high",
+    model,
+    modelId: "claude-sonnet-5-5",
+    runDir,
+    sweepId: "sweep-1",
+  });
+  const graded = await grader.factuality(factInput);
+  assert.equal(graded.notGraded, true);
+  close(totals(runDir).spentUsd, 0.05);
+});
+
+test("a plan call's logged time leaves out its wait for a slot", async () => {
+  const results = resultsFile();
+  const runDir = tempRunDir();
+  const slow = new MockLanguageModelV4({
+    doGenerate: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      return generateResult(verdict());
+    },
+  });
+  const { grader } = planGrader(slow, {
+    callLog: results,
+    claudeSlots: 1,
+    runDir,
+  });
+  await Promise.all([1, 2, 3].map(() => grader.factuality(factInput)));
+  const rows = loadJudgeCalls(sideFilesOf(results).judgeCalls);
+  assert.equal(rows.length, 3);
+  for (const row of rows) {
+    assert.ok((row.durationMs ?? 0) < 400, `logged ${row.durationMs} ms`);
+  }
 });
 
 test("a plan call waits for a free claude slot", async () => {

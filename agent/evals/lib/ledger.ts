@@ -210,7 +210,7 @@ function sameLock(a: LockFile, b: LockFile): boolean {
 }
 
 /** True when no process has this id. A process we may not signal still exists. */
-function processIsGone(pid: number): boolean {
+export function processIsGone(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return false;

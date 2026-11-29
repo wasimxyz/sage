@@ -149,12 +149,19 @@ export class ClaudeSignInError extends Error {
   }
 }
 
+/**
+ * The ways Claude Code says the plan can't take more calls: a session, weekly,
+ * model, spend, or team limit ("You've hit your weekly limit", "You've reached
+ * your Fable limit", "hit your team's shared budget"), or usage credits that
+ * ran out or are needed.
+ */
 const planLimitPattern =
-  /hit your (?:session |weekly |monthly |usage )?limit|usage limit|out of (?:extra )?usage/iu;
+  /(?:hit|reached) your [\w' .-]*?(?:limit|budget)|usage limit|limit reached|out of (?:extra )?usage|usage credits/iu;
 const signInPattern =
   /failed to authenticate|not logged in|please run \/login|oauth|invalid api key|sign(?:ed)? in/iu;
+/** A busy or broken service, worth a retry. Status codes come from `api_error_status`, never from the text. */
 const busyPattern =
-  /overloaded|temporarily|rate.?limit|too many requests|timed? ?out|econnreset|socket|network|503|529/iu;
+  /overloaded|temporarily|rate.?limit|too many requests|timed? ?out|econnreset|socket|network|service unavailable|internal server error|bad gateway/iu;
 
 function errorsIn(error: unknown, depth = 0): unknown[] {
   if (error === undefined || error === null || depth > 4) {
@@ -211,6 +218,8 @@ export interface ClaudeSpawnInput {
   cwd: string;
   env: Record<string, string>;
   input: string;
+  /** How long an aborted process gets to exit before SIGKILL. Tests lower it. */
+  killGraceMs?: number;
   signal?: AbortSignal;
 }
 
@@ -223,9 +232,15 @@ function abortReason(signal: AbortSignal): Error {
     : new DOMException("The call was aborted.", "AbortError");
 }
 
+/** How long an aborted `claude` gets to exit after SIGTERM, before SIGKILL. */
+const KILL_GRACE_MS = 5000;
+
 /**
  * Runs `claude` with the prompt on stdin. An abort sends SIGTERM to that one
- * process, the only one this function started, and rejects with the reason.
+ * process, the only one this function started, and SIGKILL if it is still
+ * running after `KILL_GRACE_MS`. It rejects with the abort's reason once the
+ * process has exited, so the caller's `claude` slot is free only when the
+ * process is gone.
  */
 export const spawnClaude: ClaudeSpawn = (input) =>
   new Promise((resolve, reject) => {
@@ -241,12 +256,17 @@ export const spawnClaude: ClaudeSpawn = (input) =>
     let stdout = "";
     let stderr = "";
     let settled = false;
+    let aborted = false;
+    let killTimer: NodeJS.Timeout | undefined;
     const onAbort = (): void => {
-      if (!settled && input.signal !== undefined) {
-        settled = true;
-        child.kill("SIGTERM");
-        reject(abortReason(input.signal));
+      if (settled || aborted) {
+        return;
       }
+      aborted = true;
+      child.kill("SIGTERM");
+      killTimer = setTimeout(() => {
+        child.kill("SIGKILL");
+      }, input.killGraceMs ?? KILL_GRACE_MS);
     };
     input.signal?.addEventListener("abort", onAbort, { once: true });
     child.stdout.setEncoding("utf8");
@@ -273,11 +293,16 @@ export const spawnClaude: ClaudeSpawn = (input) =>
       );
     });
     child.on("close", (code) => {
+      clearTimeout(killTimer);
       if (settled) {
         return;
       }
       settled = true;
       input.signal?.removeEventListener("abort", onAbort);
+      if (aborted && input.signal !== undefined) {
+        reject(abortReason(input.signal));
+        return;
+      }
       resolve({ code, stderr, stdout });
     });
     // A process that exits before reading its prompt closes stdin early.
@@ -422,6 +447,14 @@ function usageOf(result: ClaudeResult): LanguageModelV4GenerateResult["usage"] {
       reasoning: usage.output_tokens_details?.thinking_tokens,
       text: undefined,
       total: usage.output_tokens ?? 0,
+    },
+    // The SDK keeps `raw` on the usage of an answer in the wrong format too,
+    // where there is no provider metadata, so the cost goes here as well.
+    raw: {
+      costUsd:
+        typeof result.total_cost_usd === "number"
+          ? result.total_cost_usd
+          : null,
     },
   };
 }

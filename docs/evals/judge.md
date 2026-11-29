@@ -17,7 +17,9 @@ Each call is one structured request with at most 8,192 output tokens. A judge er
 
 Each call’s prompt is kept, with the judge’s thinking when the model reasons and its raw answer when the answer is in the wrong format. [The details file](reports.md#the-details-file) explains where they go. `claude -p` doesn’t return its thinking, so a call on the Claude plan keeps none.
 
-Every graded check records a rubric hash. It covers each rubric text, each answer format, the layout of each prompt, the temperature, and the output cap, so scores with different hashes are not comparable. On the Claude plan it also covers the effort, and it has no temperature, so plan grades and gateway grades never share a hash. Dream accuracy grades use a narrower hash, so a change to the reply rubric keeps them.
+Every graded check records a rubric hash. It covers each rubric text, each answer format, the layout of each prompt, the temperature, and the output cap, so scores with different hashes are not comparable. Dream accuracy grades use a narrower hash, so a change to the reply rubric keeps them.
+
+On the Claude plan, the hash also covers the effort, and it has no temperature. So plan grades and gateway grades never share a hash.
 
 The judge check and calibration were set up with DeepSeek. When you change the judge’s model or backend, read the judge check’s misses on the first run, and calibrate again before you trust the scores.
 
@@ -25,21 +27,25 @@ The judge check and calibration were set up with DeepSeek. When you change the j
 
 Each call runs `claude -p` once, the Claude Code you sign in to in Terminal. Anthropic allows this for your own scripts. It doesn’t allow the Agent SDK or the plan’s sign-in in other tools, so the suite never uses them.
 
-Sign in once with `claude auth login`, and choose your Claude account. After the estimate, the runner reads `claude auth status`. When Claude Code isn’t signed in, or is signed in with an API key, the runner says so and exits with code 2. A `--dry-run` prints the same message and carries on.
+Sign in once with `claude auth login`, and choose your Claude account.
+
+After the estimate, the runner reads `claude auth status`. When Claude Code isn’t signed in, or is signed in with an API key, the runner says so and exits with code 2. A `--dry-run` prints the same message and carries on.
 
 Each `claude` process:
 
 - Runs in an empty folder outside the repo, with `--safe-mode`. Your CLAUDE.md, plugins, hooks, MCP servers, and memory stay out of the prompt.
 - Has no tools, and keeps no session on disk.
-- Gets only `HOME`, `PATH`, `USER`, the locale, the temp folder, and the proxy and certificate variables from your shell. No API key, token, or Claude Code setting reaches it, so it signs in with your plan and nothing else.
+- Gets only `HOME`, `PATH`, `USER`, `LOGNAME`, `SHELL`, the locale, the temp folder, and the proxy and certificate variables from your shell. No API key, token, or Claude Code setting reaches it, so it signs in with your plan and nothing else.
 
-At most four `claude` processes run at once, so they don’t push Ollama into swap.
+At most four `claude` processes run at once, so they don’t push Ollama into swap. Calls take a free slot in the order they asked, so the simulated user never waits behind a stream of judge calls.
 
 `claude -p` has no temperature setting, so plan grades vary a little more between runs than gateway grades.
 
 Nothing is billed. Each call records Claude Code’s estimate of what it would cost at API prices, and the viewer marks that amount as API prices. The spending cap does not apply.
 
-The plan’s usage limits are shared with your own Claude Code use. A two-setup screen night makes thousands of judge calls, which can be more than a plan allows, most of all on Pro. When a call reaches the limit, every later cloud call in the run is “not graded: Claude usage limit”, and the local work finishes. A new run, or a `--resume` of one that stopped, tries the plan again.
+The plan’s usage limits are shared with your own Claude Code use. A two-setup screen night makes thousands of judge calls, which can be more than a plan allows, most of all on Pro.
+
+When a call reaches the limit, every later cloud call in the run is “not graded: Claude usage limit”, and the local work finishes. A `--resume` doesn’t grade those calls again, because their steps finished. Run the sweep again once the limit resets.
 
 ### On AI Gateway
 

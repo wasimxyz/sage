@@ -45,7 +45,11 @@ make eval ARGS='--tag example'
 
 In an agent’s shell (`CLAUDECODE` is set), `make eval` prints “make eval is run by you, not by an agent.” and exits with code 2. That includes `--dry-run` and `--help`, and no option turns it off.
 
-`SWEEP` picks a file from `agent/evals/content/sweeps/`, and the default is `default`. `CLOUD` picks where the judge and the simulated user run, `claude` or `gateway`, as [The cloud judge](judge.md) explains. It wins over the sweep file’s `cloud`. `ARGS` carries runner options and filters for `eve eval`:
+`SWEEP` picks a file from `agent/evals/content/sweeps/`, and the default is `default`.
+
+`CLOUD` picks where the judge and the simulated user run, `claude` or `gateway`, as [The cloud judge](judge.md) explains. It wins over the sweep file’s `cloud`, and counts only on the `make` command line, because other tools export a `CLOUD` too.
+
+`ARGS` carries runner options and filters for `eve eval`:
 
 - `--dry-run`: plans the sweep, checks the models, and prints the estimate. It runs no models, pulls nothing, builds no Sage, and skips [the judge check](judge.md#the-judge-check). It still downloads the pinned Ollama if you don’t have it.
 - `--yes`: skips the “Continue? [y/N]” question. Without a terminal, the runner stops with exit code 2 unless you pass it.
@@ -128,7 +132,9 @@ simulatedUser:
     maxOutputPricePerM: 0.5
 ```
 
-`effort` is the `claude --effort` level: `low`, `medium`, `high`, `xhigh`, or `max`. Name a Claude model in full, such as `claude-sonnet-5-5`, not `sonnet`, so grades don’t change when the alias moves. A sweep file from before `cloud` with `judge.model` or the simulated user’s keys straight under the key reads them as the `gateway` block.
+`effort` is the `claude --effort` level: `low`, `medium`, `high`, `xhigh`, or `max`. Name a Claude model in full, such as `claude-sonnet-5-5`, not `sonnet`, so grades don’t change when the alias moves.
+
+A sweep file from before `cloud` with `judge.model` or the simulated user’s keys straight under the key reads them as the `gateway` block. On the Claude plan, the runner prints a line that names them and says the run doesn’t use them.
 
 A setup has a stable 10-character id that does not depend on key order. The runner loops over the values in this order: memory, summary model, embedding model, Dream prompt, person, Chat prompt, chat model, context length, and thinking. The outer values restart Sage, and the inner ones only change what Chat asks for.
 
@@ -149,7 +155,9 @@ For example, `SAGE_CHAT_MODELS=qwen3.5:9b,qwen3:14b make eval SWEEP=smoke` tries
 
 The sweep file picks the models, so `make eval` ignores `OLLAMA_MODEL`, `OLLAMA_CONTEXT_WINDOW`, and `OLLAMA_BASE_URL`. The runner also pins `SAGE_TODAY` to 2026-11-15, later than every entry, so phrases such as “in June” read the same on every run. You can’t override it.
 
-Sage gets only the values the runner sets for it. Any other `SAGE_` or `NATIVE_SDK_` variable in your shell is dropped, so a stray `SAGE_DATA_DIR` cannot point a run at your real journal. Every child process also loses any variable whose name looks like a credential, and only the `eve eval` processes get the gateway keys. On the Claude plan, a `claude` process gets only `HOME`, `PATH`, `USER`, the locale, the temp folder, and the proxy and certificate variables.
+Sage gets only the values the runner sets for it. Any other `SAGE_` or `NATIVE_SDK_` variable in your shell is dropped, so a stray `SAGE_DATA_DIR` cannot point a run at your real journal. Every child process also loses any variable whose name looks like a credential, and only the `eve eval` processes get the gateway keys.
+
+On the Claude plan, a `claude` process gets only `HOME`, `PATH`, `USER`, `LOGNAME`, `SHELL`, the locale, the temp folder, and the proxy and certificate variables.
 
 ## The estimate and the spending cap
 
@@ -166,7 +174,7 @@ The estimate ignores filters in `ARGS`, so a filtered run costs less than it sho
 
 On AI Gateway, every cloud call reserves its estimated cost in `ledger.jsonl` in the run folder before it runs, and writes the real cost after. Past the cap, the call does not run, and the item is “not graded: spending cap”. At the end, the runner prints the real hours and dollars next to the estimate.
 
-On the Claude plan, a call reserves nothing and writes Claude Code’s API-price estimate after it runs. When a call reaches the plan’s usage limit, the runner writes `claude-limit.json` in the run folder, and every later cloud call is “not graded: Claude usage limit”. At the end, the runner prints the API-price total as “not billed”, and says when the limit was reached.
+On the Claude plan, a call reserves nothing and writes Claude Code’s API-price estimate after it runs. When a call reaches the plan’s usage limit, it writes `claude-limit.json` in the run folder, and every later cloud call is “not graded: Claude usage limit”. At the end, the runner prints the API-price total as “not billed”, and says when the limit was reached.
 
 ## Resuming a sweep
 
@@ -176,7 +184,9 @@ A sweep can run for hours, and Ctrl-C, a crash, or a closed lid can stop it. To 
 make eval ARGS='--resume <sweep id>'
 ```
 
-The sweep id is the name of a folder in `agent/evals/.runs/`. Leave `--sweep` out, because the run’s `plan.json` names its sweep file. The run keeps its id, its folder, and its ledger, so the cap and the hours count across sessions. A new session forgets the plan’s usage limit, so a resume after the limit resets calls the plan again. Pass the same `CLOUD` as the first session.
+The sweep id is the name of a folder in `agent/evals/.runs/`. Leave `--sweep` out, because the run’s `plan.json` names its sweep file. The run keeps its id, its folder, and its ledger, so the cap and the hours count across sessions.
+
+A new session forgets the plan’s usage limit, so the steps a resume runs call the plan again. A step that finished with calls “not graded: Claude usage limit” stays finished, so run the sweep again to grade those. Pass the same `CLOUD` as the first session.
 
 A resume skips every step that finished: the judge check, each person pass, and each setup’s chat and grade passes. A step that did not finish starts again from scratch, after the runner deletes what it left. When a setup’s replies were saved, only its grade pass runs again, and no Sage starts.
 

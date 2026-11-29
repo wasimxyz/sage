@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
 import { generateText, NoObjectGeneratedError, Output } from "ai";
@@ -16,6 +18,7 @@ import {
   planLimitIn,
   spawnClaude,
 } from "./claude-cli.ts";
+import { processIsGone } from "./ledger.ts";
 
 const answerSchema = z.object({ reason: z.string(), score: z.number() });
 const planLimitPattern = /hit your session limit/u;
@@ -195,6 +198,59 @@ test("the plan's usage limit is its own error, and is not retried", async () => 
   assert.equal(claude.calls.length, 1);
 });
 
+/** What a call that fails with this text comes to, and how many times it ran `claude`. */
+async function failureOf(text: string, status: number | null = null) {
+  const claude = fakeClaude([
+    result({
+      api_error_status: status,
+      is_error: true,
+      result: text,
+      structured_output: undefined,
+    }),
+  ]);
+  const error = await ask(claude.spawn, 2).then(
+    () => assert.fail("expected a failure"),
+    (caught: unknown) => caught
+  );
+  return { calls: claude.calls.length, error };
+}
+
+test("every way Claude Code says the plan is used up is the plan limit, not retried", async () => {
+  for (const text of [
+    "You've hit your session limit · resets 3pm",
+    "You've hit your weekly limit · resets Mon",
+    "You've reached your Fable limit.",
+    "Fable limit reached · continuing on Sonnet uses usage credits",
+    "You've hit your monthly spend limit.",
+    "You've hit your team's shared budget. /model to switch models.",
+    "You're out of usage credits. Switch to another model to continue.",
+    "Usage limit reached",
+    "Sonnet 5.5 requires usage credits.",
+    "You've hit your fast limit",
+  ]) {
+    // biome-ignore lint/performance/noAwaitInLoops: one message at a time keeps the call counts apart.
+    const { calls, error } = await failureOf(text, 429);
+    assert.ok(planLimitIn(error) instanceof ClaudePlanLimitError, text);
+    assert.equal(calls, 1, text);
+  }
+});
+
+test("a status code in the text is not a busy service", async () => {
+  for (const [text, status] of [
+    ["API Error: response exceeded the 15290 output token maximum", null],
+    ["request req_011CV5290abc failed: invalid schema", 400],
+  ] as const) {
+    // biome-ignore lint/performance/noAwaitInLoops: one message at a time keeps the call counts apart.
+    const { calls, error } = await failureOf(text, status);
+    assert.equal(planLimitIn(error), undefined, text);
+    assert.equal(calls, 1, text);
+  }
+  assert.equal(
+    (await failureOf("API Error: 503 Service Unavailable")).calls,
+    3
+  );
+});
+
 test("a busy service is retried, and the limit is still found after retries", async () => {
   const busy = result({
     api_error_status: 529,
@@ -286,6 +342,30 @@ test("an abort stops the one process the call started", async () => {
   setTimeout(() => controller.abort(), 50);
   await assert.rejects(run, (error) => (error as Error).name === "AbortError");
   assert.ok(Date.now() - started < 5000);
+});
+
+test("an aborted process that ignores SIGTERM is killed before the call gives up", async () => {
+  const pidFile = join(
+    mkdtempSync(join(tmpdir(), "sage-claude-abort-")),
+    "pid"
+  );
+  const controller = new AbortController();
+  const run = spawnClaude({
+    args: [
+      "-e",
+      `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); process.on("SIGTERM", () => {}); setTimeout(() => {}, 10000);`,
+    ],
+    command: process.execPath,
+    cwd: tmpdir(),
+    env: { PATH: process.env.PATH ?? "" },
+    input: "",
+    killGraceMs: 200,
+    signal: controller.signal,
+  });
+  setTimeout(() => controller.abort(), 300);
+  await assert.rejects(run, (error) => (error as Error).name === "AbortError");
+  // The call gave up only once the process it started had exited.
+  assert.ok(processIsGone(Number(readFileSync(pidFile, "utf8"))));
 });
 
 test("a missing claude CLI says so", async () => {
