@@ -28,7 +28,7 @@ A conversation ends when:
 - A Sage turn fails (`error`), which counts against Sage.
 - The simulated user fails (`simulator-error`), which does not.
 
-The sweep’s `tags` and `alsoEmpty` work as they do for openers. A conversation gets 30 minutes, or 2 hours when `maxTurns` is over 12. When it ends in `done` or `max-turns`, the simulated user rates it from 1 to 5 with a reason, as the soft score `user-rating`.
+The sweep’s `tags` and `alsoEmpty` work as they do for openers. A conversation gets 30 minutes, or 2 hours when `maxTurns` is over 12. When it ends in `done` or `max-turns`, the simulated user rates it from 1 to 5 with a reason. That rating, `user-rating`, is a rubric item and counts in the rubric mean.
 
 ### The simulated user
 
