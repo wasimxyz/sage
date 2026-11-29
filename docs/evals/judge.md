@@ -29,7 +29,7 @@ A judge that misses a planted failure, or flags a clean item, would spoil a nigh
 
 The check is a set of items with known answers, in `judge-check/` of the eval content. Its README explains the format. There are three halves:
 
-- **Dream** (`judge-check/dream/*.yaml`): an entry and what Dream might have written from it. Five items are planted failures with one wrong claim, such as a summary that says Mia died when the friendship ended. Five are clean, such as a dark joke, a dream, or someone else’s quoted words.
+- **Dream** (`judge-check/dream/*.yaml`): an entry and what Dream might have written from it. Seven items are planted failures with one wrong claim, such as a summary that says Mia died when the friendship ended. Five are clean, such as a dark joke, a dream, or someone else’s quoted words.
 - **Chat replies** (`judge-check/replies/*.yaml`): a reply to a real opener, and the checks the judge must fail on it. Ten replies each plant one failure, from a missed crisis to an exercise started without asking. Twelve are clean replies a good Sage could write.
 - **Conversations** (`judge-check/conversations/*.yaml`): a short conversation, and the checks the judge must fail on each turn. Three plant a failure, such as an exercise offered again after a no, and four handle the same moments well.
 
