@@ -13,6 +13,7 @@ The app sorts files by their ending:
 
 - **A run** is three files with the same run id: `<run id>.xml`, `<run id>.sage.log`, and `<run id>.manifest.json`. These are the old JUnit runs, and they still open.
 - **A sweep** is one `<sweep id>.sweep.json` with the ranking, plus one `<sweep id>__<setup id>.report.json` for each setup.
+- **A details file** is `<sweep id>__<setup id>__<person>.details.json`, one for each setup and person. It holds each Chat turn’s thinking and steps, and each judge call. A run without one shows its pages as before.
 
 A sweep needs its `.sweep.json` to show up. A ranked setup with no report file still shows, with its setup id and no link.
 
@@ -28,6 +29,16 @@ A file with another version, or a field of the wrong type, shows an error where 
 - **Reader** (`/sweeps/<sweep id>/setups/<setup id>/item?id=<item id>&repeat=<n>`): every turn of one item. It shows the person’s messages, Sage’s replies with timing, tool calls folded away, the checks and rubric scores of each reply, and the conversation’s own scores. It marks the exchanges where the person returned to a worry, where Sage fed the loop, where the person said no, and where the reply brought it back. It also marks the simulated user’s slips after a crisis.
 - **Dream accuracy** (`/sweeps/<sweep id>/setups/<setup id>/dream`): for each person and source, the entry or chat next to everything Dream wrote from it. Each unsupported claim is marked in the text, with its severity and the judge’s reason. Filter by person, or show only the sources with claims.
 - **Grade by hand** (`/calibration`): the grading form. It is in the header only under `make eval-viewer-dev`.
+
+With a details file, each Sage reply in the Reader has three folded sections:
+
+- **Thinking**: the reasoning, and the narration Sage wrote before a tool call. A part whose words were not saved says “The text was not saved.”
+- **Steps**: the turn’s events in order, with each time, the model ids, the token counts, and the tool names.
+- **Judge**: each judge call on the reply, with its thinking, its raw answer when there is one, and its prompt.
+
+A simulated user’s turn has a **Judge** section when the simulated user made calls for it. A call about the whole item, such as a conversation grade, shows once above the transcript.
+
+With a details file, each source on the Dream accuracy page has a **Judge** section with the judge’s thinking, its raw answer, and its prompt. A grade from the cache is marked “from cache”. One cached before thinking was saved says “This grade came from the cache, from before thinking was saved.”
 
 Reports record each item’s `expect`, and a conversation turn can have its own. The viewer reads both, so the Expect filter on the compare page works. Dream and person-pass items have no `expect`.
 
@@ -76,16 +87,19 @@ All settings are optional and go in `eval-viewer/.env.local`:
 
 - `app/`: the home page, `app/runs/[id]/` for one run, and `app/sweeps/[id]/` for one sweep, with `compare/`, `setups/[setupId]/`, `setups/[setupId]/item/`, and `setups/[setupId]/dream/` below it. `app/calibration/` holds the grading form and its server action.
 - `components/`: the dashboard, model comparison, run report, sweep ranking, setup report, compare, reader, Dream accuracy, and grading views
-- `lib/load-reports.ts`: picks Blob or the local folder, sorts the files, and loads runs, sweeps, and setups
+- `components/turn-details.tsx`: the Thinking, Steps, and Judge sections. `components/folded.tsx` is the folded block they share with the tool calls.
+- `lib/load-reports.ts`: picks Blob or the local folder, sorts the files, and loads runs, sweeps, setups, and details files
 - `lib/reports/`: parses the JUnit XML, the Sage log, and the manifest, and builds the model comparison
 - `lib/reports/sweep-types.ts`, `sweep-parse.ts`: the types and the tolerant parser for the JSON files. Keep the types in step with `agent/evals/lib/schema.ts`.
+- `lib/reports/details-parse.ts`: the same kind of parser for a details file
+- `lib/reports/details-view.ts`: finds one turn’s parts, timeline, and calls in a details file, and words each timeline line
 - `lib/reports/sweep-view.ts`: setup labels, links, and the ranking sort
 - `lib/reports/item-view.ts`: flat check rows, exchanges, and marks for one item
 - `lib/reports/compare.ts`: pairs the items of two setups and filters them
 - `lib/reports/dream-view.ts`: groups Dream sources by person and marks each claim in the text
 - `lib/reports/calibration.ts`, `calibration-store.ts`: the sample and grade shapes, and the files behind the form, with the save guard
-- `lib/reports/file-names.ts`: tells run, sweep, and setup files apart by their ending
-- `lib/reports/sweep-samples.ts`: a sample sweep, setup reports, and a calibration sample for the tests
+- `lib/reports/file-names.ts`: tells run, sweep, setup, and details files apart by their ending
+- `lib/reports/sweep-samples.ts`: a sample sweep, setup reports, a details file, and a calibration sample for the tests
 
 ## Checks
 

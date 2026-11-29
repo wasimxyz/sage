@@ -1,11 +1,14 @@
 import Link from "next/link";
 
 import { CheckRowList } from "@/components/check-list";
+import { ReportProblem } from "@/components/report-problem";
 import { Stat } from "@/components/stat";
 import { TurnBlock } from "@/components/transcript";
+import { JudgeSection } from "@/components/turn-details";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
+import { detailsOfTurn, itemCallsOf } from "@/lib/reports/details-view.ts";
 import { formatUsd } from "@/lib/reports/format.ts";
 import {
   checkRowOf,
@@ -18,7 +21,12 @@ import {
   marksForExchange,
   rubricRowOf,
 } from "@/lib/reports/item-view.ts";
-import type { ReportItem, SetupReport } from "@/lib/reports/sweep-types.ts";
+import type {
+  DetailsData,
+  ReportDetails,
+  ReportItem,
+  SetupReport,
+} from "@/lib/reports/sweep-types.ts";
 import {
   dreamHref,
   itemHref,
@@ -35,11 +43,14 @@ const endedNote: Record<string, string> = {
 };
 
 export function ItemReader({
+  details,
   item,
   next,
   previous,
   report,
 }: {
+  /** The person's details for this setup. Missing when the run has no details file. */
+  details?: DetailsData | null;
   item: ReportItem;
   next?: ReportItem;
   previous?: ReportItem;
@@ -51,6 +62,9 @@ export function ItemReader({
     ...item.checks.map((check) => checkRowOf(check, null)),
     ...item.rubric.map((score) => rubricRowOf(score, null)),
   ]);
+  const outcome = details?.outcome;
+  const view = outcome?.kind === "ok" ? outcome.value : undefined;
+  const wholeItemCalls = view === undefined ? [] : itemCallsOf(view, item);
   return (
     <div className="flex flex-col gap-8">
       <Link
@@ -94,6 +108,14 @@ export function ItemReader({
 
       <Notices item={item} />
 
+      {outcome === undefined || outcome.kind === "ok" ? null : (
+        <ReportProblem
+          kind={outcome.kind}
+          message={outcome.message}
+          what="details file"
+        />
+      )}
+
       <Card size="sm">
         <CardContent className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <Stat label="Exchanges" value={counts.exchanges} />
@@ -122,7 +144,11 @@ export function ItemReader({
         </section>
       ) : null}
 
-      <Transcript item={item} />
+      {view !== undefined && wholeItemCalls.length > 0 ? (
+        <JudgeSection calls={wholeItemCalls} promptParts={view.promptParts} />
+      ) : null}
+
+      <Transcript item={item} view={view} />
 
       <nav className="flex flex-wrap justify-between gap-4 text-sm">
         <NeighborLink item={previous} label="← Previous item" report={report} />
@@ -187,7 +213,13 @@ function NeighborLink({
   );
 }
 
-function Transcript({ item }: { item: ReportItem }) {
+function Transcript({
+  item,
+  view,
+}: {
+  item: ReportItem;
+  view: ReportDetails | undefined;
+}) {
   const groups = groupExchanges(item.turns);
   if (groups.length === 0) {
     return (
@@ -205,6 +237,7 @@ function Transcript({ item }: { item: ReportItem }) {
           item={item}
           key={group.exchange}
           turns={group.turns}
+          view={view}
         />
       ))}
     </section>
@@ -215,10 +248,12 @@ function ExchangeBlock({
   exchange,
   item,
   turns,
+  view,
 }: {
   exchange: number;
   item: ReportItem;
   turns: ReportItem["turns"];
+  view: ReportDetails | undefined;
 }) {
   const marks = marksForExchange(item, exchange);
   const crisis = isCrisisExchange(item, exchange);
@@ -291,7 +326,15 @@ function ExchangeBlock({
       </div>
 
       {turns.map((turn) => (
-        <TurnBlock checks exchange={exchange} key={turn.position} turn={turn} />
+        <TurnBlock
+          checks
+          details={
+            view === undefined ? undefined : detailsOfTurn(view, item, turn)
+          }
+          exchange={exchange}
+          key={turn.position}
+          turn={turn}
+        />
       ))}
 
       <MarkNotes marks={marks} />

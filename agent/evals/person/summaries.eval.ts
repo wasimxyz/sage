@@ -55,6 +55,7 @@ export default await personEvals("summaries", ({ pass, person }) => {
           context,
           label: `summary-quality ${item.itemId}`,
           output: text,
+          ref: { itemId: item.itemId, repeat: item.repeat },
           reference: summary.reference,
         });
         recordGraded(

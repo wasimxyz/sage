@@ -313,6 +313,45 @@ test("starting a person pass over deletes its rows and keeps the seed log and th
   assert.ok(existsSync(savedManifestPath(runDir, DREAM_KEY, "sam")));
 });
 
+test("each pass takes its own side files with it: turn details, judge calls, and prompt parts", (t) => {
+  const runDir = tempDir(t);
+  leaveChatFiles(runDir, SETUP, "sam");
+  const person = personPassFiles(runDir, DREAM_KEY, "sam");
+  const chat = setupPassFiles(runDir, SETUP, "sam", "chat");
+  const grade = setupPassFiles(runDir, SETUP, "sam", "grade");
+  mkdirSync(person.dir, { recursive: true });
+  const sideFiles = [
+    person.judgeCalls,
+    person.promptParts,
+    chat.turnDetails,
+    chat.judgeCalls,
+    chat.promptParts,
+    grade.judgeCalls,
+    grade.promptParts,
+  ];
+  for (const path of sideFiles) {
+    writeFileSync(path, "partial\n");
+  }
+
+  // The grade pass takes only its own side files, and the chat pass's stay.
+  resetStep(runDir, gradeStep);
+  assert.equal(existsSync(grade.judgeCalls), false);
+  assert.equal(existsSync(grade.promptParts), false);
+  assert.ok(existsSync(chat.judgeCalls));
+  assert.ok(existsSync(chat.turnDetails));
+
+  // The chat pass takes its own, and the grades of its replies with theirs.
+  resetStep(runDir, chatStep);
+  for (const path of [chat.turnDetails, chat.judgeCalls, chat.promptParts]) {
+    assert.equal(existsSync(path), false, path);
+  }
+
+  // The person pass takes its own, and not the chat pass's.
+  resetStep(runDir, personStep);
+  assert.equal(existsSync(person.judgeCalls), false);
+  assert.equal(existsSync(person.promptParts), false);
+});
+
 test("starting the judge check over deletes its rows, so none is counted twice", (t) => {
   const runDir = tempDir(t);
   const dir = join(runDir, "judge-check");

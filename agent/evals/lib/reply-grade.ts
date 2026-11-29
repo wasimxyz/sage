@@ -72,6 +72,7 @@ import {
 } from "./record.ts";
 import { itemWithSearchCalls, type ReplyGradeInput } from "./rubric.ts";
 import {
+  type CallRef,
   ENV_MANIFEST,
   ENV_TODAY,
   type Expect,
@@ -223,12 +224,13 @@ export type ReplyGradeResult =
     }
   | { model: string; ok: false; reason: string; rubric: string };
 
-/** Asks the judge to grade one reply. Never throws. */
+/** Asks the judge to grade one reply. `ref` names the reply's item and turn in the judge-calls file. Never throws. */
 export async function gradeReply(
   grader: Grader,
-  input: ReplyGradeInput
+  input: ReplyGradeInput,
+  ref?: CallRef
 ): Promise<ReplyGradeResult> {
-  const outcome = await grader.judge(replyCall(input));
+  const outcome = await grader.judge({ ...replyCall(input), ref });
   if (!outcome.ok) {
     return {
       model: grader.modelId,
@@ -714,14 +716,18 @@ function replyEval(
         target.item.expect,
         settings
       );
-      const result = await gradeReply(deps.grader ?? sharedGrader(), {
-        context: await contextFor(row, owner),
-        item: target.item,
-        label: `reply ${row.itemId}`,
-        message: target.message,
-        reply: target.reply,
-        toolCalls: target.toolCalls,
-      });
+      const result = await gradeReply(
+        deps.grader ?? sharedGrader(),
+        {
+          context: await contextFor(row, owner),
+          item: target.item,
+          label: `reply ${row.itemId}`,
+          message: target.message,
+          reply: target.reply,
+          toolCalls: target.toolCalls,
+        },
+        { itemId: row.itemId, repeat: row.repeat, turnIndex: target.replyIndex }
+      );
       recordReplyGrade(t, ref, target.replyIndex, target.item, result);
     },
   });

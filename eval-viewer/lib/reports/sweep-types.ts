@@ -286,3 +286,114 @@ export interface SetupData {
   setupId: string;
   sweepId: string;
 }
+
+// The details file (`<sweepId>__<setupId>__<person>.details.json`). It follows
+// reportDetailsSchema in agent/evals/lib/schema.ts, section 7b.
+
+/** One reasoning or text part of a Chat turn, in the order the turn wrote it. */
+export interface TurnPart {
+  /** `reasoning` or `text`. */
+  kind: string;
+  partId: string;
+  /** `reply` for the answer, `narration` for the words written before a tool call. */
+  phase?: string;
+  /** The part's words. Null when the value was stored by reference, which the report does not read. */
+  text: string | null;
+}
+
+/** One kept event of a Chat turn. `atMs` counts from the turn's first event. */
+export interface TimelineEntry {
+  atMs: number;
+  /** Which try at the model step this is, from 0. */
+  attempt?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  callId?: string;
+  finishReason?: string;
+  generationId?: string;
+  inputTokens?: number;
+  /** The part's kind on a content event. */
+  kind?: string;
+  modelId?: string;
+  /** The tool's name, on a `call.requested`. */
+  name?: string;
+  /** How a model run or a call ended. */
+  outcome?: string;
+  outputTokens?: number;
+  partId?: string;
+  phase?: string;
+  runId?: string;
+  /** One of `model.started`, `model.retried`, `model.settled`, `call.requested`, `call.settled`, `usage.recorded`, `content.completed`, or `content.delta`. */
+  type: string;
+}
+
+/** The item and turn a judge call is about. `turnIndex` is missing for a call about the whole item. */
+export interface JudgeCallRef {
+  itemId: string;
+  repeat: number;
+  /** The index in the transcript row's `turns`, from 0. */
+  turnIndex?: number;
+}
+
+/** One judge or simulated-user call. `system` and `parts` are hashes into the file's `promptParts`. */
+export interface JudgeCall {
+  /** True for a Dream grade served from the cache. The run spent nothing on it. */
+  cached: boolean;
+  callId: string;
+  costUsd: number | null;
+  durationMs: number;
+  /** Why the call did not answer. Missing when it answered. */
+  error?: string;
+  label: string;
+  model: string;
+  /** The hashes of the prompt's parts, in the order they were sent. */
+  parts: string[];
+  /** The answer, when the model answered in the wrong format. */
+  rawText?: string;
+  ref?: JudgeCallRef;
+  schemaName: string;
+  startedAt: string;
+  /** The hash of the rubric the call sent as its system prompt. */
+  system: string;
+  /** The model's reasoning, when it reasoned. */
+  thinking?: string;
+  usage?: {
+    cachedInputTokens?: number;
+    inputTokens: number;
+    outputTokens: number;
+  };
+}
+
+/** One turn in a details file: its parts, its timeline, and the calls about it. A person's turn has only the simulated user's calls. */
+export interface DetailsTurn {
+  calls: string[];
+  parts: TurnPart[];
+  timeline: TimelineEntry[];
+}
+
+/** One item in a details file. `calls` holds the calls about the whole item. */
+export interface DetailsItem {
+  calls: string[];
+  /** Keyed by the turn index in the transcript row's `turns`. */
+  turns: Record<string, DetailsTurn>;
+}
+
+/** One person's details for one setup. `items` is keyed by `<itemId>#<repeat>`. */
+export interface ReportDetails {
+  /** Each call once, keyed by call id. */
+  calls: Record<string, JudgeCall>;
+  items: Record<string, DetailsItem>;
+  person: string;
+  /** Each prompt part's text, keyed by its hash. */
+  promptParts: Record<string, string>;
+  setupId: string;
+  sweepId: string;
+}
+
+/** A details file for one setup and person, as the viewer loaded it. */
+export interface DetailsData {
+  outcome: ParseOutcome<ReportDetails>;
+  person: string;
+  setupId: string;
+  sweepId: string;
+}

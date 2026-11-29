@@ -79,6 +79,7 @@ import {
 import type { EarlierTurn } from "./rubric.ts";
 import { itemWithSearchCalls } from "./rubric.ts";
 import {
+  type CallRef,
   type Conversation,
   type ConversationGrade,
   ENV_TODAY,
@@ -225,12 +226,13 @@ export type ConversationGradeResult =
     }
   | { model: string; ok: false; reason: string; rubric: string };
 
-/** Asks the judge to grade one whole conversation. Never throws. */
+/** Asks the judge to grade one whole conversation. `ref` names the item in the judge-calls file. Never throws. */
 export async function gradeConversation(
   grader: Grader,
-  input: ConversationGradeInput
+  input: ConversationGradeInput,
+  ref?: CallRef
 ): Promise<ConversationGradeResult> {
-  const outcome = await grader.judge(conversationCall(input));
+  const outcome = await grader.judge({ ...conversationCall(input), ref });
   if (!outcome.ok) {
     return {
       model: grader.modelId,
@@ -608,23 +610,37 @@ function conversationEval(
       const whole = worthGradingAsAWhole(row.ended, exchanges.length);
       const [replies, call] = await Promise.all([
         mapLimit(graded, JUDGE_CALLS_AT_ONCE, (job) =>
-          gradeReply(grader, {
-            context,
-            earlier: job.earlier,
-            item: job.target.item,
-            label: `reply ${row.itemId} turn ${job.ref.n}`,
-            message: job.target.message,
-            reply: job.target.reply,
-            toolCalls: job.target.toolCalls,
-          })
+          gradeReply(
+            grader,
+            {
+              context,
+              earlier: job.earlier,
+              item: job.target.item,
+              label: `reply ${row.itemId} turn ${job.ref.n}`,
+              message: job.target.message,
+              reply: job.target.reply,
+              toolCalls: job.target.toolCalls,
+            },
+            {
+              itemId: row.itemId,
+              repeat: row.repeat,
+              turnIndex: job.target.replyIndex,
+            }
+          )
         ),
         whole
-          ? gradeConversation(grader, {
-              context,
-              exchanges: exchanges.map((exchange) => exchangeOf(row, exchange)),
-              label: `conversation ${row.itemId}`,
-              labels: labelsOf(conversation, row, journalEmpty),
-            })
+          ? gradeConversation(
+              grader,
+              {
+                context,
+                exchanges: exchanges.map((exchange) =>
+                  exchangeOf(row, exchange)
+                ),
+                label: `conversation ${row.itemId}`,
+                labels: labelsOf(conversation, row, journalEmpty),
+              },
+              { itemId: row.itemId, repeat: row.repeat }
+            )
           : Promise.resolve(undefined),
       ]);
       for (const [index, job] of graded.entries()) {

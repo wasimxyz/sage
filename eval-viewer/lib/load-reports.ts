@@ -5,12 +5,15 @@ import { connection } from "next/server";
 import { cache } from "react";
 
 import { assembleReport, summaryFromXml } from "./reports/assemble.ts";
+import { parseDetailsFile } from "./reports/details-parse.ts";
 import {
   classifyReportFile,
+  detailsKey,
   sweepSummarySuffix,
 } from "./reports/file-names.ts";
 import { parseSetupReport, parseSweepSummary } from "./reports/sweep-parse.ts";
 import type {
+  DetailsData,
   ParseOutcome,
   SetupData,
   SetupReport,
@@ -41,8 +44,12 @@ interface RunFileIndex {
   xml?: string;
 }
 
-/** The files of one sweep. `summaryTime` is when the summary file was written. */
+/**
+ * The files of one sweep. `summaryTime` is when the summary file was written.
+ * `details` is keyed by `detailsKey`, the setup id and the person.
+ */
 interface SweepFileIndex {
+  details: Map<string, string>;
   setups: Map<string, string>;
   summary?: string;
   summaryTime?: string;
@@ -167,6 +174,32 @@ export const loadSetupReport = cache(
     }
     return {
       outcome: await readOutcome(path, parseSetupReport, "setup report"),
+      setupId,
+      sweepId,
+    };
+  }
+);
+
+/**
+ * One person's details for one setup, or null when the run has no details file.
+ * Older runs have none, so a missing file is not an error.
+ */
+export const loadDetails = cache(
+  async (
+    sweepId: string,
+    setupId: string,
+    person: string
+  ): Promise<DetailsData | null> => {
+    await connection();
+    const path = (await listIndexedFiles()).sweeps
+      .get(sweepId)
+      ?.details.get(detailsKey(setupId, person));
+    if (path === undefined) {
+      return null;
+    }
+    return {
+      outcome: await readOutcome(path, parseDetailsFile, "details file"),
+      person,
       setupId,
       sweepId,
     };
@@ -334,6 +367,13 @@ function addToIndex(
   if (file === undefined) {
     return;
   }
+  if (file.kind === "details") {
+    sweepEntry(index, file.sweepId).details.set(
+      detailsKey(file.setupId, file.person),
+      pathname
+    );
+    return;
+  }
   if (file.kind === "setup") {
     sweepEntry(index, file.sweepId).setups.set(file.setupId, pathname);
     return;
@@ -363,7 +403,7 @@ function sweepEntry(index: ReportIndex, sweepId: string): SweepFileIndex {
   if (existing !== undefined) {
     return existing;
   }
-  const created: SweepFileIndex = { setups: new Map() };
+  const created: SweepFileIndex = { details: new Map(), setups: new Map() };
   index.sweeps.set(sweepId, created);
   return created;
 }

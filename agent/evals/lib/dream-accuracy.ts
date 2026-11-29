@@ -47,6 +47,7 @@ import {
   type ScoreHost,
 } from "./record.ts";
 import type {
+  CallRef,
   DreamItemKind,
   DreamSourceReport,
   UnsupportedClaim,
@@ -488,25 +489,35 @@ export type DreamGradeResult =
     }
   | { model: string; ok: false; reason: string; rubric: string };
 
-/** Asks the judge about one source, or answers from the cache. Never throws. */
+/**
+ * Asks the judge about one source, or answers from the cache. A cached grade is
+ * still logged as a call that spent nothing, with the thinking it was graded
+ * with. Never throws.
+ */
 export async function gradeDreamSource(input: {
   cache: GradeCache;
   context: string;
   grader: Grader;
   itemId: string;
+  /** The item and repeat the grade is about, for the judge-calls file. */
+  ref?: CallRef;
   source: DreamSource;
 }): Promise<DreamGradeResult> {
   const { cache, context, grader, itemId, source } = input;
-  const call = dreamSourceCall({
-    context,
-    label: `dream-accuracy ${itemId}`,
-    source,
-  });
+  const call = {
+    ...dreamSourceCall({
+      context,
+      label: `dream-accuracy ${itemId}`,
+      source,
+    }),
+    ref: input.ref,
+  };
   const inputHash = inputHashOf({ context, item: call.item });
   const hit = cache.get(itemId, inputHash);
   if (hit !== undefined) {
     return {
       cached: true,
+      callId: grader.recordCached?.(call, hit.thinking),
       claims: hit.claims,
       model: grader.modelId,
       ok: true,
@@ -530,6 +541,7 @@ export async function gradeDreamSource(input: {
     itemId,
     model: grader.modelId,
     rubric: grader.dreamRubric,
+    ...(outcome.thinking === undefined ? {} : { thinking: outcome.thinking }),
   });
   return {
     cached: false,
@@ -863,6 +875,7 @@ export function dreamAccuracyEvals(
           context,
           grader,
           itemId: item.itemId,
+          ref: { itemId: item.itemId, repeat: item.repeat },
           source,
         });
         recordDreamGrade(t, item, source, result);

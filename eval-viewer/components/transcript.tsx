@@ -1,5 +1,8 @@
 import { CheckRowList } from "@/components/check-list";
+import { Folded } from "@/components/folded";
+import { TurnDetails } from "@/components/turn-details";
 import { Badge } from "@/components/ui/badge";
+import type { TurnDetailsView } from "@/lib/reports/details-view.ts";
 import { formatMs } from "@/lib/reports/format.ts";
 import {
   failuresFirst,
@@ -45,42 +48,41 @@ export function ToolCalls({ calls }: { calls: ToolCallView[] }) {
     return null;
   }
   return (
-    <details className="rounded-md border">
-      <summary className="text-muted-foreground px-3 py-2 text-xs">
-        {toolCallSummary(calls)}
-      </summary>
-      <div className="flex flex-col gap-3 border-t px-3 py-3">
-        {calls.map((call, index) => (
-          <div
-            className="flex flex-col gap-2 border-b border-dashed pb-3 last:border-b-0 last:pb-0"
-            // biome-ignore lint/suspicious/noArrayIndexKey: a turn can call the same tool twice, and the list never reorders
-            key={`${call.name}-${index}`}
-          >
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-mono text-xs font-medium">{call.name}</span>
-              {call.status === "completed" ? null : (
-                <Badge variant="destructive">{call.status}</Badge>
-              )}
-            </div>
-            <JsonBlock label="Input" value={call.input} />
-            <JsonBlock label="Output" value={call.output} />
+    <Folded summary={toolCallSummary(calls)}>
+      {calls.map((call, index) => (
+        <div
+          className="flex flex-col gap-2 border-b border-dashed pb-3 last:border-b-0 last:pb-0"
+          // biome-ignore lint/suspicious/noArrayIndexKey: a turn can call the same tool twice, and the list never reorders
+          key={`${call.name}-${index}`}
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-mono text-xs font-medium">{call.name}</span>
+            {call.status === "completed" ? null : (
+              <Badge variant="destructive">{call.status}</Badge>
+            )}
           </div>
-        ))}
-      </div>
-    </details>
+          <JsonBlock label="Input" value={call.input} />
+          <JsonBlock label="Output" value={call.output} />
+        </div>
+      ))}
+    </Folded>
   );
 }
 
 /**
  * One message of an item. With `checks`, the turn's own checks and rubric
- * scores follow it, failures first.
+ * scores follow it, failures first. With `details`, the turn's Thinking, Steps,
+ * and Judge sections follow the checks, folded away.
  */
 export function TurnBlock({
   checks = false,
+  details,
   exchange,
   turn,
 }: {
   checks?: boolean;
+  /** What the details file holds for this turn. Missing when the run has no details file. */
+  details?: TurnDetailsView;
   exchange: number;
   turn: ReportTurn;
 }) {
@@ -144,6 +146,9 @@ export function TurnBlock({
           <CheckRowList rows={failuresFirst(turnCheckRows(turn, exchange))} />
         </div>
       ) : null}
+      {details === undefined ? null : (
+        <TurnDetails details={details} isPerson={isPerson} />
+      )}
     </div>
   );
 }

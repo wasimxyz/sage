@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
+import { appendJudgeCall, writeTurnDetails } from "../../evals/lib/details.ts";
 import {
   collectSetupData,
   personPassFiles,
@@ -106,12 +107,50 @@ test("collectSetupData gathers the person, chat, and grade rows for a setup", (t
   assert.equal(data.transcripts.length, 2);
 });
 
+test("collectSetupData reads the side files of each person's passes for the setup, and they are not rows", (t) => {
+  const runDir = tempDir(t);
+  const dreamKeyId = "abcdef0123";
+  const person = personPassFiles(runDir, dreamKeyId, "sam");
+  mkdirSync(person.dir, { recursive: true });
+  appendJudgeCall(person.results, {
+    callId: "call-person",
+    durationMs: 4,
+    label: "fact-factuality sam/fact/1",
+    model: "acme/judge-1",
+    parts: [],
+    ref: { itemId: "sam/fact/1", repeat: 1 },
+    schemaName: "factuality_grade",
+    startedAt: "2026-11-10T03:00:00.000Z",
+    system: "aaaaaaaaaaaaaaaa",
+  });
+  const chat = setupPassFiles(runDir, setupId, "sam", "chat");
+  mkdirSync(chat.dir, { recursive: true });
+  writeTurnDetails({ itemId: "sam/chat/1", repeat: 1 }, 1, [], {
+    SAGE_EVAL_RESULTS: chat.results,
+  });
+
+  const data = collectSetupData(runDir, { dreamKeyId, setupId }, ["sam", "jo"]);
+  assert.deepEqual(
+    data.details.map((detail) => detail.person),
+    ["sam"]
+  );
+  assert.deepEqual(
+    data.details[0].judgeCalls.map((row) => row.callId),
+    ["call-person"]
+  );
+  assert.deepEqual(
+    data.details[0].turnDetails.map((row) => [row.itemId, row.turnIndex]),
+    [["sam/chat/1", 1]]
+  );
+  assert.deepEqual(data.rows, []);
+});
+
 test("a setup that never ran has no rows", (t) => {
   const runDir = tempDir(t);
   const data = collectSetupData(runDir, { dreamKeyId: "abcdef0123", setupId }, [
     "sam",
   ]);
-  assert.deepEqual(data, { rows: [], transcripts: [] });
+  assert.deepEqual(data, { details: [], rows: [], transcripts: [] });
 });
 
 test("a damaged results file is reported and reads as empty", (t) => {

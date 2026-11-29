@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
 import type { EveEvalToolCall, EveEvalTurn } from "eve/evals";
 
 import { type ChatQuestion, runChatQuestion } from "./chat-turn.ts";
+import { loadTurnDetails, sideFilesOf } from "./details.ts";
 import { makeItem, type ScoreHost } from "./record.ts";
 import {
   expandSetups,
@@ -133,6 +137,84 @@ const plain: ChatQuestion = {
 function labels(h: Harness): string[] {
   return h.scores.map((entry) => entry.label ?? "");
 }
+
+/** Runs `body` with the results file set, as the chat pass has it, and puts the variable back. */
+async function withResults(
+  body: (results: string) => Promise<void>
+): Promise<void> {
+  const results = join(
+    mkdtempSync(join(tmpdir(), "sage-chat-details-")),
+    "chat.results.jsonl"
+  );
+  const before = process.env.SAGE_EVAL_RESULTS;
+  process.env.SAGE_EVAL_RESULTS = results;
+  try {
+    await body(results);
+  } finally {
+    if (before === undefined) {
+      delete process.env.SAGE_EVAL_RESULTS;
+    } else {
+      process.env.SAGE_EVAL_RESULTS = before;
+    }
+  }
+}
+
+test("a chat turn writes one turn-details row at turn index 1, with its reasoning and reply", () =>
+  withResults(async (results) => {
+    const h = harness(() =>
+      Promise.resolve({
+        events: [
+          event("delivery.consumed", 0, {
+            parts: [{ kind: "text", text: "How is Jordan?" }],
+          }),
+          event("model.started", 10, {
+            attempt: 0,
+            modelId: "qwen3:8b",
+            runId: "run_0",
+          }),
+          event("content.completed", 400, {
+            kind: "reasoning",
+            partId: "r1",
+            runId: "run_0",
+            value: "Think.",
+          }),
+          event("content.completed", 900, {
+            kind: "text",
+            partId: "t1",
+            phase: "reply",
+            runId: "run_0",
+            value: "Jordan is well.",
+          }),
+          event("turn.settled", 1000, { outcome: "completed" }),
+        ],
+        interactions: [],
+        reply: "Jordan is well.",
+        status: "completed",
+        toolCalls: [],
+      } as unknown as EveEvalTurn)
+    );
+    await runChatQuestion(h.t, item, plain, setupOf());
+    const rows = loadTurnDetails(sideFilesOf(results).turnDetails);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].itemId, "engaged/chat/1");
+    assert.equal(rows[0].repeat, 1);
+    assert.equal(rows[0].turnIndex, 1);
+    assert.deepEqual(rows[0].parts, [
+      { kind: "reasoning", partId: "r1", text: "Think." },
+      { kind: "text", partId: "t1", phase: "reply", text: "Jordan is well." },
+    ]);
+  }));
+
+test("a turn that failed to send still writes its row, with no parts", () =>
+  withResults(async (results) => {
+    const h = harness(() => Promise.reject(new Error("Stream closed")));
+    await runChatQuestion(h.t, item, plain, setupOf());
+    const rows = loadTurnDetails(sideFilesOf(results).turnDetails);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].turnIndex, 1);
+    assert.deepEqual(rows[0].parts, []);
+    assert.deepEqual(rows[0].timeline, []);
+  }));
 
 test("a good turn passes turn-works and writes a valid transcript row", async () => {
   const h = harness(() =>
