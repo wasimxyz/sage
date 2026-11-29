@@ -23,11 +23,11 @@ Keep a backup of the private key outside the repository. If you lose it, install
 
 To replace the key, generate a new one, store it in the secret, and put the public key it prints in `app.json`:
 
-```bash
+```sh
 native update keygen --private-key ~/.keys/sage-update.key
 ```
 
-```bash
+```sh
 base64 -i ~/.keys/sage-update.key | gh secret set UPDATE_PRIVATE_KEY
 ```
 
@@ -40,7 +40,7 @@ The packaged app carries a pinned Ollama. `scripts/fetch-ollama.sh` holds its ve
 1. Open the [Ollama releases page](https://github.com/ollama/ollama/releases) and find the new release. Take the SHA-256 of `ollama-darwin.tgz` from that release’s `sha256sum.txt`, and the SHA-256 of `LICENSE` at its tag.
 2. Change `OLLAMA_VERSION`, `expected_sha`, and `license_sha` in `scripts/fetch-ollama.sh`.
 3. Run `make package`, then check that `Sage.app/Contents/Resources/ollama/ollama --version` prints the new version and that `lipo -archs` on that file still says `arm64`.
-4. Send the change as a small PR of its own, as the Node.js bump was.
+4. Send the change as a small PR of its own.
 
 ## Cut a release
 
@@ -50,7 +50,7 @@ A release starts with a version bump and ends with a tag on `main`.
 2. Merge the change to `main`.
 3. Tag the merge commit and push the tag:
 
-```bash
+```sh
 git tag v0.1.1
 git push origin v0.1.1
 ```
@@ -75,7 +75,7 @@ GitHub writes the release notes. The feed’s own notes are empty, so the update
 
 A failure before step 7 publishes nothing. Fix the cause, delete the tag, and push it again:
 
-```bash
+```sh
 git tag -d v0.1.1
 git push origin :refs/tags/v0.1.1
 ```
@@ -84,7 +84,9 @@ A failure during step 7 can leave a draft release. Delete the draft on GitHub fi
 
 ## Install a release
 
-macOS blocks the first launch of an ad-hoc signed app. Open the DMG, drag Sage to Applications, and open it once. On macOS 15 and later, go to System Settings > Privacy & Security and choose **Open Anyway** next to the message about Sage. On earlier versions, Control-click Sage and choose **Open**.
+macOS blocks the first launch of an ad-hoc signed app. Open the DMG, drag Sage to Applications, and open it once.
+
+On macOS 15 and later, go to System Settings > Privacy & Security and choose **Open Anyway** next to the message about Sage. On earlier versions, Control-click Sage and choose **Open**.
 
 Updates replace the app in place, so keep Sage in a folder you can write to.
 
@@ -92,7 +94,9 @@ Updates replace the app in place, so keep Sage in a folder you can write to.
 
 Sage fetches the feed from `https://github.com/wasimxyz/sage/releases/latest/download/native-update.json` when it starts, and stays quiet unless a newer version exists. You can also choose **Check for updates** in the Sage menu. Sage Local, the build that `make package-local` makes, has no update feed, so it checks nothing and has no **Check for updates** item.
 
-When a newer version exists, Sage offers **Install Update**. It checks the feed signature against the public key in the app, downloads the ZIP, and checks the ZIP’s size and SHA-256 against the signed feed. Then it quits, replaces the app, and opens the new one. If the swap fails, it puts the old app back.
+When a newer version exists, Sage offers **Install Update**. It checks the feed signature against the public key in the app, downloads the ZIP, and checks the ZIP’s size and SHA-256 against the signed feed. Then it quits, replaces the app, and opens the new one.
+
+If the swap fails, it puts the old app back.
 
 Some limits to know:
 

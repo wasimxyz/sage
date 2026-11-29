@@ -1,6 +1,6 @@
 # Eval viewer
 
-The Next.js app that ranks sweeps and opens eval reports. Read `eval-viewer/README.md` and `docs/agent/evals-reports.md` first.
+The Next.js app that ranks sweeps and opens eval reports. Read `eval-viewer/README.md` and `docs/evals/reports.md` first.
 
 ## Next.js
 

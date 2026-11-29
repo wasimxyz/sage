@@ -1,0 +1,103 @@
+# How a run works
+
+This page explains what the runner does after you start a sweep: its stages, the throwaway Sage it starts for each person, the Chat servers and their token, the Dream cache, and the memory readings. [Running evals](running.md) covers the commands.
+
+## What a run does
+
+The runner works in stages and prints a heading for each one:
+
+1. **Plan.** It reads the sweep file and every person, and checks the data, such as an entry dated after 2026-11-15 or a reference that matches no entry. It picks the people the sweep covers and counts the Sage starts, Chat server starts, and model loads. A sweep that runs conversations also checks [the simulated user](chat.md#the-simulated-user).
+2. **Chat prompts and grade target.** It builds one app root for each Chat prompt and a stub grade target, and checks each with `eve info --json`.
+3. **Models and estimate.** It starts a temporary Ollama on `127.0.0.1:11436` and asks it about each model. It stops on a chat model that cannot call tools, or a summary or embedding model that cannot do its job, then prints [the estimate](running.md#the-estimate-and-the-spending-cap). `--dry-run` ends here.
+4. **Key and question.** Without a gateway key, the run stops with exit code 2. Then it asks “Continue? [y/N]”, unless you passed `--yes`.
+5. **Judge check.** It runs [the judge check](judge.md#the-judge-check). A failure stops the sweep before anything is pulled, built, or seeded.
+6. **Pull.** It pulls each missing model, then stops the temporary server so Sage can use the port.
+7. **Build.** It builds Sage with automation once for each memory value, under `zig-out/eval-mem0` and `zig-out/eval-mem1`. `zig-out/bin/Sage` stays the `make build` binary, and the runner deletes both builds on exit.
+8. **Run.** It runs one unit for each person, as the next list explains.
+9. **Reports.** It writes the reports, prints the ranking and the real hours and cost, and asks about an upload.
+
+A unit is one person under one Dream snapshot. For each unit, the runner:
+
+1. Makes a throwaway data directory and copies in the Dream snapshot when the cache has one.
+2. Starts Sage there. Sage starts its own Ollama on `127.0.0.1:11436`, because it is not in an app bundle.
+3. On a cache miss, seeds the person’s entries through the bridge with `agent/scripts/seed-dataset.ts`, waits for Dream, and saves the snapshot.
+4. Runs the person pass: extraction, summaries, retrieval, and Dream accuracy when the sweep names it.
+5. Starts a Chat server for each Chat prompt. For each setup, it loads the chat model, runs the chat pass, and hands the grade pass to a background pool.
+6. Stops Sage, copies its log and manifest to `agent/evals/reports/`, and waits for its Ollama to exit.
+
+The `new-user` unit also sends everyone’s `alsoEmpty` openers and conversations, because its journal is the empty one.
+
+Each person gets a new Sage and a new Ollama, so a model loads again for each person. Person and chat evals run one at a time, because local models cannot share the GPU well. Grade evals run four at a time, so grading one setup overlaps with generating the next.
+
+A unit that fails does not stop the sweep. The runner lists the problems at the end and exits with code 1, as it does when an eval fails. Press Ctrl-C once to stop the processes the runner started, and again to quit at once.
+
+## The eval server and its token
+
+`eve eval` sends `EVE_EVAL_AUTH_TOKEN` only to a URL target. For a local target it starts its own server with no token, so the runner starts the servers itself and points every pass at one with `--url`.
+
+For each Chat prompt of a unit, the runner:
+
+1. Starts `eve dev --no-ui --no-default-extensions --host 127.0.0.1 --port 0` from the prompt’s app root, with `SAGE_DISCOVERY_FILE` set to the throwaway `agent-server.json`. The server loads the workflow guard, and eve picks a free port.
+2. Waits on `GET /eve/v1/health`, which needs no token.
+3. Reads `token` from that file and gives it to the chat pass as `EVE_EVAL_AUTH_TOKEN`.
+
+The person and grade passes never send Chat a message. They point at a stub app built in `agent/.eval-roots/_target/` with a mock model, which carries no token. The person pass reads Sage’s local agent server directly, through the same discovery file.
+
+The runner never prints the token and never reads it from `agent/.env`, and it replaces it with `[redacted]` in logs. A bare `npm --prefix agent run eval` runs a local `eve eval` with no token, so its Chat turns get 401.
+
+## Chat prompts
+
+A Chat prompt is the `instructions.md` that Chat runs with. The runner never edits `agent/agent/`. Instead, it builds `agent/.eval-roots/<prompt>/` for each prompt in the sweep, a copy of the agent with `instructions.md` replaced:
+
+- `baseline` copies the live `instructions.md`, so every prompt runs under the same conditions.
+- Any other name is a file at `agent/evals/content/prompts/<name>.md`. `prompts/README.md` in the eval content describes them.
+- The `instructions/` folder stays as it is, and `eve info --json` must report every tool the live agent has.
+
+Git ignores `agent/.eval-roots/`.
+
+## Past chats
+
+A person’s `chats/` folder holds earlier chats with Sage, so past-chat questions have something to find. `data/README.md` in the eval content explains the format. A person with past chats is seeded in two stages:
+
+1. Sage saves each chat with `chat.save`, as the Chat screen does, and indexes its messages with `embeddings.generate`.
+2. The runner stops Sage and moves the chats to their own days in the throwaway database.
+3. It starts Sage again and runs Dream.
+
+The second step is needed because Sage stamps a saved chat with the real clock, and the core never reads `SAGE_TODAY`. Without it, a chat from 2026-09-12 would look as if it were saved on the day of the run, and “last month” would not find it. Each chat moves to noon UTC on its day, with events a minute apart, as `agent/scripts/eval/chat-times.ts` shows.
+
+The rewrite touches only the seeded chats in `app.db` in a throwaway `sage-eval-*` folder, and refuses any other path. It runs with Sage stopped, because only Sage’s loop thread writes to the database.
+
+## The Dream cache
+
+After Dream finishes, the runner copies the throwaway SQLite file and the journal-id manifest into `agent/evals/.cache/dream/<key>/`. The next run with the same inputs copies that snapshot back and skips seeding and Dream. Each person has their own snapshot, so editing one person’s entries runs Dream again for that person only.
+
+The key is a hash of these inputs:
+
+- The person’s entries and past chats
+- The summary and embedding models, with their Ollama digests
+- The Dream prompt text, or a marker for the built-in prompts
+- The memory value
+- The Dream and seeding source files that `dreamSourceFiles` and `seedSourceFiles` list in `agent/evals/lib/cache.ts`
+
+Chat settings, the judge, and `case.yaml` are not in the key, so editing a check does not run Dream again. To skip the cache for one run, use `SAGE_EVAL_CACHE=0 make eval`. To delete it, run `rm -rf agent/evals/.cache`.
+
+The Dream accuracy grades are kept in the same folder, as [The grade cache](dream.md#the-grade-cache) explains.
+
+## Memory off and on
+
+Packaged builds leave memory off, so the runner builds Sage once for each `memory` value in the sweep. `default.yaml` runs both, and `smoke.yaml` runs memory on.
+
+- With memory off, Dream writes no facts, events, or profile, and Chat has no `facts__search_memories` tool. The extraction evals skip with “Memory is off in this setup”, and the report counts them as skipped.
+- Summaries, retrieval, and Chat facts run with either build.
+- Each memory value has its own Dream snapshots. [Memories](../agent/memories.md) explains the feature.
+
+## Memory pressure
+
+A model too big for the Mac pushes memory out to swap, and everything slows down. While a setup loads its model and runs the chat pass, the runner samples two things every three seconds:
+
+- Swap in use, from `sysctl vm.swapusage`
+- The size of the models Ollama has loaded, from `/api/ps`
+
+Swap in use before the pass is the baseline, and swap growth is the highest sample above it. The runner keeps one reading for each pass in `agent/evals/.runs/<sweep id>/memory/<setup id>.jsonl`, and the report uses the worst pass. The hard check **Fits in memory** fails the setup when the growth is over `maxSwapGrowthMB`, and a setup whose swap could not be read is not judged.
+
+Other apps change swap use too, so close them before a sweep. The grade pass talks to the cloud, so it is not measured. The code is in `agent/scripts/eval/memory-pressure.ts`.

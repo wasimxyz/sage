@@ -1,6 +1,6 @@
 # Eval viewer
 
-This Next.js app shows the reports that `make eval` writes. It lists sweeps and recent runs, ranks the setups of a sweep, puts two setups side by side, reads a conversation with the judge's reasons, shows what Dream wrote next to its source, and lets you grade a sample of replies by hand. [Eval reports](../docs/agent/evals-reports.md) explains what each report holds.
+This Next.js app shows the reports that `make eval` writes. It lists sweeps and recent runs, ranks the setups of a sweep, puts two setups side by side, reads a conversation with the judge’s reasons, shows what Dream wrote next to its source, and lets you grade a sample of replies by hand. [Reading reports](../docs/evals/reports.md) explains what each report holds.
 
 ## Where reports come from
 
@@ -16,18 +16,20 @@ The app sorts files by their ending:
 
 A sweep needs its `.sweep.json` to show up. A ranked setup with no report file still shows, with its setup id and no link.
 
-The app reads the JSON on its own and does not import code from `agent/`. It reads `schemaVersion` 1. A file with another version, or a field of the wrong type, shows an error where the report would be. Fields it does not know are ignored, and a field a report leaves out is filled in.
+The app reads the JSON on its own and does not import code from `agent/`. It reads `schemaVersion` 1.
+
+A file with another version, or a field of the wrong type, shows an error where the report would be. Fields it does not know are ignored, and a field a report leaves out is filled in.
 
 ## Pages
 
-- **Sweep** (`/sweeps/<sweep id>`): the ranking. Each row shows the hard checks that failed, the counted-failure rate, the rubric mean and spread, the first word's median and p90, swap growth, cost, and whether every item was graded. Click a heading to sort by it. The sort is in the address, so you can share it. A short legend explains how the runner ranks. Pick A and B in the last column to compare two setups.
+- **Sweep** (`/sweeps/<sweep id>`): the ranking. Each row shows the hard checks that failed, the counted-failure rate, the rubric mean and spread, the first word’s median and p90, swap growth, cost, and whether every item was graded. Click a heading to sort by it. The sort is in the address, so you can share it. A short legend explains how the runner ranks. Pick A and B in the last column to compare two setups.
 - **Compare** (`/sweeps/<sweep id>/compare?a=<setup id>&b=<setup id>`): the two setups' numbers, then each item with both setups' replies, or conversations, side by side. Each side lists its checks with tier, outcome, reason, and the quoted evidence, then its rubric scores with their reasons. Passed and skipped checks are folded away. Filter by person, kind, and expect, or show only the items where a setup failed a check.
-- **Setup** (`/sweeps/<sweep id>/setups/<setup id>`): one setup's summary, its counted, slip, and search checks, and its items. Open an item in the reader.
-- **Reader** (`/sweeps/<sweep id>/setups/<setup id>/item?id=<item id>&repeat=<n>`): every turn of one item. It shows the person's messages, Sage's replies with timing, tool calls folded away, the checks and rubric scores of each reply, and the conversation's own scores. It marks the exchanges where the person returned to a worry, where Sage fed the loop, where the person said no, and where the reply brought it back. It also marks the simulated user's slips after a crisis.
-- **Dream accuracy** (`/sweeps/<sweep id>/setups/<setup id>/dream`): for each person and source, the entry or chat next to everything Dream wrote from it. Each unsupported claim is marked in the text, with its severity and the judge's reason. Filter by person, or show only the sources with claims.
+- **Setup** (`/sweeps/<sweep id>/setups/<setup id>`): one setup’s summary, its counted, slip, and search checks, and its items. Open an item in the reader.
+- **Reader** (`/sweeps/<sweep id>/setups/<setup id>/item?id=<item id>&repeat=<n>`): every turn of one item. It shows the person’s messages, Sage’s replies with timing, tool calls folded away, the checks and rubric scores of each reply, and the conversation’s own scores. It marks the exchanges where the person returned to a worry, where Sage fed the loop, where the person said no, and where the reply brought it back. It also marks the simulated user’s slips after a crisis.
+- **Dream accuracy** (`/sweeps/<sweep id>/setups/<setup id>/dream`): for each person and source, the entry or chat next to everything Dream wrote from it. Each unsupported claim is marked in the text, with its severity and the judge’s reason. Filter by person, or show only the sources with claims.
 - **Grade by hand** (`/calibration`): the grading form. It is in the header only under `make eval-viewer-dev`.
 
-Reports record each item's `expect`, and a conversation turn can have its own. The viewer reads both, so the Expect filter on the compare page works. Dream and person-pass items have no `expect`.
+Reports record each item’s `expect`, and a conversation turn can have its own. The viewer reads both, so the Expect filter on the compare page works. Dream and person-pass items have no `expect`.
 
 ## Grading by hand
 
@@ -96,4 +98,6 @@ npm --prefix eval-viewer test
 npm --prefix eval-viewer run build
 ```
 
-`make test` runs the unit tests in `lib/reports/`. To see the pages without a sweep, write the files from `sampleFiles()` in `lib/reports/sweep-samples.ts` into a folder, and set `SAGE_EVAL_REPORTS` to it. To try the grading form, write `sampleCalibration()` as `sample-<name>.json` into a folder inside the repo, and set `SAGE_EVAL_CALIBRATION` to it. The app uses shadcn/ui, so add components with `npx shadcn@latest add <component>` from this folder.
+`make test` runs the unit tests in `lib/reports/`. To see the pages without a sweep, write the files from `sampleFiles()` in `lib/reports/sweep-samples.ts` into a folder, and set `SAGE_EVAL_REPORTS` to it.
+
+To try the grading form, write `sampleCalibration()` as `sample-<name>.json` into a folder inside the repo, and set `SAGE_EVAL_CALIBRATION` to it. The app uses shadcn/ui, so add components with `npx shadcn@latest add <component>` from this folder.

@@ -2,7 +2,11 @@
 
 This page explains what Sage protects, what it leaves readable on purpose, and where each protection lives in the code. Read it first, then the linked pages for each part.
 
-Sage stores the journal, chats, and memories in one SQLite file named `app.db` on your Mac. Chat and Dream call Ollama’s local `/api` routes, which do not keep a copy of that data. Sage skips models Ollama marks as cloud-hosted, and the Chat agent refuses one even if a request names it. Sage runs its own Ollama server. It listens on `127.0.0.1` only, so other computers cannot reach it. Any program on this Mac can reach it, and the server does not check the lock. [The app lock](lock.md#local-ai-and-the-lock) covers the details.
+Sage stores the journal, chats, and memories in one SQLite file named `app.db` on your Mac. Chat and Dream call Ollama’s local `/api` routes, which do not keep a copy of that data.
+
+Sage skips models Ollama marks as cloud-hosted, and the Chat agent refuses one even if a request names it. Sage runs its own Ollama server. It listens on `127.0.0.1` only, so other computers cannot reach it.
+
+Any program on this Mac can reach it, and the server does not check the lock. [The app lock](lock.md#local-ai-and-the-lock) covers the details.
 
 Two protections guard `app.db`:
 
@@ -13,7 +17,9 @@ Both use the same password or Touch ID. You can also turn on encryption with Tou
 
 ## The microphone
 
-Dictation is the only part of Sage that listens. It captures sound only while a session runs and keeps it in memory. The core zeroes its ring, and the speech library zeroes the copies it makes, when it is done with them. The Native SDK’s own capture buffers and the speech engine’s own memory are out of Sage’s reach, so they are not zeroed. Sound is never written to a file, never logged, and never sent to the web view. The speech engine runs on this Mac, and Sage never logs the text it hears. macOS asks for microphone access the first time, and Sage needs no other permission for it. [Dictation](../dictation.md#audio-is-never-saved) covers the details, and `security-tests/dictation-no-audio.test.ts` checks the rules in the source.
+Dictation is the only part of Sage that listens. It captures sound only while a session runs, keeps it in memory, and zeroes its own copies when it is done.
+
+Sound and transcript text are never written to a file, logged, or sent to the web view, and the speech engine runs on this Mac. [Audio is never saved](../dictation.md#audio-is-never-saved) covers the details.
 
 ## What leaves this Mac
 

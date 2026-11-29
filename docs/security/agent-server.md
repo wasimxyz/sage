@@ -21,7 +21,7 @@ How the agent gets the token depends on how it started:
 
 ## Routes
 
-`GET /features` reports whether this build has memory on. In a build with memory off, the memory routes return `404`.
+In a build with memory off, the memory routes return `404`.
 
 - `GET /health`: confirms the server is up. It still needs the token.
 - `GET /features`: reports whether this build has memory on
@@ -30,7 +30,7 @@ How the agent gets the token depends on how it started:
   - With `from` and `to` and no `query`, the route lists the entries in the span without ranking them or calling Ollama. It picks up to `limit` entries evenly from the entries in the span, oldest first, so a stretch with many entries gets more of them. It adds `total`, plus `nearest` when no entry falls in the span. An entry with no summary shows the start of its body.
 - `GET /journal/entry/{id}`: one decrypted entry
 - `POST /chats/search`: searches chat messages by meaning. The body is `{ "query", "limit" }`, with the same optional `embedding` as journal search. Messages that score under 0.45 are left out, and each chat shows at most 2. The answer adds `matched`, `belowCutoff`, and `unreadable`, as journal search does, plus `unindexed`: chats with messages that have no embedding yet.
-  - `from` and `to` are ISO UTC times such as `2026-10-19T07:00:00.000Z`, both or neither, with `from` before `to`. They keep the search to messages saved from `from` up to, but not including, `to`. A message saved before Sage kept that time counts when its chat’s `created_at` is before `to` and its `unstamped_until` is not before `from`. `unstamped_until` is the last moment such a message could have been saved, so a chat that started before Sage kept the time and went on later does not match the months between. A chat with no `unstamped_until` uses its `updated_at`.
+  - `from` and `to` are ISO UTC times such as `2026-10-19T07:00:00.000Z`, both or neither, with `from` before `to`. They keep the search to messages saved from `from` up to, but not including, `to`. A message saved before Sage kept that time counts when its chat’s span, from `created_at` to `unstamped_until`, overlaps the time, as [Chat storage](../agent/storage.md#the-tables) explains.
   - `exclude` is a chat id to leave out, such as the one being answered.
   - With `from` and `to` and no `query`, the route lists the chats active in that time without calling Ollama. It picks up to `limit` chats evenly, oldest first, and adds `total`. Each chat has its summary, or the start of its first User message.
   - A bad time, an `exclude` that isn’t an id, or a `query` that isn’t text is a 400.
@@ -52,20 +52,22 @@ Database work runs on the app’s loop thread, the same rule as the bridge. When
 
 ## The Chat port
 
-The same token guards the Chat server: `127.0.0.1:2001` in a packaged app, `127.0.0.1:2002` in Sage Local, and port 2000 in `make dev`. Session routes need `Authorization: Bearer <token>`, and a missing or wrong token returns 401. `GET /eve/v1/health` stays public and reports only that the agent is up.
+The same token guards the Chat server on each build’s Chat port, as [Builds](../architecture.md#builds) lists. Session routes need `Authorization: Bearer <token>`, and a missing or wrong token returns 401. `GET /eve/v1/health` stays public and reports only that the agent is up.
 
-Because health is public, a healthy answer does not prove the process on port 2001 (2002 in Sage Local) is Sage’s agent. Only the `chat.agent` bridge command knows whether Sage started that server, so Chat checks both.
+Because health is public, a healthy answer does not prove the process on the Chat port is Sage’s agent. Only the `chat.agent` bridge command knows whether Sage started that server, so Chat checks both.
 
 Each Chat caller gets the token its own way:
 
 - **The Chat screen** reads it through `chat.agentToken`, which refuses while Sage is locked. Deleting a chat sends the same token when Sage cancels the turn and ends the session, from a worker thread that zeroes its copy when it is done.
 - **The agent in `make dev` and `make eval`** reads `token` from `agent-server.json` on each check. Until that file exists, requests return 401.
 - **The `eve dev` terminal** gets it from `agent/scripts/dev-auth-hook.ts`, which the `dev` script loads ahead of eve. On each loopback `/eve/v1/…` request, the hook reads the token from `agent-server.json` and replaces the bearer eve built. It leaves Ollama requests alone, because they use other paths.
-- **The `make eval` client** gets the token through `EVE_EVAL_AUTH_TOKEN`, in its Chat pass only, as [Eval suite](../agent/evals.md#the-eval-server-and-its-token) explains. The person and grade passes send no Chat messages and carry no token. The AI Gateway keys for the cloud judge go to those client processes and never to this server or the agent.
+- **The `make eval` client** gets the token through `EVE_EVAL_AUTH_TOKEN`, in its Chat pass only, as [How a run works](../evals/runs.md#the-eval-server-and-its-token) explains. The person and grade passes send no Chat messages and carry no token. The AI Gateway keys for the cloud judge go to those client processes and never to this server or the agent.
 
 The hook reads the file on every request because Sage writes it after the `eve dev` terminal is already up. The terminal’s first `/eve/v1/info` request fails with 401 and the prompt still opens, and later requests carry the token. Health stays public, so `make dev` can wait on it before Sage starts.
 
-`GET /eve/v1/info` returns the agent’s instructions and server paths, so eve serves it only to callers the channel allows. `make eval` reads it before any eval runs, and the `eve dev` terminal reads it too. The Chat channel allows it for a caller with the token in `make dev` and `make eval`. A packaged agent, which Sage starts with `SAGE_AGENT_SOCKET`, allows it to no caller, so it returns 403 even with the token. The Chat screen never reads it.
+`GET /eve/v1/info` returns the agent’s instructions and server paths, so eve serves it only to callers the channel allows. `make eval` reads it before any eval runs, and the `eve dev` terminal reads it too.
+
+The Chat channel allows it for a caller with the token in `make dev` and `make eval`. A packaged agent, which Sage starts with `SAGE_AGENT_SOCKET`, allows it to no caller, so it returns 403 even with the token. The Chat screen never reads it.
 
 ## The workflow routes
 
