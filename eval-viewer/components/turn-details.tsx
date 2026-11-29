@@ -203,11 +203,24 @@ function Mono({ children }: { children: string }) {
   );
 }
 
+/**
+ * A Claude plan call's model is a Claude model name such as
+ * `claude-sonnet-5-5`. An AI Gateway id always names its provider first
+ * (`deepseek/deepseek-v4.1-flash`).
+ */
+function onClaudePlan(model: string): boolean {
+  return model.startsWith("claude-") && !model.includes("/");
+}
+
 /** The model, the time, the cost, and the tokens of one call, on one line. */
 function callFactsOf(call: JudgeCall): string {
   const facts = [call.model, formatMs(call.durationMs)];
   if (call.costUsd !== null) {
-    facts.push(formatUsd(call.costUsd));
+    facts.push(
+      onClaudePlan(call.model)
+        ? `${formatUsd(call.costUsd)} at API prices`
+        : formatUsd(call.costUsd)
+    );
   }
   if (call.usage !== undefined) {
     facts.push(

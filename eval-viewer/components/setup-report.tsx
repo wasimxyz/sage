@@ -150,11 +150,7 @@ export function SetupReportView({ report }: { report: SetupReport }) {
               value={formatSpread(summary.rubricSpread)}
             />
             <Stat
-              label={
-                report.cloud === "claude"
-                  ? "Cost at API prices, not billed"
-                  : "Cost"
-              }
+              label={report.cloud === "claude" ? "Cost at API prices" : "Cost"}
               value={formatUsd(summary.costUsd)}
             />
             <Stat

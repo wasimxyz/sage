@@ -23,6 +23,7 @@ import {
   loadTimingHistory,
   PLAN_LIMIT_NOTE,
   secondsPerReply,
+  USAGE_CREDITS_NOTE,
 } from "./estimate.ts";
 import { judgeCheckSize } from "./judge-check.ts";
 import { selectPeople } from "./people.ts";
@@ -35,7 +36,7 @@ const pattern1 = /simulated user/u;
 const judgeCheck41Pattern = /^Judge check: 41 items/u;
 const judgeCheckLinePattern = /^Judge check: \d+ items?, about \d+ min and \$/u;
 const planCloudLinePattern =
-  /^Cloud: Claude plan, about 1 call with 12000 input and 2000 output tokens\. At API prices that is about \$0\.04 for the judge and \$0\.00 for the simulated user, not billed\.$/u;
+  /^Cloud: Claude plan, about 1 call with 12000 input and 2000 output tokens\. At API prices that is about \$0\.04 for the judge and \$0\.00 for the simulated user, not billed unless usage credits are on\.$/u;
 const gatewayCloudLinePattern = /^Cloud: about \$0\.04 for the judge/u;
 
 const prices = {
@@ -311,7 +312,7 @@ test("the judge check adds its items' cost and time, and a plan with no check ad
 const SCREEN_HOURS_BUDGET = 9;
 
 // The spending cap applies on AI Gateway, so the shipped sweeps are costed as
-// gateway runs. A plan run is not billed.
+// gateway runs. A plan run is not billed within the plan's limits.
 async function estimateShipped(name: string) {
   const { sweep, setups } = await loadSweep(name, {}, undefined, {
     cloud: "gateway",
@@ -483,7 +484,7 @@ test("repeats multiply the replies", () => {
   assert.ok(thrice.hours > once.hours);
 });
 
-test("a plan run counts its calls and tokens, and prices them at API prices, not billed", () => {
+test("a plan run counts its calls and tokens, and prices them at API prices", () => {
   const gateway = estimateRun(inputFor({ cloud: "gateway", tests: ["facts"] }));
   const plan = estimateRun(inputFor({ tests: ["facts"] }));
   assert.equal(plan.costUsd, gateway.costUsd);
@@ -492,16 +493,17 @@ test("a plan run counts its calls and tokens, and prices them at API prices, not
   assert.match(gateway.lines.at(-1) ?? "", gatewayCloudLinePattern);
 });
 
-test("formatEstimate on the plan says nothing is billed and warns of the usage limit, not the cap", () => {
+test("formatEstimate on the plan warns of the usage limit and of usage credits, not the cap", () => {
   const lines = formatEstimate(
     { costUsd: 75, dreamMissCount: 0, hours: 2, lines: [] },
     { capUsd: 50, cloud: "claude", defaultedPrices: [] }
   );
   assert.equal(
     lines[0],
-    "Estimate: about 2.0 hours on your Claude plan, about $75.00 at API prices, not billed"
+    "Estimate: about 2.0 hours on your Claude plan, about $75.00 at API prices, not billed unless usage credits are on"
   );
   assert.ok(lines.some((line) => line.includes(PLAN_LIMIT_NOTE)));
+  assert.ok(lines.some((line) => line.includes(USAGE_CREDITS_NOTE)));
   assert.ok(!lines.some((line) => line.includes("spending cap")));
 });
 

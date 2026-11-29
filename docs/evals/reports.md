@@ -292,6 +292,6 @@ These are listed in the order you are likely to hit them:
 
 The [eval viewer](../../eval-viewer/README.md) reads the same files, local or uploaded, and shows them without the commands above. It ranks a sweep, compares two setups item by item, reads a conversation turn by turn, shows what Dream wrote next to its source, and has the grading form for calibration. When a run has a details file, the Reader also shows each reply’s thinking, steps, and judge calls.
 
-For a run on the Claude plan, the viewer names the judge “on a Claude plan”, and labels its costs “Cost at API prices, not billed” on a setup and “Cost at API prices, estimated · actual” on a sweep.
+For a run on the Claude plan, the viewer names the judge “on a Claude plan”, and marks every cost as API prices. A setup shows “Cost at API prices”, and a sweep shows “Cost at API prices, estimated · actual” and a “Cost at API prices” column. Item and judge-call costs end in “at API prices”.
 
 [Uploading reports](running.md#uploading-reports) covers the upload.

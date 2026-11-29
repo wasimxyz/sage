@@ -214,7 +214,8 @@ export interface SetupSummary {
 
 /**
  * Where the judge and the simulated user ran: `claude` on a Claude plan, where
- * costs are API prices and nothing is billed, or `gateway` on AI Gateway.
+ * costs are API prices and nothing is billed unless usage credits are on, or
+ * `gateway` on AI Gateway.
  * Reports from before the Claude plan all ran on AI Gateway.
  */
 export type Cloud = "claude" | "gateway";

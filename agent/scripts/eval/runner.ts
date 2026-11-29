@@ -90,6 +90,7 @@ import {
   formatEstimate,
   loadTimingHistory,
   PLAN_LIMIT_NOTE,
+  USAGE_CREDITS_NOTE,
 } from "./estimate.ts";
 import { EVAL_TODAY, type EveServer, startEveServer } from "./eve.ts";
 import {
@@ -577,7 +578,7 @@ async function printEstimate(
 /**
  * The gateway ids that price the judge and the simulated user. On the Claude
  * plan these are the Anthropic API prices, for an estimate of what the calls
- * would cost. Nothing is billed.
+ * would cost. Nothing is billed unless usage credits are on.
  */
 function cloudPriceIds(sweep: SweepFile): {
   judge: string;
@@ -653,7 +654,7 @@ function spendingLine(
     limit === undefined || limit.at.length === 0
       ? ""
       : ` at ${new Date(limit.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
-  return `Claude plan: about $${spent.toFixed(2)} at API prices, not billed (estimated $${estimated.toFixed(2)}).${limit === undefined ? "" : ` The plan's usage limit was reached${at}, so later cloud calls were not graded.`}`;
+  return `Claude plan: about $${spent.toFixed(2)} at API prices, not billed unless usage credits are on (estimated $${estimated.toFixed(2)}).${limit === undefined ? "" : ` The plan's usage limit was reached${at}, so later cloud calls were not graded.`}`;
 }
 
 async function confirmRun(options: CliOptions): Promise<void> {
@@ -1241,8 +1242,11 @@ function printStandaloneEstimate(
     );
   }
   if (extras.cloud === "claude") {
-    log("  On your Claude plan these dollars are API prices, not billed.");
+    log(
+      "  On your Claude plan these dollars are API prices, not billed unless usage credits are on."
+    );
     log(`  ${PLAN_LIMIT_NOTE}`);
+    log(`  ${USAGE_CREDITS_NOTE}`);
   } else if (estimate.costUsd > extras.capUsd) {
     log(
       `  The estimate is over the $${extras.capUsd} spending cap. Past the cap, the rest is marked "not graded".`

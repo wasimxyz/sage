@@ -205,7 +205,7 @@ const claudeVersionPattern = /^(claude-[a-z]+-\d+)-(\d+)$/u;
 /**
  * The gateway id that prices a Claude model, for the estimate of a plan run:
  * `claude-sonnet-5-5` is `anthropic/claude-sonnet-5.5`, and `claude-opus-5`
- * is `anthropic/claude-opus-5`. The plan bills nothing, so this is only what
+ * is `anthropic/claude-opus-5`. The plan bills nothing within its limits, so this is only what
  * the calls would cost at API prices.
  */
 export function apiPriceId(claudeModel: string): string {

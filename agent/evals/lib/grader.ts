@@ -25,7 +25,9 @@
  * call is not made and the item is "not graded: spending cap". Any other judge
  * error is also "not graded". A judge error is never a failed check.
  *
- * On the Claude plan nothing is billed. A call reserves nothing, the spending
+ * On the Claude plan nothing is billed, unless usage credits are on for the
+ * account: then calls past the plan's limit are billed, and Claude Code says
+ * nothing about it in its output. A call reserves nothing, the spending
  * cap does not apply, and it settles with Claude Code's estimate of what the
  * call would cost at API prices, so the ledger and reports still show it.
  *
@@ -76,6 +78,7 @@ import {
 import { z } from "zod";
 
 import {
+  CLAUDE_CONTEXT_NOTE,
   CLAUDE_PART_JOIN,
   ClaudePlanLimitError,
   createClaudeCliModel,
@@ -484,7 +487,7 @@ function gatewayCost(metadata: unknown): number | undefined {
 /** A plan call has no price of its own. It settles with `planCost`. */
 const PLAN_PRICE: ModelPrice = { inputPerM: 0, outputPerM: 0 };
 
-/** Claude Code's estimate of what a plan call would cost at API prices. Nothing is billed. */
+/** Claude Code's estimate of what a plan call would cost at API prices. The plan bills nothing within its limits. */
 function planCost(metadata: unknown): number | undefined {
   const raw = (metadata as { claude?: { costUsd?: unknown } } | undefined)
     ?.claude?.costUsd;
@@ -694,8 +697,9 @@ export interface RubricSettings {
 /**
  * What the backend adds to the hashed material. A gateway grade has only its
  * temperature, as before the Claude plan, so its hash did not change. A plan
- * grade has no temperature (`claude -p` has none), its effort, and how its
- * prompt parts are joined on stdin.
+ * grade has no temperature (`claude -p` has none), its effort, the line that
+ * ends its system prompt (`CLAUDE_CONTEXT_NOTE`), and how its prompt parts
+ * are joined on stdin.
  */
 function backendMaterial(settings: RubricSettings) {
   if (settings.cloud !== "claude") {
@@ -703,6 +707,7 @@ function backendMaterial(settings: RubricSettings) {
   }
   return {
     claude: {
+      contextNote: CLAUDE_CONTEXT_NOTE,
       effort: settings.effort ?? null,
       partsJoinedWith: CLAUDE_PART_JOIN,
     },
@@ -912,7 +917,7 @@ export function createGrader(options: GraderOptions): Grader {
       return Promise.resolve(options.price);
     }
     if (onPlan) {
-      // Nothing is billed. Each call settles with Claude Code's own estimate.
+      // The plan has no price. Each call settles with Claude Code's own estimate.
       return Promise.resolve(PLAN_PRICE);
     }
     price ??= loadPrices([options.modelId], {

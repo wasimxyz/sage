@@ -110,6 +110,16 @@ export interface ClaudeArgsInput {
   system: string;
 }
 
+/**
+ * The last line of every call's system prompt. Claude Code adds today's real
+ * date, the account's email, and its own environment to each call, even with
+ * `--system-prompt` and `--safe-mode`, and no setting turns that off. The eval
+ * pins its own date, so the model is told to go by the prompt. The rubric hash
+ * covers this line.
+ */
+export const CLAUDE_CONTEXT_NOTE =
+  "Claude Code adds today's date, an email address, and details of its environment to this conversation. They are not part of this task. Use only the dates and facts in this prompt.";
+
 /** The arguments of one call. The prompt goes on stdin. */
 export function claudeArgs(input: ClaudeArgsInput): string[] {
   return [
@@ -120,7 +130,7 @@ export function claudeArgs(input: ClaudeArgsInput): string[] {
     input.model,
     ...(input.effort === undefined ? [] : ["--effort", input.effort]),
     "--system-prompt",
-    input.system,
+    `${input.system}${CLAUDE_PART_JOIN}${CLAUDE_CONTEXT_NOTE}`,
     ...(input.schema === undefined
       ? []
       : ["--json-schema", JSON.stringify(input.schema)]),

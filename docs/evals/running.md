@@ -115,7 +115,7 @@ Every key is optional. An unknown key or a value of the wrong type stops the run
 | `maxSwapGrowthMB` | `512` | The most swap may grow while a setup generates |
 | `maxToolCallsPerTurn` | `6` | The most tool calls in one turn before “no runaway searching” fails |
 | `replyWords` | `[20, 180]` | The fewest and most words of a chat-length reply |
-| `spendingCapUsd` | `50` | The most the sweep may spend on AI Gateway. The Claude plan bills nothing, so the cap does not apply to it. |
+| `spendingCapUsd` | `50` | The most the sweep may spend on AI Gateway. The cap does not apply to the Claude plan. |
 
 These are the defaults of `cloud`, `judge`, and `simulatedUser`. Set only what you change:
 
@@ -167,14 +167,14 @@ Before it asks, the runner prints an estimate with these lines:
 - **Person checks**: extraction, summaries, retrieval, and Dream accuracy, which counts about 20 seconds per entry
 - **Chat**: the time per reply from the newest report for that chat model, or 25 seconds with thinking off and 60 with it on. A conversation counts at its `maxTurns`, plus 5 seconds per turn for the simulated user.
 - **Setup**: builds, Sage starts, Chat server starts, and model loads
-- **Cloud**: the dollars for the judge and the simulated user, from AI Gateway’s public price list. A model with no listed price gets a default price, and the line says so. On the Claude plan, the line counts the calls and their tokens, and prices them at Anthropic’s API prices from the same list, “not billed”.
+- **Cloud**: the dollars for the judge and the simulated user, from AI Gateway’s public price list. A model with no listed price gets a default price, and the line says so. On the Claude plan, the line counts the calls and their tokens, and prices them at Anthropic’s API prices from the same list, “not billed unless usage credits are on”.
 - **Judge check**: the time and dollars of the check that starts the sweep
 
-The estimate ignores filters in `ARGS`, so a filtered run costs less than it shows. When the estimate is over `spendingCapUsd`, the runner warns you before it asks. On the Claude plan it warns instead that a long run may reach your plan’s usage limit.
+The estimate ignores filters in `ARGS`, so a filtered run costs less than it shows. When the estimate is over `spendingCapUsd`, the runner warns you before it asks. On the Claude plan it warns instead that a long run may reach your plan’s usage limit, and that usage credits, when they are on, bill the calls past it.
 
 On AI Gateway, every cloud call reserves its estimated cost in `ledger.jsonl` in the run folder before it runs, and writes the real cost after. Past the cap, the call does not run, and the item is “not graded: spending cap”. At the end, the runner prints the real hours and dollars next to the estimate.
 
-On the Claude plan, a call reserves nothing and writes Claude Code’s API-price estimate after it runs. When a call reaches the plan’s usage limit, it writes `claude-limit.json` in the run folder, and every later cloud call is “not graded: Claude usage limit”. At the end, the runner prints the API-price total as “not billed”, and says when the limit was reached.
+On the Claude plan, a call reserves nothing and writes Claude Code’s API-price estimate after it runs. When a call reaches the plan’s usage limit, it writes `claude-limit.json` in the run folder, and every later cloud call is “not graded: Claude usage limit”. At the end, the runner prints the API-price total as “not billed unless usage credits are on”, and says when the limit was reached.
 
 ## Resuming a sweep
 

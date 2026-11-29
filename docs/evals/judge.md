@@ -35,13 +35,16 @@ Each `claude` process:
 
 - Runs in an empty folder outside the repo, with `--safe-mode`. Your CLAUDE.md, plugins, hooks, MCP servers, and memory stay out of the prompt.
 - Has no tools, and keeps no session on disk.
+- Ends its system prompt with a line that tells the model to go by the prompt’s own dates and facts. Claude Code still adds today’s real date, your account email, and its own environment to each call, and no setting turns that off. The rubric hash covers the line, but not what Claude Code adds.
 - Gets only `HOME`, `PATH`, `USER`, `LOGNAME`, `SHELL`, the locale, the temp folder, and the proxy and certificate variables from your shell. No API key, token, or Claude Code setting reaches it, so it signs in with your plan and nothing else.
 
 At most four `claude` processes run at once, so they don’t push Ollama into swap. Calls take a free slot in the order they asked, so the simulated user never waits behind a stream of judge calls.
 
 `claude -p` has no temperature setting, so plan grades vary a little more between runs than gateway grades.
 
-Nothing is billed. Each call records Claude Code’s estimate of what it would cost at API prices, and the viewer marks that amount as API prices. The spending cap does not apply.
+Each call records Claude Code’s estimate of what it would cost at API prices, and the viewer marks that amount as API prices. The spending cap does not apply.
+
+Within the plan’s limits, nothing is billed. With usage credits on, Claude Code goes on past the limit at pay-as-you-go prices, and its output doesn’t say so. Before a long run, turn usage credits off at claude.ai/settings/usage, or set a monthly spend limit there.
 
 The plan’s usage limits are shared with your own Claude Code use. A two-setup screen night makes thousands of judge calls, which can be more than a plan allows, most of all on Pro.
 

@@ -94,6 +94,7 @@ export function ItemReader({
           )}
           <span className="text-muted-foreground font-mono text-xs">
             {report.setupId} · {formatUsd(item.costUsd)}
+            {report.cloud === "claude" ? " at API prices" : ""}
           </span>
         </div>
         {item.dream === undefined ? null : (

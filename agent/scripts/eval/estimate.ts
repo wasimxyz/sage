@@ -4,7 +4,7 @@
 // the defaults below, plus the Dream runs the cache cannot answer. Dollars
 // come from the judge's and the simulated user's token counts at the
 // gateway's prices, and include the judge check that every sweep runs first.
-// On the Claude plan nothing is billed: the dollars are what the calls would
+// On the Claude plan nothing is billed unless usage credits are on: the dollars are what the calls would
 // cost at API prices, next to the number of calls and tokens, which is what
 // uses up the plan's limits. These are rough: the point is to catch a sweep
 // that would take three nights or blow the spending cap, not to predict the
@@ -379,7 +379,7 @@ export function estimateRun(input: EstimateInput): Estimate {
     `Chat: about ${(sums.chatSecs / 3600).toFixed(1)} h of replies`,
     `Setup: about ${(fixedSecs / 3600).toFixed(1)} h for builds, ${stats.sageStarts} Sage starts, ${stats.eveDevStarts} Chat server starts, and about ${stats.modelLoads} model loads`,
     input.sweep.cloud === "claude"
-      ? `Cloud: Claude plan, about ${sums.calls} call${sums.calls === 1 ? "" : "s"} with ${millions(sums.inputTokens)} input and ${millions(sums.outputTokens)} output tokens. At API prices that is about $${sums.judgeUsd.toFixed(2)} for the judge and $${sums.simUsd.toFixed(2)} for the simulated user, not billed.`
+      ? `Cloud: Claude plan, about ${sums.calls} call${sums.calls === 1 ? "" : "s"} with ${millions(sums.inputTokens)} input and ${millions(sums.outputTokens)} output tokens. At API prices that is about $${sums.judgeUsd.toFixed(2)} for the judge and $${sums.simUsd.toFixed(2)} for the simulated user, not billed unless usage credits are on.`
       : `Cloud: about $${sums.judgeUsd.toFixed(2)} for the judge and $${sums.simUsd.toFixed(2)} for the simulated user`,
   ];
   return {
@@ -401,6 +401,14 @@ function millions(tokens: number): string {
 export const PLAN_LIMIT_NOTE =
   "A long run may reach your plan's usage limit. Later cloud calls are then not graded.";
 
+/**
+ * With usage credits on, Claude Code goes on past the plan's limit at
+ * pay-as-you-go prices, and its output does not say so. Only the account's
+ * settings can stop it.
+ */
+export const USAGE_CREDITS_NOTE =
+  "If usage credits are on at claude.ai/settings/usage, calls past your plan's limit are billed. Turn them off, or set a monthly spend limit, before a long run.";
+
 export function formatEstimate(
   estimate: Estimate,
   options: {
@@ -413,7 +421,7 @@ export function formatEstimate(
   const onPlan = options.cloud === "claude";
   const out = [
     onPlan
-      ? `Estimate: about ${estimate.hours.toFixed(1)} hours on your Claude plan, about $${estimate.costUsd.toFixed(2)} at API prices, not billed`
+      ? `Estimate: about ${estimate.hours.toFixed(1)} hours on your Claude plan, about $${estimate.costUsd.toFixed(2)} at API prices, not billed unless usage credits are on`
       : `Estimate: about ${estimate.hours.toFixed(1)} hours and $${estimate.costUsd.toFixed(2)}`,
     ...estimate.lines.map((line) => `  ${line}`),
   ];
@@ -423,7 +431,7 @@ export function formatEstimate(
     );
   }
   if (onPlan) {
-    out.push(`  ${PLAN_LIMIT_NOTE}`);
+    out.push(`  ${PLAN_LIMIT_NOTE}`, `  ${USAGE_CREDITS_NOTE}`);
   } else if (estimate.costUsd > options.capUsd) {
     out.push(
       `  The estimate is over the $${options.capUsd} spending cap. Past the cap, the rest is marked "not graded".`

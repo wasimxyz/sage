@@ -7,7 +7,11 @@ import test, { mock } from "node:test";
 import { MockLanguageModelV4 } from "ai/test";
 import { z } from "zod";
 
-import { ClaudePlanLimitError, createClaudeCliModel } from "./claude-cli.ts";
+import {
+  CLAUDE_CONTEXT_NOTE,
+  ClaudePlanLimitError,
+  createClaudeCliModel,
+} from "./claude-cli.ts";
 import { NOT_GRADED_PLAN_LIMIT, planLimitReached } from "./claude-plan.ts";
 import {
   loadJudgeCalls,
@@ -549,6 +553,11 @@ test("a plan grade has its own rubric hash, and a gateway grade keeps its old on
   const { grader } = planGrader(planReplying(verdict()));
   assert.equal(grader.rubric, rubricHash({ cloud: "claude", effort: "high" }));
   assert.notEqual(grader.rubric, rubricHash());
+  // The line that ends every plan call's system prompt is hashed too.
+  assert.equal(
+    rubricMaterial({ cloud: "claude" }).claude?.contextNote,
+    CLAUDE_CONTEXT_NOTE
+  );
   assert.notEqual(
     rubricHash({ cloud: "claude", effort: "high" }),
     rubricHash({ cloud: "claude", effort: "low" })

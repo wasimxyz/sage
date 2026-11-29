@@ -8,6 +8,7 @@ import { generateText, NoObjectGeneratedError, Output } from "ai";
 import { z } from "zod";
 
 import {
+  CLAUDE_CONTEXT_NOTE,
   ClaudePlanLimitError,
   type ClaudeResult,
   ClaudeSignInError,
@@ -100,7 +101,7 @@ test("each call runs claude -p with no tools, no customizations, and no saved se
   assert.equal(after("--output-format"), "json");
   assert.equal(after("--model"), "claude-sonnet-5-5");
   assert.equal(after("--effort"), "medium");
-  assert.equal(after("--system-prompt"), "Grade it.");
+  assert.equal(after("--system-prompt"), `Grade it.\n\n${CLAUDE_CONTEXT_NOTE}`);
   assert.equal(after("--json-schema"), '{"type":"object"}');
   assert.equal(after("--tools"), "");
   for (const flag of [
@@ -157,7 +158,7 @@ test("an answer comes back as the object, with its tokens and Claude Code's cost
   assert.equal(call?.input, "The person.\n\nThe reply to grade.");
   assert.equal(
     call?.args[(call?.args.indexOf("--system-prompt") ?? 0) + 1],
-    "Grade the reply."
+    `Grade the reply.\n\n${CLAUDE_CONTEXT_NOTE}`
   );
   assert.equal(call?.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS, "2048");
   assert.equal(call?.env.ANTHROPIC_API_KEY, undefined);

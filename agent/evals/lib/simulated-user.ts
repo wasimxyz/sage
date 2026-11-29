@@ -36,7 +36,8 @@
  * so each one goes in the sweep's ledger. On AI Gateway it reserves its
  * estimate before it runs and settles with the real cost after, and the same
  * spending cap applies. The estimate prices output at the dearest provider the
- * sweep names that the limit allows. On the Claude plan nothing is billed, and
+ * sweep names that the limit allows. On the Claude plan nothing is billed
+ * unless usage credits are on, and
  * the plan's usage limit ends every later conversation as `simulator-error`.
  *
  * Setup (AI Gateway only). The first call reads the gateway's providers and the model's price. A
