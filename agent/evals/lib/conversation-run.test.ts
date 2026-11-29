@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
 import type { EveEvalTurn } from "eve/evals";
@@ -12,6 +15,7 @@ import {
   scriptedMessage,
   scriptedTurns,
 } from "./conversation-run.ts";
+import { loadTurnDetails, sideFilesOf } from "./details.ts";
 import { makeItem, type ScoreHost } from "./record.ts";
 import {
   type Conversation,
@@ -22,6 +26,7 @@ import {
 } from "./schema.ts";
 import type {
   NextTurnInput,
+  RateInput,
   SimulatedResult,
   SimulatedUser,
 } from "./simulated-user.ts";
@@ -177,18 +182,18 @@ function fakeUser(
   }
 ) {
   const inputs: NextTurnInput[] = [];
-  let rated = 0;
+  const rates: RateInput[] = [];
   const user: SimulatedUser = {
     next(input) {
       inputs.push(input);
       return Promise.resolve(turns[inputs.length - 1] ?? said("ok"));
     },
-    rate() {
-      rated += 1;
+    rate(input) {
+      rates.push(input);
       return Promise.resolve(rating);
     },
   };
-  return { inputs, rated: () => rated, user };
+  return { inputs, rated: () => rates.length, rates, user };
 }
 
 function run(
@@ -580,4 +585,46 @@ test("a conversation gets 30 minutes, and 2 hours when it can run past 12 messag
   assert.equal(conversationTimeoutMs(12), CONVERSATION_TIMEOUT_MS);
   assert.equal(conversationTimeoutMs(13), 2 * 60 * 60 * 1000);
   assert.equal(conversationTimeoutMs(30), LONG_CONVERSATION_TIMEOUT_MS);
+});
+
+test("each Sage turn writes a turn-details row at its index, and each call names the person's turn", async () => {
+  const results = join(
+    mkdtempSync(join(tmpdir(), "sage-conversation-details-")),
+    "chat.results.jsonl"
+  );
+  const before = process.env.SAGE_EVAL_RESULTS;
+  process.env.SAGE_EVAL_RESULTS = results;
+  try {
+    const chat = fakeChat(["Hi.", "Tell me more.", "I hear you."]);
+    const sim = fakeUser([said("It's the deposit."), said("yeah", true)]);
+    await runConversation(chat.t, ITEM, run(conversationOf()), SETUP, sim.user);
+    // Sage's turns are at 1, 3, and 5, after the person's turns at 0, 2, and 4.
+    const rows = loadTurnDetails(sideFilesOf(results).turnDetails);
+    assert.deepEqual(
+      rows.map((row) => [row.itemId, row.turnIndex]),
+      [
+        [ITEM.itemId, 1],
+        [ITEM.itemId, 3],
+        [ITEM.itemId, 5],
+      ]
+    );
+    assert.deepEqual(
+      sim.inputs.map((input) => input.ref),
+      [
+        { itemId: ITEM.itemId, repeat: 1, turnIndex: 2 },
+        { itemId: ITEM.itemId, repeat: 1, turnIndex: 4 },
+      ]
+    );
+    // The rating is about the whole conversation, so it names no turn.
+    assert.deepEqual(
+      sim.rates.map((input) => input.ref),
+      [{ itemId: ITEM.itemId, repeat: 1 }]
+    );
+  } finally {
+    if (before === undefined) {
+      delete process.env.SAGE_EVAL_RESULTS;
+    } else {
+      process.env.SAGE_EVAL_RESULTS = before;
+    }
+  }
 });

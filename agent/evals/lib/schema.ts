@@ -1617,6 +1617,194 @@ export function sweepSummaryFileName(sweepId: string): string {
   return `${sweepId}${SWEEP_SUMMARY_SUFFIX}`;
 }
 
+// ---------------------------------------------------------------------------
+// 7b. Details: what each pass kept beside its results, and the details file
+// ---------------------------------------------------------------------------
+//
+// A pass writes the three run-folder rows beside its results file (`details.ts`).
+// The report step joins them into one details file for each setup and person.
+// The rows hold ids, outcomes, names, and counts, never a streamed delta.
+
+export const DETAILS_SCHEMA_VERSION = 1;
+export const DETAILS_SUFFIX = ".details.json";
+
+/** `<sweepId>__<id>__<person>.details.json`, where `id` is the setup id. */
+export function detailsFileName(
+  sweepId: string,
+  id: string,
+  person: string
+): string {
+  return `${sweepId}__${id}__${person}${DETAILS_SUFFIX}`;
+}
+
+const promptHashPattern = /^[0-9a-f]{16}$/u;
+
+/** A 16-character hash of a prompt part's text. */
+const promptHash = z
+  .string()
+  .regex(promptHashPattern, "Use the 16-character prompt hash.");
+
+/** The item a call is about, and the turn of it when the call is about one turn. */
+export const callRefSchema = z.strictObject({
+  itemId: text,
+  repeat: z.number().int().min(1),
+  /** The index in the transcript row's `turns`. Missing for a call about the whole item. */
+  turnIndex: z.number().int().min(0).optional(),
+});
+export type CallRef = z.infer<typeof callRefSchema>;
+
+export const TURN_PART_KINDS = ["reasoning", "text"] as const;
+export type TurnPartKind = (typeof TURN_PART_KINDS)[number];
+
+/** A reasoning or text part of a Chat turn, in the order the turn wrote it. */
+export const turnPartSchema = z.strictObject({
+  kind: vocabulary("part kind", TURN_PART_KINDS),
+  partId: text,
+  /** `reply` for the answer, `narration` for text written before a tool call. Missing when the part has none. */
+  phase: z.string().optional(),
+  /** The part's words. Null when the value was stored by reference, which the eval does not read. */
+  text: z.string().nullable(),
+});
+export type TurnPart = z.infer<typeof turnPartSchema>;
+
+export const TIMELINE_EVENT_TYPES = [
+  "model.started",
+  "model.retried",
+  "model.settled",
+  "call.requested",
+  "call.settled",
+  "usage.recorded",
+  "content.completed",
+  "content.delta",
+] as const;
+export type TimelineEventType = (typeof TIMELINE_EVENT_TYPES)[number];
+
+/**
+ * One event of a Chat turn, with its time from the turn's first event. Only
+ * ids, model ids, outcomes, finish reasons, tool names, and token counts are
+ * kept. A `content.delta` keeps its part's id, kind, and phase, never its text.
+ */
+export const timelineEntrySchema = z.strictObject({
+  /** Milliseconds from the first event of the turn. */
+  atMs: z.number().min(0),
+  /** Which try at the model step this is, from 0. */
+  attempt: z.number().int().min(0).optional(),
+  cacheReadTokens: z.number().int().min(0).optional(),
+  cacheWriteTokens: z.number().int().min(0).optional(),
+  callId: text.optional(),
+  finishReason: text.optional(),
+  generationId: text.optional(),
+  inputTokens: z.number().int().min(0).optional(),
+  /** The part's kind on a content event, such as `text` or `reasoning`. */
+  kind: text.optional(),
+  modelId: text.optional(),
+  /** The tool's name on a `call.requested`. */
+  name: text.optional(),
+  /** How a model run or a call ended. */
+  outcome: text.optional(),
+  outputTokens: z.number().int().min(0).optional(),
+  partId: text.optional(),
+  phase: text.optional(),
+  runId: text.optional(),
+  type: vocabulary("timeline event", TIMELINE_EVENT_TYPES),
+});
+export type TimelineEntry = z.infer<typeof timelineEntrySchema>;
+
+/** One row of `<pass>.turn-details.jsonl`: one Sage turn, its parts, and its timeline. */
+export const turnDetailRowSchema = z.strictObject({
+  itemId: text,
+  parts: z.array(turnPartSchema),
+  repeat: z.number().int().min(1),
+  timeline: z.array(timelineEntrySchema),
+  /** The index in the transcript row's `turns`, the index `recordTurnWorks` uses. */
+  turnIndex: z.number().int().min(0),
+});
+export type TurnDetailRow = z.infer<typeof turnDetailRowSchema>;
+
+export const judgeUsageSchema = z.strictObject({
+  cachedInputTokens: z.number().int().min(0).optional(),
+  inputTokens: z.number().int().min(0),
+  outputTokens: z.number().int().min(0),
+});
+export type JudgeUsage = z.infer<typeof judgeUsageSchema>;
+
+/** One row of `<pass>.judge-calls.jsonl`: one judge or simulated-user call. */
+export const judgeCallRowSchema = z.strictObject({
+  /** True for a Dream grade served from the cache. The run spent nothing on it. */
+  cached: z.literal(true).optional(),
+  /** The ledger id of the call. A Dream grade served from the cache gets a new id. */
+  callId: text,
+  costUsd: z.number().min(0).optional(),
+  durationMs: z.number().min(0),
+  /** Why the call did not answer: the error's whole message, which the "not graded" reason quotes. Missing when it answered. */
+  error: z.string().optional(),
+  label: text,
+  model: text,
+  /** The hashes of the prompt's parts, in the order they were sent. */
+  parts: z.array(promptHash),
+  /** The answer, when the model answered in the wrong format. */
+  rawText: z.string().optional(),
+  /** The item and turn the call is about. Missing when no item asked for the call. */
+  ref: callRefSchema.optional(),
+  schemaName: text,
+  /** When the call started, as an ISO 8601 time. */
+  startedAt: text,
+  /** The hash of the rubric the call sent as its system prompt. */
+  system: promptHash,
+  /** The model's reasoning, when it reasoned. */
+  thinking: z.string().optional(),
+  usage: judgeUsageSchema.optional(),
+});
+export type JudgeCallRow = z.infer<typeof judgeCallRowSchema>;
+
+/** One row of `<pass>.prompt-parts.jsonl`: a prompt part's text, written once per file. */
+export const promptPartRowSchema = z.strictObject({
+  hash: promptHash,
+  text: z.string(),
+});
+export type PromptPartRow = z.infer<typeof promptPartRowSchema>;
+
+/** One turn of an item in a details file. `calls` lists the call ids about this turn. */
+export const detailsTurnSchema = z.strictObject({
+  calls: z.array(text),
+  parts: z.array(turnPartSchema),
+  timeline: z.array(timelineEntrySchema),
+});
+export type DetailsTurn = z.infer<typeof detailsTurnSchema>;
+
+export const detailsItemSchema = z.strictObject({
+  /** Call ids about the whole item, such as a conversation grade or a Dream source. */
+  calls: z.array(text),
+  /** Keyed by turn index. */
+  turns: z.record(
+    z.string().regex(wholeNumberPattern, "Use a turn index."),
+    detailsTurnSchema
+  ),
+});
+export type DetailsItem = z.infer<typeof detailsItemSchema>;
+
+/** `<sweepId>__<setupId>__<person>.details.json`, for one setup and one person. */
+export const reportDetailsSchema = z.strictObject({
+  /** Each call once, keyed by call id. */
+  calls: z.record(text, judgeCallRowSchema),
+  /** Keyed by `<itemId>#<repeat>`. */
+  items: z.record(text, detailsItemSchema),
+  person: slug,
+  /** Each prompt part's text, keyed by its hash. Only the parts the calls use. */
+  promptParts: z.record(promptHash, z.string()),
+  schemaVersion: z.literal(DETAILS_SCHEMA_VERSION),
+  setupId: z.string().regex(setupIdPattern, "Use the 10-character setup id."),
+  sweepId: text,
+});
+export type ReportDetails = z.infer<typeof reportDetailsSchema>;
+
+export function parseReportDetails(
+  input: unknown,
+  label = "details file"
+): ReportDetails {
+  return parseWith(reportDetailsSchema, input, `Invalid ${label}`);
+}
+
 /**
  * The person on the rows of the judge check. The check runs before any person
  * or setup, so its rows carry this name instead, and setup reports leave them

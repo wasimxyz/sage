@@ -171,6 +171,30 @@ test("a torn or foreign line is skipped, and the newest row for a source wins", 
   assert.deepEqual(cache.get(grade().itemId, "new")?.claims, []);
 });
 
+test("a grade keeps its thinking through the file, and a row from before it still reads", () => {
+  const cacheDir = snapshotRoot();
+  const location = {
+    cacheDir,
+    enabled: true,
+    key: "key1",
+    model: MODEL,
+    rubric: RUBRIC,
+  };
+  createGradeCache(location).put(grade({ thinking: "The entry names her." }));
+  assert.equal(
+    createGradeCache(location).get(grade().itemId, "h1")?.thinking,
+    "The entry names her."
+  );
+
+  // A row written before the thinking was kept has no such key, so it reads as before.
+  const path = gradeCachePath(location) ?? "";
+  writeFileSync(path, `${JSON.stringify(grade({ inputHash: "old" }))}\n`);
+  assert.deepEqual(
+    createGradeCache(location).get(grade().itemId, "old"),
+    grade({ inputHash: "old" })
+  );
+});
+
 test("the input hash follows the fact sheet and the item", () => {
   const base = inputHashOf({ context: "sheet", item: "source" });
   assert.equal(base, inputHashOf({ context: "sheet", item: "source" }));

@@ -56,7 +56,11 @@ export function parseSweepSummary(raw: string): ParseOutcome<SweepSummary> {
   return parseWith(raw, readSweepSummary);
 }
 
-function parseWith<T>(raw: string, read: (root: Obj) => T): ParseOutcome<T> {
+/** Parses one JSON file: invalid JSON, another schema version, or a field of the wrong type are reported, never thrown. */
+export function parseWith<T>(
+  raw: string,
+  read: (root: Obj) => T
+): ParseOutcome<T> {
   let json: unknown;
   try {
     json = JSON.parse(raw);
@@ -446,22 +450,22 @@ function readRankingEntry(value: unknown, path: string): RankingEntry {
 
 // --- small readers ---------------------------------------------------------
 
-function join(path: string, key: string): string {
+export function join(path: string, key: string): string {
   return path === "" ? key : `${path}.${key}`;
 }
 
-function fail(path: string, expected: string): never {
+export function fail(path: string, expected: string): never {
   throw new ShapeError(`${path}: expected ${expected}.`);
 }
 
-function object(value: unknown, path: string): Obj {
+export function object(value: unknown, path: string): Obj {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     return fail(path, "an object");
   }
   return value as Obj;
 }
 
-function requiredText(source: Obj, key: string, path: string): string {
+export function requiredText(source: Obj, key: string, path: string): string {
   const value = source[key];
   if (typeof value !== "string" || value.length === 0) {
     return fail(join(path, key), "text");
@@ -469,7 +473,7 @@ function requiredText(source: Obj, key: string, path: string): string {
   return value;
 }
 
-function optionalText(
+export function optionalText(
   source: Obj,
   key: string,
   path: string
@@ -484,7 +488,7 @@ function optionalText(
   return value;
 }
 
-function textOr(
+export function textOr(
   source: Obj,
   key: string,
   fallback: string,
@@ -493,7 +497,7 @@ function textOr(
   return optionalText(source, key, path) ?? fallback;
 }
 
-function requiredNumber(source: Obj, key: string, path: string): number {
+export function requiredNumber(source: Obj, key: string, path: string): number {
   const value = source[key];
   if (typeof value !== "number" || Number.isNaN(value)) {
     return fail(join(path, key), "a number");
@@ -501,7 +505,11 @@ function requiredNumber(source: Obj, key: string, path: string): number {
   return value;
 }
 
-function nullableNumber(source: Obj, key: string, path: string): number | null {
+export function nullableNumber(
+  source: Obj,
+  key: string,
+  path: string
+): number | null {
   const value = source[key];
   if (value === undefined || value === null) {
     return null;
@@ -509,7 +517,7 @@ function nullableNumber(source: Obj, key: string, path: string): number | null {
   return requiredNumber(source, key, path);
 }
 
-function numberOr(
+export function numberOr(
   source: Obj,
   key: string,
   fallback: number,
@@ -518,7 +526,11 @@ function numberOr(
   return nullableNumber(source, key, path) ?? fallback;
 }
 
-function requiredBoolean(source: Obj, key: string, path: string): boolean {
+export function requiredBoolean(
+  source: Obj,
+  key: string,
+  path: string
+): boolean {
   const value = source[key];
   if (typeof value !== "boolean") {
     return fail(join(path, key), "true or false");
@@ -538,7 +550,7 @@ function nullableBoolean(
   return requiredBoolean(source, key, path);
 }
 
-function booleanOr(
+export function booleanOr(
   source: Obj,
   key: string,
   fallback: boolean,
@@ -549,7 +561,7 @@ function booleanOr(
     : requiredBoolean(source, key, path);
 }
 
-function list<T>(
+export function list<T>(
   source: Obj,
   key: string,
   read: (value: unknown, path: string, index: number) => T,
@@ -567,7 +579,7 @@ function list<T>(
   );
 }
 
-function textList(source: Obj, key: string, path = ""): string[] {
+export function textList(source: Obj, key: string, path = ""): string[] {
   return list(
     source,
     key,

@@ -12,13 +12,22 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import {
+  loadJudgeCalls,
+  loadPromptParts,
+  loadTurnDetails,
+  sideFilesOf,
+} from "../../evals/lib/details.ts";
+import {
   loadRecordedResults,
   type RecordedEvalResult,
 } from "../../evals/lib/recorder.ts";
 import {
   itemIdFor,
+  type JudgeCallRow,
+  type PromptPartRow,
   parseTranscriptRow,
   type TranscriptRow,
+  type TurnDetailRow,
 } from "../../evals/lib/schema.ts";
 import type { PassName } from "./plan.ts";
 import type { PassRow } from "./report.ts";
@@ -43,9 +52,15 @@ export function setupPersonDir(
 
 export interface PassFiles {
   dir: string;
+  /** The judge and simulated-user calls, beside the results (`details.ts`). */
+  judgeCalls: string;
   log: string;
+  /** The prompt parts those calls sent, beside the results. */
+  promptParts: string;
   results: string;
   transcripts: string;
+  /** The Chat turns, beside the results. Only the chat pass writes them. */
+  turnDetails: string;
 }
 
 export function personPassFiles(
@@ -54,10 +69,12 @@ export function personPassFiles(
   person: string
 ): PassFiles {
   const dir = personPassDir(runDir, dreamKeyId, person);
+  const results = join(dir, "person.results.jsonl");
   return {
     dir,
     log: join(dir, "person.log"),
-    results: join(dir, "person.results.jsonl"),
+    results,
+    ...sideFilesOf(results),
     // The person pass does not write transcripts. The path exists so the
     // pass environment is complete.
     transcripts: join(dir, "transcripts.jsonl"),
@@ -71,10 +88,12 @@ export function setupPassFiles(
   pass: "chat" | "grade"
 ): PassFiles {
   const dir = setupPersonDir(runDir, setupId, person);
+  const results = join(dir, `${pass}.results.jsonl`);
   return {
     dir,
     log: join(dir, `${pass}.log`),
-    results: join(dir, `${pass}.results.jsonl`),
+    results,
+    ...sideFilesOf(results),
     transcripts: join(dir, "transcripts.jsonl"),
   };
 }
@@ -148,9 +167,37 @@ export function readTranscripts(path: string): TranscriptRow[] {
   return rows;
 }
 
+/** The side rows one person's passes wrote for a setup. */
+export interface PersonDetailRows {
+  judgeCalls: JudgeCallRow[];
+  person: string;
+  promptParts: PromptPartRow[];
+  turnDetails: TurnDetailRow[];
+}
+
 export interface SetupData {
+  /** The side rows of each person that has any, for the details files. */
+  details: PersonDetailRows[];
   rows: PassRow[];
   transcripts: TranscriptRow[];
+}
+
+/** One person's side rows across the passes that ran. Undefined when none of them wrote any. */
+function detailRowsOf(
+  person: string,
+  passes: readonly PassFiles[]
+): PersonDetailRows | undefined {
+  const detail: PersonDetailRows = {
+    judgeCalls: passes.flatMap((files) => loadJudgeCalls(files.judgeCalls)),
+    person,
+    promptParts: passes.flatMap((files) => loadPromptParts(files.promptParts)),
+    turnDetails: passes.flatMap((files) => loadTurnDetails(files.turnDetails)),
+  };
+  const written =
+    detail.judgeCalls.length > 0 ||
+    detail.promptParts.length > 0 ||
+    detail.turnDetails.length > 0;
+  return written ? detail : undefined;
 }
 
 /**
@@ -164,20 +211,24 @@ export function collectSetupData(
 ): SetupData {
   const rows: PassRow[] = [];
   const transcripts: TranscriptRow[] = [];
+  const details: PersonDetailRows[] = [];
   const add = (pass: PassName, path: string): void => {
     for (const row of readRows(path)) {
       rows.push({ pass, row });
     }
   };
   for (const person of people) {
-    add("person", personPassFiles(runDir, setup.dreamKeyId, person).results);
+    const personFiles = personPassFiles(runDir, setup.dreamKeyId, person);
+    add("person", personFiles.results);
     const chat = setupPassFiles(runDir, setup.setupId, person, "chat");
     add("chat", chat.results);
-    add(
-      "grade",
-      setupPassFiles(runDir, setup.setupId, person, "grade").results
-    );
+    const grade = setupPassFiles(runDir, setup.setupId, person, "grade");
+    add("grade", grade.results);
     transcripts.push(...readTranscripts(chat.transcripts));
+    const detail = detailRowsOf(person, [personFiles, chat, grade]);
+    if (detail !== undefined) {
+      details.push(detail);
+    }
   }
-  return { rows, transcripts };
+  return { details, rows, transcripts };
 }

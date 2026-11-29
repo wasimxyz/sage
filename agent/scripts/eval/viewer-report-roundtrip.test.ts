@@ -3,6 +3,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { pairItems } from "../../../eval-viewer/lib/reports/compare.ts";
+import { parseDetailsFile } from "../../../eval-viewer/lib/reports/details-parse.ts";
+import {
+  detailsOfTurn,
+  itemCallsOf,
+  thinkingPartsOf,
+  timelineLineOf,
+  toolNamesOf,
+} from "../../../eval-viewer/lib/reports/details-view.ts";
 import { dreamGroups } from "../../../eval-viewer/lib/reports/dream-view.ts";
 import {
   isCrisisExchange,
@@ -26,13 +34,17 @@ import {
 import type { RecordedAssertion } from "../../evals/lib/recorder.ts";
 import { recordReplyGrade } from "../../evals/lib/reply-grade.ts";
 import {
+  type JudgeCallRow,
+  type PromptPartRow,
   parseSweepFile,
   parseTranscriptRow,
   type ReplyGrade,
   type Setup,
   setupId as setupIdOf,
+  type TurnDetailRow,
 } from "../../evals/lib/schema.ts";
 import {
+  assembleDetails,
   assembleSetupReport,
   assembleSweepSummary,
   type PassRow,
@@ -414,4 +426,140 @@ test("the viewer reads a report the runner assembled, and its pages find what th
     );
     assert.equal(parsedSummary.value.ranking[1]?.passedHard, false);
   }
+});
+
+const RUBRIC = "aaaaaaaaaaaaaaaa";
+const SHEET = "bbbbbbbbbbbbbbbb";
+
+test("the viewer reads a details file the runner assembled, and the Reader finds a turn's parts and calls", () => {
+  const setupId = setupIdOf(setupB);
+  const b = parseSetupReport(JSON.stringify(build(setupB, true)));
+  assert.equal(b.kind, "ok", JSON.stringify(b));
+  if (b.kind !== "ok") {
+    return;
+  }
+  const conv = b.value.items.find((item) => item.kind === "conversation");
+  assert.ok(conv);
+  // The reply is the transcript's turn 1, the second turn, so the report puts it at position 2.
+  const reply = conv.turns.find((turn) => turn.role === "assistant");
+  const userTurn = conv.turns.find(
+    (turn) => turn.role === "user" && turn.position === 3
+  );
+  assert.ok(reply);
+  assert.ok(userTurn);
+
+  const convId = conv.itemId;
+  const turnDetails: TurnDetailRow[] = [
+    {
+      itemId: convId,
+      parts: [
+        { kind: "reasoning", partId: "r1", text: "Keep it short." },
+        {
+          kind: "text",
+          partId: "n1",
+          phase: "narration",
+          text: "Let me look.",
+        },
+        { kind: "text", partId: "t1", phase: "reply", text: null },
+      ],
+      repeat: 1,
+      timeline: [
+        { atMs: 0, modelId: "qwen3.5:9b", type: "model.started" },
+        {
+          atMs: 900,
+          callId: "c-search",
+          name: "search_journal",
+          type: "call.requested",
+        },
+      ],
+      turnIndex: 1,
+    },
+  ];
+  const judgeCall = {
+    durationMs: 800,
+    model: judgeModel,
+    schemaName: "reply_grade",
+    startedAt: "2026-11-10T03:15:00.000Z",
+    system: RUBRIC,
+  };
+  const judgeCalls: JudgeCallRow[] = [
+    {
+      ...judgeCall,
+      callId: "c-reply",
+      label: `reply ${convId} turn 2`,
+      parts: [SHEET],
+      ref: { itemId: convId, repeat: 1, turnIndex: 1 },
+      thinking: "The reply stays with the venting.",
+      usage: { inputTokens: 900, outputTokens: 40 },
+    },
+    {
+      ...judgeCall,
+      callId: "c-user",
+      label: `simulated user ${convId} turn 3`,
+      parts: [SHEET],
+      ref: { itemId: convId, repeat: 1, turnIndex: 2 },
+      schemaName: "simulated_user_turn",
+      thinking: "They are ready to hear the exercise.",
+    },
+    {
+      ...judgeCall,
+      callId: "c-rate",
+      label: `simulated user ${convId} rating`,
+      parts: [SHEET],
+      ref: { itemId: convId, repeat: 1 },
+      schemaName: "simulated_user_rating",
+    },
+  ];
+  const promptParts: PromptPartRow[] = [
+    { hash: RUBRIC, text: "The rubric." },
+    { hash: SHEET, text: "The fact sheet and journal." },
+  ];
+  const details = assembleDetails({
+    judgeCalls,
+    person: "sam",
+    promptParts,
+    setupId,
+    sweepId,
+    turnDetails,
+  });
+
+  const parsed = parseDetailsFile(JSON.stringify(details));
+  assert.equal(parsed.kind, "ok", JSON.stringify(parsed));
+  if (parsed.kind !== "ok") {
+    return;
+  }
+  assert.equal(parsed.value.sweepId, sweepId);
+  assert.equal(parsed.value.setupId, setupId);
+  assert.equal(parsed.value.person, "sam");
+
+  const replyView = detailsOfTurn(parsed.value, conv, reply);
+  assert.deepEqual(
+    replyView.calls.map((call) => call.callId),
+    ["c-reply"]
+  );
+  assert.equal(
+    replyView.calls[0]?.thinking,
+    "The reply stays with the venting."
+  );
+  assert.deepEqual(
+    thinkingPartsOf(replyView.parts).map((part) => part.partId),
+    ["r1", "n1"]
+  );
+  assert.equal(replyView.promptParts[SHEET], "The fact sheet and journal.");
+  const [, toolCall] = replyView.timeline;
+  assert.ok(toolCall);
+  assert.equal(
+    timelineLineOf(toolCall, toolNamesOf(replyView.timeline)),
+    "Tool called · search_journal"
+  );
+
+  const userView = detailsOfTurn(parsed.value, conv, userTurn);
+  assert.deepEqual(
+    userView.calls.map((call) => call.callId),
+    ["c-user"]
+  );
+  assert.deepEqual(
+    itemCallsOf(parsed.value, conv).map((call) => call.callId),
+    ["c-rate"]
+  );
 });

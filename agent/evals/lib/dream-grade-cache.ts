@@ -42,6 +42,8 @@ export interface CachedGrade {
   itemId: string;
   model: string;
   rubric: string;
+  /** The judge's reasoning for the grade. Grades cached before it was kept have none. */
+  thinking?: string;
 }
 
 /** A short hash of the fact sheet and the item, as the judge sees them. */
@@ -135,6 +137,7 @@ function parseRow(line: string): CachedGrade | undefined {
     itemId: row.itemId,
     model: row.model,
     rubric: row.rubric,
+    ...(typeof row.thinking === "string" ? { thinking: row.thinking } : {}),
   };
 }
 

@@ -63,7 +63,7 @@
  * that covers only what shapes a Dream-source grade, so a change to the reply
  * rubric does not clear the cached Dream grades.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { basename } from "node:path";
 
 import {
@@ -96,6 +96,7 @@ import {
   conversationRubricMaterial,
   PROBE_CONVERSATION_INPUT,
 } from "./conversation-rubric.ts";
+import { appendJudgeCall, appendPromptParts, promptHashOf } from "./details.ts";
 import {
   type DreamSource,
   dreamSourceLayout,
@@ -129,6 +130,7 @@ import {
 } from "./rubric.ts";
 import {
   activeJudge,
+  type CallRef,
   type ClaudeEffort,
   type Cloud,
   canonicalJson,
@@ -136,6 +138,7 @@ import {
   dreamSourceGradeSchema,
   ENV_RUN_DIR,
   headToHeadSchema,
+  type JudgeCallRow,
   readPassEnv,
   replyGradeSchema,
 } from "./schema.ts";
@@ -265,6 +268,8 @@ export type JudgeOutcome<T> =
       callId: string;
       costUsd: number;
       ok: true;
+      /** The model's reasoning, when it reasoned. The Dream grade cache keeps it. */
+      thinking?: string;
       usage: TokenUsage;
       value: T;
     }
@@ -294,6 +299,8 @@ export interface JudgeCall<S extends z.ZodType> {
   item: string;
   /** Names the call in the ledger, such as `fact-factuality sam/fact/2`. */
   label: string;
+  /** The item, and the turn of it, the call is about. The judge-calls file records it. */
+  ref?: CallRef;
   /** The schema the judge answers in. */
   schema: S;
   schemaName: string;
@@ -316,6 +323,15 @@ export interface Grader {
     call: JudgeCall<S>
   ) => Promise<JudgeOutcome<z.output<S>>>;
   readonly modelId: string;
+  /**
+   * Logs a Dream grade served from the cache, with the thinking it was graded
+   * with, as a call that spent nothing. Returns the new call id, or undefined
+   * when nothing is logged.
+   */
+  recordCached?: (
+    call: JudgeCall<z.ZodType>,
+    thinking?: string
+  ) => string | undefined;
   readonly rubric: string;
   /** Checks a summary against what a good summary of the entry says. */
   summary: (input: SummaryInput) => Promise<Graded>;
@@ -326,6 +342,8 @@ interface GradeInputBase {
   context?: string;
   /** Names the call in the ledger. */
   label: string;
+  /** The item, and the turn of it, the grade is about. */
+  ref?: CallRef;
   transcript?: string;
 }
 
@@ -373,6 +391,11 @@ const ERROR_TEXT_LIMIT = 300;
 const TAG_SAGE_EVAL = "sage-eval";
 
 export interface GraderOptions {
+  /**
+   * The pass's results file. Its judge calls and prompt parts go in the run
+   * folder beside it (`details.ts`). Without one, nothing is logged.
+   */
+  callLog?: string;
   /** The most the sweep may spend, in USD. AI Gateway only. */
   capUsd: number;
   /** How many `claude` processes may run at once. Tests lower it. */
@@ -805,6 +828,66 @@ export function dreamSourceRubricHash(settings: RubricSettings = {}): string {
     .slice(0, RUBRIC_HASH_LENGTH);
 }
 
+/** A call's row in the judge-calls file, without the fields the call itself names. */
+type CallLogFields = Omit<
+  JudgeCallRow,
+  "label" | "parts" | "ref" | "schemaName" | "system"
+>;
+
+/** The `thinking` field of a row or an answer, when the model reasoned. */
+function thinkingFieldOf(text: string | undefined): { thinking?: string } {
+  return text === undefined || text.trim().length === 0
+    ? {}
+    : { thinking: text };
+}
+
+/** The `costUsd` field of a row, when the cost is known. */
+function costFieldOf(cost: number | undefined): { costUsd?: number } {
+  return cost === undefined ? {} : { costUsd: cost };
+}
+
+/** What a wrong-format answer still gave: its raw text, and the usage it was billed for. */
+function failedAnswerOf(error: unknown): {
+  rawText?: string;
+  usage?: TokenUsage;
+} {
+  if (!NoObjectGeneratedError.isInstance(error)) {
+    return {};
+  }
+  return {
+    ...(typeof error.text === "string" ? { rawText: error.text } : {}),
+    ...(error.usage === undefined ? {} : { usage: tokenUsageOf(error.usage) }),
+  };
+}
+
+/**
+ * Writes a call's prompt parts and its row beside the results file, when the
+ * grader has one. Each prompt part is written once per file (`details.ts`).
+ */
+function logCall(
+  callLog: string | undefined,
+  call: JudgeCall<z.ZodType>,
+  fields: CallLogFields
+): void {
+  if (callLog === undefined) {
+    return;
+  }
+  const texts = promptOf(call).parts;
+  const system = promptHashOf(call.instructions);
+  appendPromptParts(callLog, [
+    { hash: system, text: call.instructions },
+    ...texts.map((text) => ({ hash: promptHashOf(text), text })),
+  ]);
+  appendJudgeCall(callLog, {
+    ...fields,
+    label: call.label,
+    parts: texts.map((text) => promptHashOf(text)),
+    ...(call.ref === undefined ? {} : { ref: call.ref }),
+    schemaName: call.schemaName,
+    system,
+  });
+}
+
 /** Builds a grader. Nothing is read or called until the first `judge`. */
 export function createGrader(options: GraderOptions): Grader {
   const maxOutputTokens = options.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
@@ -856,16 +939,17 @@ export function createGrader(options: GraderOptions): Grader {
   };
 
   /**
-   * Settles a call that threw. A call that came back unparseable is billed for
-   * its tokens, and a call that failed outright (a refused key, a bad request)
-   * cost nothing. A timeout may have been billed for work we never saw, so its
-   * estimate stays reserved.
+   * Settles a call that threw, and returns what it was billed, if that is known.
+   * A call that came back unparseable is billed for its tokens, and a call that
+   * failed outright (a refused key, a bad request) cost nothing. A timeout may
+   * have been billed for work we never saw, so its estimate stays reserved and
+   * its cost is unknown.
    */
   const settleFailure = (
     id: string,
     error: unknown,
     modelPrice: ModelPrice
-  ): void => {
+  ): number | undefined => {
     if (isTimeout(error)) {
       return;
     }
@@ -874,12 +958,13 @@ export function createGrader(options: GraderOptions): Grader {
         return;
       }
       const usage = tokenUsageOf(error.usage);
+      const cost = costUsd(modelPrice, usage);
       settleQuietly(id, {
         ...usage,
-        costUsd: costUsd(modelPrice, usage),
+        costUsd: cost,
         model: options.modelId,
       });
-      return;
+      return cost;
     }
     settleQuietly(id, {
       costUsd: 0,
@@ -887,6 +972,7 @@ export function createGrader(options: GraderOptions): Grader {
       model: options.modelId,
       outputTokens: 0,
     });
+    return 0;
   };
 
   /**
@@ -1019,6 +1105,8 @@ export function createGrader(options: GraderOptions): Grader {
       return reservation;
     }
 
+    const started = Date.now();
+    const startedAt = new Date(started).toISOString();
     try {
       model ??= newModel();
       const callModel = model;
@@ -1054,17 +1142,58 @@ export function createGrader(options: GraderOptions): Grader {
         costUsd: cost,
         model: options.modelId,
       });
+      const reasoning = thinkingFieldOf(result.reasoningText);
+      logCall(options.callLog, call, {
+        callId: reservation.id,
+        costUsd: cost,
+        durationMs: Date.now() - started,
+        model: options.modelId,
+        startedAt,
+        ...reasoning,
+        usage,
+      });
       return {
         callId: reservation.id,
         costUsd: cost,
+        ...reasoning,
         ok: true,
         usage,
         value: result.output as z.output<S>,
       };
     } catch (error) {
-      settleFailure(reservation.id, error, modelPrice);
+      const billed = settleFailure(reservation.id, error, modelPrice);
+      logCall(options.callLog, call, {
+        callId: reservation.id,
+        ...costFieldOf(billed),
+        durationMs: Date.now() - started,
+        error: messageOf(error),
+        model: options.modelId,
+        ...failedAnswerOf(error),
+        startedAt,
+      });
       return failureOf(error);
     }
+  };
+
+  /** A Dream grade from the cache, logged with the thinking it was graded with. */
+  const recordCached = (
+    call: JudgeCall<z.ZodType>,
+    thinking?: string
+  ): string | undefined => {
+    if (options.callLog === undefined) {
+      return undefined;
+    }
+    const callId = randomUUID();
+    logCall(options.callLog, call, {
+      cached: true,
+      callId,
+      costUsd: 0,
+      durationMs: 0,
+      model: options.modelId,
+      startedAt: new Date().toISOString(),
+      ...thinkingFieldOf(thinking),
+    });
+    return callId;
   };
 
   const grade = async (
@@ -1095,12 +1224,16 @@ export function createGrader(options: GraderOptions): Grader {
 
   return {
     dreamRubric,
-    extraction: (input) => grade(GRADE_CALLS.extraction(input)),
-    factuality: (input) => grade(GRADE_CALLS.factuality(input)),
+    extraction: (input) =>
+      grade({ ...GRADE_CALLS.extraction(input), ref: input.ref }),
+    factuality: (input) =>
+      grade({ ...GRADE_CALLS.factuality(input), ref: input.ref }),
     judge,
     modelId: options.modelId,
+    recordCached,
     rubric,
-    summary: (input) => grade(GRADE_CALLS.summary(input)),
+    summary: (input) =>
+      grade({ ...GRADE_CALLS.summary(input), ref: input.ref }),
   };
 }
 
@@ -1141,6 +1274,7 @@ export function graderFromEnv(env: Env = process.env): Grader {
   const sweepId = env.SAGE_EVAL_SWEEP_ID?.trim();
   const judge = activeJudge(sweepSettings);
   return createGrader({
+    callLog: pass.results,
     capUsd: sweepSettings.spendingCapUsd,
     cloud: judge.cloud,
     effort: judge.cloud === "claude" ? judge.effort : undefined,

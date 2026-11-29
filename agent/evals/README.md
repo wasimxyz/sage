@@ -22,7 +22,7 @@ These modules in `agent/scripts/eval/` do each stage, in order:
 10. `judge-check.ts`: runs the judge check before anything is pulled, built, or seeded. A test in `runner.test.ts` keeps it in that place.
 11. `sage.ts`: builds Sage once for each memory value, with `native build -Dinstall-prefix=zig-out/eval-mem<0|1> -Dautomation=true -Dmemory=<false|true>`.
 12. `unit.ts`: runs one unit for each memory value, Dream snapshot, and person, as [A unit](#a-unit) explains.
-13. `report.ts` and `collect.ts`: read the rows the passes recorded and write the setup reports and the sweep summary.
+13. `report.ts` and `collect.ts`: read the rows the passes recorded and write the setup reports, the details files, and the sweep summary.
 
 On the way out, the runner stops every process it started and deletes both Sage builds. It leaves `agent/evals/.runs/<sweep id>/` behind, so you can read the logs after a failure.
 
@@ -122,6 +122,7 @@ Eval files never call `send` themselves. `sendTurn` in `lib/turn.ts` passes the 
 **Recording**
 
 - `record.ts` and `recorder.ts`: how eval files write results, and the eve reporter that appends them, as [The results convention](#the-results-convention) explains
+- `details.ts`: the side files beside each results file (`*.turn-details.jsonl`, `*.judge-calls.jsonl`, and `*.prompt-parts.jsonl`), which `report.ts` joins into the details files, as [The results convention](#the-results-convention) explains
 - `pass.ts`, `skip.ts`, and `upload.ts`: the shared start-up, a skipped placeholder, and the Vercel Blob names
 - `sweep-fixtures.ts`: made-up finished sweeps and a fake judge for tests
 
@@ -178,6 +179,7 @@ Eval files record results with `lib/record.ts` and nothing else, so the runner c
 - A judged check also holds `judgeModel`, `rubric`, `judgeCallId`, and `judgeCostUsd`, so the report counts each call’s cost once.
 - `report.ts` turns the rows into items. A soft score whose id is not in `CHECK_TIERS` goes into the item’s `note`.
 - The judge check, calibration, and head-to-head rows go to their own folders under `.runs/`, and no setup report holds them.
+- A pass with a results file writes side files beside it (`details.ts`). The chat pass writes `*.turn-details.jsonl`, one row for each Sage turn, and a pass that calls the judge or the simulated user writes `*.judge-calls.jsonl`, one row for each call, and `*.prompt-parts.jsonl`, each prompt part once per file. `report.ts` joins them into one `<sweep id>__<setup id>__<person>.details.json` for each setup and person.
 
 To add a check, add its id to `CHECK_TIERS`, record it with `recordCheck`, add a test, and add an entry to `eval-viewer/lib/reports/check-info.ts`.
 

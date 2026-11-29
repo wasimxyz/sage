@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 
 import { DreamAccuracy } from "@/components/dream-accuracy";
 import { ReportProblem } from "@/components/report-problem";
-import { loadSetupReport } from "@/lib/load-reports";
+import { loadDetails, loadSetupReport } from "@/lib/load-reports";
 import { decodeParam, sweepHref } from "@/lib/reports/sweep-view.ts";
 
 interface Params {
@@ -62,11 +62,27 @@ export default async function Page({
       </div>
     );
   }
+  const report = data.outcome.value;
+  // Each person's sources are graded in that person's details file.
+  const people = [
+    ...new Set(
+      report.items
+        .filter((item) => item.dream !== undefined)
+        .map((item) => item.person)
+    ),
+  ];
+  const details = await Promise.all(
+    people.map(
+      async (person) =>
+        [person, await loadDetails(data.sweepId, data.setupId, person)] as const
+    )
+  );
   return (
     <DreamAccuracy
       claimsOnly={first(search.claims) === "1"}
+      details={Object.fromEntries(details)}
       person={first(search.person)}
-      report={data.outcome.value}
+      report={report}
     />
   );
 }

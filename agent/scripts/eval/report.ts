@@ -27,24 +27,32 @@ import {
   type CheckId,
   type CheckOutcome,
   type CheckTier,
+  DETAILS_SCHEMA_VERSION,
+  type DetailsItem,
+  type DetailsTurn,
   declineMarkSchema,
+  detailsFileName,
   dreamSourceSchema,
   EXPECTS,
   type Expect,
   HARD_CHECK_IDS,
   type HardCheckId,
   type ItemStatus,
+  type JudgeCallRow,
   journalErrorSchema,
   KINDS_OF_HELP,
   type KindOfHelp,
   loopMarkSchema,
+  type PromptPartRow,
   parseItemId,
+  parseReportDetails,
   parseSetupReport,
   parseSweepSummary,
   type RankingEntry,
   REPORT_ITEM_KINDS,
   REPORT_SCHEMA_VERSION,
   type ReportCheck,
+  type ReportDetails,
   type ReportItem,
   type ReportItemKind,
   type ReportRubric,
@@ -61,6 +69,7 @@ import {
   simulatedUserFlagMarkSchema,
   sweepSummaryFileName,
   type TranscriptRow,
+  type TurnDetailRow,
 } from "../../evals/lib/schema.ts";
 import { toolUseOf } from "../../evals/lib/search-checks.ts";
 import { isJudgeCheckRow } from "./judge-check.ts";
@@ -1112,11 +1121,112 @@ export function assembleSweepSummary(input: SweepSummaryInput): SweepSummary {
   );
 }
 
-/** Writes the setup reports and the sweep summary. Returns the paths. */
+/** One person's side rows for one setup, and the ids its details file is named by. */
+export interface DetailsInput {
+  judgeCalls: readonly JudgeCallRow[];
+  person: string;
+  promptParts: readonly PromptPartRow[];
+  setupId: string;
+  sweepId: string;
+  turnDetails: readonly TurnDetailRow[];
+}
+
+/** The key of an item in a details file: `<itemId>#<repeat>`. */
+function detailsItemKeyOf(itemId: string, repeat: number): string {
+  return `${itemId}#${repeat}`;
+}
+
+/**
+ * One person's details for one setup (`schema.ts`, section 7b). Each Chat turn
+ * gets its parts and timeline. A judge or simulated-user call is kept once, and
+ * is listed under the item it is about, or under the turn when it is about one.
+ * Only the prompt parts the calls use are kept. A call with no item is left out,
+ * since nothing in the report could show it.
+ */
+export function assembleDetails(input: DetailsInput): ReportDetails {
+  const items: Record<string, DetailsItem> = {};
+  const itemOf = (itemId: string, repeat: number): DetailsItem => {
+    const key = detailsItemKeyOf(itemId, repeat);
+    const found = items[key];
+    if (found !== undefined) {
+      return found;
+    }
+    const created: DetailsItem = { calls: [], turns: {} };
+    items[key] = created;
+    return created;
+  };
+  const turnOf = (
+    itemId: string,
+    repeat: number,
+    turnIndex: number
+  ): DetailsTurn => {
+    const { turns } = itemOf(itemId, repeat);
+    const key = String(turnIndex);
+    const found = turns[key];
+    if (found !== undefined) {
+      return found;
+    }
+    const created: DetailsTurn = { calls: [], parts: [], timeline: [] };
+    turns[key] = created;
+    return created;
+  };
+
+  for (const row of input.turnDetails) {
+    const turn = turnOf(row.itemId, row.repeat, row.turnIndex);
+    turn.parts = row.parts;
+    turn.timeline = row.timeline;
+  }
+
+  const calls: Record<string, JudgeCallRow> = {};
+  const usedHashes = new Set<string>();
+  for (const call of input.judgeCalls) {
+    const { ref } = call;
+    if (ref === undefined || calls[call.callId] !== undefined) {
+      continue;
+    }
+    calls[call.callId] = call;
+    usedHashes.add(call.system);
+    for (const hash of call.parts) {
+      usedHashes.add(hash);
+    }
+    if (ref.turnIndex === undefined) {
+      itemOf(ref.itemId, ref.repeat).calls.push(call.callId);
+    } else {
+      turnOf(ref.itemId, ref.repeat, ref.turnIndex).calls.push(call.callId);
+    }
+  }
+
+  const promptParts: Record<string, string> = {};
+  for (const part of input.promptParts) {
+    if (usedHashes.has(part.hash)) {
+      promptParts[part.hash] = part.text;
+    }
+  }
+
+  return parseReportDetails(
+    {
+      calls,
+      items,
+      person: input.person,
+      promptParts,
+      schemaVersion: DETAILS_SCHEMA_VERSION,
+      setupId: input.setupId,
+      sweepId: input.sweepId,
+    },
+    `details for ${input.person} in setup ${input.setupId}`
+  );
+}
+
+/**
+ * Writes the setup reports, then their details files, then the sweep summary.
+ * Returns the paths. The details are compact JSON, since a prompt's text makes
+ * them large.
+ */
 export function writeReports(
   reportsDir: string,
   reports: readonly SetupReport[],
-  summary: SweepSummary
+  summary: SweepSummary,
+  details: readonly ReportDetails[] = []
 ): string[] {
   mkdirSync(reportsDir, { recursive: true });
   const written: string[] = [];
@@ -1126,6 +1236,14 @@ export function writeReports(
       reportFileName(report.sweepId, report.setupId)
     );
     writeFileSync(path, `${JSON.stringify(report, null, 2)}\n`);
+    written.push(path);
+  }
+  for (const detail of details) {
+    const path = join(
+      reportsDir,
+      detailsFileName(detail.sweepId, detail.setupId, detail.person)
+    );
+    writeFileSync(path, `${JSON.stringify(detail)}\n`);
     written.push(path);
   }
   const summaryPath = join(reportsDir, sweepSummaryFileName(summary.sweepId));

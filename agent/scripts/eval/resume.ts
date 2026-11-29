@@ -34,7 +34,12 @@ import {
 import { dirname, join } from "node:path";
 
 import type { SweepFile } from "../../evals/lib/schema.ts";
-import { personPassDir, setupPassFiles } from "./collect.ts";
+import {
+  type PassFiles,
+  personPassDir,
+  personPassFiles,
+  setupPassFiles,
+} from "./collect.ts";
 import { memoryReadingsPath } from "./memory-pressure.ts";
 import { resolvedSweepJson } from "./sweep.ts";
 
@@ -279,6 +284,15 @@ function remove(path: string): void {
   rmSync(path, { force: true, recursive: true });
 }
 
+/** Removes the side files a pass wrote beside its results, so a restarted pass writes each row once. */
+function removeDetails(
+  files: Pick<PassFiles, "judgeCalls" | "promptParts" | "turnDetails">
+): void {
+  remove(files.turnDetails);
+  remove(files.judgeCalls);
+  remove(files.promptParts);
+}
+
 /** Drops the lines of one person from a setup's memory readings, so a restarted pass is not measured twice. */
 export function dropMemoryReadings(
   runDir: string,
@@ -319,10 +333,11 @@ export function resetStep(runDir: string, step: Step): void {
       remove(join(runDir, "judge-check"));
       return;
     case "person": {
-      const dir = personPassDir(runDir, step.dreamKeyId, step.person);
+      const files = personPassFiles(runDir, step.dreamKeyId, step.person);
       remove(markerPath(runDir, step));
-      remove(join(dir, "person.results.jsonl"));
-      remove(join(dir, "person.log"));
+      remove(files.results);
+      remove(files.log);
+      removeDetails(files);
       return;
     }
     case "chat": {
@@ -331,6 +346,7 @@ export function resetStep(runDir: string, step: Step): void {
       remove(files.results);
       remove(files.log);
       remove(files.transcripts);
+      removeDetails(files);
       dropMemoryReadings(runDir, step.setupId, step.person);
       // The grades were of replies that are gone.
       resetStep(runDir, { ...step, kind: "grade" });
@@ -341,6 +357,7 @@ export function resetStep(runDir: string, step: Step): void {
       remove(markerPath(runDir, step));
       remove(files.results);
       remove(files.log);
+      removeDetails(files);
       return;
     }
     default:

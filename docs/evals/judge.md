@@ -15,6 +15,8 @@ The judge and the simulated user see only the made-up people under `agent/evals/
 
 Each call is one structured request with at most 8,192 output tokens. A judge error marks the item “not graded”, and never counts as a failure. Sage, `eve dev`, and Ollama never reach the cloud, and Chat never reaches a cloud model.
 
+Each call’s prompt is kept, with the judge’s thinking when the model reasons and its raw answer when the answer is in the wrong format. [The details file](reports.md#the-details-file) explains where they go. `claude -p` doesn’t return its thinking, so a call on the Claude plan keeps none.
+
 Every graded check records a rubric hash. It covers each rubric text, each answer format, the layout of each prompt, the temperature, and the output cap, so scores with different hashes are not comparable. On the Claude plan it also covers the effort, and it has no temperature, so plan grades and gateway grades never share a hash. Dream accuracy grades use a narrower hash, so a change to the reply rubric keeps them.
 
 The judge check and calibration were set up with DeepSeek. When you change the judge’s model or backend, read the judge check’s misses on the first run, and calibrate again before you trust the scores.

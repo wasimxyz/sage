@@ -7,12 +7,15 @@ This page explains what `make eval` writes, how to read it, and how to fix the f
 Each sweep has an id: the UTC start time and the sweep’s name, such as `2026-11-10T031500Z-smoke`. A run writes these files to `agent/evals/reports/`:
 
 - `<sweep id>__<setup id>.report.json`: one report for each setup. The setup id is a 10-character hash of the setup’s eight values, so the same setup gets the same id in every sweep.
+- `<sweep id>__<setup id>__<person>.details.json`: the Chat turns’ thinking and steps, and each judge call, for one person of one setup. [The details file](#the-details-file) explains it. A run from before it was added has none.
 - `<sweep id>.sweep.json`: the sweep file with its defaults filled in, the estimated and real hours and cost, the result of [the judge check](#the-judge-check-result), the ranking of the setups, and, after a head-to-head run, [its result](#the-head-to-head-result)
 - `<sweep id>__<snapshot id>__<person>.sage.log`: what the throwaway Sage printed for one person. The snapshot id is a 10-character hash of the summary model, embedding model, Dream prompt, and memory value, so setups that share a Dream snapshot share it.
 - `<sweep id>__<snapshot id>__<person>.manifest.json`: the journal ids the seed step wrote, so you can trace an item back to database rows
 - `<run id>.calibration.json`: the agreement between the judge and your grades, written by the `calibration` sweep, as [The calibration report](#the-calibration-report) explains. The run id is that run’s own, not the sweep it sampled.
 
 The runner also keeps its working files in `agent/evals/.runs/<sweep id>/`: the sweep file the passes read, a log for every process, the rows each pass recorded (`*.results.jsonl`), the rows of the judge check (in `judge-check/`), the saved Chat transcripts, the spending ledger, and what `--resume` needs: `plan.json` and a marker under `done/` for each step that finished, as [Resuming a sweep](running.md#resuming-a-sweep) explains. Git ignores the folder. Delete it when you no longer need the logs.
+
+Beside each `*.results.jsonl`, a pass can also write `*.turn-details.jsonl` (the Chat turns), `*.judge-calls.jsonl` (the judge and simulated-user calls), and `*.prompt-parts.jsonl` (each prompt text, once). The report step joins them into the details files.
 
 Older runs wrote a JUnit file named `<run id>.xml` instead. The report viewer still opens those.
 
@@ -110,6 +113,26 @@ To read one conversation turn by turn, with the failed checks:
 ```sh
 jq -r '.items[] | select(.itemId == "<person>/conversation/<conversation id>") | .turns[] | "\(.role): \(.text)", (.checks[]? | select(.outcome == "fail") | "  FAILED \(.id): \(.reason)")' agent/evals/reports/<sweep id>__<setup id>.report.json
 ```
+
+## The details file
+
+The details file shows how Chat reached each reply and how the judge graded it. There is one for each setup and person, such as `<sweep id>__<setup id>__sam.details.json`. It holds:
+
+- `items`: each item, keyed by `<item id>#<repeat>`. An item has its `turns`, keyed by turn index, and the `calls` about the whole item, such as a conversation grade. A Chat turn has its `parts`, the reasoning and text the turn wrote in order, its `timeline` of the turn’s main events with their times from its first event, and the `calls` about it.
+- `calls`: each judge or simulated-user call, once, keyed by its id. A call holds its model, time, tokens, and cost (at API prices on the Claude plan), its thinking, its raw answer when the model answered in the wrong format, and its error.
+- `promptParts`: each prompt text, once, keyed by its hash. A call’s prompt is its `system` hash and its `parts` hashes.
+
+A part with `"text": null` was stored by reference, so the file does not hold its words. A Dream grade served from the cache has `"cached": true`. A grade cached before thinking was saved has no `thinking`.
+
+Each person’s fact sheet and journal appear once, in `promptParts`, not once per call. The judge check, calibration, and head-to-head calls stay in their run folders, and no details file holds them.
+
+To list the judge’s raw answers that were not in the right format:
+
+```sh
+jq -r '.calls[] | select(.rawText != null) | "\(.label)\n  \(.rawText)"' agent/evals/reports/<sweep id>__<setup id>__<person>.details.json
+```
+
+The [report viewer](../../eval-viewer/README.md) shows the same data in the Reader and on the Dream accuracy page.
 
 ## Graded, not graded, and skipped
 
@@ -267,6 +290,8 @@ These are listed in the order you are likely to hit them:
 
 ## Viewing reports
 
-The [eval viewer](../../eval-viewer/README.md) reads the same files, local or uploaded, and shows them without the commands above. It ranks a sweep, compares two setups item by item, reads a conversation turn by turn, shows what Dream wrote next to its source, and has the grading form for calibration. [Uploading reports](running.md#uploading-reports) covers the upload.
+The [eval viewer](../../eval-viewer/README.md) reads the same files, local or uploaded, and shows them without the commands above. It ranks a sweep, compares two setups item by item, reads a conversation turn by turn, shows what Dream wrote next to its source, and has the grading form for calibration. When a run has a details file, the Reader also shows each reply’s thinking, steps, and judge calls.
 
 For a run on the Claude plan, the viewer names the judge “on a Claude plan”, and labels its costs “Cost at API prices, not billed” on a setup and “Cost at API prices, estimated · actual” on a sweep.
+
+[Uploading reports](running.md#uploading-reports) covers the upload.

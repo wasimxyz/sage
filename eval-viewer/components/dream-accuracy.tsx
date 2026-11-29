@@ -1,7 +1,9 @@
 import Link from "next/link";
 
 import { CheckRowList } from "@/components/check-list";
+import { ReportProblem } from "@/components/report-problem";
 import { Stat } from "@/components/stat";
+import { JudgeSection } from "@/components/turn-details";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import {
@@ -10,6 +12,7 @@ import {
   EmptyHeader,
   EmptyTitle,
 } from "@/components/ui/empty";
+import { itemCallsOf } from "@/lib/reports/details-view.ts";
 import {
   type DreamPersonGroup,
   type DreamSourceRow,
@@ -21,6 +24,8 @@ import {
 } from "@/lib/reports/dream-view.ts";
 import { failuresFirst, itemCheckRows } from "@/lib/reports/item-view.ts";
 import type {
+  DetailsData,
+  ReportDetails,
   SetupReport,
   UnsupportedClaim,
 } from "@/lib/reports/sweep-types.ts";
@@ -28,10 +33,13 @@ import { dreamHref, setupHref, setupLabel } from "@/lib/reports/sweep-view.ts";
 
 export function DreamAccuracy({
   claimsOnly,
+  details = {},
   person,
   report,
 }: {
   claimsOnly: boolean;
+  /** Each person's details file for this setup, by person. Missing when the run has none. */
+  details?: Partial<Record<string, DetailsData | null>>;
   person?: string;
   report: SetupReport;
 }) {
@@ -99,6 +107,7 @@ export function DreamAccuracy({
             groups.map((group) => (
               <PersonSection
                 claimsOnly={claimsOnly}
+                details={details[group.person]}
                 group={group}
                 key={group.person}
               />
@@ -172,11 +181,15 @@ function FilterLink({
 
 function PersonSection({
   claimsOnly,
+  details,
   group,
 }: {
   claimsOnly: boolean;
+  details: DetailsData | null | undefined;
   group: DreamPersonGroup;
 }) {
+  const outcome = details?.outcome;
+  const judged = outcome?.kind === "ok" ? outcome.value : undefined;
   return (
     <section
       className="flex scroll-mt-8 flex-col gap-3"
@@ -191,6 +204,13 @@ function PersonSection({
           other
         </p>
       </div>
+      {outcome === undefined || outcome.kind === "ok" ? null : (
+        <ReportProblem
+          kind={outcome.kind}
+          message={outcome.message}
+          what="details file"
+        />
+      )}
       {group.sources.length === 0 ? (
         <p className="text-muted-foreground text-sm">
           {claimsOnly
@@ -200,7 +220,7 @@ function PersonSection({
       ) : (
         <div className="flex flex-col gap-2">
           {group.sources.map((row) => (
-            <SourceBlock key={row.item.itemId} row={row} />
+            <SourceBlock judged={judged} key={row.item.itemId} row={row} />
           ))}
         </div>
       )}
@@ -208,7 +228,14 @@ function PersonSection({
   );
 }
 
-function SourceBlock({ row }: { row: DreamSourceRow }) {
+function SourceBlock({
+  judged,
+  row,
+}: {
+  /** The person's details, when the run has a readable details file. */
+  judged: ReportDetails | undefined;
+  row: DreamSourceRow;
+}) {
   const { source } = row;
   const claimCount = source.unsupportedClaims.length;
   const view = writtenWithClaims(source);
@@ -289,6 +316,13 @@ function SourceBlock({ row }: { row: DreamSourceRow }) {
             </div>
           </details>
         ) : null}
+        {judged === undefined ? null : (
+          <JudgeSection
+            calls={itemCallsOf(judged, row.item)}
+            empty="No judge call is recorded for this source."
+            promptParts={judged.promptParts}
+          />
+        )}
       </div>
     </details>
   );

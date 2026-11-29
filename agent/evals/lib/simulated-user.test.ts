@@ -6,6 +6,7 @@ import test from "node:test";
 
 import { MockLanguageModelV4 } from "ai/test";
 
+import { loadJudgeCalls, sideFilesOf } from "./details.ts";
 import { LEDGER_FILE, reserve, totals } from "./ledger.ts";
 import {
   type GatewaySimulatedUserSettings,
@@ -190,6 +191,57 @@ function input(overrides: Partial<NextTurnInput> = {}): NextTurnInput {
     ...overrides,
   };
 }
+
+test("a turn and a rating are logged beside the results, each with its ref", async () => {
+  const results = join(
+    mkdtempSync(join(tmpdir(), "sage-sim-log-")),
+    "chat.results.jsonl"
+  );
+  const { user } = simulator(
+    [
+      turnAnswer("I hear you.", true),
+      JSON.stringify({ rating: 4, reason: "It helped." }),
+    ],
+    { callLog: results }
+  );
+  const turnInput = input();
+  const turn = await user.next({
+    ...turnInput,
+    ref: {
+      itemId: "engaged/conversation/wedding-costs",
+      repeat: 1,
+      turnIndex: 2,
+    },
+  });
+  assert.ok(turn.ok);
+  const rated = await user.rate({
+    about: turnInput.about,
+    label: turnInput.label,
+    messages: turnInput.messages,
+    persona: turnInput.persona,
+    ref: { itemId: "engaged/conversation/wedding-costs", repeat: 1 },
+  });
+  assert.ok(rated.ok);
+
+  const rows = loadJudgeCalls(sideFilesOf(results).judgeCalls);
+  assert.deepEqual(
+    rows.map((row) => [row.schemaName, row.ref]),
+    [
+      [
+        "simulated_user_turn",
+        {
+          itemId: "engaged/conversation/wedding-costs",
+          repeat: 1,
+          turnIndex: 2,
+        },
+      ],
+      [
+        "simulated_user_rating",
+        { itemId: "engaged/conversation/wedding-costs", repeat: 1 },
+      ],
+    ]
+  );
+});
 
 // ---------------------------------------------------------------------------
 // What it is told
