@@ -1,28 +1,20 @@
 # Chat storage
 
-This page explains how chats are stored in Sage’s SQLite file, how a saved conversation resumes, and how Chat’s chat search indexes messages. It also covers export and the Settings > Data actions that delete journal and chat data. The code is the chat section of `src/journal.zig` and the `chat.*` and `data.*` handlers in `src/main.zig`.
+This page explains how chats are stored in Sage’s SQLite file: when the Chat screen saves, how a saved conversation resumes, and how chat search indexes messages. It also covers export and the Settings > Data actions that delete journal and chat data. The code is the chat section of `src/journal.zig` and the `chat.*` and `data.*` handlers in `src/main.zig`.
 
 ## The tables
 
-Chat uses two tables:
+Chat uses these tables:
 
-- `chat_conversation`: one row per conversation, added in `0006_chat.sql`
-- `chat_event`: one row per event, added in `0007_chat_events.sql`
+- `chat_conversation`: one row per conversation
+- `chat_event`: one row per event
+- `chat_embedding`, `chat_index_state`, and `chat_index_skip`: [the message index](#the-message-index)
+- `chat_summary`: Dream’s summary of each chat
+- `chat_id_counter`: the highest chat id given out
+- `chat_event_convert`: where a conversion writes a chat’s events before it swaps them in, as [Chats saved before eve 1.0](#chats-saved-before-eve-10) explains
+- `chat_session_end`: the eve sessions of deleted chats that the agent has not ended yet, as [eve’s session files](#eves-session-files) explains
 
-Later migrations add to `chat_conversation`:
-
-- `0009_chat_model_prefs.sql`: the last model and Thinking setting
-- `0010_chat_context_length.sql`: the context length chosen when the conversation started
-- `0011_chat_context_length_default.sql`: fills in `32768` on older rows with no context length
-- `0015_chat_title_locked.sql`: `title_locked`, so Dream can write a title without overwriting a rename
-- `0016_chat_index_skip.sql`: marks chats with no User or Sage text, so Dream skips them until the transcript changes
-- `0019_chat_message_index.sql`: adds `saved_at` to `chat_event`, a `role` column to `chat_embedding`, and the `chat_index_state` table, for [the message index](#the-message-index)
-- `0020_chat_time_bounds.sql`: adds `unstamped_until`, and an index on `chat_event` by `conversation_id` and `saved_at`, so a search or listing by time can place events from before `0019`
-- `0021_chat_id_counter.sql`: adds `chat_id_counter`, so a chat id is never used twice
-- `0022_chat_index_no_role.sql`: drops `role` from `chat_embedding`, so the index does not say who sent a message
-- `0024_eve_v27_events.sql`: forgets every eve session id, as `0018` did, and adds `event_format`, as [Chats saved before eve 1.0](#chats-saved-before-eve-10) explains
-- `0025_chat_event_convert.sql`: adds `chat_event_convert`, where a conversion writes a chat’s events before it swaps them in
-- `0026_chat_session_end.sql`: adds `chat_session_end`, the eve sessions of deleted chats that the agent has not ended yet
+`src/schema/` holds the migrations that made them, from `0006_chat.sql` on.
 
 Each conversation row has:
 
@@ -45,9 +37,23 @@ Each event row has:
 
 - `conversation_id` and `seq`: the conversation and the event’s position in the transcript
 - `event`: the eve stream event, encrypted per row. Since eve 1.0 it is a stream version 27 event, with its place in eve’s stream in `meta.position`.
-- `saved_at`: when a save added the event. Events from before `0019` have none. A search by time places them between the chat’s `created_at` and `unstamped_until`, so a chat that started before `0019` and went on later does not match the months between.
+- `saved_at`: when a save added the event. Events from before `0019` have none, so a search by time places them between the chat’s `created_at` and `unstamped_until`.
 
 One event can be at most 128 KiB. Reads fetch rows in 256 KiB pages, so a save with a larger event fails instead of storing a row that reads cannot return.
+
+## When Chat saves
+
+The Chat screen saves at these points, never in the middle of a stream:
+
+1. `onSessionChange` saves a new eve session id, at stream index 0, before any of its events. eve moves the cursor on every line it stores, so a cursor move alone saves nothing.
+2. `onFinish` saves the events added since the last successful save, with the stream index, when a turn completes.
+3. When a reopened chat has resumed and the session is idle, the screen saves any events the resume brought in. eve calls `onFinish` only for a turn it sees finish, so a reply that finished while the chat was closed, or after the app quit, is saved here.
+4. The first save of a new conversation also sets the title from the first message, cut to 60 characters.
+5. After a save that adds events, the screen calls `embeddings.generate` with the chat’s id until Sage has indexed every new message for `search_chats`. It does not wait, so the next save is not held up. [The message index](#the-message-index) covers what happens when that fails.
+
+Later saves leave the title alone. [Dream](../dream.md) may replace it with a generated title unless you renamed the chat. The chat list reloads when Dream finishes.
+
+The same callbacks run when a reopened conversation resumes. The screen skips the write when the title, session, stream index, and events match what is stored, so opening a row does not move it to the top of the list. Saves run one after another through a promise chain, so a save never overtakes the one before it.
 
 ## The save protocol
 
@@ -83,18 +89,41 @@ Each row is small, so the core does not slice columns or keep a decrypted copy o
 
 ## Resuming a conversation
 
-Reopening a conversation restores the transcript, the eve session, and the picker:
+Opening a chat reads its events with `chat.get` and remounts `ChatTurn` with them. A chat saved before eve 1.0 is converted first. A saved chat can hold several eve sessions, and eve resumes only the last one:
 
-1. The frontend reads the events with `chat.get`, and converts a chat saved before eve 1.0 first.
-2. The events of the chat’s last eve session become `initialEvents` on the `useEveAgent` hook, which shows them as they were. eve takes the events of one session only, so earlier sessions show as history above them.
-3. The session id and stream index become `initialSession`, and the hook resumes that session for the next turn.
-4. The model, Thinking, and context length columns set the picker.
+- **History**: the sessions before the last one. Chat draws them with eve’s `conversationOf`, as they were saved. Each message id names its session, such as `history-0:turn_0:assistant`, because eve’s ids repeat from one session to the next.
+- **The live session**: the last session, when the row has a session id. Its events become `initialEvents` on the `useEveAgent` hook, and its session id and stream index become `initialSession`, so the next message continues where the last one ended.
 
-[The Chat frontend](frontend.md#the-model-picker) covers what the picker uses when an older row is missing a column.
+A row with no session id is all history, and the next message starts a new session. So is a row whose stream index is 0, because its session id was saved before any of its events. eve never saves `clientContext` in the session, so while a pane shows history, every message it sends carries the history’s transcript. `frontend/src/lib/chat/chat-log.ts` splits the log.
+
+The model, Thinking, and context length columns set the picker. [The model picker](frontend.md#the-model-picker) covers what it uses when an older row is missing a column.
+
+## Recovering a session that ended
+
+An eve session can end for good, for example after a model call error or an eve upgrade that cannot replay it. eve then refuses the session, either when a reopened conversation resumes it or when you send a message:
+
+- `409 session_not_active`: the session ended.
+- `409 session_stranded`: an older eve version built it.
+- `410 session_expired`: eve deleted its history after the session ended.
+- `404 Session not found.`: the workflow files are gone. eve’s client retries this one for about 38 seconds before it reports it.
+
+Chat recovers once per open conversation:
+
+1. Chat clears the stored session id.
+2. It remounts without resuming. If you were sending a message, it sends it again.
+3. Each message in the new session includes the saved transcript as eve `clientContext`, so the model can read the earlier conversation.
+
+An eve upgrade that changes the session format ends every saved session at once, so it comes with a migration that clears every stored session id, as `0018` and `0024` did. Reopened conversations then start fresh without the 38-second wait.
+
+The saved log then holds two sessions, each from its `session.started`. Chat draws the earlier one as history above the new one, as [Resuming a conversation](#resuming-a-conversation) explains.
+
+The transcript sent as context is eve’s `transcriptOf` for each saved session: what you sent and Sage’s replies, without thinking, tool calls, or the text before a tool call. `frontend/src/lib/chat/session-recovery.ts` has the details.
 
 ## Searching transcripts
 
-`chat.search` looks through conversation titles and the User and Sage text of each chat. What you sent is the first text part of a `delivery.consumed` event, and Sage’s text is each `content.completed` event with `kind` `text`, for both the reply and the text before a tool call. In a chat not converted yet, the same text is in `message.received` and `message.completed`. Search skips reasoning, tool payloads, streaming deltas, and empty messages. Hits are newest first, with at most 3 message hits per conversation and 25 overall.
+`chat.search` looks through conversation titles and the User and Sage text of each chat. What you sent is the first text part of a `delivery.consumed` event, and Sage’s text is each `content.completed` event with `kind` `text`, for both the reply and the text before a tool call.
+
+In a chat not converted yet, the same text is in `message.received` and `message.completed`. Search skips reasoning, tool payloads, streaming deltas, and empty messages. Hits are newest first, with at most 3 message hits per conversation and 25 overall.
 
 Each message hit includes the conversation id and the event `seq`, so the Chat screen can open the transcript and scroll to the matching message.
 
@@ -118,9 +147,9 @@ Messages get their rows at three points:
 
 Rows are only removed from the end of a chat or all at once, so every message after the newest row is new. When a save replaces events from `baseSeq` on, it deletes their rows in the same write. A chat saved while its messages were being embedded drops that batch, and the next pass reads the new transcript.
 
-`0019` deleted the 8,000-byte chunks earlier builds stored, which no search read. Each chat is indexed again the next time one of the three points reaches it.
+`get_chat` counts the messages on each side of what it shows.
 
-`get_chat` counts the messages on each side of what it shows. Only the encrypted event says who wrote it. So Sage takes the messages the index has caught up with from `chunk_index`, which is readable. It decrypts only the events after the newest row, then reads only the events it shows, 5 at most.
+Only the encrypted event says who wrote it. So Sage takes the messages the index has caught up with from `chunk_index`, which is readable. It decrypts only the events after the newest row, then reads only the events it shows, 5 at most.
 
 ## What is encrypted
 
@@ -129,7 +158,9 @@ When encryption is on, titles and events are encrypted:
 - Titles use the label `chat_conversation:title`.
 - Each event uses `chat_event:<conversation_id>:<seq>`, so an encrypted row cannot be moved to another conversation or position.
 
-Session ids, timestamps, `seq`, the model name, the Thinking setting, and the context length stay readable. That lets the chat list and resume work without decrypting every row. Each event’s `saved_at` stays readable too, and so does a chat’s `unstamped_until`, so a chat search by time can filter rows before it decrypts any. [Encryption at rest](../security/encryption.md) covers the passes that encrypt and decrypt these rows.
+Session ids, timestamps, `seq`, the model name, the Thinking setting, and the context length stay readable. That lets the chat list and resume work without decrypting every row. Each event’s `saved_at` stays readable too, and so does a chat’s `unstamped_until`, so a chat search by time can filter rows before it decrypts any.
+
+[Encryption at rest](../security/encryption.md) covers the passes that encrypt and decrypt these rows.
 
 ## Exporting conversations
 
@@ -144,30 +175,28 @@ The core reads 32 events at a time and writes both files as it goes, so a long c
 
 ## Chats saved before eve 1.0
 
-eve 1.0 changed its event format from stream version 26 to 27, and eve 1.0 reads only 27. Migration `0024` marks every chat that has events with `event_format` 26. Chat converts each one once, with eve’s own converter, and saves the result in place:
+eve 1.0 reads only stream version 27 events, and older chats hold version 26. Migration `0024` marks every chat that has events with `event_format` 26, and Chat converts each one once with eve’s own converter:
 
 1. When ChatProvider has loaded the chat list, it reads the ids in `chat.list`’s `unconverted` list.
 2. For each chat, one at a time, it reads the events with `chat.get` and converts them, one eve session at a time.
 3. It sends them back with a `chat.save` that sets `convert: true`.
 
-Opening a chat that is still waiting converts it first. Both ways share one conversion per chat. A chat that fails keeps its events, and the next launch, or opening it, tries again. Until then it opens converted in memory only: you can read it, but not reply, since a save would mix the two formats. `frontend/src/lib/chat/legacy-events.ts` and `convert-stored-chats.ts` hold the code.
+Opening a chat that is still waiting converts it first.
 
-A message you send while the pass at launch is still running waits for it. Conversion gives a chat new event numbers, and `search_chats` and `get_chat` name messages by them, so a turn must not read a chat between its search and its read while the numbers move. A search hit you open later still finds its message: Chat looks for the hit’s text when the message at its number does not hold it.
+A chat that fails keeps its events and tries again at the next launch or opening. Until then it opens converted in memory only, so you can read it but not reply. `frontend/src/lib/chat/legacy-events.ts` and `convert-stored-chats.ts` hold the code.
 
-Before eve converts a session, Chat fixes two shapes eve would draw badly. A turn the app quit during, with no turn end saved, ends as stopped. A step that started and showed nothing before its turn moved on is left out, so it doesn’t show as an empty Sage message. An event with no time takes the time of the event before it, or of the session’s first event with one.
+Conversion gives a chat new event numbers, which `search_chats` and `get_chat` use. So a message you send while the pass at launch is still running waits for it. A search hit you open later still finds its message by its text.
 
-eve’s converter needs each session to start with `session.started`, and it leaves out a reply with no step event around it. Chats from early eve releases can lack both. When eve cannot convert a session as saved, or its result holds fewer of your messages or fewer of Sage’s than the session, Chat keeps what you and Sage said and converts that instead. Tool calls and thinking from that session are left out. Each reply keeps the model its step named.
+Before eve converts a session, Chat repairs shapes eve would draw badly, such as a turn with no saved end, which ends as stopped. When eve cannot convert a session, or its result loses messages, Chat keeps what you and Sage said and converts that instead, without that session’s tool calls and thinking.
 
-A long chat takes several writes, so the conversion save writes the new rows to `chat_event_convert` first. One last write then swaps them in. A conversion that fails or stops partway leaves the chat’s events and `event_format` as they were, and the next pass tries again. Sage clears any rows left in `chat_event_convert` at launch. The last write:
+The conversion save writes the new rows to `chat_event_convert`, then swaps them in with one last write. That write:
 
-- It replaces the chat’s events and sets `event_format` to 27.
-- It keeps `updated_at`, so the chat keeps its place in the list and Dream does not read it again.
-- Each row’s `saved_at` is the time eve recorded on the event, `meta.at`. An event eve recorded no time for gets none, and a search by time uses `unstamped_until` for it, as for events from before `0019`.
-- Event numbers change, so the chat’s message index rows and `chat_index_state` are deleted, and Chat queues the chat to be indexed again right away. A batch of embeddings read before the conversion is dropped: each batch keeps the chat’s `event_format`, and a chat converts only once. A batch for another chat is kept.
+- Replaces the chat’s events and sets `event_format` to 27
+- Keeps `updated_at`, so the chat keeps its place in the list and Dream does not read it again
+- Sets each row’s `saved_at` from the time eve recorded on the event, `meta.at`
+- Deletes the chat’s message index rows, because the event numbers change, and queues the chat to be indexed again
 
-The core refuses a conversion with `ChatConverted` once a chat is at 27, so a second conversion can never replace turns saved since. Chat treats that as done.
-
-Until a chat is converted, Sage’s core reads both formats, so search, Dream, `get_chat`, and export work on it.
+A conversion that stops partway leaves the chat as it was, and Sage clears leftover rows in `chat_event_convert` at launch. The core refuses a second conversion with `ChatConverted`, which Chat treats as done. Until a chat is converted, the core reads both formats, so search, Dream, `get_chat`, and export work on it.
 
 ## Older conversations
 
@@ -182,7 +211,11 @@ eve keeps its own copy of each session outside Sage’s SQLite file. Since eve 1
 
 [Encryption at rest](../security/encryption.md#chat-workflow-files) covers how that file is encrypted. The SQLite rows in Sage’s own file are the record Sage encrypts and shows in the Chat screen.
 
-The agent sets `experimental.workflow.retention` to `0`. When a session ends, the store deletes its run’s inputs, outputs, events, and stream. It keeps a record of the run: its id, times, status, step names, model, token counts, and its title. Every session’s title is “Sage chat”, set in `agent/agent/channels/eve.ts`, so the record holds nothing you wrote. A session ends when you delete its chat, or after 30 idle days. When eve compacts a long session, it moves the session to a new run, but the session’s stream stays with its first run, which keeps running until the session ends. So nothing is deleted while the chat can still resume, and ending the session deletes both runs’ data.
+The agent sets `experimental.workflow.retention` to `0`. When a session ends, the store deletes its run’s inputs, outputs, events, and stream. It keeps a record of the run: its id, times, status, step names, model, token counts, and its title.
+
+Every session’s title is “Sage chat”, set in `agent/agent/channels/eve.ts`, so the record holds nothing you wrote. A session ends when you delete its chat, or after 30 idle days.
+
+When eve compacts a long session, it moves the session to a new run, but the session’s stream stays with its first run, which keeps running until the session ends. So nothing is deleted while the chat can still resume, and ending the session deletes both runs’ data.
 
 Deleting a chat also ends its eve session, found by its `eve_session_id`. Sage does this when the undo toast closes, not when you choose Delete. It takes these steps:
 
@@ -210,7 +243,9 @@ Settings > Data counts journal entries, conversations, index rows, and visible m
 | Memories | `data.deleteMemories` | Every profile sentence, fact, and event, including rows you added and hidden rows, plus Dream times | Entries and conversations |
 | Delete all data | `data.deleteAll` | Every entry, conversation, embedding, summary, and memory | The lock password, Touch ID, encryption settings, and Chat instructions |
 
-After the Embeddings wipe, Sage embeds entries and indexes chat messages again, and the next Dream rebuilds summaries. The confirmation closes once the entries are embedded, and the chats are indexed in the background after them. Dream times stay, so Dream does not extract memories again. If Ollama is down, Sage embeds the entries and indexes the chats once Ollama is back.
+After the Embeddings wipe, Sage embeds entries and indexes chat messages again, and the next Dream rebuilds summaries. The confirmation closes once the entries are embedded, and the chats are indexed in the background after them.
+
+Dream times stay, so Dream does not extract memories again. If Ollama is down, Sage embeds the entries and indexes the chats once Ollama is back.
 
 The Memories count includes visible rows only. If only hidden rows remain, the count is zero and the action stays off.
 

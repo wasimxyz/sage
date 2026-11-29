@@ -44,7 +44,9 @@ Idle time counts from the last keyboard, mouse, scroll, or gesture input Sage re
 
 ## Touch ID
 
-Touch ID uses Apple’s LocalAuthentication framework, the same system prompt other Mac apps use. `lock.status` reports two things: `touchIdBiometrics` is true when Touch ID works right now, and `touchIdHardware` is true when the Mac has a sensor with a finger enrolled, even if macOS can’t use it at the moment, as with a closed lid over an external display. The prompt falls back to the Mac login password in that case, so a Touch ID lock still opens. The `lock.touch_id` row in `app_setting` records whether you turned it on. With encryption on, Touch ID also needs the data key, which lives in the Keychain, as [The Touch ID Keychain mirror](keychain.md) explains.
+Touch ID uses Apple’s LocalAuthentication framework, the same system prompt other Mac apps use. `lock.status` reports two things: `touchIdBiometrics` is true when Touch ID works right now, and `touchIdHardware` is true when the Mac has a sensor with a finger enrolled, even if macOS can’t use it at the moment, as with a closed lid over an external display.
+
+The prompt falls back to the Mac login password in that case, so a Touch ID lock still opens. The `lock.touch_id` row in `app_setting` records whether you turned it on. With encryption on, Touch ID also needs the data key, which lives in the Keychain, as [The Touch ID Keychain mirror](keychain.md) explains.
 
 Turning Touch ID off weakens the lock, so it needs proof. With a password set, the proof is the password. With Touch ID as the only way in, it is a fresh system prompt that names the action, separate from the unlock you finished.
 
@@ -64,9 +66,13 @@ While encryption is on, you cannot turn the lock off or remove the last way to u
 
 ## Local AI and the lock
 
-Sage starts its Ollama server at launch, before you unlock, and the lock does not stop it. The server listens on `127.0.0.1` only, so other computers cannot reach it. Any program on this Mac can reach it while Sage runs, because the server does not check the lock. The Ollama commands in Sage still refuse while the lock is on, as the list above says.
+Sage starts its Ollama server at launch, before you unlock, and the lock does not stop it. The server listens on `127.0.0.1` only, so other computers cannot reach it.
 
-When the lock turns on, Sage stops a running Dream and asks the server to unload every model it has loaded, so no model keeps the last prompt in memory. A Dream or search request that was already running finishes and then unloads its model. Unlocking clears this, so the next request loads its model as usual. A download keeps running while the lock is on.
+Any program on this Mac can reach it while Sage runs, because the server does not check the lock. The Ollama commands in Sage still refuse while the lock is on, as the list above says.
+
+When the lock turns on, Sage stops a running Dream and asks the server to unload every model it has loaded, so no model keeps the last prompt in memory. A Dream or search request that was already running finishes and then unloads its model.
+
+Unlocking clears this, so the next request loads its model as usual. A download keeps running while the lock is on.
 
 A Tidy request that finishes after the lock turns on answers “Sage is locked.” and Sage drops the cleaned text.
 
@@ -80,10 +86,14 @@ A session lock stops packaged Chat and clears the world key from the Node.js pro
 
 ## Dictation and the lock
 
-Dictation ends whenever Sage locks, with the reason `locked`. That covers the lock turning on, the idle lock, **Sage > Lock**, the Mac or display sleeping, and the screen saver starting. Sleep, the display, and the screen saver end it even when the lock is off, because they run the same code. **Sage > Lock** with the lock off ends dictation first and then asks you to turn the lock on. The core sends `dictation:stopped` before `lock:changed`, drops any words it had not sent, and sends no dictation events while Sage is locked. `dictation.stop` still answers while locked, so a stop that arrives late does no harm.
+Dictation ends whenever Sage locks, with the reason `locked`. That covers the lock turning on, the idle lock, **Sage > Lock**, the Mac or display sleeping, and the screen saver starting. Sleep, the display, and the screen saver end it even when the lock is off, because they run the same code.
 
-The idle clock waits while the microphone is really on. That starts when capture starts, not when you press the mic. The first time you dictate, macOS shows a permission prompt and waits for an answer, perhaps forever. Until you answer it, Sage can still idle-lock, and the lock then ends the session. The idle check runs every 15 seconds, and each pass while the mic is on counts as activity. When the session ends, the full idle time counts again from that moment.
+**Sage > Lock** with the lock off ends dictation first and then asks you to turn the lock on. The core sends `dictation:stopped` before `lock:changed`, drops any words it had not sent, and sends no dictation events while Sage is locked. `dictation.stop` still answers while locked, so a stop that arrives late does no harm.
 
-Display sleep locks Sage too, and speaking is not input, so it would cut off a long entry mid-sentence. While the mic is on, Sage also asks macOS not to sleep the display from idleness, with a power assertion named “Sage is dictating” (`src/display_awake.zig`). Sage lets go of it when the session ends, when Sage locks, and when Sage quits. A closing lid, a real system sleep, and the screen saver are not stopped by it, so they still lock Sage and stop dictation.
+The idle clock waits only while the microphone is capturing, not from the moment you press the mic. The idle check runs every 15 seconds, and each pass while the mic is on counts as activity. When the session ends, the full idle time counts again from that moment.
 
-This has a cost. A mic left on keeps Sage unlocked and writing whatever it hears into the entry or the message box, and it keeps the display awake. If you start dictating and walk away, neither the idle lock nor the display sleep fires. Sleep with the lid closed and the screen saver follow your Mac’s own settings, and they still lock Sage and stop dictation. Press ⌘D or Esc before you leave your desk.
+The first time you dictate, macOS shows a permission prompt and may wait forever for an answer. Until you answer it, Sage can still idle-lock, and the lock then ends the session.
+
+While the mic is on, Sage also keeps the display from sleeping, as [The display stays awake](../dictation.md#the-display-stays-awake) explains. So a mic left on keeps Sage unlocked and writing whatever it hears into the entry or the message box.
+
+If you walk away, neither the idle lock nor display sleep fires, though a closed lid and the screen saver still lock Sage. Press ⌘D or Esc before you leave your desk.

@@ -28,15 +28,17 @@ The pinned CLI version is in `.native-sdk-version`, and CI installs exactly that
 1. Install dependencies: `make setup`
 2. Start the app and the Chat agent: `make dev`
 
-`make dev` starts the Chat agent on port 2000, then opens the app window. It also fetches the pinned copy of Ollama into `third_party/ollama/` and runs it on port 11436 for the dev app. If the agent is already running, Sage leaves it alone. Stopping `make dev` stops only the agent it started.
+`make dev` starts the Chat agent, then opens the app window. It also fetches the pinned copy of Ollama into `third_party/ollama/` and runs it for the dev app. If the agent is already running, Sage leaves it alone, and stopping `make dev` stops only the agent it started.
 
-Memory is off by default. To build with memory on, add `SAGE_MEMORY=true` in front of `make dev`, `make build`, or `make package-local`. `make package` refuses it. [Memories](docs/agent/memories.md) explains the feature.
+Memory is off by default. To build with memory on, add `SAGE_MEMORY=true` in front of `make dev`, `make build`, or `make package-local`.
 
-A packaged app starts the agent itself on port 2001, using the Node.js bundled inside the app. It also starts the bundled Ollama on port 11435. If the agent cannot start, the Chat screen says why, and the journal still works.
+`make package` refuses it. [Memories](docs/agent/memories.md) explains the feature.
+
+A packaged app starts the agent and the bundled Ollama itself, using the Node.js bundled inside the app. If the agent cannot start, the Chat screen says why, and the journal still works.
 
 `make package` builds the real app, which opens your own journal. To try a change in a packaged app, run `make package-local` instead. It builds Sage Local, which has a journal, Keychain item, and web storage of its own.
 
-Sage Local uses Chat port 2002 and Ollama port 11437, so it runs beside your installed Sage and `make dev`. [Scripts](scripts/README.md#sage-local) has the rest.
+Each build has its own ports, so Sage, Sage Local, and `make dev` can run at once. [Builds](docs/architecture.md#builds) lists them, and [Scripts](scripts/README.md#sage-local) has the rest about Sage Local.
 
 ## Commands
 
@@ -44,6 +46,7 @@ Sage Local uses Chat port 2002 and Ollama port 11437, so it runs beside your ins
 | --- | --- |
 | `make setup` | Install frontend, agent, and eval-viewer dependencies |
 | `make dev` | Start the Chat agent, the bundled Ollama, and the app window for development |
+| `make reset-dev` | Delete the dev app’s journal, Keychain item, and local storage, so the next `make dev` opens first-launch setup |
 | `make seed-dev` | Reset the dev app and fill its journal with the entries in `scripts/seed`, dated up to this week. `CHATS=1` also runs Dream and holds five real chats on `qwen3.5:9b` |
 | `make build` | Build the frontend and the release binary in `zig-out/bin/` |
 | `make check` | Check the pinned CLI version, that every version matches `app.json`, `app.json` itself, and the lint and types for the frontend, agent, and eval viewer |
@@ -58,6 +61,7 @@ Sage Local uses Chat port 2002 and Ollama port 11437, so it runs beside your ins
 | `make eval-viewer-dev` | Start the eval report viewer in development |
 | `make eval-viewer-build` | Build the eval report viewer for production |
 | `make eval-viewer-start` | Serve the production eval report viewer (run `make eval-viewer-build` first) |
+| `make screenshots` | Capture each screen in light and dark from a copy of the dev journal, into `zig-out/screenshots`. Run `make seed-dev CHATS=1` first. |
 | `make package` | Build the real Mac `.app` bundle with the Chat agent, Node.js, and Ollama inside. Its app opens your own journal, so use `make package-local` to try changes. It refuses `SAGE_MEMORY=true`. The first run downloads Node.js into `third_party/node/` and Ollama into `third_party/ollama/`, and reuses both after that. |
 | `make package-local` | Build Sage Local in `zig-out/local/Sage Local.app`. It has its own journal, Keychain item, web storage, and ports, so it runs beside your installed Sage and `make dev`. It takes `SAGE_MEMORY=true`. |
 | `make seed-local` | Replace Sage Local’s journal with a copy of the dev journal that `make seed-dev` wrote. Quit Sage Local first. |

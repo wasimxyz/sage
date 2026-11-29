@@ -20,7 +20,7 @@ Dictation needs one more model, which is not an Ollama model. macOS provides the
 
 Settings > Models has three parts:
 
-- **Speech**: the speech model for dictation. Its row reads Checking, Installed, Not downloaded, Downloading, or Download failed, and it has a Download or Try again button when macOS has no copy. Checking lasts a moment after Sage starts, until macOS says what is installed. macOS downloads and keeps the model, so Delete does not apply. A Mac that cannot dictate shows the reason in place of the row. The row comes from `dictation.status`, and **Download** calls `dictation.downloadModel`.
+- **Speech**: the speech model for dictation, which macOS downloads and keeps, as [Dictation](dictation.md#the-engine) explains. The row comes from `dictation.status`, and **Download** calls `dictation.downloadModel`.
 - **Installed**: the chat models Ollama has pulled, each with a Delete button
 - **Recommended**: text models that should run well on this Mac, each with a Download button
 
@@ -54,7 +54,9 @@ Hovering a model’s name shows its tag.
 
 The Installed table reloads when a download finishes.
 
-`ModelDownloadsProvider` owns the polling and the one-at-a-time rule for Settings > Models and for [First-launch setup](onboarding.md#the-downloads-screen). Setup queues the models it needs in the `onboarding.downloads` row, and the provider keeps downloading them after setup ends, after a restart, and after an unlock, until each model is ready or you cancel it. A download keeps running while Sage is locked. After an unlock or a refresh, the provider reads it back, so Settings > Models shows its progress again.
+`ModelDownloadsProvider` owns the polling and the one-at-a-time rule for Settings > Models and for [First-launch setup](onboarding.md#the-downloads-screen). Setup queues the models it needs in the `onboarding.downloads` row, and the provider keeps downloading them after setup ends, after a restart, and after an unlock, until each model is ready or you cancel it.
+
+A download keeps running while Sage is locked. After an unlock or a refresh, the provider reads it back, so Settings > Models shows its progress again.
 
 ## When Ollama is not running
 
@@ -72,7 +74,9 @@ While the call runs, the notice reads “Starting local AI…” and the button 
 - “Local AI did not start in time.” When the server wrote a last log line, it follows the message.
 - “Could not start local AI.” Any other failure.
 
-`OllamaProvider` (`frontend/src/components/ollama-provider.tsx`) checks `embeddings.status` every 4s to see whether Ollama is running, then lists models with `ollama.models` when it is. While Sage is unlocked, the same check also restarts a server that has crashed, at most once every 10s. Chat, Dream, and Settings > Models all read this one check. A check that is still waiting on Ollama holds back the next one. A hidden window skips the check and runs it once when it comes back. When Ollama comes up, Chat reloads its model list and Settings > Models reloads its Installed table.
+`OllamaProvider` (`frontend/src/components/ollama-provider.tsx`) checks `embeddings.status` every 4s to see whether Ollama is running, then lists models with `ollama.models` when it is. While Sage is unlocked, the same check also restarts a server that has crashed, at most once every 10s. Chat, Dream, and Settings > Models all read this one check.
+
+A check that is still waiting on Ollama holds back the next one. A hidden window skips the check and runs it once when it comes back. When Ollama comes up, Chat reloads its model list and Settings > Models reloads its Installed table.
 
 ## Bridge commands
 

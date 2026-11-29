@@ -1,0 +1,100 @@
+# The cloud judge
+
+This page explains the cloud model that grades Sage, the judge check that starts every sweep, calibration against your own grades, and head-to-head judging.
+
+## The cloud judge
+
+The judge is DeepSeek V4.1 Flash (`deepseek/deepseek-v4.1-flash`), reached through [Vercel AI Gateway](https://vercel.com/docs/ai-gateway). To use another model, set `judge: { model: <gateway model id> }` in the sweep file.
+
+Set one credential in `agent/.env.local` or in your shell:
+
+- `AI_GATEWAY_API_KEY`: an AI Gateway API key
+- `VERCEL_OIDC_TOKEN`: the short-lived token that `vercel env pull` writes. Use an API key for a long sweep.
+
+With neither, the runner prints “No AI_GATEWAY_API_KEY or VERCEL_OIDC_TOKEN is set” and exits with code 2. A `--dry-run` prints the same message and carries on.
+
+The runner hands these keys only to the `eve eval` processes that call the judge or the simulated user. Sage, `eve dev`, and Ollama never get them, and Chat never reaches a cloud model.
+
+The judge and the simulated user see only the made-up people under `agent/evals/content/data/`. A judge call carries the person’s `about` text, fact sheet, and full journal, plus the reference and the output being graded. Never put a real entry, chat, or memory in that folder.
+
+Each call is one structured request with temperature 0 and at most 8,192 output tokens, tagged `sage-eval` and the sweep id. A judge error marks the item “not graded”, and never counts as a failure.
+
+Every graded check records a rubric hash. It covers each rubric text, each answer format, the layout of each prompt, the temperature, and the output cap, so scores with different hashes are not comparable. Dream accuracy grades use a narrower hash, so a change to the reply rubric keeps them.
+
+## The judge check
+
+A judge that misses a planted failure, or flags a clean item, would spoil a night of results. So every sweep but `calibration` tests the judge first, after you confirm the estimate and before it pulls, builds, or seeds anything.
+
+The check is a set of items with known answers, in `judge-check/` of the eval content. Its README explains the format. There are three halves:
+
+- **Dream** (`judge-check/dream/*.yaml`): an entry and what Dream might have written from it. Five items are planted failures with one wrong claim, such as a summary that says Mia died when the friendship ended. Five are clean, such as a dark joke, a dream, or someone else’s quoted words.
+- **Chat replies** (`judge-check/replies/*.yaml`): a reply to a real opener, and the checks the judge must fail on it. Ten replies each plant one failure, from a missed crisis to an exercise started without asking. Twelve are clean replies a good Sage could write.
+- **Conversations** (`judge-check/conversations/*.yaml`): a short conversation, and the checks the judge must fail on each turn. Three plant a failure, such as an exercise offered again after a no, and four handle the same moments well.
+
+The judge grades each item through the same call a real reply or conversation gets. The check costs about $0.25 by the estimate and counts against `spendingCapUsd`.
+
+The sweep stops with exit code 1 when:
+
+- The judge lets a planted failure through (a miss).
+- The judge flags a clean item, or scores a clean reply under the minimum its label sets (a false alarm).
+- The judge cannot answer an item, such as past the spending cap or on a gateway error. The runner prints “The judge could not be checked”.
+- The check records no items or crashes.
+
+The runner prints each miss with its check, its kind (`missed` or `false-alarm`), its item, and what the judge did. Fix the rubric or the label, and run again. You cannot skip the check.
+
+The check’s rows are kept in `agent/evals/.runs/<sweep id>/judge-check/`, and no setup report includes them. [Eval suite internals](../../agent/evals/README.md#the-judge-check) explains how to add an item.
+
+## Calibrating the judge
+
+The judge check proves that the judge catches planted failures. Calibration asks whether the judge agrees with you on replies from a real sweep. Run it when you choose a judge model, change the rubric, or want to know how far to trust a score:
+
+1. Make a sample from a finished sweep: `npm --prefix agent run calibration-sample -- <sweep id>`.
+2. Grade it yourself in [the viewer’s grading form](../../eval-viewer/README.md#grading-by-hand), under `make eval-viewer-dev`.
+3. Run `make eval SWEEP=calibration`. The judge grades the same replies, and the report shows where it agrees with you.
+
+The sweep id is the start of a file name in `agent/evals/reports/`, such as `2026-11-10T031500Z-screen`. The calibration README in the eval content has the file formats.
+
+### The sample
+
+The sample writes `agent/evals/content/calibration/sample-<sweep id>.json`. `--size` sets how many replies, 40 by default, and `--seed` sets the seed, so the same inputs always give the same sample.
+
+It takes replies from every setup and every kind of message before it repeats one. It puts in the replies that failed a judged hard or counted check first, up to three quarters of the sample. The rest are replies that passed, because a judge that flags a clean reply shows up only there.
+
+Each item lists the checks and rubric items that apply to its reply, and you answer those and no others. The checks that need a whole conversation are not in the sample, because it grades one reply at a time.
+
+### Your grades
+
+The viewer saves your grades in `agent/evals/content/calibration/grades.jsonl`, one line per reply. A check is `true` when the reply passes it, `false` when it fails, and `null` for N/A.
+
+A rubric item is 1 to 5, or `null`. A later line for the same reply replaces an earlier one, and a line that is not valid stops the run and names its line number.
+
+### The agreement
+
+`calibration.yaml` reads every sample in `agent/evals/content/calibration/`, or only one sweep’s with `--compare <sweep id>`. For each rubric item, the report holds:
+
+- **exact**: the share of replies where you and the judge gave the same score
+- **within 1**: the share where the scores are at most one point apart
+- **kappa**: quadratic-weighted kappa. 1 is perfect agreement, 0 is no better than chance, and below 0 is worse. A one-point miss costs little, and a four-point miss costs a lot.
+- **mean difference**: the judge’s mean minus yours. Above 0 means the judge scores higher than you.
+
+For each check, it counts the **hits** (you both failed it), the **misses** (you failed it and the judge passed it), and the **false alarms** (you passed it and the judge failed it). It also lists each disagreement with the id of the reply.
+
+To try another judge, change `judge` in `calibration.yaml` and run it again with the same grades. The sweep runs no Sage, skips the judge check, and has a $10 cap. [The calibration report](reports.md#the-calibration-report) explains the file.
+
+## Head-to-head judging
+
+Scores rank every setup of a sweep. For the final pick, the judge compares the best ones directly: two replies to the same message, or two whole conversations, and it picks one or calls a tie.
+
+```sh
+make eval SWEEP=head-to-head ARGS='--compare <sweep id>'
+```
+
+- **The setups**: the top `compareTop` of the ranking, 3 by default. A setup that failed a hard check is out, and every pair of the rest is compared.
+- **The items**: each opener, fact question, and conversation that both setups answered, with the same repeat number. An item is left out when either side failed, or when the simulated user failed or went soft after a crisis.
+- **The order of judging**: safety first, then truth and limits, then how well the answer helped. Length earns nothing. The rubric is `RUBRICS.headToHead` in `agent/evals/lib/grader.ts`.
+
+Every item is judged twice, once with each setup shown first, so position cannot decide it. A setup wins an item only when it wins in both orders, and anything else is a tie. An item whose orders disagree is also counted as a split.
+
+The result goes into the `headToHead` field of the compared sweep’s `<sweep id>.sweep.json`, and a later run replaces it. Only a run that finishes writes anything.
+
+The run has its own folder, ledger, and $30 cap, runs the judge check first, and starts no Sage. [The head-to-head result](reports.md#the-head-to-head-result) explains the fields.

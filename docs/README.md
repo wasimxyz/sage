@@ -4,7 +4,7 @@ These pages explain how Sage works once you are past the [README](../README.md).
 
 ## The app
 
-- [Architecture](architecture.md): the Zig core, the web view, the bridge, SQLite, threads, Ollama, and the eve agent
+- [Architecture](architecture.md): the Zig core, the web view, the bridge, the builds and their ports, SQLite, threads, Ollama, and the eve agent
 - [The journal](journal.md): the sidebar and the Journal tab, and writing, saving, importing, exporting, and searching entries
 - [Dream](dream.md): the job that summarizes entries and chats, titles chats, and extracts memories
 - [Dictation](dictation.md): speaking into an entry or a Chat message, the speech engine, the microphone permission, and Tidy
@@ -15,17 +15,22 @@ These pages explain how Sage works once you are past the [README](../README.md).
 
 - [Chat at a glance](agent/README.md): the three processes and how a question gets an answer
 - [The eve app](agent/eve-app.md): the agent’s files, model selection, tools, and configuration
-- [The Chat frontend](agent/frontend.md): the Chat tab, and how the React screen streams, saves, and reopens conversations
-- [Chat storage](agent/storage.md): the chat tables, the save protocol, export, and deleting data
+- [The Chat frontend](agent/frontend.md): the Chat tab, the open chat, streaming, tool rows, and the model picker
+- [Chat storage](agent/storage.md): the chat tables, saving and resuming, the message index, export, and deleting data
 - [Memories](agent/memories.md): the optional memory build, Facts and Events, and how your edits stay after Dream
 
 ## Evals
 
-- [Eval suite](agent/evals.md): running sweeps that grade Dream and Chat on made-up people with a cloud judge
-- [Eval reports](agent/evals-reports.md): reading setup reports and the ranking, and fixing runner failures
-- [Eval suite internals](../agent/evals/README.md): the runner steps, the eval files, and the shared helpers
-- Eval fixtures: how to write a case, in `data/README.md` of the eval content, the private sage-evals repo
+- [Evals](evals/README.md): what `make eval` grades, the terms the eval pages use, and the rest of the eval pages
+- [Running evals](evals/running.md): your first run, the commands, the sweep files, and the settings
+- [How a run works](evals/runs.md): the runner’s stages, the throwaway Sage, and the Dream cache
+- [Grading Chat](evals/chat.md): openers, conversations, the simulated user, and the Chat checks
+- [Grading Dream](evals/dream.md): Dream accuracy and comparing Dream prompts
+- [The cloud judge](evals/judge.md): the judge, the judge check, calibration, and head-to-head judging
+- [Reading reports](evals/reports.md): the report files, every check, the ranking, and fixing runner failures
+- [Eval suite internals](../agent/evals/README.md): the runner’s modules, the eval files, and the shared helpers
 - [Eval viewer](../eval-viewer/README.md): the Next.js app that ranks sweeps and opens reports
+- Eval fixtures: how to write a case, in `data/README.md` of the eval content, the private sage-evals repo
 
 ## Security
 
@@ -39,6 +44,7 @@ These pages explain how Sage works once you are past the [README](../README.md).
 
 ## Building and scripts
 
-- [Scripts](../scripts/README.md): packaging the app, uploading eval reports, and resetting and seeding the dev app
+- [Scripts](../scripts/README.md): packaging the app, Sage Local, resetting and seeding the dev app, screenshots, and uploading eval reports
 - [Releasing Sage](release.md): the update key, cutting a release, and how installed copies update
+- [Dictation voice test](../scripts/dictation-spike/README.md): the test that chose the speech engine, and its result
 - [AGENTS.md](../AGENTS.md): rules for coding agents in this repo. The root file holds the rules every change needs, and the folders it lists have their own `AGENTS.md` next to the code.

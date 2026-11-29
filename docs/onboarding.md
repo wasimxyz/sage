@@ -13,7 +13,7 @@ Sage reads the `onboarding.state` row once per launch, after any unlock:
 3. If the row is missing and the journal has an entry or a chat, Sage writes `done` and opens the app. This keeps existing users out of setup.
 4. If the row is missing and the journal has neither, Sage shows setup and writes `active`.
 
-A new journal is empty. Earlier versions put three sample entries in every new journal, which would have made rule 4 impossible. Migration 17 deletes the samples that nobody edited, with their embeddings, summaries, memories, and Dream state. It finds them by id and by the epoch `updated_at` that migration 4 gave them, so it works on encrypted journals too. An entry you edited stays.
+A new journal is empty. Versions before setup put three sample entries in every new journal, and migration 17 deletes the ones nobody edited.
 
 The core makes the decision in `onboarding.status`. If the row cannot be read, Sage opens the app instead of trapping you outside it. At launch, the app opens on a new chat, as [The journal](journal.md) explains.
 
@@ -57,7 +57,9 @@ Settings > Models uses the same provider, so a download started there and one st
 
 ### Step 2: Protect your journal
 
-Protect offers a lock and encryption. **Touch ID** is picked by default and **Encrypt my journal** is on by default. A Mac without a fingerprint sensor hides the Touch ID choice and picks Password. A Mac with the sensor shows the choice even when macOS can't use the sensor at that moment, such as a MacBook with its lid closed over an external display. The card then says macOS asks for your Mac password until Touch ID is available, which is also how a Touch ID lock unlocks in that state. **Set up later** goes to Import.
+Protect offers a lock and encryption. **Touch ID** is picked by default and **Encrypt my journal** is on by default. A Mac without a fingerprint sensor hides the Touch ID choice and picks Password.
+
+A Mac with the sensor shows the choice even when macOS can’t use the sensor at that moment, such as a MacBook with its lid closed over an external display. The card then says macOS asks for your Mac password until Touch ID is available, which is also how a Touch ID lock unlocks in that state. **Set up later** goes to Import.
 
 If the lock is already on, Sage skips the choice and offers only encryption. If the lock and encryption are both on, or you chose a lock and no encryption earlier, Sage skips the step.
 
@@ -77,15 +79,21 @@ With encryption on, two more screens follow:
 - **Save your recovery key** shows the key once, on one line, with **Copy key**. Only the core generates the key, and the screen only shows it. Sage clears the clipboard when you continue.
 - **Type your recovery key** checks what you typed against the key the core made. Capital letters, dashes, and spaces do not matter. A key that does not match shows an error and stays on the screen.
 
-Encryption turns on only at the second screen, after you type the key back. With Touch ID, `encryption.enable` gets the recovery key. With a password, it gets the password, and `encryption.saveRecoveryKey` then stores the key. Leaving earlier never leaves an encrypted journal with no recovery key. If encryption has to rewrite rows or rebuild the file, the existing “Securing your journal” screen shows until it finishes.
+Encryption turns on only at the second screen, after you type the key back. With Touch ID, `encryption.enable` gets the recovery key.
+
+With a password, it gets the password, and `encryption.saveRecoveryKey` then stores the key. Leaving earlier never leaves an encrypted journal with no recovery key. If encryption has to rewrite rows or rebuild the file, the existing “Securing your journal” screen shows until it finishes.
 
 ### Step 3: Import
 
-A banner names what is on, such as “Lock and encryption are on.” It is hidden when nothing is. **Choose files…** opens the picker through `journal.importDialog`, reads files through `journal.readFile`, and shows the same preview as File > Import, as [The journal](journal.md#importing-markdown) explains. **Skip** and a finished import both go to All set.
+A banner names what is on, such as “Lock and encryption are on.” It is hidden when nothing is.
+
+**Choose files…** opens the picker through `journal.importDialog`, reads files through `journal.readFile`, and shows the same preview as File > Import, as [The journal](journal.md#importing-markdown) explains. **Skip** and a finished import both go to All set.
 
 ### All set
 
-All set writes `onboarding.state = done`. Its rows show the real state: whether the lock and encryption are on, and each model as ready or as a live progress bar. A tip names the idle time you chose. **Write your first entry** opens a new entry in the Journal tab, and **Go to Chat** opens a new chat.
+All set writes `onboarding.state = done`. Its rows show the real state: whether the lock and encryption are on, and each model as ready or as a live progress bar.
+
+A tip names the idle time you chose. **Write your first entry** opens a new entry in the Journal tab, and **Go to Chat** opens a new chat.
 
 ## Testing setup
 
@@ -93,13 +101,17 @@ To see setup as a new user does, quit the dev app and run `make reset-dev`, then
 
 Models stay in `~/.ollama/models`, so if the server is running and has both, the Local AI step goes straight to Protect.
 
-To start with sample entries instead, run `make seed-dev`. It resets the dev app and saves the entries in `scripts/seed/`, with dates moved so the newest is in the last week. It does not run Dream, unless `make seed-dev CHATS=1` also seeds chats. The journal is no longer empty, so the next `make dev` skips setup. [Scripts](../scripts/README.md#seeding-the-dev-app) has the steps.
+To start with sample entries instead, run `make seed-dev`. It resets the dev app and saves the entries in `scripts/seed/`, with dates moved so the newest is in the last week. It does not run Dream, unless `make seed-dev CHATS=1` also seeds chats.
+
+The journal is no longer empty, so the next `make dev` skips setup. [Scripts](../scripts/README.md#seeding-the-dev-app) has the steps.
 
 ## Resuming setup
 
 Sage saves the screen you are on in `onboarding.step`, and your Protect choices in `onboarding.method` and `onboarding.encrypt`. A refresh, a restart, or a lock opens setup at that step again.
 
-Sage never saves a recovery key, a password, or the sub-screen you were on. After a lock or a refresh on the key screens, Sage works out the screen from the real lock state, asks for your password or a fresh Touch ID prompt again, and makes a new key. The old key is gone. If the lock is on and encryption is off, that is the encryption screen.
+Sage never saves a recovery key, a password, or the sub-screen you were on. After a lock or a refresh on the key screens, Sage works out the screen from the real lock state, asks for your password or a fresh Touch ID prompt again, and makes a new key.
+
+The old key is gone. If the lock is on and encryption is off, that is the encryption screen.
 
 ## The rows
 
@@ -130,9 +142,11 @@ A reminder shows only when all of these are true:
 - This is not the launch that ran setup, and no reminder has shown in this launch
 - Enough time has passed: any later launch for the 1st, at least 3 days after the 1st for the 2nd, and at least 7 days after the 2nd for the 3rd
 
-If the last reminder's time is in the future, the clock moved back, and Sage counts that as enough time.
+If the last reminder’s time is in the future, the clock moved back, and Sage counts that as enough time.
 
-The dialog shows on a new chat, such as the one Sage opens on, once the chat list loads. It never shows over a saved chat or an entry. Sage calls `onboarding.reminderShown` when the dialog appears, so quitting with it open still counts. The core refuses a second call in the same launch and a fourth call ever.
+The dialog shows on a new chat, such as the one Sage opens on, once the chat list loads. It never shows over a saved chat or an entry.
+
+Sage calls `onboarding.reminderShown` when the dialog appears, so quitting with it open still counts. The core refuses a second call in the same launch and a fourth call ever.
 
 - **1st and 2nd reminder**: “Protect your journal”, with **Not now**, **Set up now**, and a line that says how many more times Sage will ask
 - **3rd reminder**: “Last reminder: protect your journal”, with **Don't ask again** and **Set up now**. **Don't ask again** calls `onboarding.remindersOff`

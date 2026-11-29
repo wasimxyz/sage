@@ -18,18 +18,7 @@ An eve agent is a directory of files, and `agent/agent/` follows that layout:
 
 eve runs each `defineDynamic` file before every model call, so a turn with three tool calls runs it four times. The instruction files keep their answer with `ctx.memo`: `user.ts`, `profile.ts`, and `memory.ts` ask Sage once per session, and `today.ts` reads the date once per turn.
 
-Shared code lives in `agent/agent/lib/`:
-
-- `sage.ts`: the client every tool uses to reach Sage’s agent server
-- `bearer.ts`: the constant-time token compare and the `fetch` wrapper that adds the token
-- `workflow-guard.ts` and `workflow-guard-preload.ts`: the token check on eve’s workflow routes, loaded before the server starts
-- `local-models.ts`: checks the Ollama address and refuses cloud or missing models
-- `memory-feature.ts` and `memory-feature-state.ts`: ask Sage whether this build has memory on, and treat a failed request as off
-- `memory-text.ts`: picks the last user message, which memory recall searches with
-- `when.ts`: turns a phrase such as “last week” into a span of days, turns days into the times a chat search needs, and reads today’s date
-- `search-result.ts`: adds the span, today’s date, and a plain-language note to a dated search
-- `ids.ts`: writes and reads the `entry-12` and `chat-12` ids the tools use
-- `chat-result.ts`: shapes chat search results and chat reads, with a plain-language note
+Shared code lives in `agent/agent/lib/`. `sage.ts` is the client every tool uses to reach Sage’s agent server, and `bearer.ts` and `workflow-guard.ts` check the token. `local-models.ts` refuses cloud and missing models, `when.ts` reads time phrases, and `ids.ts` writes and reads the `entry-12` and `chat-12` ids.
 
 ## Choosing the model for each request
 
@@ -92,7 +81,7 @@ A search by meaning leaves out summaries that score under 0.45 against the query
 
 A phrase the tool can’t read returns an error that asks for `YYYY-MM-DD..YYYY-MM-DD`.
 
-Every dated result names the days it searched as `range`, and today’s date, so a wrong reading is easy to spot. What comes back depends on the arguments:
+Every dated result names the days it searched as `range`, and today’s date, so the model can check how it read the words. What comes back depends on the arguments:
 
 - **`when` and `query`**: only entries dated in the span are ranked by meaning.
 - **`when` alone**: entries picked evenly from the ones in the span, oldest first, 10 by default. A stretch with many entries gets more of them. An entry without a summary shows the start of its body.
@@ -106,7 +95,9 @@ When the entries don’t tell the whole story, the result adds a `note` in plain
 - Entries have a summary the search can’t compare with the query, such as one made with another embedding model. Leave out `query` to read them.
 - Nothing is dated in the span. The result also gives `nearest`, the dates of the entries on either side, so the model can offer them.
 
-Every turn also starts with a line from `instructions/today.ts`, such as “Today is Sunday, October 25, 2026.” Both read the date through `todayFromEnv()`, which uses the Mac’s clock. Evals set `SAGE_TODAY` to pin it. Packaged Chat never does.
+Every turn also starts with a line from `instructions/today.ts`, such as “Today is Sunday, October 25, 2026.” Both read the date through `todayFromEnv()`, which uses the Mac’s clock.
+
+Evals set `SAGE_TODAY` to pin it. Packaged Chat never does.
 
 ### Searching past chats
 
@@ -118,7 +109,9 @@ Sage keeps one embedding for each User and Sage message, so a search ranks both 
 - **`when` alone**: the chats from that time, picked evenly, oldest first, 10 by default. Each shows Dream’s summary, or its first message when Dream hasn’t summarized it.
 - **`when` and `query`**: only messages from that time are ranked.
 
-`when` takes the same words as in `search_journal`. A message counts as inside the time when it was saved inside it. A message saved before Sage kept that time counts when it could have been saved inside the time, as [Chat storage](storage.md) explains. The tool turns the days into times on this Mac’s clock, so a day that starts or ends daylight saving time still runs midnight to midnight.
+`when` takes the same words as in `search_journal`. A message counts as inside the time when it was saved inside it.
+
+A message saved before Sage kept that time counts when it could have been saved inside the time, as [Chat storage](storage.md) explains. The tool turns the days into times on this Mac’s clock, so a day that starts or ends daylight saving time still runs midnight to midnight.
 
 The chat you are in is left out. The Chat screen names it with `x-sage-chat-id`, and a new chat that hasn’t saved yet has nothing to leave out.
 
@@ -127,7 +120,9 @@ The chat you are in is left out. The Chat screen names it with `x-sage-chat-id`,
 - **With a message number**: that message and up to 2 User and Sage messages on each side
 - **Without one**: the chat’s summary, when Dream wrote one, and its last 5 messages
 
-Each message is cut at 4,000 bytes. A `note` says how many messages are left out on each side, which message number to use to read more, and whether any were cut. Message numbers have gaps, so the tool asks the model to use only a number it was shown. A message number that isn’t one gets a different error from a chat that doesn’t exist.
+Each message is cut at 4,000 bytes. A `note` says how many messages are left out on each side, which message number to use to read more, and whether any were cut.
+
+Message numbers have gaps, so the tool asks the model to use only a number it was shown. A message number that isn’t one gets a different error from a chat that doesn’t exist.
 
 The instructions tell the model to use `search_chats` when you point back to an earlier conversation, such as “last time” or “we talked about”, or ask what you’ve discussed.
 
@@ -135,7 +130,9 @@ In a memory build, the facts slot also adds **`facts__search_memories`**. It sea
 
 All tools reach the agent server through `lib/sage.ts`, over a Unix socket with the bearer token. `agent.ts` sets `defaultTools: false`, so eve’s built-in tools stay off.
 
-Sage has no sandbox. The built-in tools that need one, such as bash and file access, are the ones that stay off, and the journal tools reach Sage over the socket. `npm --prefix agent run build` passes `--skip-sandbox-prewarm`, because `eve build` otherwise tries to prepare a virtual machine for eve’s default sandbox, and Sage does not install the `microsandbox` package. A tool that needs a sandbox would have to drop that flag and install a provider first.
+Sage has no sandbox. The built-in tools that need one, such as bash and file access, are the ones that stay off, and the journal tools reach Sage over the socket.
+
+`npm --prefix agent run build` passes `--skip-sandbox-prewarm`, because `eve build` otherwise tries to prepare a virtual machine for eve’s default sandbox, and Sage does not install the `microsandbox` package. A tool that needs a sandbox would have to drop that flag and install a provider first.
 
 The journal and chat tools are always on. Memory slots, the memory search tool, and profile recall turn on only when `/features` reports that memory is on. That endpoint and the `features.get` bridge command read the same compiled value, and a failed lookup leaves memory off.
 
@@ -155,7 +152,7 @@ Packaged Chat loads from `zero://app`, so the channel allows cross-origin reques
 - `OLLAMA_MODEL`: the fallback chat model
 - `OLLAMA_CONTEXT_WINDOW`: the fallback context length
 
-Packaged Chat does not read `agent/.env.local` or inherit Sage’s environment. It always calls Sage’s bundled server at `http://127.0.0.1:11435/api` (`11437` in Sage Local), with the port Sage sets, and it sends no Ollama API key. The model and context length come from the Chat request, then from the defaults in `agent.ts`.
+Packaged Chat does not read `agent/.env.local` or inherit Sage’s environment. It always calls Sage’s bundled Ollama on the port Sage sets, and it sends no Ollama API key. The model and context length come from the Chat request, then from the defaults in `agent.ts`.
 
 Memory is a build option, not an agent setting, as [Memories](memories.md#turning-memory-on) explains.
 
@@ -167,7 +164,7 @@ Memory is a build option, not an agent setting, as [Memories](memories.md#turnin
 
 ## How Chat starts in a packaged app
 
-A packaged app starts the built Chat server, `.output/server/index.mjs`, on `127.0.0.1:2001` with the bundled Node.js. Sage Local uses `127.0.0.1:2002`. That is the same server `eve start` runs. Sage starts the file itself so it can pass the token to that process through a pipe and check its process id on each journal call.
+A packaged app starts the built Chat server, `.output/server/index.mjs`, on its Chat port with the bundled Node.js. That is the same server `eve start` runs. Sage starts the file itself so it can pass the token to that process through a pipe and check its process id on each journal call.
 
 The working directory is `~/Library/Application Support/com.wasimxyz.sage/eve/`, or the same folder in `com.wasimxyz.sage-local` for Sage Local. It points at the agent source, `.output/`, and `node_modules`, all copied into the app bundle.
 

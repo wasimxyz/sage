@@ -6,7 +6,9 @@ A memory build keeps profile facts about you, topic facts about people and subje
 
 ## Turning memory on
 
-Memory is off by default. Add `SAGE_MEMORY=true` in front of `make dev`, `make build`, or `make package-local` to build with memory on. The value is compiled into Sage, so changing it takes a new build. `make package` refuses it, because its app opens your real journal, and the next build with memory off would delete your chats.
+Memory is off by default. Add `SAGE_MEMORY=true` in front of `make dev`, `make build`, or `make package-local` to build with memory on.
+
+The value is compiled into Sage, so changing it takes a new build. `make package` refuses it, because its app opens your real journal, and the next build with memory off would delete your chats.
 
 With memory off, Sage hides the Memories screen and rejects memory commands. Dream skips memory extraction. Chat summaries and the message index that `search_chats` reads stay on in every build.
 
@@ -49,7 +51,9 @@ A memory build reads memories in three ways, and leaves out hidden rows:
 
 ## The Memories screen
 
-In a memory build, the Memories row in the sidebar’s Chat tab, under New chat and Search, opens the Memories screen. While it is open, the Chat tab stays current and the Memories row is highlighted. The screen has two tabs of its own, Facts and Events, and both read the same rows Chat searches. Its addresses are `#/memories`, `#/memories/facts`, and `#/memories/profile` for Facts, and `#/memories/events` for Events.
+In a memory build, the Memories row in the sidebar’s Chat tab, under New chat and Search, opens the Memories screen. While it is open, the Chat tab stays current and the Memories row is highlighted.
+
+The screen has two tabs of its own, Facts and Events, and both read the same rows Chat searches. Its addresses are `#/memories`, `#/memories/facts`, and `#/memories/profile` for Facts, and `#/memories/events` for Events.
 
 The Facts tab has two sections:
 
@@ -95,7 +99,9 @@ Editing does not change memories right away. Saving marks the entry or chat for 
 
 ## When you delete a journal entry or a chat
 
-Deleting an entry or a chat also deletes every memory Dream wrote from it, including rows you pinned or hid. That happens when the undo toast closes. Rows you added yourself on the Memories screen stay. A Dream item that started before the delete does not write those rows back.
+Deleting an entry or a chat also deletes every memory Dream wrote from it, including rows you pinned or hid. That happens when the undo toast closes.
+
+Rows you added yourself on the Memories screen stay. A Dream item that started before the delete does not write those rows back.
 
 ## Deleting all memories
 

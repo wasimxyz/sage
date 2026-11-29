@@ -113,7 +113,7 @@ export function thinkingFirst(
 /**
  * Groups an assistant message's parts into what Chat draws as one row each.
  * Consecutive reasoning parts of one model step become one thinking row, so a
- * streamed trace does not stack several "Thinking..." triggers. Reads of
+ * streamed trace does not stack several "Thinking…" triggers. Reads of
  * journal entries, or of past chats, with nothing visible between them become
  * one row. Parts that show nothing, such as an empty text, do not split a
  * group of reads. Each step's thinking comes first, as `thinkingFirst`

@@ -2,19 +2,29 @@
 
 This page explains the sidebar and the Journal tab, and how entries are written, saved, imported, exported, and searched. The screen code is `frontend/src/components/editor.tsx` and `frontend/src/components/journal-provider.tsx`. Storage is the journal section of `src/journal.zig`.
 
-The window has two columns: the sidebar and the main pane. The sidebar has two tabs, Chat and Journal. A switch of two icon buttons at the right end of the title bar row, beside the traffic lights and the sidebar button, picks one. Sage opens on the Chat tab, with a new chat.
+The window has two columns: the sidebar and the main pane. The sidebar has two tabs, Chat and Journal.
 
-Each tab has its own rows at the top, then its list under a gray label, newest first. Dream and Settings sit at the bottom on both tabs. Settings opens as a dialog over the screen, with its sections down the left, and closing it leaves the screen as it was. ⌘B hides the whole sidebar. The code is `frontend/src/components/app-sidebar.tsx`, `frontend/src/lib/sidebar-tab.ts`, and `frontend/src/components/list-row.tsx`.
+A switch of two icon buttons at the right end of the title bar row, beside the traffic lights and the sidebar button, picks one. Sage opens on the Chat tab, with a new chat.
 
-Each tab keeps what was last open in it until Sage locks or quits. Journal comes back to the same entry. Chat comes back to the same chat, or to Memories if Memories was the last screen open in it. [The Chat frontend](agent/frontend.md#the-chat-tab) covers the Chat tab.
+Each tab has its own rows at the top, then its list under a gray label, newest first. Dream and Settings sit at the bottom on both tabs.
+
+Settings opens as a dialog over the screen, with its sections down the left, and closing it leaves the screen as it was. ⌘B hides the whole sidebar. The code is `frontend/src/components/app-sidebar.tsx`, `frontend/src/lib/sidebar-tab.ts`, and `frontend/src/components/list-row.tsx`.
+
+Each tab keeps what was last open in it until Sage locks or quits. Journal comes back to the same entry.
+
+Chat comes back to the same chat, or to Memories if Memories was the last screen open in it. [The Chat frontend](agent/frontend.md#the-chat-tab) covers the Chat tab.
 
 ## The Journal tab
 
 The Journal tab’s rows are New entry, Search, and Import. Import opens the same picker and preview as File > Import. Under them, the list groups entries by their day, newest first, under gray headings such as Today or 2 weeks ago, as [How dates read](#how-dates-read) explains.
 
-Each row shows the entry’s title. Its date, such as Sun, Sep 27, shows only while you hover over the row or focus it. Click a row to open the entry in the main pane, and right-click it for Delete. With no entries, the list says “No entries yet.”
+Each row shows the entry’s title. Its date, such as Sun, Sep 27, shows only while you hover over the row or focus it.
 
-Journal always holds an entry. The first visit shows a blank new entry, which saves only once you type in it. New entry and ⌘N start another. Deleting the open entry shows a blank new entry in its place.
+Click a row to open the entry in the main pane, and right-click it for Delete. With no entries, the list says “No entries yet.”
+
+Journal always holds an entry. The first visit shows a blank new entry, which saves only once you type in it.
+
+New entry and ⌘N start another. Deleting the open entry shows a blank new entry in its place.
 
 The address bar follows the tab. `#/journal` is a new entry, and `#/journal/<id>` is a saved one. A new entry’s first save turns `#/journal` into `#/journal/<id>` without adding a history entry, as a new chat does.
 
@@ -33,17 +43,25 @@ Each entry is one row in `journal_entry`:
 
 The editor is TipTap with Markdown support. Sage saves one second after you stop typing, through `journal.save`, and stores the body as Markdown. Older `plain` entries open as plain text.
 
-There is no Underline button, and ⌘U and ⇧⌘U do nothing. Text underlined in an older entry stays underlined, and Sage saves it as `++text++`. Text you type after it is not underlined, and pasted underline is dropped. Plus signs with a space after them, as in `C++ and C++`, stay plain text. The rules live in `frontend/src/lib/legacy-underline.ts`.
+There is no Underline button, and ⌘U and ⇧⌘U do nothing. Text underlined in an older entry stays underlined, and Sage saves it as `++text++`.
 
-Cmd+S saves at once and shows a message that Sage saves your entry automatically.
+Text you type after it is not underlined, and pasted underline is dropped. Plus signs with a space after them, as in `C++ and C++`, stay plain text. The rules live in `frontend/src/lib/legacy-underline.ts`.
+
+⌘S saves at once and shows “Sage saves your entry automatically.”
 
 ## Dictating
 
-⌘D, or the mic button in the entry header, turns on dictation. Your words appear in the entry as you speak, grey at first and then as normal text, and Esc or ⌘D stops it. They land at the cursor, or at the end of the body when the title has focus. After you stop, a **Tidy** button cleans up what you just said, and the selection menu has a **Tidy** button for any plain paragraphs you select. Dictated words are saved like typed ones. [Dictation](dictation.md) has the details.
+⌘D, or the mic button in the entry header, turns on dictation. Your words appear in the entry as you speak, grey at first and then as normal text, and Esc or ⌘D stops it. They land at the cursor, or at the end of the body when the title has focus.
 
-Opening an entry is not an edit. Each entry opens with an empty undo history, so ⌘Z cannot undo the opening or bring back the text of the entry you had open before. A new entry starts the same way, and the title box is read-only while an entry loads. The reset lives in `frontend/src/lib/editor-history.ts`.
+After you stop, a **Tidy** button cleans up what you just said, and the selection menu has a **Tidy** button for any plain paragraphs you select. Dictated words are saved like typed ones. [Dictation](dictation.md) has the details.
 
-If an entry fails to open, Sage shows an error, and the editor still holds the entry you had open. Sage does not save what you type there, because it would land in the wrong entry. It tells you so instead. Open another entry, then this one again.
+Opening an entry is not an edit. Each entry opens with an empty undo history, so ⌘Z cannot undo the opening or bring back the text of the entry you had open before.
+
+A new entry starts the same way, and the title box is read-only while an entry loads. The reset lives in `frontend/src/lib/editor-history.ts`.
+
+If an entry fails to open, Sage shows an error, and the editor still holds the entry you had open.
+
+Sage does not save what you type there, because it would land in the wrong entry. It tells you so instead. Open another entry, then this one again.
 
 ⌘N starts a new entry in the Journal tab and a new chat in the Chat tab, which holds Chat and Memories. It does nothing while a memory is open for editing, or while a dialog, popover, or menu is open, Settings included. The rules live in `frontend/src/lib/new-shortcut.ts`.
 
@@ -59,7 +77,9 @@ The headings in the sidebar’s Entries and Conversations lists read by day for 
 
 A day after today shows a short date, such as Nov 8, with the year when it is not this year, such as Jan 2, 2027. The headings turn over at midnight. `formatSidebarAge` in `frontend/src/lib/format-date.ts` holds the rules, and `groupByAge` in `frontend/src/lib/age-groups.ts` puts the rows that share a heading together.
 
-The editor shows the full date under the title, such as Friday, October 2, 2026, followed by when you last edited the entry. An open chat shows the day it last changed in lighter text next to its title, in the same full form. The code is `frontend/src/lib/format-date.ts`. Memories show the weekday and a short month in their Updated dates, such as Updated Friday, Oct 2, from `frontend/src/lib/format-relative-age.ts`.
+The editor shows the full date under the title, such as Friday, October 2, 2026, followed by when you last edited the entry. An open chat shows the day it last changed in lighter text next to its title, in the same full form.
+
+The code is `frontend/src/lib/format-date.ts`. Memories show the weekday and a short month in their Updated dates, such as Updated Friday, Oct 2, from `frontend/src/lib/format-relative-age.ts`.
 
 ## Importing Markdown
 
@@ -80,7 +100,9 @@ The folder picker runs in the core through `journal.exportDialog`, and `journal.
 
 ## Searching entries
 
-⌘K, or the Search row in the sidebar, opens the search dialog. From the Journal tab, the dialog opens on its own Journal results, and All is one click away. Those results come from `journal.search`, which matches the query against titles and bodies, newest first and capped at 25. Choosing a hit opens that entry in the Journal tab.
+⌘K, or the Search row in the sidebar, opens the search dialog.
+
+From the Journal tab, the dialog opens on its own Journal results, and All is one click away. Those results come from `journal.search`, which matches the query against titles and bodies, newest first and capped at 25. Choosing a hit opens that entry in the Journal tab.
 
 Search runs once you stop typing for 300 ms. The last results stay up until the new ones arrive, so the list does not blank out while you type.
 
@@ -90,11 +112,15 @@ Chat finds entries a different way: it ranks entry summaries by meaning, and it 
 
 ## Deleting entries
 
-Delete an entry from its row (right-click, or press ⌘⌫ with the row focused) or from the ⋯ menu in the editor. The entry leaves the list at once, and a toast with its title offers Undo for 5 seconds. Undo brings the entry back with the text you had typed. If the entry cannot save, Sage keeps it and says so.
+Delete an entry from its row (right-click, or press ⌘⌫ with the row focused) or from the ⋯ menu in the editor. The entry leaves the list at once, and a toast with its title offers Undo for 5 seconds.
+
+Undo brings the entry back with the text you had typed. If the entry cannot save, Sage keeps it and says so.
 
 Deleting the open entry shows a blank new entry, and Undo opens the entry again.
 
-Sage deletes the entry when the toast closes. It also tries when you close the window. Until then, search and the list leave it out. Starting Dream or an export finishes the delete first. A locked Sage cannot delete anything, so if it locks or quits during the wait, it saves the delete and runs it after the next unlock. Until then the entry stays in your journal.
+Sage deletes the entry when the toast closes. It also tries when you close the window. Until then, search and the list leave it out.
+
+Starting Dream or an export finishes the delete first. A locked Sage cannot delete anything, so if it locks or quits during the wait, it saves the delete and runs it after the next unlock. Until then the entry stays in your journal.
 
 `journal.delete` removes one entry, its embeddings and summary, and every memory Dream wrote from it. Settings > Data can delete every entry at once, as [Chat storage](agent/storage.md#deleting-data) explains.
 

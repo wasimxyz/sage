@@ -157,7 +157,7 @@ export const ReasoningTrigger = memo(
 
     let label = "Reasoning";
     if (isStreaming) {
-      label = "Thinking...";
+      label = "Thinking…";
     } else if (duration > 0) {
       label = `Thought for ${duration} second${duration === 1 ? "" : "s"}`;
     }
