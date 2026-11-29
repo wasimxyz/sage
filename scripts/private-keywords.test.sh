@@ -116,6 +116,27 @@ printf 'Met émilie today.\n' >"$repo/notes.md"
 run "" LC_ALL=C
 finds "An accented keyword in the C locale" "notes.md:1"
 
+# Keywords match whole words only. One inside a longer word doesn't count, in a
+# file, a path, or a commit and its message.
+printf 'A prevalent view.\nsha512-x9VALEq2 Émilies\n' >"$repo/notes.md"
+mkdir "$repo/people"
+printf 'Nothing here.\n' >"$repo/people/Valentine.md"
+git -C "$repo" add notes.md people
+git -C "$repo" commit -q -m "Add prevalent notes"
+run
+passes "A keyword inside a longer word"
+git -C "$repo" rm -q -r notes.md people
+git -C "$repo" commit -q -m "Remove the notes"
+pushed
+
+# An apostrophe or a dash ends a word, so a keyword next to one counts.
+printf "Vale's notes.\n" >"$repo/notes.md"
+printf 'Nothing here.\n' >"$repo/vale-notes.md"
+run
+finds "A keyword before an apostrophe" "notes.md:1"
+finds "A keyword before a dash, in a path" "***-notes.md (path)"
+rm "$repo/notes.md" "$repo/vale-notes.md"
+
 # A staged file, in any case, listed once.
 printf 'line one\nMet JUNIPER VALE today.\n' >"$repo/notes.md"
 git -C "$repo" add notes.md
