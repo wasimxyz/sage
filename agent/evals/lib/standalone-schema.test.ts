@@ -89,7 +89,7 @@ test("a sweep summary can carry the result of a head-to-head run", () => {
   const result = {
     costUsd: 0.4,
     generatedAt: "2026-11-15T10:00:00.000Z",
-    judge: { model: "acme/judge-1" },
+    judge: { cloud: "gateway", model: "acme/judge-1" },
     pairs: [
       {
         a: SETUP_A,

@@ -351,7 +351,7 @@ test("the report is written as <sweep id>.calibration.json and reads back", (t) 
     {
       costUsd: 0.3,
       humanGraded: 2,
-      judgeModel: "acme/judge-1",
+      judge: { cloud: "gateway", model: "acme/judge-1" },
       reading: readCalibration([
         comparisonRow("a", true, true),
         comparisonRow("b", false, true),
@@ -449,7 +449,7 @@ test("the result is merged into the compared sweep's summary, and a later run re
     headToHeadSummaryOf(
       {
         costUsd: 0.2,
-        judgeModel: "acme/judge-1",
+        judge: { cloud: "gateway", model: "acme/judge-1" },
         reading: readHeadToHead([pairRow(itemOf(winner))]),
         setups: [SETUP_A, SETUP_B],
         sweepId,
@@ -494,7 +494,7 @@ test("merging into a sweep that is not there is an error", (t) => {
         FIXTURE_SWEEP_ID,
         headToHeadSummaryOf({
           costUsd: 0,
-          judgeModel: "x",
+          judge: { cloud: "gateway", model: "x" },
           reading: { notGraded: [], results: [] },
           setups: [SETUP_A, SETUP_B],
           sweepId: "run-1",
@@ -556,7 +556,7 @@ test("a head-to-head pass that stopped after one of four items counts the other 
   const stopped = readHeadToHead([winnerRow(ids[0] as string, "b")], plan);
   const { pairs } = headToHeadSummaryOf({
     costUsd: 0.1,
-    judgeModel: "acme/judge-1",
+    judge: { cloud: "gateway", model: "acme/judge-1" },
     reading: stopped,
     setups: plan.setups,
     sweepId: "run-2",
@@ -593,7 +593,7 @@ test("a calibration pass counts a reply you graded that got no row as not graded
   const report = calibrationReportOf({
     costUsd: 0.1,
     humanGraded: 4,
-    judgeModel: "acme/judge-1",
+    judge: { cloud: "gateway", model: "acme/judge-1" },
     reading: readCalibration([comparisonRow("a", true, true)]),
     samples: ["sweep-1"],
     sweepId: "2026-11-15T100000Z-calibration",

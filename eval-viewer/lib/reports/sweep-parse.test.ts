@@ -493,6 +493,46 @@ test("a sweep summary keeps the judge check misses", () => {
   ]);
 });
 
+test("a report from before the Claude plan reads as an AI Gateway run", () => {
+  assert.equal(readReport(sampleSetupReport()).cloud, "gateway");
+  assert.equal(readSweep(sampleSweepSummary()).cloud, "gateway");
+});
+
+test("a Claude plan run is read as one, with the judge of its cloud", () => {
+  const report = readReport(
+    sampleSetupReport({
+      judge: { cloud: "claude", effort: "high", model: "claude-sonnet-5-5" },
+    })
+  );
+  assert.equal(report.cloud, "claude");
+  assert.equal(report.judgeModel, "claude-sonnet-5-5");
+  const summary = readSweep(
+    sampleSweepSummary({
+      sweep: {
+        cloud: "claude",
+        judge: {
+          claude: { effort: "high", model: "claude-sonnet-5-5" },
+          gateway: { model: "deepseek/deepseek-v4.1-flash" },
+        },
+      },
+    })
+  );
+  assert.equal(summary.cloud, "claude");
+  assert.equal(summary.judgeModel, "claude-sonnet-5-5");
+  const onGateway = readSweep(
+    sampleSweepSummary({
+      sweep: {
+        cloud: "gateway",
+        judge: {
+          claude: { effort: "high", model: "claude-sonnet-5-5" },
+          gateway: { model: "deepseek/deepseek-v4.1-flash" },
+        },
+      },
+    })
+  );
+  assert.equal(onGateway.judgeModel, "deepseek/deepseek-v4.1-flash");
+});
+
 test("a sweep summary ignores fields it does not know and one with no sweep block still reads", () => {
   const summary = readSweep(sampleSweepSummary({ added: 1, sweep: undefined }));
   assert.deepEqual(summary.axes, {});

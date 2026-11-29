@@ -7,6 +7,8 @@ import test, { mock } from "node:test";
 import { MockLanguageModelV4 } from "ai/test";
 import { z } from "zod";
 
+import { ClaudePlanLimitError } from "./claude-cli.ts";
+import { NOT_GRADED_PLAN_LIMIT, planLimitReached } from "./claude-plan.ts";
 import { gradesFileName } from "./dream-grade-cache.ts";
 import { formatFactSheet, formatSourceForJudge } from "./dream-judge-input.ts";
 import {
@@ -41,6 +43,7 @@ const currentFactFromThePattern =
 const staleFactNoLongerPattern =
   /Stale fact \(no longer true\):\nBiscuit is a dog\./u;
 const acmeJudge1Pattern = /acme\/judge-1/u;
+const sessionLimitPattern = /hit your session limit/u;
 
 const whoAmIEngagedPattern = /Who am I engaged to\?/u;
 const outputToGradeJordanPattern = /Output to grade:\nJordan is your fiancé\./u;
@@ -483,6 +486,104 @@ test("judge returns a failure for a prompt it cannot price instead of calling th
   assert.equal(model.doGenerateCalls.length, 0);
 });
 
+// --- the Claude plan --------------------------------------------------------
+
+/** A plan-run model that answers with Claude Code's API-price estimate attached. */
+function planReplying(text: string, costUsd = 0.03): MockLanguageModelV4 {
+  return new MockLanguageModelV4({
+    doGenerate: () =>
+      Promise.resolve({
+        ...generateResult(text),
+        providerMetadata: { claude: { costUsd } },
+      }),
+  });
+}
+
+function planGrader(
+  model: MockLanguageModelV4,
+  overrides: Partial<GraderOptions> = {}
+): { grader: Grader; runDir: string } {
+  return graderWith(model, {
+    cloud: "claude",
+    effort: "high",
+    modelId: "claude-sonnet-5-5",
+    price: undefined,
+    ...overrides,
+  });
+}
+
+test("a plan call reads no price, has no cap, and settles with Claude Code's estimate", async () => {
+  const requested: string[] = [];
+  mock.method(globalThis, "fetch", (input: string | URL | Request) => {
+    requested.push(String(input));
+    return Promise.reject(new Error("no network in this test"));
+  });
+  const model = planReplying(verdict(), 0.03);
+  const { grader, runDir } = planGrader(model, { capUsd: 0 });
+  const graded = await grader.factuality(factInput);
+  assert.equal(graded.notGraded, false);
+  assert.equal(graded.pass, true);
+  close(graded.costUsd ?? -1, 0.03);
+  assert.deepEqual(requested, []);
+  close(totals(runDir).spentUsd, 0.03);
+  const [call] = model.doGenerateCalls;
+  assert.equal(call?.temperature, undefined);
+  assert.equal(call?.providerOptions, undefined);
+});
+
+test("a plan grade has its own rubric hash, and a gateway grade keeps its old one", () => {
+  const { grader } = planGrader(planReplying(verdict()));
+  assert.equal(grader.rubric, rubricHash({ cloud: "claude", effort: "high" }));
+  assert.notEqual(grader.rubric, rubricHash());
+  assert.notEqual(
+    rubricHash({ cloud: "claude", effort: "high" }),
+    rubricHash({ cloud: "claude", effort: "low" })
+  );
+  assert.equal(rubricHash({ cloud: "gateway" }), rubricHash());
+  assert.notEqual(
+    grader.dreamRubric,
+    graderWith(mockReplying(verdict())).grader.dreamRubric
+  );
+});
+
+test("the plan's usage limit marks the run, and later calls are not made", async () => {
+  const limited = mockThrowing(
+    new ClaudePlanLimitError("Claude Code: You've hit your session limit")
+  );
+  const { grader, runDir } = planGrader(limited);
+  const first = await grader.factuality(factInput);
+  assert.equal(first.notGraded, true);
+  assert.equal(first.reason, NOT_GRADED_PLAN_LIMIT);
+  assert.match(planLimitReached(runDir)?.message ?? "", sessionLimitPattern);
+
+  const fresh = planReplying(verdict());
+  const { grader: next } = planGrader(fresh, { runDir });
+  const second = await next.factuality(factInput);
+  assert.equal(second.reason, NOT_GRADED_PLAN_LIMIT);
+  assert.equal(fresh.doGenerateCalls.length, 0);
+});
+
+test("a plan call waits for a free claude slot", async () => {
+  const runDir = tempRunDir();
+  let running = 0;
+  let most = 0;
+  const slow = new MockLanguageModelV4({
+    doGenerate: async () => {
+      running += 1;
+      most = Math.max(most, running);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      running -= 1;
+      return generateResult(verdict());
+    },
+  });
+  const { grader } = planGrader(slow, { claudeSlots: 2, runDir });
+  const graded = await Promise.all(
+    [1, 2, 3, 4, 5].map(() => grader.factuality(factInput))
+  );
+  assert.ok(graded.every((item) => !item.notGraded));
+  assert.equal(most, 2);
+});
+
 test("rubricHash is ten hex characters and follows the rubric text", () => {
   const before = rubricHash();
   assert.match(before, setupIdPattern);
@@ -882,10 +983,25 @@ test("graderFromEnv does not need a setup id to read the judge settings", () => 
     [ENV_RUN_DIR]: tempRunDir(),
     [ENV_SWEEP_FILE]: sweepFile({
       chatModels: ["a", "b"],
-      judge: { model: "acme/judge-2" },
+      judge: { claude: { model: "claude-acme-2" } },
     }),
   });
-  assert.equal(grader.modelId, "acme/judge-2");
+  assert.equal(grader.modelId, "claude-acme-2");
+});
+
+test("graderFromEnv uses the Claude plan unless the sweep says gateway", () => {
+  const onPlan = graderFromEnv({
+    [ENV_RUN_DIR]: tempRunDir(),
+    [ENV_SWEEP_FILE]: sweepFile({}),
+  });
+  assert.equal(onPlan.modelId, "claude-sonnet-5-5");
+  assert.equal(onPlan.rubric, rubricHash({ cloud: "claude", effort: "high" }));
+  const onGateway = graderFromEnv({
+    [ENV_RUN_DIR]: tempRunDir(),
+    [ENV_SWEEP_FILE]: sweepFile({ cloud: "gateway" }),
+  });
+  assert.equal(onGateway.modelId, "deepseek/deepseek-v4.1-flash");
+  assert.equal(onGateway.rubric, rubricHash());
 });
 
 test("graderFromEnv takes the judge model and the cap from the sweep file", async () => {
@@ -908,6 +1024,7 @@ test("graderFromEnv takes the judge model and the cap from the sweep file", asyn
   const grader = graderFromEnv({
     [ENV_RUN_DIR]: runDir,
     [ENV_SWEEP_FILE]: sweepFile({
+      cloud: "gateway",
       judge: { model: "acme/judge-1" },
       spendingCapUsd: 0,
     }),

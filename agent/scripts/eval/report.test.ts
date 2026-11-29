@@ -8,6 +8,8 @@ import type { DreamSource } from "../../evals/lib/dream-judge-input.ts";
 import { makeItem, type ScoreHost } from "../../evals/lib/record.ts";
 import type { RecordedAssertion } from "../../evals/lib/recorder.ts";
 import {
+  activeJudge,
+  activeSimulatedUser,
   parseSetupReport,
   parseSweepFile,
   parseSweepSummary,
@@ -711,7 +713,8 @@ test("the report counts failures per graded item and ranks on them", () => {
   assert.equal(report.setupId, id);
   assert.equal(report.gitCommit, "abc1234");
   assert.deepEqual(report.people, ["sam"]);
-  assert.deepEqual(report.judge, sweep.judge);
+  assert.deepEqual(report.judge, activeJudge(sweep));
+  assert.deepEqual(report.simulatedUser, activeSimulatedUser(sweep));
   // The report is valid against the schema's own parser.
   assert.deepEqual(plain(parseSetupReport(plain(report))), plain(report));
 });

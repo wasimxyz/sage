@@ -54,7 +54,7 @@ Each build has its own ports, so Sage, Sage Local, and `make dev` can run at onc
 | `make test-zig` | Run only the Zig tests |
 | `make test-js` | Run every test but the Zig tests |
 | `make precommit` | Run `make check`, `make test`, and `make package-local` |
-| `make eval` | Run a sweep: seed made-up people into throwaway journals, run Dream, ask Chat questions, and grade them with a cloud judge. It needs an AI Gateway key and spends money. |
+| `make eval` | Run a sweep: seed made-up people into throwaway journals, run Dream, ask Chat questions, and grade them with a cloud judge. It uses your Claude plan through Claude Code, or an AI Gateway key and money with `CLOUD=gateway`. |
 | `make eval SWEEP=smoke` | Check the runner with one person and one setup, for under $1 |
 | `make eval ARGS='--tag example'` | Run only the Sam format-template cases |
 | `make eval-upload` | Upload saved eval reports to Vercel Blob (asks first) |

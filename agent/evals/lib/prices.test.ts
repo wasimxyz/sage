@@ -6,6 +6,7 @@ import test, { type Mock, mock } from "node:test";
 
 import {
   allowedProviders,
+  apiPriceId,
   costUsd,
   estimateUsd,
   loadPrices,
@@ -323,4 +324,11 @@ test("estimateUsd is prompt chars over four at the input price plus the expected
   });
   // 10k tokens at $2/M + 1500 tokens at $10/M.
   assert.ok(Math.abs(estimate - (0.02 + 0.015)) < 1e-9);
+});
+
+test("a Claude model is priced at its Anthropic API id", () => {
+  assert.equal(apiPriceId("claude-sonnet-5-5"), "anthropic/claude-sonnet-5.5");
+  assert.equal(apiPriceId("claude-opus-5-5"), "anthropic/claude-opus-5.5");
+  assert.equal(apiPriceId("claude-opus-5"), "anthropic/claude-opus-5");
+  assert.equal(apiPriceId("claude-fable-5-2"), "anthropic/claude-fable-5.2");
 });

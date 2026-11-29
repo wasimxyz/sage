@@ -9,7 +9,7 @@ The runner works in stages and prints a heading for each one:
 1. **Plan.** It reads the sweep file and every person, and checks the data, such as an entry dated after 2026-11-15 or a reference that matches no entry. It picks the people the sweep covers and counts the Sage starts, Chat server starts, and model loads. A sweep that runs conversations also checks [the simulated user](chat.md#the-simulated-user).
 2. **Chat prompts and grade target.** It builds one app root for each Chat prompt and a stub grade target, and checks each with `eve info --json`.
 3. **Models and estimate.** It starts a temporary Ollama on `127.0.0.1:11436` and asks it about each model. It stops on a chat model that cannot call tools, or a summary or embedding model that cannot do its job, then prints [the estimate](running.md#the-estimate-and-the-spending-cap). `--dry-run` ends here.
-4. **Key and question.** Without a gateway key, the run stops with exit code 2. Then it asks “Continue? [y/N]”, unless you passed `--yes`.
+4. **Sign-in and question.** On the Claude plan, the run stops with exit code 2 when Claude Code isn’t signed in to a plan. On AI Gateway, it stops without a gateway key. Then it asks “Continue? [y/N]”, unless you passed `--yes`.
 5. **Judge check.** It runs [the judge check](judge.md#the-judge-check). A failure stops the sweep before anything is pulled, built, or seeded.
 6. **Pull.** It pulls each missing model, then stops the temporary server so Sage can use the port.
 7. **Build.** It builds Sage with automation once for each memory value, under `zig-out/eval-mem0` and `zig-out/eval-mem1`. `zig-out/bin/Sage` stays the `make build` binary, and the runner deletes both builds on exit.

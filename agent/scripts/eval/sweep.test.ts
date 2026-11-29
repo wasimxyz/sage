@@ -91,9 +91,9 @@ test("only the deep and dream sweeps include long-history, and the deep sweeps r
     assert.deepEqual(deep.sweep.tests, ["person", "conversations"], name);
     assert.equal(deep.sweep.repeats, 3, name);
     assert.deepEqual(deep.sweep.memory, memory, name);
-    assert.equal(deep.sweep.simulatedUser.maxOutputPricePerM, 0.5);
+    assert.equal(deep.sweep.simulatedUser.gateway.maxOutputPricePerM, 0.5);
     assert.equal(
-      deep.sweep.simulatedUser.model,
+      deep.sweep.simulatedUser.gateway.model,
       "deepseek/deepseek-v4.1-flash"
     );
   }
@@ -188,7 +188,10 @@ test("the calibration and head-to-head sweeps run alone, with the judge and a ca
   const calibration = await loadSweep("calibration", {}, dir);
   assert.deepEqual(calibration.sweep.tests, ["calibration"]);
   assert.equal(calibration.sweep.compare, undefined);
-  assert.equal(calibration.sweep.judge.model, "deepseek/deepseek-v4.1-flash");
+  assert.equal(
+    calibration.sweep.judge.gateway.model,
+    "deepseek/deepseek-v4.1-flash"
+  );
   assert.equal(calibration.sweep.spendingCapUsd, 10);
 
   const headToHead = await loadSweep("head-to-head", {}, dir);
@@ -221,6 +224,18 @@ test("--compare names the sweep to read, and wins over the file", async (t) => {
   );
   // A sweep that reads no other sweep refuses a name for one, and says why.
   await assert.rejects(loadSweep("person", {}, dir, { compare: id }), pattern5);
+});
+
+test("--cloud wins over the file's cloud, and the resolved JSON carries it", async (t) => {
+  const dir = sweepsIn(t, {
+    gateway: "cloud: gateway\n",
+    plain: "tests: [ person ]\n",
+  });
+  assert.equal((await loadSweep("plain", {}, dir)).sweep.cloud, "claude");
+  assert.equal((await loadSweep("gateway", {}, dir)).sweep.cloud, "gateway");
+  const switched = await loadSweep("gateway", {}, dir, { cloud: "claude" });
+  assert.equal(switched.sweep.cloud, "claude");
+  assert.equal(JSON.parse(resolvedSweepJson(switched.sweep)).cloud, "claude");
 });
 
 test("the resolved JSON carries compare, so every pass reads the same sweep", async (t) => {

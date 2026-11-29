@@ -61,6 +61,7 @@ import {
   ENV_TODAY,
   EXPECTS,
   JOURNALS,
+  type JudgeSettings,
   judgeSettingsSchema,
   REPORT_SCHEMA_VERSION,
   type ReplyGrade,
@@ -748,7 +749,7 @@ export interface ReportInput {
   costUsd: number;
   generatedAt: string;
   humanGraded: number;
-  judge: { model: string };
+  judge: JudgeSettings;
   notGraded: number;
   rubricHash?: string;
   samples: readonly string[];

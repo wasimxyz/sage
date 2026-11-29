@@ -4,7 +4,7 @@ import { join } from "node:path";
 import test, { mock } from "node:test";
 
 import { loadPrices, priceCacheFile } from "../../evals/lib/prices.ts";
-import { loadPriceBook, simulatedUserProblem } from "./cloud.ts";
+import { claudeProblem, loadPriceBook, simulatedUserProblem } from "./cloud.ts";
 import { tempDir } from "./test-fixtures.ts";
 
 const model = "moonshotai/kimi-k3.1-pro";
@@ -13,7 +13,11 @@ const fetchFailedPattern = /fetch failed/u;
 const couldNotPricePattern = /could not price/u;
 const runsConversationsPattern = /runs conversations/u;
 const simulatorErrorPattern = /simulator error/u;
-const sweepFilePattern = /simulatedUser in the sweep file/u;
+const sweepFilePattern = /simulatedUser\.gateway in the sweep file/u;
+const notSignedInPattern = /not signed in.*claude auth login/u;
+const apiKeyPattern = /signed in with api_key, not a Claude plan/u;
+const noStatusPattern = /printed no status/u;
+const couldNotStartPattern = /could not start: not on PATH/u;
 
 test.afterEach(() => {
   mock.restoreAll();
@@ -53,6 +57,7 @@ test("the runner and the grade processes read one price file, in the sweep's run
 });
 
 const SIM_SETTINGS = {
+  cloud: "gateway" as const,
   maxOutputPricePerM: 0.5,
   model: "deepseek/deepseek-v4.1-flash",
   providers: ["morph", "deepinfra"],
@@ -99,4 +104,37 @@ test("the simulated user check says why when no provider qualifies, the gateway 
     assert.match(problem ?? "", simulatorErrorPattern);
     assert.match(problem ?? "", sweepFilePattern);
   }
+});
+
+function status(fields: Record<string, unknown>, code = 0) {
+  return () =>
+    Promise.resolve({ code, stderr: "", stdout: JSON.stringify(fields) });
+}
+
+test("a plan run needs claude signed in with a Claude plan", async () => {
+  assert.equal(
+    await claudeProblem(status({ authMethod: "claude.ai", loggedIn: true })),
+    undefined
+  );
+  assert.match(
+    (await claudeProblem(status({ authMethod: "none", loggedIn: false }, 1))) ??
+      "",
+    notSignedInPattern
+  );
+  assert.match(
+    (await claudeProblem(status({ authMethod: "api_key", loggedIn: true }))) ??
+      "",
+    apiKeyPattern
+  );
+  assert.match(
+    (await claudeProblem(() =>
+      Promise.resolve({ code: 1, stderr: "", stdout: "oops" })
+    )) ?? "",
+    noStatusPattern
+  );
+  assert.match(
+    (await claudeProblem(() => Promise.reject(new Error("not on PATH.")))) ??
+      "",
+    couldNotStartPattern
+  );
 });

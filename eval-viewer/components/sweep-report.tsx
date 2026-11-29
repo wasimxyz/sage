@@ -128,7 +128,11 @@ function SweepBody({
             value={`${formatHours(summary.estimate.hours)} · ${formatHours(summary.actual.hours)}`}
           />
           <Stat
-            label="Cost, estimated · actual"
+            label={
+              summary.cloud === "claude"
+                ? "Cost at API prices, estimated · actual"
+                : "Cost, estimated · actual"
+            }
             value={`${formatUsd(summary.estimate.costUsd)} · ${formatUsd(summary.actual.costUsd)}`}
           />
         </CardContent>

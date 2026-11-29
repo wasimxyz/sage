@@ -20,7 +20,9 @@ Only the user runs evals. A run costs cloud money and hours of the Mac's time. D
 - `rubricHash()` must cover every line of judge prompt text.
 - `dreamSourceFiles` and `seedSourceFiles` in `lib/cache.ts` list every file that changes what Dream reads, seeding scripts included.
 - When the judge model, the simulated-user model, or a sweep changes, update the cost estimates in their tests and in `docs/evals/running.md` and `docs/evals/judge.md`.
-- The AI Gateway key goes in `agent/.env.local` or `eval-viewer/.env.local`. Keep it out of tracked files, uploads, and logs.
+- The AI Gateway key goes in `agent/.env.local`. Keep it out of tracked files, uploads, and logs.
+- The Claude plan backend only ever runs the unmodified `claude` CLI (`lib/claude-cli.ts`). Never use the Agent SDK, read the plan's token, or pass one to another tool. Anthropic allows neither.
+- A `claude` process gets only what `claudeChildEnv` lets through. Keep `--safe-mode`, `--tools ""`, and `--no-session-persistence` on every call.
 - A change to the report shape changes the runner and `eval-viewer/lib/reports/` together, and keeps `agent/scripts/eval/viewer-report-roundtrip.test.ts` passing.
 - The runner pins `SAGE_TODAY` to 2026-11-15. Check relative dates in cases and prompts against it.
 

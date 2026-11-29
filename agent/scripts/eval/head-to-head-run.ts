@@ -23,6 +23,7 @@ import {
   type HeadToHeadItem,
   type HeadToHeadSummary,
   headToHeadItemSchema,
+  type JudgeSettings,
   parseSweepSummary,
   REPORT_SCHEMA_VERSION,
   type SweepSummary,
@@ -176,7 +177,7 @@ function addUnreached(
 
 export interface HeadToHeadSummaryInput {
   costUsd: number;
-  judgeModel: string;
+  judge: JudgeSettings;
   reading: HeadToHeadReading;
   setups: readonly string[];
   /** The id of the run that compared them. */
@@ -190,7 +191,7 @@ export function headToHeadSummaryOf(
   return buildHeadToHeadSummary({
     costUsd: input.costUsd,
     generatedAt: now.toISOString(),
-    judge: { model: input.judgeModel },
+    judge: input.judge,
     results: input.reading.results,
     rubric: input.reading.rubric,
     setups: input.setups,

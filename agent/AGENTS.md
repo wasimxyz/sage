@@ -16,7 +16,7 @@ The eve 1.5 app behind Chat. Read `docs/agent/README.md`, then `docs/agent/eve-a
 - Every route needs the agent token except `/eve/v1/health`, and that includes `/.well-known/workflow/`.
 - `scripts/copy-agent-into-app.sh` greps `agent/agent/channels/eve.ts` for `origin: "zero://app"` and `allowHeaders: "*"`. Keep both literals, or `make package` and `make package-local` refuse the build.
 - Every session's title stays "Sage chat". Never put journal or chat text in an eve field that survives retention.
-- Nothing under `agent/agent/` may refer to eval code or the AI Gateway. A security test checks this.
+- Nothing under `agent/agent/` may refer to eval code, the AI Gateway, or the Claude plan backend. A security test checks this.
 - Tests for `agent/agent/lib/*` go in `agent/scripts/*.test.ts`. A test inside `agent/agent/` never runs.
 - `make package` and `make package-local` install this package with `--omit=dev`, so a runtime import must be a dependency. The packaged bundle refuses `typescript`, `@types`, `@biomejs`, `ultracite`, and `@vercel/blob`.
 - After `ultracite fix`, run the tests that hold the regexes it changed.

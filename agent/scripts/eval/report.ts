@@ -21,6 +21,8 @@ import type {
   RecordedEvalResult,
 } from "../../evals/lib/recorder.ts";
 import {
+  activeJudge,
+  activeSimulatedUser,
   CHECK_TIERS,
   type CheckId,
   type CheckOutcome,
@@ -1060,7 +1062,7 @@ export function assembleSetupReport(input: AssembleInput): SetupReport {
       : { contentCommit: input.contentCommit }),
     gitCommit: input.gitCommit,
     items,
-    judge: input.sweep.judge,
+    judge: activeJudge(input.sweep),
     people,
     promptShas: {
       ...input.promptShas,
@@ -1069,7 +1071,7 @@ export function assembleSetupReport(input: AssembleInput): SetupReport {
     schemaVersion: REPORT_SCHEMA_VERSION,
     setup: input.setup,
     setupId: setupIdOf(input.setup),
-    simulatedUser: input.sweep.simulatedUser,
+    simulatedUser: activeSimulatedUser(input.sweep),
     summary: summarize(items, input.transcripts, input.sweep, {
       costUsd: judgeCostOf(rows, input.personShare ?? 1),
       memory: input.setup.memory === "on",

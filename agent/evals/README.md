@@ -109,7 +109,8 @@ Eval files never call `send` themselves. `sendTurn` in `lib/turn.ts` passes the 
 
 **The judge**
 
-- `grader.ts`: one structured call through AI Gateway, with the spending cap, the rubric hash (`rubricMaterial`), and “not graded” results
+- `grader.ts`: one structured call on the Claude plan or through AI Gateway, with the spending cap, the rubric hash (`rubricMaterial`), and “not graded” results
+- `claude-cli.ts` and `claude-plan.ts`: the Claude plan backend, a language model that runs `claude -p` once per call, and the run’s usage-limit marker and process slots
 - `rubric.ts`, `conversation-rubric.ts`, and `head-to-head-rubric.ts`: the words and layout of each kind of call
 - `reply-grade.ts` and `conversation-grade.ts`: turn transcript rows into judge calls and record the answers
 - `judge-context.ts`: a person’s fact sheet, journal, and past chats as text, the same for every call about that person
@@ -159,7 +160,7 @@ The runner sets these for each `eve eval` process (`buildPassEnv` in `passes.ts`
 | `SAGE_CHAT_MODEL`, `SAGE_EMBED_MODEL`, `SAGE_SUMMARY_MODEL` | The setup’s models |
 | `SAGE_REPO_ROOT` | The repo root |
 | `EVE_EVAL_AUTH_TOKEN` | Sage’s token, for the chat pass only |
-| `AI_GATEWAY_API_KEY`, `VERCEL_OIDC_TOKEN` | The judge’s credential, when set |
+| `AI_GATEWAY_API_KEY`, `VERCEL_OIDC_TOKEN` | The judge’s credential on `cloud: gateway`, when set |
 
 The judge check gets a smaller set from `buildJudgeCheckEnv`: no person, setup, manifest, transcripts, discovery file, or data directory, even if your shell set one.
 

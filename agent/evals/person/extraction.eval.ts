@@ -17,7 +17,7 @@ import {
   recordGraded,
 } from "../lib/record.ts";
 import { listProfile, searchEvents, searchFacts } from "../lib/sage.ts";
-import { ENV_TODAY } from "../lib/schema.ts";
+import { activeJudge, ENV_TODAY } from "../lib/schema.ts";
 import { memoryOn } from "../lib/setup.ts";
 
 const MEMORY_OFF =
@@ -39,7 +39,7 @@ export default await personEvals("extraction", ({ pass, person }) => {
   const context = formatJournalContext(person, {
     today: process.env[ENV_TODAY],
   });
-  const judgeModel = pass.sweep.judge.model;
+  const judgeModel = activeJudge(pass.sweep).model;
   const base = { person: person.id };
   const gradeCurrentState = (
     fact: { reference: string; stale?: string },

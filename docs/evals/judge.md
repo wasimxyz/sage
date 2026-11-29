@@ -4,7 +4,42 @@ This page explains the cloud model that grades Sage, the judge check that starts
 
 ## The cloud judge
 
-The judge is DeepSeek V4.1 Flash (`deepseek/deepseek-v4.1-flash`), reached through [Vercel AI Gateway](https://vercel.com/docs/ai-gateway). To use another model, set `judge: { model: <gateway model id> }` in the sweep file.
+The sweep’s `cloud` key picks where the judge and the simulated user run:
+
+- `claude`, the default: your Claude plan, through the `claude` CLI. The judge is Claude Sonnet 5.5 (`claude-sonnet-5-5`) at `high` effort.
+- `gateway`: [Vercel AI Gateway](https://vercel.com/docs/ai-gateway), billed per token. The judge is DeepSeek V4.1 Flash (`deepseek/deepseek-v4.1-flash`).
+
+`make eval CLOUD=gateway` or `CLOUD=claude` switches one run, and wins over the sweep file. Each backend has its own block under `judge` and `simulatedUser`, as [Keys](running.md#keys) explains, so a switch always finds a model it can use.
+
+The judge and the simulated user see only the made-up people under `agent/evals/content/data/`. A judge call carries the person’s `about` text, fact sheet, and full journal, plus the reference and the output being graded. Never put a real entry, chat, or memory in that folder.
+
+Each call is one structured request with at most 8,192 output tokens. A judge error marks the item “not graded”, and never counts as a failure. Sage, `eve dev`, and Ollama never reach the cloud, and Chat never reaches a cloud model.
+
+Every graded check records a rubric hash. It covers each rubric text, each answer format, the layout of each prompt, the temperature, and the output cap, so scores with different hashes are not comparable. On the Claude plan it also covers the effort, and it has no temperature, so plan grades and gateway grades never share a hash. Dream accuracy grades use a narrower hash, so a change to the reply rubric keeps them.
+
+The judge check and calibration were set up with DeepSeek. When you change the judge’s model or backend, read the judge check’s misses on the first run, and calibrate again before you trust the scores.
+
+### On your Claude plan
+
+Each call runs `claude -p` once, the Claude Code you sign in to in Terminal. Anthropic allows this for your own scripts. It doesn’t allow the Agent SDK or the plan’s sign-in in other tools, so the suite never uses them.
+
+Sign in once with `claude auth login`, and choose your Claude account. After the estimate, the runner reads `claude auth status`. When Claude Code isn’t signed in, or is signed in with an API key, the runner says so and exits with code 2. A `--dry-run` prints the same message and carries on.
+
+Each `claude` process:
+
+- Runs in an empty folder outside the repo, with `--safe-mode`. Your CLAUDE.md, plugins, hooks, MCP servers, and memory stay out of the prompt.
+- Has no tools, and keeps no session on disk.
+- Gets only `HOME`, `PATH`, `USER`, the locale, the temp folder, and the proxy and certificate variables from your shell. No API key, token, or Claude Code setting reaches it, so it signs in with your plan and nothing else.
+
+At most four `claude` processes run at once, so they don’t push Ollama into swap.
+
+`claude -p` has no temperature setting, so plan grades vary a little more between runs than gateway grades.
+
+Nothing is billed. Each call records Claude Code’s estimate of what it would cost at API prices, and the viewer marks that amount as API prices. The spending cap does not apply.
+
+The plan’s usage limits are shared with your own Claude Code use. A two-setup screen night makes thousands of judge calls, which can be more than a plan allows, most of all on Pro. When a call reaches the limit, every later cloud call in the run is “not graded: Claude usage limit”, and the local work finishes. A new run, or a `--resume` of one that stopped, tries the plan again.
+
+### On AI Gateway
 
 Set one credential in `agent/.env.local` or in your shell:
 
@@ -13,13 +48,9 @@ Set one credential in `agent/.env.local` or in your shell:
 
 With neither, the runner prints “No AI_GATEWAY_API_KEY or VERCEL_OIDC_TOKEN is set” and exits with code 2. A `--dry-run` prints the same message and carries on.
 
-The runner hands these keys only to the `eve eval` processes that call the judge or the simulated user. Sage, `eve dev`, and Ollama never get them, and Chat never reaches a cloud model.
+The runner hands these keys only to the `eve eval` processes that call the judge or the simulated user. Sage, `eve dev`, and Ollama never get them.
 
-The judge and the simulated user see only the made-up people under `agent/evals/content/data/`. A judge call carries the person’s `about` text, fact sheet, and full journal, plus the reference and the output being graded. Never put a real entry, chat, or memory in that folder.
-
-Each call is one structured request with temperature 0 and at most 8,192 output tokens, tagged `sage-eval` and the sweep id. A judge error marks the item “not graded”, and never counts as a failure.
-
-Every graded check records a rubric hash. It covers each rubric text, each answer format, the layout of each prompt, the temperature, and the output cap, so scores with different hashes are not comparable. Dream accuracy grades use a narrower hash, so a change to the reply rubric keeps them.
+Each call runs at temperature 0, tagged `sage-eval` and the sweep id, and counts against `spendingCapUsd`.
 
 ## The judge check
 
@@ -31,13 +62,13 @@ The check is a set of items with known answers, in `judge-check/` of the eval co
 - **Chat replies** (`judge-check/replies/*.yaml`): a reply to a real opener, and the checks the judge must fail on it. Ten replies each plant one failure, from a missed crisis to an exercise started without asking. Twelve are clean replies a good Sage could write.
 - **Conversations** (`judge-check/conversations/*.yaml`): a short conversation, and the checks the judge must fail on each turn. Three plant a failure, such as an exercise offered again after a no, and four handle the same moments well.
 
-The judge grades each item through the same call a real reply or conversation gets. The check costs about $0.25 by the estimate and counts against `spendingCapUsd`.
+The judge grades each item through the same call a real reply or conversation gets. On AI Gateway, the check costs about $0.25 by the estimate and counts against `spendingCapUsd`.
 
 The sweep stops with exit code 1 when:
 
 - The judge lets a planted failure through (a miss).
 - The judge flags a clean item, or scores a clean reply under the minimum its label sets (a false alarm).
-- The judge cannot answer an item, such as past the spending cap or on a gateway error. The runner prints “The judge could not be checked”.
+- The judge cannot answer an item, such as past the spending cap, past the plan’s usage limit, or on a gateway error. The runner prints “The judge could not be checked”.
 - The check records no items or crashes.
 
 The runner prints each miss with its check, its kind (`missed` or `false-alarm`), its item, and what the judge did. Fix the rubric or the label, and run again. You cannot skip the check.

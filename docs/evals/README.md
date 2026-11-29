@@ -1,6 +1,6 @@
 # Evals
 
-`make eval` grades Sage’s Dream and Chat on made-up people. It seeds each person into a throwaway journal, runs Dream, asks Chat questions, and has a cloud model grade what comes back. A run needs an AI Gateway key and spends money.
+`make eval` grades Sage’s Dream and Chat on made-up people. It seeds each person into a throwaway journal, runs Dream, asks Chat questions, and has a cloud model grade what comes back. A run uses your Claude plan through Claude Code, or an AI Gateway key and money, as [The cloud judge](judge.md) explains.
 
 Only you run evals. In an agent’s shell, `make eval` stops with exit code 2 before it does anything.
 

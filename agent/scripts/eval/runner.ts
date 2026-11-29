@@ -27,6 +27,10 @@ import {
 } from "../../evals/lib/cache.ts";
 import { describeCalibration } from "../../evals/lib/calibration.ts";
 import {
+  clearPlanLimit,
+  planLimitReached,
+} from "../../evals/lib/claude-plan.ts";
+import {
   evalContentRoot,
   hasEvalContent,
   missingContentMessage,
@@ -35,12 +39,16 @@ import {
   describeHeadToHead,
   type HeadToHeadPlan,
 } from "../../evals/lib/head-to-head.ts";
-import { priceCacheFile } from "../../evals/lib/prices.ts";
+import { apiPriceId, priceCacheFile } from "../../evals/lib/prices.ts";
 import {
+  activeJudge,
+  activeSimulatedUser,
   dreamKeyId,
+  type JudgeSettings,
   type Memory,
   type Setup,
   type SetupReport,
+  type SweepFile,
   type SweepSummary,
   setupId as setupIdOf,
   sweepSummarySchema,
@@ -53,6 +61,7 @@ import {
 } from "./calibration-run.ts";
 import { CliError, type CliOptions, parseCli, USAGE } from "./cli.ts";
 import {
+  claudeProblem,
   DEFAULT_PRICE,
   DEFAULT_SIMULATED_USER_PRICE,
   loadPriceBook,
@@ -79,6 +88,7 @@ import {
   estimateRun,
   formatEstimate,
   loadTimingHistory,
+  PLAN_LIMIT_NOTE,
 } from "./estimate.ts";
 import { EVAL_TODAY, type EveServer, startEveServer } from "./eve.ts";
 import {
@@ -526,10 +536,17 @@ async function printEstimate(
   runDir: string
 ): Promise<Estimate> {
   const { sweep } = planned.loaded;
+  const ids = cloudPriceIds(sweep);
   const book = await loadPriceBook(
     [
-      { fallback: DEFAULT_PRICE, id: sweep.judge.model },
-      { fallback: DEFAULT_SIMULATED_USER_PRICE, id: sweep.simulatedUser.model },
+      { fallback: DEFAULT_PRICE, id: ids.judge },
+      {
+        fallback:
+          sweep.cloud === "claude"
+            ? DEFAULT_PRICE
+            : DEFAULT_SIMULATED_USER_PRICE,
+        id: ids.simulatedUser,
+      },
     ],
     priceCacheFile(runDir)
   );
@@ -539,14 +556,15 @@ async function printEstimate(
     judgeCheck: await judgeCheckSize(),
     plan,
     prices: {
-      judge: book.prices[sweep.judge.model] ?? DEFAULT_PRICE,
+      judge: book.prices[ids.judge] ?? DEFAULT_PRICE,
       simulatedUser:
-        book.prices[sweep.simulatedUser.model] ?? DEFAULT_SIMULATED_USER_PRICE,
+        book.prices[ids.simulatedUser] ?? DEFAULT_SIMULATED_USER_PRICE,
     },
     sweep,
   });
   for (const line of formatEstimate(estimate, {
     capUsd: sweep.spendingCapUsd,
+    cloud: sweep.cloud,
     defaultedPrices: book.defaulted,
   })) {
     log(line);
@@ -554,14 +572,86 @@ async function printEstimate(
   return estimate;
 }
 
-/** The judge and the simulated user are cloud models, and need a key. */
-function credentialProblems(model: string): string[] {
+/**
+ * The gateway ids that price the judge and the simulated user. On the Claude
+ * plan these are the Anthropic API prices, for an estimate of what the calls
+ * would cost. Nothing is billed.
+ */
+function cloudPriceIds(sweep: SweepFile): {
+  judge: string;
+  simulatedUser: string;
+} {
+  const judge = activeJudge(sweep).model;
+  const user = activeSimulatedUser(sweep).model;
+  return sweep.cloud === "claude"
+    ? { judge: apiPriceId(judge), simulatedUser: apiPriceId(user) }
+    : { judge, simulatedUser: user };
+}
+
+/**
+ * Why the judge and the simulated user cannot run. On AI Gateway they need a
+ * key. On the Claude plan the claude CLI must be signed in with a plan.
+ */
+async function cloudProblems(sweep: SweepFile): Promise<string[]> {
+  if (sweep.cloud === "claude") {
+    const problem = await claudeProblem();
+    return problem === undefined ? [] : [problem];
+  }
   if (Object.keys(gatewayCredentials()).length > 0) {
     return [];
   }
   return [
-    `No AI_GATEWAY_API_KEY or VERCEL_OIDC_TOKEN is set, so the judge (${model}) cannot run. Put one in agent/.env.local.`,
+    `No AI_GATEWAY_API_KEY or VERCEL_OIDC_TOKEN is set, so the judge (${activeJudge(sweep).model}) cannot run on AI Gateway. Put one in agent/.env.local, or run on your Claude plan with CLOUD=claude.`,
   ];
+}
+
+/**
+ * Stops the run when the simulated user cannot run on AI Gateway: no provider
+ * within the price limit, or no price. A dry run says so and goes on. A plan
+ * run has no providers or prices to read, and its sign-in is checked with the
+ * judge's.
+ */
+async function checkSimulatedUser(
+  sweep: SweepFile,
+  runDir: string,
+  dryRun: boolean
+): Promise<void> {
+  const simulatedUser = activeSimulatedUser(sweep);
+  if (simulatedUser.cloud !== "gateway") {
+    return;
+  }
+  const problem = await simulatedUserProblem(simulatedUser, runDir);
+  if (problem === undefined) {
+    return;
+  }
+  console.error(problem);
+  if (!dryRun) {
+    throw new Stop("", 2);
+  }
+  log("A real run would stop here.");
+}
+
+/** The keys the `eve eval` processes get. A plan run needs none. */
+function cloudCredentials(sweep: SweepFile): Record<string, string> {
+  return sweep.cloud === "claude" ? {} : credentialsFrom();
+}
+
+/** What the run's cloud calls came to, for the last line of a run. */
+function spendingLine(
+  sweep: SweepFile,
+  runDir: string,
+  spent: number,
+  estimated: number
+): string {
+  if (sweep.cloud !== "claude") {
+    return `Cloud spending $${spent.toFixed(2)} (estimated $${estimated.toFixed(2)}).`;
+  }
+  const limit = planLimitReached(runDir);
+  const at =
+    limit === undefined || limit.at.length === 0
+      ? ""
+      : ` at ${new Date(limit.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+  return `Claude plan: about $${spent.toFixed(2)} at API prices, not billed (estimated $${estimated.toFixed(2)}).${limit === undefined ? "" : ` The plan's usage limit was reached${at}, so later cloud calls were not graded.`}`;
 }
 
 async function confirmRun(options: CliOptions): Promise<void> {
@@ -720,7 +810,7 @@ async function writeAllReports(
     log(line);
   }
   log(
-    `Took ${hours.toFixed(1)} hours (estimated ${run.estimate.hours.toFixed(1)}). Cloud spending $${spent.toFixed(2)} (estimated $${run.estimate.costUsd.toFixed(2)}).`
+    `Took ${hours.toFixed(1)} hours (estimated ${run.estimate.hours.toFixed(1)}). ${spendingLine(ctx.sweep, ctx.runDir, spent, run.estimate.costUsd)}`
   );
   return reports.length;
 }
@@ -828,6 +918,7 @@ async function loadRun(
     `${options.resume === undefined ? "Sweep" : "Resuming"} ${sweepName}${options.dryRun ? " (dry run)" : ""}`
   );
   const loaded = await loadSweep(sweepName, process.env, undefined, {
+    cloud: options.cloud,
     compare: options.compare,
   });
   return { loaded, recorded };
@@ -946,19 +1037,14 @@ async function sweepBody(
     recorded
   );
   const sweepStarted = trackElapsed(options, cleanup, runDir, planFile);
+  // A new session tries the plan again, in case its usage limit has reset.
+  clearPlanLimit(runDir);
 
   // The simulated user goes first, before any local work. A sweep with
   // conversations cannot hold one without it, and a night of generation should
   // not be spent finding that out at the first conversation.
   if (runsConversations(planned.resolved.prefixes)) {
-    const problem = await simulatedUserProblem(sweep.simulatedUser, runDir);
-    if (problem !== undefined) {
-      console.error(problem);
-      if (!options.dryRun) {
-        throw new Stop("", 2);
-      }
-      log("A real run would stop here.");
-    }
+    await checkSimulatedUser(sweep, runDir, options.dryRun);
   }
 
   const { chat } = planned.plan;
@@ -991,7 +1077,7 @@ async function sweepBody(
     inspected.digests,
     runDir
   );
-  const missingKeys = credentialProblems(sweep.judge.model);
+  const missingKeys = await cloudProblems(sweep);
   for (const note of missingKeys) {
     console.error(note);
   }
@@ -1011,7 +1097,7 @@ async function sweepBody(
   heading("Judge check");
   const judgeCheck = await judgeCheckOnce(progress, {
     agentDir,
-    credentials: credentialsFrom(),
+    credentials: cloudCredentials(sweep),
     runDir,
     stubUrl: eveStub.url,
     sweepFile,
@@ -1038,7 +1124,7 @@ async function sweepBody(
     agentDir,
     builds,
     cannotThink: thinkers,
-    credentials: credentialsFrom(),
+    credentials: cloudCredentials(sweep),
     digests: pulled.digests,
     failures: [],
     filters: options.eveFilters,
@@ -1121,7 +1207,12 @@ async function startStandalone(
 /** Prints an estimate, and the cap warning when it passes the sweep's cap. */
 function printStandaloneEstimate(
   estimate: StandaloneEstimate,
-  extras: { capUsd: number; defaulted: readonly string[]; lines?: string[] }
+  extras: {
+    capUsd: number;
+    cloud: SweepFile["cloud"];
+    defaulted: readonly string[];
+    lines?: string[];
+  }
 ): void {
   for (const line of estimate.lines) {
     log(line);
@@ -1134,7 +1225,10 @@ function printStandaloneEstimate(
       `  No gateway price for ${extras.defaulted.join(", ")}; the estimate uses default prices.`
     );
   }
-  if (estimate.costUsd > extras.capUsd) {
+  if (extras.cloud === "claude") {
+    log("  On your Claude plan these dollars are API prices, not billed.");
+    log(`  ${PLAN_LIMIT_NOTE}`);
+  } else if (estimate.costUsd > extras.capUsd) {
     log(
       `  The estimate is over the $${extras.capUsd} spending cap. Past the cap, the rest is marked "not graded".`
     );
@@ -1205,11 +1299,12 @@ async function standaloneEstimate(
   calls: number
 ): Promise<number> {
   const { sweep } = loaded;
+  const judgeId = cloudPriceIds(sweep).judge;
   const book = await loadPriceBook(
-    [{ fallback: DEFAULT_PRICE, id: sweep.judge.model }],
+    [{ fallback: DEFAULT_PRICE, id: judgeId }],
     priceCacheFile(roots.runDir)
   );
-  const price = book.prices[sweep.judge.model] ?? DEFAULT_PRICE;
+  const price = book.prices[judgeId] ?? DEFAULT_PRICE;
   const estimate =
     kind === "calibration"
       ? estimateCalibration(calls, price)
@@ -1226,7 +1321,12 @@ async function standaloneEstimate(
   const total = estimate.costUsd + checkUsd;
   printStandaloneEstimate(
     { ...estimate, costUsd: total },
-    { capUsd: sweep.spendingCapUsd, defaulted: book.defaulted, lines: [note] }
+    {
+      capUsd: sweep.spendingCapUsd,
+      cloud: sweep.cloud,
+      defaulted: book.defaulted,
+      lines: [note],
+    }
   );
   return total;
 }
@@ -1263,7 +1363,7 @@ async function runStandaloneSweep(
     roots,
     inputs.calls
   );
-  const missingKeys = credentialProblems(sweep.judge.model);
+  const missingKeys = await cloudProblems(sweep);
   for (const note of missingKeys) {
     console.error(note);
   }
@@ -1276,7 +1376,7 @@ async function runStandaloneSweep(
   }
   await confirmRun(options);
 
-  const credentials = credentialsFrom();
+  const credentials = cloudCredentials(sweep);
   if (kind === "head-to-head") {
     heading("Judge check");
     const check = await runJudgeCheck({
@@ -1313,13 +1413,11 @@ async function runStandaloneSweep(
   if (unwritten !== null) {
     log(unwritten);
   } else if (kind === "calibration") {
-    reportCalibration(sweep.judge.model, inputs, result.rows, roots, spent);
+    reportCalibration(activeJudge(sweep), inputs, result.rows, roots, spent);
   } else {
-    reportHeadToHead(sweep.judge.model, inputs, result.rows, roots, spent);
+    reportHeadToHead(activeJudge(sweep), inputs, result.rows, roots, spent);
   }
-  log(
-    `Cloud spending $${spent.toFixed(2)} (estimated $${estimatedUsd.toFixed(2)}).`
-  );
+  log(spendingLine(sweep, roots.runDir, spent, estimatedUsd));
   for (const problem of result.problems) {
     console.error(problem);
   }
@@ -1327,7 +1425,7 @@ async function runStandaloneSweep(
 }
 
 function reportCalibration(
-  judgeModel: string,
+  judge: JudgeSettings,
   inputs: StandaloneInputs,
   rows: Parameters<typeof readCalibration>[0],
   roots: StandaloneRoots,
@@ -1336,7 +1434,7 @@ function reportCalibration(
   const report = calibrationReportOf({
     costUsd,
     humanGraded: inputs.calls,
-    judgeModel,
+    judge,
     reading: readCalibration(rows),
     samples: inputs.samples,
     sweepId: roots.sweepId,
@@ -1348,7 +1446,7 @@ function reportCalibration(
 }
 
 function reportHeadToHead(
-  judgeModel: string,
+  judge: JudgeSettings,
   inputs: StandaloneInputs,
   rows: Parameters<typeof readHeadToHead>[0],
   roots: StandaloneRoots,
@@ -1359,7 +1457,7 @@ function reportHeadToHead(
   }
   const summary = headToHeadSummaryOf({
     costUsd,
-    judgeModel,
+    judge,
     reading: readHeadToHead(rows, inputs.plan),
     setups: inputs.setups,
     sweepId: roots.sweepId,

@@ -313,8 +313,33 @@ function acquireLock(lockPath: string): string {
   }
 }
 
+/**
+ * One try at a lock file, after taking over a stale one. Returns the token that
+ * proves it is ours, or undefined when a live process holds it. The Claude
+ * process slots (`claude-plan.ts`) use it.
+ */
+export function tryLock(lockPath: string): string | undefined {
+  const token = `${process.pid} ${randomUUID()} ${new Date().toISOString()}\n`;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const fd = openSync(lockPath, "wx");
+      writeSync(fd, token);
+      closeSync(fd);
+      return token;
+    } catch (error) {
+      if (!isFileError(error, "EEXIST")) {
+        throw error;
+      }
+    }
+    if (attempt === 0) {
+      takeOverStaleLock(lockPath);
+    }
+  }
+  return undefined;
+}
+
 /** Removes the lock only if it is still the one this process took. */
-function releaseLock(lockPath: string, token: string): void {
+export function releaseLock(lockPath: string, token: string): void {
   try {
     if (readFileSync(lockPath, "utf8") === token) {
       unlinkSync(lockPath);

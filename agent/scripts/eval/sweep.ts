@@ -12,6 +12,7 @@ import { loadYaml } from "eve/evals/loaders";
 
 import { evalContentDir } from "../../evals/lib/content.ts";
 import {
+  type Cloud,
   expandSetups,
   parseSweepFile,
   type Setup,
@@ -105,6 +106,8 @@ export interface LoadedSweep {
 }
 
 export interface SweepOverrides {
+  /** From `--cloud`. It wins over `cloud` in the file. */
+  cloud?: Cloud;
   /** From `--compare`. It wins over `compare` in the file. */
   compare?: string;
 }
@@ -135,10 +138,11 @@ export async function loadSweep(
     throw error;
   }
   const { applied, doc: withModels } = applyModelOverrides(doc, env);
-  const withOverrides =
-    overrides.compare === undefined
-      ? withModels
-      : { ...withModels, compare: overrides.compare };
+  const withOverrides = {
+    ...withModels,
+    ...(overrides.cloud === undefined ? {} : { cloud: overrides.cloud }),
+    ...(overrides.compare === undefined ? {} : { compare: overrides.compare }),
+  };
   const sweep = parseSweepFile(withOverrides, `sweep file ${name}.yaml`);
   const problems = thinkingProblems(sweep);
   if (problems.length > 0) {

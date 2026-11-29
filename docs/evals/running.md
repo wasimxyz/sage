@@ -8,7 +8,7 @@ This page explains how to run `make eval`: what you need, your first run, the co
 - Node.js 24 and the Native SDK CLI, the same tools `make dev` uses
 - Port 11436 free. The runner uses the pinned Ollama that `scripts/fetch-ollama.sh` downloads, on the port `make dev` uses, so stop `make dev` first.
 - The models the sweep names. The shipped sweeps use `qwen3.5:9b` and `nomic-embed-text`, and the runner pulls any that are missing after you confirm.
-- An AI Gateway credential for the judge, as [The cloud judge](judge.md) explains, and a network connection
+- For the judge and the simulated user, Claude Code signed in to your Claude plan, or an AI Gateway credential with `CLOUD=gateway`, as [The cloud judge](judge.md) explains, and a network connection
 
 ## The eval content
 
@@ -27,9 +27,9 @@ To share one copy across checkouts and worktrees, set `SAGE_EVAL_CONTENT` to its
 ## Your first run
 
 1. Clone the eval content into `agent/evals/content/`.
-2. Run `make eval ARGS='--dry-run'`. It needs no gateway key and runs no models, and it shows the plan, the models to pull, and the estimate.
-3. Add `AI_GATEWAY_API_KEY` to `agent/.env.local`.
-4. Run `make eval SWEEP=smoke`. It grades only the Sam format template on one setup, for about $0.30, and its first run also runs Dream.
+2. Run `make eval ARGS='--dry-run'`. It needs no sign-in or key and runs no models, and it shows the plan, the models to pull, and the estimate.
+3. Run `claude auth login` in Terminal, and choose your Claude account. For AI Gateway instead, add `AI_GATEWAY_API_KEY` to `agent/.env.local`, and add `CLOUD=gateway` to each `make eval`.
+4. Run `make eval SWEEP=smoke`. It grades only the Sam format template on one setup, for about $0.30 on AI Gateway, and its first run also runs Dream.
 5. Read the report, as [Reading reports](reports.md) explains. Sam is a format template, so use the report to learn the format, not to judge quality.
 6. Run `make eval`, then add your own people under `agent/evals/content/data/`, as `data/README.md` in the eval content explains.
 
@@ -38,18 +38,20 @@ To share one copy across checkouts and worktrees, set `SAGE_EVAL_CONTENT` to its
 ```sh
 make eval ARGS='--dry-run'
 make eval SWEEP=smoke
+make eval SWEEP=smoke CLOUD=gateway
 make eval
 make eval ARGS='--tag example'
 ```
 
 In an agent’s shell (`CLAUDECODE` is set), `make eval` prints “make eval is run by you, not by an agent.” and exits with code 2. That includes `--dry-run` and `--help`, and no option turns it off.
 
-`SWEEP` picks a file from `agent/evals/content/sweeps/`, and the default is `default`. `ARGS` carries runner options and filters for `eve eval`:
+`SWEEP` picks a file from `agent/evals/content/sweeps/`, and the default is `default`. `CLOUD` picks where the judge and the simulated user run, `claude` or `gateway`, as [The cloud judge](judge.md) explains. It wins over the sweep file’s `cloud`. `ARGS` carries runner options and filters for `eve eval`:
 
 - `--dry-run`: plans the sweep, checks the models, and prints the estimate. It runs no models, pulls nothing, builds no Sage, and skips [the judge check](judge.md#the-judge-check). It still downloads the pinned Ollama if you don’t have it.
 - `--yes`: skips the “Continue? [y/N]” question. Without a terminal, the runner stops with exit code 2 unless you pass it.
 - `--resume <sweep id>`: goes on with a sweep that stopped, as [Resuming a sweep](#resuming-a-sweep) explains
 - `--compare <sweep id>`: names the finished sweep that `head-to-head` compares, or whose sample `calibration` uses
+- `--cloud <claude|gateway>`: what `CLOUD` sets
 - `--tag <tag>` and `--exclude-tag <tag>`: run only, or skip, evals with this tag. Repeat them for more tags. An eval carries its person’s tags and its kind (`extraction`, `summaries`, `retrieval`, `dream-accuracy`, or `chat`), and an opener’s evals also carry `openers` and the opener’s own tags.
 - `--timeout <ms>`: the time each eval gets, ten minutes by default
 - `--strict`, `--verbose`, and `--skip-report`: passed to `eve eval` as they are
@@ -64,7 +66,7 @@ A sweep file lists the values to try, and the runner runs every combination as a
 ### The shipped sweeps
 
 - `default.yaml`: today’s models, with the `person`, `dream-accuracy`, `facts`, and `openers` tests, memory off and on. It sends no conversations.
-- `smoke.yaml`: a check of the runner. One setup with memory on sends the Sam template’s openers and one three-turn conversation, so the simulated user runs end to end. Its cap is $3, and the judge check is most of its cost.
+- `smoke.yaml`: a check of the runner. One setup with memory on sends the Sam template’s openers and one three-turn conversation, so the simulated user runs end to end. Its cap is $3 on AI Gateway, and the judge check is most of its cost.
 - `quick.yaml`: a check before you merge a prompt or tool change. It sends only the openers tagged `quick`, which cover every kind of check once, with the default chat model, the shipped prompt, and memory off. It takes about 18 minutes by the estimate and has a $5 cap.
 - `screen.yaml`: the first look at Chat. It sends the openers tagged `screen` once each with memory off, for every chat model the file lists against two Chat prompts, `baseline` and `companion-v1`. Dream stays fixed, so the night compares Chat only.
 - `dream.yaml`: compares summary models and Dream prompts, as [Comparing Dream prompts](dream.md#comparing-dream-prompts) explains. It runs only the person pass, with memory off and on.
@@ -76,7 +78,8 @@ Before a deep night:
 
 1. Fill in `chatModels` and `prompts` with the top two setups of the screen night.
 2. Run `make eval SWEEP=dream` to fill the Dream cache for memory off and on.
-3. Check the estimate. With two setups it is about 11 hours and $9 with Dream cached, and 15 hours from a cold cache, or 20 with memory on. The default timings run high, because a conversation counts at its `maxTurns`. If the estimate with real timings is over 10 hours, run the sweep once for each setup.
+3. Check the estimate. With two setups it is about 11 hours and $9 on AI Gateway with Dream cached, and 15 hours from a cold cache, or 20 with memory on. The default timings run high, because a conversation counts at its `maxTurns`. If the estimate with real timings is over 10 hours, run the sweep once for each setup.
+4. On a Pro plan, run it with `CLOUD=gateway`. A night this size likely makes more calls than a Pro plan’s usage limits allow.
 
 `long-history` is the person with about 300 entries, tagged `long`. Its first Dream run takes hours, so only the deep sweeps and `dream.yaml` include it, and the others list `excludeTags: [long]`.
 
@@ -100,14 +103,32 @@ Every key is optional. An unknown key or a value of the wrong type stops the run
 | `compareTop` | `3` | How many top setups `head-to-head` compares: 2 or 3 |
 | `tags` | `[]` | The people, openers, and conversations to cover. An item runs when its own tags or its person’s match, and no tags covers everything. |
 | `excludeTags` | `[]` | People to leave out, with their `alsoEmpty` items. The estimate leaves them out too. |
-| `judge` | `{ model: deepseek/deepseek-v4.1-flash }` | The judge model |
-| `simulatedUser` | `deepseek/deepseek-v4.1-flash` | `{ model, providers, maxOutputPricePerM }`, as [The simulated user](chat.md#the-simulated-user) explains. The providers default to `[morph, deepinfra, runinfra, relace]`, and the price limit to `0.5` dollars per million output tokens. |
+| `cloud` | `claude` | Where the judge and the simulated user run: `claude` (your Claude plan) or `gateway` (AI Gateway). `CLOUD` and `--cloud` win over it. |
+| `judge` | below | `{ claude: { model, effort }, gateway: { model } }`. `cloud` picks the block. |
+| `simulatedUser` | below | `{ claude: { model, effort }, gateway: { model, providers, maxOutputPricePerM } }`, as [The simulated user](chat.md#the-simulated-user) explains |
 | `speedLimitSeconds` | `20` | The limit for the median first-word wait |
 | `p90LimitSeconds` | `null` | A limit for the slowest 10%, or none |
 | `maxSwapGrowthMB` | `512` | The most swap may grow while a setup generates |
 | `maxToolCallsPerTurn` | `6` | The most tool calls in one turn before “no runaway searching” fails |
 | `replyWords` | `[20, 180]` | The fewest and most words of a chat-length reply |
-| `spendingCapUsd` | `50` | The most the sweep may spend on cloud calls |
+| `spendingCapUsd` | `50` | The most the sweep may spend on AI Gateway. The Claude plan bills nothing, so the cap does not apply to it. |
+
+These are the defaults of `cloud`, `judge`, and `simulatedUser`. Set only what you change:
+
+```yaml
+cloud: claude
+judge:
+  claude: { model: claude-sonnet-5-5, effort: high }
+  gateway: { model: deepseek/deepseek-v4.1-flash }
+simulatedUser:
+  claude: { model: claude-sonnet-5-5, effort: medium }
+  gateway:
+    model: deepseek/deepseek-v4.1-flash
+    providers: [morph, deepinfra, runinfra, relace]
+    maxOutputPricePerM: 0.5
+```
+
+`effort` is the `claude --effort` level: `low`, `medium`, `high`, `xhigh`, or `max`. Name a Claude model in full, such as `claude-sonnet-5-5`, not `sonnet`, so grades don’t change when the alias moves. A sweep file from before `cloud` with `judge.model` or the simulated user’s keys straight under the key reads them as the `gateway` block.
 
 A setup has a stable 10-character id that does not depend on key order. The runner loops over the values in this order: memory, summary model, embedding model, Dream prompt, person, Chat prompt, chat model, context length, and thinking. The outer values restart Sage, and the inner ones only change what Chat asks for.
 
@@ -118,7 +139,7 @@ A setup has a stable 10-character id that does not depend on key order. The runn
 | Variable | Default | Role |
 | --- | --- | --- |
 | `SAGE_SUMMARY_MODELS`, `SAGE_EMBED_MODELS`, `SAGE_CHAT_MODELS` | the sweep file’s lists | Comma-separated lists that replace `summaryModels`, `embedModels`, and `chatModels` for one run. A leading `ollama/` is dropped. |
-| `AI_GATEWAY_API_KEY` | none | AI Gateway key for the judge |
+| `AI_GATEWAY_API_KEY` | none | AI Gateway key for the judge and the simulated user, on `cloud: gateway` |
 | `VERCEL_OIDC_TOKEN` | none | Short-lived AI Gateway credential from `vercel env pull` |
 | `SAGE_EVAL_CONTENT` | `agent/evals/content/` | The eval content folder |
 | `SAGE_EVAL_CACHE` | on (`0` skips) | Reuse a Dream snapshot when the inputs match |
@@ -128,7 +149,7 @@ For example, `SAGE_CHAT_MODELS=qwen3.5:9b,qwen3:14b make eval SWEEP=smoke` tries
 
 The sweep file picks the models, so `make eval` ignores `OLLAMA_MODEL`, `OLLAMA_CONTEXT_WINDOW`, and `OLLAMA_BASE_URL`. The runner also pins `SAGE_TODAY` to 2026-11-15, later than every entry, so phrases such as “in June” read the same on every run. You can’t override it.
 
-Sage gets only the values the runner sets for it. Any other `SAGE_` or `NATIVE_SDK_` variable in your shell is dropped, so a stray `SAGE_DATA_DIR` cannot point a run at your real journal. Every child process also loses any variable whose name looks like a credential, and only the `eve eval` processes get the gateway keys.
+Sage gets only the values the runner sets for it. Any other `SAGE_` or `NATIVE_SDK_` variable in your shell is dropped, so a stray `SAGE_DATA_DIR` cannot point a run at your real journal. Every child process also loses any variable whose name looks like a credential, and only the `eve eval` processes get the gateway keys. On the Claude plan, a `claude` process gets only `HOME`, `PATH`, `USER`, the locale, the temp folder, and the proxy and certificate variables.
 
 ## The estimate and the spending cap
 
@@ -138,12 +159,14 @@ Before it asks, the runner prints an estimate with these lines:
 - **Person checks**: extraction, summaries, retrieval, and Dream accuracy, which counts about 20 seconds per entry
 - **Chat**: the time per reply from the newest report for that chat model, or 25 seconds with thinking off and 60 with it on. A conversation counts at its `maxTurns`, plus 5 seconds per turn for the simulated user.
 - **Setup**: builds, Sage starts, Chat server starts, and model loads
-- **Cloud**: the dollars for the judge and the simulated user, from AI Gateway’s public price list. A model with no listed price gets a default price, and the line says so.
+- **Cloud**: the dollars for the judge and the simulated user, from AI Gateway’s public price list. A model with no listed price gets a default price, and the line says so. On the Claude plan, the line counts the calls and their tokens, and prices them at Anthropic’s API prices from the same list, “not billed”.
 - **Judge check**: the time and dollars of the check that starts the sweep
 
-The estimate ignores filters in `ARGS`, so a filtered run costs less than it shows. When the estimate is over `spendingCapUsd`, the runner warns you before it asks.
+The estimate ignores filters in `ARGS`, so a filtered run costs less than it shows. When the estimate is over `spendingCapUsd`, the runner warns you before it asks. On the Claude plan it warns instead that a long run may reach your plan’s usage limit.
 
-Every cloud call reserves its estimated cost in `ledger.jsonl` in the run folder before it runs, and writes the real cost after. Past the cap, the call does not run, and the item is “not graded: spending cap”. At the end, the runner prints the real hours and dollars next to the estimate.
+On AI Gateway, every cloud call reserves its estimated cost in `ledger.jsonl` in the run folder before it runs, and writes the real cost after. Past the cap, the call does not run, and the item is “not graded: spending cap”. At the end, the runner prints the real hours and dollars next to the estimate.
+
+On the Claude plan, a call reserves nothing and writes Claude Code’s API-price estimate after it runs. When a call reaches the plan’s usage limit, the runner writes `claude-limit.json` in the run folder, and every later cloud call is “not graded: Claude usage limit”. At the end, the runner prints the API-price total as “not billed”, and says when the limit was reached.
 
 ## Resuming a sweep
 
@@ -153,11 +176,11 @@ A sweep can run for hours, and Ctrl-C, a crash, or a closed lid can stop it. To 
 make eval ARGS='--resume <sweep id>'
 ```
 
-The sweep id is the name of a folder in `agent/evals/.runs/`. Leave `--sweep` out, because the run’s `plan.json` names its sweep file. The run keeps its id, its folder, and its ledger, so the cap and the hours count across sessions.
+The sweep id is the name of a folder in `agent/evals/.runs/`. Leave `--sweep` out, because the run’s `plan.json` names its sweep file. The run keeps its id, its folder, and its ledger, so the cap and the hours count across sessions. A new session forgets the plan’s usage limit, so a resume after the limit resets calls the plan again. Pass the same `CLOUD` as the first session.
 
 A resume skips every step that finished: the judge check, each person pass, and each setup’s chat and grade passes. A step that did not finish starts again from scratch, after the runner deletes what it left. When a setup’s replies were saved, only its grade pass runs again, and no Sage starts.
 
-A resume stops with exit code 2 when the run has no `plan.json`, when the sweep changed, or when the setups or people are not the ones the run started with. The sweep’s hash covers the file, any model list set in the environment, and every default. `--dry-run` with `--resume` checks all of this and prints what finished.
+A resume stops with exit code 2 when the run has no `plan.json`, when the sweep changed, or when the setups or people are not the ones the run started with. The sweep’s hash covers the file, any model list set in the environment, `CLOUD`, and every default. `--dry-run` with `--resume` checks all of this and prints what finished.
 
 Calibration and head-to-head runs take minutes, so run them again instead of resuming them.
 

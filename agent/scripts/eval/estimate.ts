@@ -3,14 +3,19 @@
 // Hours come from the last report's timings for each chat model, else from
 // the defaults below, plus the Dream runs the cache cannot answer. Dollars
 // come from the judge's and the simulated user's token counts at the
-// gateway's prices, and include the judge check that every sweep runs first. These are rough: the point is to catch a sweep that would
-// take three nights or blow the spending cap, not to predict the minute.
+// gateway's prices, and include the judge check that every sweep runs first.
+// On the Claude plan nothing is billed: the dollars are what the calls would
+// cost at API prices, next to the number of calls and tokens, which is what
+// uses up the plan's limits. These are rough: the point is to catch a sweep
+// that would take three nights or blow the spending cap, not to predict the
+// minute.
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import { costUsd } from "../../evals/lib/prices.ts";
 import {
+  type Cloud,
   parseSetupReport,
   REPORT_SUFFIX,
   type Setup,
@@ -175,12 +180,41 @@ function dreamSeconds(group: PlanGroup, entries: number): number {
 
 /** Running sums while the estimate walks the plan. */
 interface Sums {
+  /** Cloud calls, judge and simulated user together. */
+  calls: number;
   chatSecs: number;
   dreamSecs: number;
+  inputTokens: number;
   judgeUsd: number;
   missCount: number;
+  outputTokens: number;
   personSecs: number;
   simUsd: number;
+}
+
+interface CallTokens {
+  inputTokens: number;
+  outputTokens: number;
+}
+
+/** Adds `count` cloud calls of one kind: their tokens, and their cost at `price`. Returns the cost. */
+function addCalls(
+  sums: Sums,
+  role: "judge" | "simulatedUser",
+  count: number,
+  price: ModelPrice,
+  tokens: CallTokens
+): number {
+  const usd = count * costUsd(price, tokens);
+  sums.calls += count;
+  sums.inputTokens += count * tokens.inputTokens;
+  sums.outputTokens += count * tokens.outputTokens;
+  if (role === "judge") {
+    sums.judgeUsd += usd;
+  } else {
+    sums.simUsd += usd;
+  }
+  return usd;
 }
 
 type Person = RunPlan["people"][number];
@@ -209,12 +243,16 @@ function addPersonPass(
       group.memory === "on"
         ? person.counts.judgedRefs
         : person.counts.summaryRefs;
-    sums.judgeUsd += judged * costUsd(prices.judge, ESTIMATE_TOKENS.factJudge);
+    addCalls(sums, "judge", judged, prices.judge, ESTIMATE_TOKENS.factJudge);
   }
   if (wants("dream-accuracy")) {
-    sums.judgeUsd +=
-      person.counts.entries *
-      costUsd(prices.judge, ESTIMATE_TOKENS.dreamSourceJudge);
+    addCalls(
+      sums,
+      "judge",
+      person.counts.entries,
+      prices.judge,
+      ESTIMATE_TOKENS.dreamSourceJudge
+    );
     sums.personSecs +=
       person.counts.entries * ESTIMATE_DEFAULTS.dreamAccuracySecondsPerSource;
   }
@@ -239,24 +277,41 @@ function addSetupChat(
     replies * perReply +
     (conversationTurns - conversations) *
       ESTIMATE_DEFAULTS.simulatedUserSeconds;
-  sums.judgeUsd +=
-    replies * costUsd(prices.judge, ESTIMATE_TOKENS.replyJudge) +
-    conversations * costUsd(prices.judge, ESTIMATE_TOKENS.conversationJudge);
-  sums.simUsd +=
-    (conversationTurns - conversations) *
-      costUsd(prices.simulatedUser, ESTIMATE_TOKENS.simulatedUserTurn) +
-    conversations *
-      costUsd(prices.simulatedUser, ESTIMATE_TOKENS.simulatedUserRating);
+  addCalls(sums, "judge", replies, prices.judge, ESTIMATE_TOKENS.replyJudge);
+  addCalls(
+    sums,
+    "judge",
+    conversations,
+    prices.judge,
+    ESTIMATE_TOKENS.conversationJudge
+  );
+  addCalls(
+    sums,
+    "simulatedUser",
+    conversationTurns - conversations,
+    prices.simulatedUser,
+    ESTIMATE_TOKENS.simulatedUserTurn
+  );
+  addCalls(
+    sums,
+    "simulatedUser",
+    conversations,
+    prices.simulatedUser,
+    ESTIMATE_TOKENS.simulatedUserRating
+  );
 }
 
 export function estimateRun(input: EstimateInput): Estimate {
   const { plan } = input;
   const defaults = ESTIMATE_DEFAULTS;
   const sums: Sums = {
+    calls: 0,
     chatSecs: 0,
     dreamSecs: 0,
+    inputTokens: 0,
     judgeUsd: 0,
     missCount: 0,
+    outputTokens: 0,
     personSecs: 0,
     simUsd: 0,
   };
@@ -267,15 +322,30 @@ export function estimateRun(input: EstimateInput): Estimate {
     ...input.judgeCheck,
   };
   const checkUsd =
-    check.dreamItems *
-      costUsd(input.prices.judge, ESTIMATE_TOKENS.dreamSourceJudge) +
-    check.replyItems * costUsd(input.prices.judge, ESTIMATE_TOKENS.replyJudge) +
-    check.conversationItems *
-      costUsd(input.prices.judge, ESTIMATE_TOKENS.conversationJudge);
+    addCalls(
+      sums,
+      "judge",
+      check.dreamItems,
+      input.prices.judge,
+      ESTIMATE_TOKENS.dreamSourceJudge
+    ) +
+    addCalls(
+      sums,
+      "judge",
+      check.replyItems,
+      input.prices.judge,
+      ESTIMATE_TOKENS.replyJudge
+    ) +
+    addCalls(
+      sums,
+      "judge",
+      check.conversationItems,
+      input.prices.judge,
+      ESTIMATE_TOKENS.conversationJudge
+    );
   const checkSecs =
     (check.dreamItems + check.replyItems + check.conversationItems) *
     defaults.judgeCheckSecondsPerItem;
-  sums.judgeUsd += checkUsd;
   for (const group of plan.groups) {
     for (const person of plan.people) {
       addPersonPass(sums, input, group, person);
@@ -308,7 +378,9 @@ export function estimateRun(input: EstimateInput): Estimate {
     `Person checks: about ${(sums.personSecs / 3600).toFixed(2)} h`,
     `Chat: about ${(sums.chatSecs / 3600).toFixed(1)} h of replies`,
     `Setup: about ${(fixedSecs / 3600).toFixed(1)} h for builds, ${stats.sageStarts} Sage starts, ${stats.eveDevStarts} Chat server starts, and about ${stats.modelLoads} model loads`,
-    `Cloud: about $${sums.judgeUsd.toFixed(2)} for the judge and $${sums.simUsd.toFixed(2)} for the simulated user`,
+    input.sweep.cloud === "claude"
+      ? `Cloud: Claude plan, about ${sums.calls} call${sums.calls === 1 ? "" : "s"} with ${millions(sums.inputTokens)} input and ${millions(sums.outputTokens)} output tokens. At API prices that is about $${sums.judgeUsd.toFixed(2)} for the judge and $${sums.simUsd.toFixed(2)} for the simulated user, not billed.`
+      : `Cloud: about $${sums.judgeUsd.toFixed(2)} for the judge and $${sums.simUsd.toFixed(2)} for the simulated user`,
   ];
   return {
     costUsd: sums.judgeUsd + sums.simUsd,
@@ -318,12 +390,31 @@ export function estimateRun(input: EstimateInput): Estimate {
   };
 }
 
+/** `12345678` as `12.3M`, and small counts as they are. */
+function millions(tokens: number): string {
+  return tokens >= 100_000
+    ? `${(tokens / 1_000_000).toFixed(1)}M`
+    : String(Math.round(tokens));
+}
+
+/** The line that warns a plan run about the plan's usage limit. */
+export const PLAN_LIMIT_NOTE =
+  "A long run may reach your plan's usage limit. Later cloud calls are then not graded.";
+
 export function formatEstimate(
   estimate: Estimate,
-  options: { capUsd: number; defaultedPrices: readonly string[] }
+  options: {
+    capUsd: number;
+    /** Where the cloud calls go. Defaults to `gateway`. */
+    cloud?: Cloud;
+    defaultedPrices: readonly string[];
+  }
 ): string[] {
+  const onPlan = options.cloud === "claude";
   const out = [
-    `Estimate: about ${estimate.hours.toFixed(1)} hours and $${estimate.costUsd.toFixed(2)}`,
+    onPlan
+      ? `Estimate: about ${estimate.hours.toFixed(1)} hours on your Claude plan, about $${estimate.costUsd.toFixed(2)} at API prices, not billed`
+      : `Estimate: about ${estimate.hours.toFixed(1)} hours and $${estimate.costUsd.toFixed(2)}`,
     ...estimate.lines.map((line) => `  ${line}`),
   ];
   if (options.defaultedPrices.length > 0) {
@@ -331,7 +422,9 @@ export function formatEstimate(
       `  No gateway price for ${options.defaultedPrices.join(", ")}; the estimate uses default prices.`
     );
   }
-  if (estimate.costUsd > options.capUsd) {
+  if (onPlan) {
+    out.push(`  ${PLAN_LIMIT_NOTE}`);
+  } else if (estimate.costUsd > options.capUsd) {
     out.push(
       `  The estimate is over the $${options.capUsd} spending cap. Past the cap, the rest is marked "not graded".`
     );

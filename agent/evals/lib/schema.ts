@@ -490,9 +490,28 @@ export function rubricLevelToScore(level: number): number {
 export const DEFAULT_SUMMARY_MODEL = "qwen3.5:9b";
 export const DEFAULT_EMBED_MODEL = "nomic-embed-text";
 export const DEFAULT_CHAT_MODEL = "qwen3.5:9b";
-export const DEFAULT_SIMULATED_USER_MODEL = "deepseek/deepseek-v4.1-flash";
-/** The judge uses the same model as the simulated user. */
-export const DEFAULT_JUDGE_MODEL = DEFAULT_SIMULATED_USER_MODEL;
+/**
+ * Where the judge and the simulated user run. `claude` runs the `claude` CLI
+ * on your Claude plan. `gateway` calls Vercel AI Gateway with an API key.
+ */
+export const CLOUD_VALUES = ["claude", "gateway"] as const;
+export type Cloud = (typeof CLOUD_VALUES)[number];
+export const DEFAULT_CLOUD: Cloud = "claude";
+/** The levels `claude --effort` takes. */
+export const CLAUDE_EFFORT_VALUES = [
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const;
+export type ClaudeEffort = (typeof CLAUDE_EFFORT_VALUES)[number];
+/** A full model name, not an alias such as `sonnet`, so grades don't move when an alias does. */
+export const DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-5";
+export const DEFAULT_JUDGE_EFFORT: ClaudeEffort = "high";
+export const DEFAULT_SIMULATED_USER_EFFORT: ClaudeEffort = "medium";
+/** The AI Gateway model of the judge and the simulated user. */
+export const DEFAULT_GATEWAY_MODEL = "deepseek/deepseek-v4.1-flash";
 export const DEFAULT_SIMULATED_USER_PROVIDERS = [
   "morph",
   "deepinfra",
@@ -522,19 +541,116 @@ const thinkingSchema = vocabulary("thinking value", THINKING_VALUES);
 const memorySchema = vocabulary("memory value", MEMORY_VALUES);
 const testKindSchema = vocabulary("test kind", TEST_KINDS);
 
-export const judgeSettingsSchema = z.strictObject({
-  model: modelName.default(DEFAULT_JUDGE_MODEL),
-});
+const cloudSchema = vocabulary("cloud", CLOUD_VALUES);
+const claudeEffortSchema = vocabulary("effort", CLAUDE_EFFORT_VALUES);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/** The gateway settings that sweep files from before `cloud` put straight under the role. */
+const FLAT_GATEWAY_KEYS = ["maxOutputPricePerM", "model", "providers"];
+
+/**
+ * Old sweep files and summaries name the gateway settings straight under the
+ * role (`judge: { model }`). They move into the `gateway` block. A role that
+ * already has a `gateway` block is left as it is.
+ */
+function flatToGatewayBlock(value: unknown): unknown {
+  if (!isPlainObject(value) || "gateway" in value) {
+    return value;
+  }
+  const gateway: Record<string, unknown> = {};
+  const rest: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (FLAT_GATEWAY_KEYS.includes(key)) {
+      gateway[key] = item;
+    } else {
+      rest[key] = item;
+    }
+  }
+  return Object.keys(gateway).length === 0 ? value : { ...rest, gateway };
+}
+
+/** Reports and summaries from before `cloud` all ran on AI Gateway. */
+function gatewayWhenUnset(value: unknown): unknown {
+  return isPlainObject(value) && !("cloud" in value)
+    ? { ...value, cloud: "gateway" }
+    : value;
+}
+
+const judgeBlocksSchema = z.preprocess(
+  flatToGatewayBlock,
+  z.strictObject({
+    claude: z
+      .strictObject({
+        effort: claudeEffortSchema.default(DEFAULT_JUDGE_EFFORT),
+        model: modelName.default(DEFAULT_CLAUDE_MODEL),
+      })
+      .prefault({}),
+    gateway: z
+      .strictObject({ model: modelName.default(DEFAULT_GATEWAY_MODEL) })
+      .prefault({}),
+  })
+);
+
+const simulatedUserBlocksSchema = z.preprocess(
+  flatToGatewayBlock,
+  z.strictObject({
+    claude: z
+      .strictObject({
+        effort: claudeEffortSchema.default(DEFAULT_SIMULATED_USER_EFFORT),
+        model: modelName.default(DEFAULT_CLAUDE_MODEL),
+      })
+      .prefault({}),
+    gateway: z
+      .strictObject({
+        maxOutputPricePerM: z.number().positive().default(0.5),
+        model: modelName.default(DEFAULT_GATEWAY_MODEL),
+        providers: uniqueList(text).default(() => [
+          ...DEFAULT_SIMULATED_USER_PROVIDERS,
+        ]),
+      })
+      .prefault({}),
+  })
+);
+
+/** The judge a run uses: the sweep's `cloud` and that backend's block. Reports keep it. */
+export const judgeSettingsSchema = z.preprocess(
+  gatewayWhenUnset,
+  z.discriminatedUnion("cloud", [
+    z.strictObject({
+      cloud: z.literal("claude"),
+      effort: claudeEffortSchema,
+      model: modelName,
+    }),
+    z.strictObject({ cloud: z.literal("gateway"), model: modelName }),
+  ])
+);
 export type JudgeSettings = z.infer<typeof judgeSettingsSchema>;
 
-export const simulatedUserSettingsSchema = z.strictObject({
-  maxOutputPricePerM: z.number().positive().default(0.5),
-  model: modelName.default(DEFAULT_SIMULATED_USER_MODEL),
-  providers: uniqueList(text).default(() => [
-    ...DEFAULT_SIMULATED_USER_PROVIDERS,
-  ]),
-});
+/** The simulated user a run uses, built the same way as `JudgeSettings`. */
+export const simulatedUserSettingsSchema = z.preprocess(
+  gatewayWhenUnset,
+  z.discriminatedUnion("cloud", [
+    z.strictObject({
+      cloud: z.literal("claude"),
+      effort: claudeEffortSchema,
+      model: modelName,
+    }),
+    z.strictObject({
+      cloud: z.literal("gateway"),
+      maxOutputPricePerM: z.number().positive(),
+      model: modelName,
+      providers: uniqueList(text),
+    }),
+  ])
+);
 export type SimulatedUserSettings = z.infer<typeof simulatedUserSettingsSchema>;
+export type GatewaySimulatedUserSettings = Extract<
+  SimulatedUserSettings,
+  { cloud: "gateway" }
+>;
 
 const replyWordsSchema = z
   .tuple([z.number().int().min(0), z.number().int().min(1)])
@@ -585,6 +701,12 @@ export const sweepFileSchema = z
   .strictObject({
     chatModels: uniqueList(modelName).default(() => [DEFAULT_CHAT_MODEL]),
     /**
+     * Where the judge and the simulated user run: `claude` (your Claude plan)
+     * or `gateway` (AI Gateway). `--cloud` in ARGS sets it too, and wins over
+     * the file.
+     */
+    cloud: cloudSchema.default(DEFAULT_CLOUD),
+    /**
      * The id of a finished sweep (`2026-11-10T031500Z-screen`). `head-to-head`
      * compares that sweep's top setups, and `calibration` reads the sample made
      * from it. `--compare` in ARGS sets it too, and wins over the file.
@@ -608,7 +730,8 @@ export const sweepFileSchema = z
      * so every sweep but `deep` and `dream` lists `long` here.
      */
     excludeTags: z.array(text).default(() => []),
-    judge: judgeSettingsSchema.prefault({}),
+    /** The judge's settings for each backend. `cloud` picks one (`activeJudge`). */
+    judge: judgeBlocksSchema.prefault({}),
     maxSwapGrowthMB: z.number().min(0).default(512),
     maxToolCallsPerTurn: z.number().int().min(1).default(6),
     memory: uniqueList(memorySchema).default(defaultMemory),
@@ -616,7 +739,8 @@ export const sweepFileSchema = z
     prompts: uniqueList(promptName).default(() => [BASELINE_PROMPT]),
     repeats: z.number().int().min(1).default(1),
     replyWords: replyWordsSchema.default(defaultReplyWords),
-    simulatedUser: simulatedUserSettingsSchema.prefault({}),
+    /** The simulated user's settings for each backend. `cloud` picks one (`activeSimulatedUser`). */
+    simulatedUser: simulatedUserBlocksSchema.prefault({}),
     speedLimitSeconds: z.number().positive().default(20),
     spendingCapUsd: z.number().min(0).default(50),
     summaryModels: uniqueList(modelName).default(() => [DEFAULT_SUMMARY_MODEL]),
@@ -633,6 +757,26 @@ export function parseSweepFile(
   label = "sweep file"
 ): SweepFile {
   return parseWith(sweepFileSchema, input, `Invalid ${label}`);
+}
+
+/** The judge this sweep runs: the block of its `cloud`. */
+export function activeJudge(
+  sweep: Pick<SweepFile, "cloud" | "judge">
+): JudgeSettings {
+  if (sweep.cloud === "claude") {
+    return { cloud: "claude", ...sweep.judge.claude };
+  }
+  return { cloud: "gateway", ...sweep.judge.gateway };
+}
+
+/** The simulated user this sweep runs: the block of its `cloud`. */
+export function activeSimulatedUser(
+  sweep: Pick<SweepFile, "cloud" | "simulatedUser">
+): SimulatedUserSettings {
+  if (sweep.cloud === "claude") {
+    return { cloud: "claude", ...sweep.simulatedUser.claude };
+  }
+  return { cloud: "gateway", ...sweep.simulatedUser.gateway };
 }
 
 /** One combination of models, prompts, and settings. */
@@ -1831,8 +1975,8 @@ export const sweepSummarySchema = z.strictObject({
   }),
   ranking: z.array(rankingEntrySchema),
   schemaVersion: z.literal(REPORT_SCHEMA_VERSION),
-  /** The parsed sweep file, with defaults filled in. */
-  sweep: sweepFileSchema,
+  /** The parsed sweep file, with defaults filled in. A summary from before `cloud` ran on AI Gateway. */
+  sweep: z.preprocess(gatewayWhenUnset, sweepFileSchema),
   /** The file the sweep came from, such as `screen.yaml`. */
   sweepFile: text,
   sweepId: text,

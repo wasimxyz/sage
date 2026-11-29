@@ -11,6 +11,8 @@ const pattern1 = /set by the runner/u;
 const pattern2 = /Unknown option/u;
 const pattern3 = /Unexpected argument/u;
 const pattern4 = /needs a value/u;
+const cloudValuePattern = /--cloud needs one of: claude, gateway/u;
+const cloudNeedsValuePattern = /--cloud needs a value/u;
 
 test("no arguments gives the default sweep", () => {
   assert.deepEqual(parseCli([]), {
@@ -105,6 +107,14 @@ test("--resume names the run to go on with, and --compare the finished sweep to 
   assert.equal(parseCli([]).resume, undefined);
   assert.equal(parseCli([]).compare, undefined);
   assert.equal(parseCli(["--resume", id, "--yes", "--dry-run"]).yes, true);
+});
+
+test("--cloud picks the Claude plan or AI Gateway, and nothing else", () => {
+  assert.equal(parseCli([]).cloud, undefined);
+  assert.equal(parseCli(["--cloud", "gateway"]).cloud, "gateway");
+  assert.equal(parseCli(["--cloud=claude"]).cloud, "claude");
+  assert.throws(() => parseCli(["--cloud", "bedrock"]), cloudValuePattern);
+  assert.throws(() => parseCli(["--cloud"]), cloudNeedsValuePattern);
 });
 
 test("a sweep id is a name, so a path or a missing value is refused", () => {

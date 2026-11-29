@@ -1,10 +1,17 @@
 /**
  * The cloud judge.
  *
- * One structured call per item, through the Vercel AI Gateway, with
- * `generateText` and `Output.object` from `ai` and one of the zod schemas in
- * `schema.ts` (or the small factuality schema below). Temperature is 0, output
- * is capped, and every request is tagged `sage-eval` plus the sweep id.
+ * One structured call per item, with `generateText` and `Output.object` from
+ * `ai` and one of the zod schemas in `schema.ts` (or the small factuality
+ * schema below). Output is capped. The sweep's `cloud` picks where the call
+ * goes:
+ *
+ * - `claude`: the `claude` CLI on your Claude plan (`claude-cli.ts`). It has no
+ *   temperature setting. At most `CLAUDE_MAX_PROCESSES` calls run at once
+ *   across the run, and once a call reports the plan's usage limit, every
+ *   later call is "not graded: Claude usage limit" (`claude-plan.ts`).
+ * - `gateway`: the Vercel AI Gateway, at temperature 0, with every request
+ *   tagged `sage-eval` plus the sweep id.
  *
  * Only the made-up cases under `agent/evals/content/data/` ever reach this file. Real
  * journal text must never be passed to it.
@@ -17,6 +24,10 @@
  * still limits the request itself. When the spending cap would be passed, the
  * call is not made and the item is "not graded: spending cap". Any other judge
  * error is also "not graded". A judge error is never a failed check.
+ *
+ * On the Claude plan nothing is billed. A call reserves nothing, the spending
+ * cap does not apply, and it settles with Claude Code's estimate of what the
+ * call would cost at API prices, so the ledger and reports still show it.
  *
  * The prompt is laid out so the Gateway can cache the front of it:
  *
@@ -32,8 +43,9 @@
  * too.
  *
  * The simulated user (`simulated-user.ts`) makes its calls through a grader of
- * its own, built with another model, a routing limit, and a temperature, so its
- * spending goes through the same ledger and cap as the judge's.
+ * its own, built with its own model and effort (or, on AI Gateway, a routing
+ * limit and a temperature), so its calls go through the same ledger, cap,
+ * process slots, and limit marker as the judge's.
  *
  * To add a kind of grade in a later PR, add its instructions to `RUBRICS`
  * (the rubric hash changes with it) and call `Grader.judge` with the schema
@@ -43,7 +55,9 @@
  *
  * The rubric hash (`rubricHash`) covers everything that shapes a grade: the
  * rubric texts, the answer schemas, the layout of each prompt, the fact sheet
- * and journal layout, the temperature, and the output cap.
+ * and journal layout, the temperature, and the output cap. On the Claude plan
+ * it also covers the effort and how the prompt parts are joined, and the
+ * temperature is null, so plan grades and gateway grades never share a hash.
  *
  * The Dream grade cache is named by a narrower hash (`dreamSourceRubricHash`)
  * that covers only what shapes a Dream-source grade, so a change to the reply
@@ -61,6 +75,18 @@ import {
 } from "ai";
 import { z } from "zod";
 
+import {
+  CLAUDE_PART_JOIN,
+  ClaudePlanLimitError,
+  createClaudeCliModel,
+  planLimitIn,
+} from "./claude-cli.ts";
+import {
+  markPlanLimit,
+  NOT_GRADED_PLAN_LIMIT,
+  planLimitReached,
+  withClaudeSlot,
+} from "./claude-plan.ts";
 import { conversationRulesMaterial } from "./conversation-checks.ts";
 import {
   CONVERSATION_RUBRIC,
@@ -102,6 +128,9 @@ import {
   replyRubricMaterial,
 } from "./rubric.ts";
 import {
+  activeJudge,
+  type ClaudeEffort,
+  type Cloud,
   canonicalJson,
   conversationGradeSchema,
   dreamSourceGradeSchema,
@@ -344,12 +373,21 @@ const ERROR_TEXT_LIMIT = 300;
 const TAG_SAGE_EVAL = "sage-eval";
 
 export interface GraderOptions {
-  /** The most the sweep may spend, in USD. */
+  /** The most the sweep may spend, in USD. AI Gateway only. */
   capUsd: number;
+  /** How many `claude` processes may run at once. Tests lower it. */
+  claudeSlots?: number;
+  /** Where calls go. Defaults to `gateway`. */
+  cloud?: Cloud;
+  /** How hard the model thinks. Claude plan only. */
+  effort?: ClaudeEffort;
   maxOutputTokens?: number;
-  /** A language model to use in place of the gateway. For tests. */
+  /** A language model to use in place of the gateway or `claude`. For tests. */
   model?: LanguageModel;
-  /** The gateway model id, such as `deepseek/deepseek-v4.1-flash`. */
+  /**
+   * The model: a gateway id such as `deepseek/deepseek-v4.1-flash`, or a
+   * Claude model such as `claude-sonnet-5-5`.
+   */
   modelId: string;
   /** This model's price, in place of the gateway catalog. For tests. */
   price?: ModelPrice;
@@ -418,6 +456,18 @@ function gatewayCost(metadata: unknown): number | undefined {
   }
   const cost = Number(raw);
   return Number.isFinite(cost) && cost >= 0 ? cost : undefined;
+}
+
+/** A plan call has no price of its own. It settles with `planCost`. */
+const PLAN_PRICE: ModelPrice = { inputPerM: 0, outputPerM: 0 };
+
+/** Claude Code's estimate of what a plan call would cost at API prices. Nothing is billed. */
+function planCost(metadata: unknown): number | undefined {
+  const raw = (metadata as { claude?: { costUsd?: unknown } } | undefined)
+    ?.claude?.costUsd;
+  return typeof raw === "number" && Number.isFinite(raw) && raw >= 0
+    ? raw
+    : undefined;
 }
 
 function promptOf(call: JudgeCall<z.ZodType>): {
@@ -609,9 +659,32 @@ const PROBE_DREAM_SOURCE: DreamSource = {
 
 /** The knobs of a grader that change what it grades. */
 export interface RubricSettings {
+  /** Where calls go. Defaults to `gateway`. */
+  cloud?: Cloud;
+  /** How hard the model thinks. Claude plan only. */
+  effort?: ClaudeEffort;
   /** The output cap. */
   maxOutputTokens?: number;
   temperature?: number;
+}
+
+/**
+ * What the backend adds to the hashed material. A gateway grade has only its
+ * temperature, as before the Claude plan, so its hash did not change. A plan
+ * grade has no temperature (`claude -p` has none), its effort, and how its
+ * prompt parts are joined on stdin.
+ */
+function backendMaterial(settings: RubricSettings) {
+  if (settings.cloud !== "claude") {
+    return { temperature: settings.temperature ?? JUDGE_TEMPERATURE };
+  }
+  return {
+    claude: {
+      effort: settings.effort ?? null,
+      partsJoinedWith: CLAUDE_PART_JOIN,
+    },
+    temperature: null,
+  };
 }
 
 /**
@@ -629,7 +702,8 @@ export interface RubricSettings {
  * - the conversation rules that code applies to the judge's marks: which kind
  *   of message and which search label each turn gets, which returns to a worry
  *   count, and what leaves a conversation out of the whole-conversation grade,
- * - the temperature and the output cap.
+ * - the temperature and the output cap, and on the Claude plan the effort and
+ *   the join of the prompt parts (`backendMaterial`).
  */
 export function rubricMaterial(settings: RubricSettings = {}) {
   const probes = {
@@ -668,7 +742,7 @@ export function rubricMaterial(settings: RubricSettings = {}) {
     maxOutputTokens: settings.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
     reply: replyRubricMaterial(),
     rubrics: RUBRICS,
-    temperature: settings.temperature ?? JUDGE_TEMPERATURE,
+    ...backendMaterial(settings),
   };
 }
 
@@ -707,14 +781,15 @@ export function rubricHash(settings: RubricSettings = {}): string {
 /**
  * Everything that shapes a Dream-source grade and nothing else: its rubric
  * text and answer format, its prompt as built from stand-in text, the fact
- * sheet and source layout, the temperature, and the output cap.
+ * sheet and source layout, the temperature, and the output cap, and on the
+ * Claude plan the effort and the join of the prompt parts.
  */
 export function dreamSourceMaterial(settings: RubricSettings = {}) {
   return {
     kind: kindMaterial(dreamSourceProbe()),
     layout: dreamSourceLayout(),
     maxOutputTokens: settings.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
-    temperature: settings.temperature ?? JUDGE_TEMPERATURE,
+    ...backendMaterial(settings),
   };
 }
 
@@ -733,14 +808,29 @@ export function dreamSourceRubricHash(settings: RubricSettings = {}): string {
 /** Builds a grader. Nothing is read or called until the first `judge`. */
 export function createGrader(options: GraderOptions): Grader {
   const maxOutputTokens = options.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
-  const rubric = rubricHash({ maxOutputTokens });
-  const dreamRubric = dreamSourceRubricHash({ maxOutputTokens });
+  const onPlan = options.cloud === "claude";
+  const rubricSettings: RubricSettings = {
+    cloud: options.cloud,
+    effort: options.effort,
+    maxOutputTokens,
+  };
+  const rubric = rubricHash(rubricSettings);
+  const dreamRubric = dreamSourceRubricHash(rubricSettings);
   let model: LanguageModel | undefined = options.model;
   let price: Promise<ModelPrice> | undefined;
+
+  const newModel = (): LanguageModel =>
+    onPlan
+      ? createClaudeCliModel({ effort: options.effort, model: options.modelId })
+      : createGateway()(options.modelId);
 
   const getPrice = (): Promise<ModelPrice> => {
     if (options.price !== undefined) {
       return Promise.resolve(options.price);
+    }
+    if (onPlan) {
+      // Nothing is billed. Each call settles with Claude Code's own estimate.
+      return Promise.resolve(PLAN_PRICE);
     }
     price ??= loadPrices([options.modelId], {
       cacheFile: priceCacheFile(options.runDir),
@@ -799,11 +889,118 @@ export function createGrader(options: GraderOptions): Grader {
     });
   };
 
+  /**
+   * Reserves the call's estimate in the ledger. A plan call reserves nothing
+   * and has no cap, but still takes an id that the reports name the call by.
+   */
+  const reserveFor = (
+    call: JudgeCall<z.ZodType>,
+    promptChars: number,
+    modelPrice: ModelPrice
+  ): { id: string; ok: true } | { ok: false; reason: string } => {
+    let reservation: ReturnType<typeof reserve>;
+    try {
+      reservation = reserve(
+        options.runDir,
+        onPlan ? Number.MAX_VALUE : options.capUsd,
+        {
+          estimateUsd: onPlan
+            ? 0
+            : estimateUsd(modelPrice, {
+                outputTokens: Math.min(
+                  call.expectedOutputTokens ?? maxOutputTokens,
+                  maxOutputTokens
+                ),
+                promptChars,
+              }),
+          label: call.label,
+          model: options.modelId,
+        }
+      );
+    } catch (error) {
+      return {
+        ok: false,
+        reason: notGradedReason(
+          `not graded: spending ledger error (${messageOf(error)})`
+        ),
+      };
+    }
+    return reservation.ok
+      ? reservation
+      : { ok: false, reason: NOT_GRADED_SPENDING_CAP };
+  };
+
+  /** What only a gateway call sends. `claude -p` takes neither gateway options nor a temperature. */
+  const gatewayOptions = () =>
+    onPlan
+      ? {}
+      : {
+          providerOptions: {
+            gateway: {
+              caching: "auto",
+              ...(options.routing === undefined
+                ? {}
+                : {
+                    only: [...options.routing.only],
+                    order: [...options.routing.order],
+                  }),
+              tags: [TAG_SAGE_EVAL, options.sweepId],
+            },
+          },
+          temperature: options.temperature ?? JUDGE_TEMPERATURE,
+        };
+
+  /** A plan call waits for a free `claude` slot before its timeout starts. */
+  const runCall = <T>(send: () => Promise<T>): Promise<T> => {
+    if (!onPlan) {
+      return send();
+    }
+    return withClaudeSlot(
+      options.runDir,
+      () => {
+        const limit = planLimitReached(options.runDir);
+        if (limit !== undefined) {
+          // Reached while this call waited.
+          throw new ClaudePlanLimitError(limit.message);
+        }
+        return send();
+      },
+      { slots: options.claudeSlots }
+    );
+  };
+
+  /** The reason a call that threw is not graded. The plan's usage limit is marked for the whole run. */
+  const failureOf = (
+    error: unknown
+  ): { noObject?: true; ok: false; reason: string } => {
+    if (onPlan && planLimitIn(error) !== undefined) {
+      try {
+        markPlanLimit(
+          options.runDir,
+          planLimitIn(error)?.message ?? NOT_GRADED_PLAN_LIMIT
+        );
+      } catch {
+        // The next call reaches the limit again and tries once more.
+      }
+      return { ok: false, reason: NOT_GRADED_PLAN_LIMIT };
+    }
+    return {
+      ...(NoObjectGeneratedError.isInstance(error)
+        ? { noObject: true as const }
+        : {}),
+      ok: false,
+      reason: notGradedReason(`not graded: judge error: ${messageOf(error)}`),
+    };
+  };
+
   const judge = async <S extends z.ZodType>(
     call: JudgeCall<S>
   ): Promise<JudgeOutcome<z.output<S>>> => {
     if (options.unavailable !== undefined) {
       return { ok: false, reason: options.unavailable };
+    }
+    if (onPlan && planLimitReached(options.runDir) !== undefined) {
+      return { ok: false, reason: NOT_GRADED_PLAN_LIMIT };
     }
     let modelPrice: ModelPrice;
     try {
@@ -817,69 +1014,41 @@ export function createGrader(options: GraderOptions): Grader {
       };
     }
     const prompt = promptOf(call);
-    let reservation: ReturnType<typeof reserve>;
-    try {
-      reservation = reserve(options.runDir, options.capUsd, {
-        estimateUsd: estimateUsd(modelPrice, {
-          outputTokens: Math.min(
-            call.expectedOutputTokens ?? maxOutputTokens,
-            maxOutputTokens
-          ),
-          promptChars: prompt.chars,
-        }),
-        label: call.label,
-        model: options.modelId,
-      });
-    } catch (error) {
-      return {
-        ok: false,
-        reason: notGradedReason(
-          `not graded: spending ledger error (${messageOf(error)})`
-        ),
-      };
-    }
+    const reservation = reserveFor(call, prompt.chars, modelPrice);
     if (!reservation.ok) {
-      return { ok: false, reason: NOT_GRADED_SPENDING_CAP };
+      return reservation;
     }
 
     try {
-      model ??= createGateway()(options.modelId);
-      const result = await generateText({
-        maxOutputTokens,
-        maxRetries: MAX_RETRIES,
-        messages: [
-          {
-            content: prompt.parts.map((text) => ({
-              text,
-              type: "text" as const,
-            })),
-            role: "user",
-          },
-        ],
-        model,
-        output: Output.object({
-          name: call.schemaName,
-          schema: call.schema,
-        }),
-        providerOptions: {
-          gateway: {
-            caching: "auto",
-            ...(options.routing === undefined
-              ? {}
-              : {
-                  only: [...options.routing.only],
-                  order: [...options.routing.order],
-                }),
-            tags: [TAG_SAGE_EVAL, options.sweepId],
-          },
-        },
-        system: call.instructions,
-        temperature: options.temperature ?? JUDGE_TEMPERATURE,
-        timeout: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-      });
+      model ??= newModel();
+      const callModel = model;
+      const result = await runCall(() =>
+        generateText({
+          maxOutputTokens,
+          maxRetries: MAX_RETRIES,
+          messages: [
+            {
+              content: prompt.parts.map((text) => ({
+                text,
+                type: "text" as const,
+              })),
+              role: "user",
+            },
+          ],
+          model: callModel,
+          output: Output.object({
+            name: call.schemaName,
+            schema: call.schema,
+          }),
+          ...gatewayOptions(),
+          system: call.instructions,
+          timeout: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+        })
+      );
       const usage = tokenUsageOf(result.usage);
-      const cost =
-        gatewayCost(result.providerMetadata) ?? costUsd(modelPrice, usage);
+      const cost = onPlan
+        ? (planCost(result.providerMetadata) ?? 0)
+        : (gatewayCost(result.providerMetadata) ?? costUsd(modelPrice, usage));
       settleQuietly(reservation.id, {
         ...usage,
         costUsd: cost,
@@ -894,13 +1063,7 @@ export function createGrader(options: GraderOptions): Grader {
       };
     } catch (error) {
       settleFailure(reservation.id, error, modelPrice);
-      return {
-        ...(NoObjectGeneratedError.isInstance(error)
-          ? { noObject: true as const }
-          : {}),
-        ok: false,
-        reason: notGradedReason(`not graded: judge error: ${messageOf(error)}`),
-      };
+      return failureOf(error);
     }
   };
 
@@ -948,8 +1111,9 @@ export function createGrader(options: GraderOptions): Grader {
 type Env = Readonly<Record<string, string | undefined>>;
 
 /**
- * The grader for this pass, from the variables the runner set: the judge
- * model and the spending cap come from the sweep file, the ledger lives in
+ * The grader for this pass, from the variables the runner set: the cloud,
+ * the judge model and effort, and the spending cap come from the sweep file
+ * (`activeJudge`), the ledger lives in
  * `SAGE_EVAL_RUN_DIR`, and the sweep id (for the request tags) is
  * `SAGE_EVAL_SWEEP_ID`, else the name of the run directory.
  *
@@ -975,9 +1139,12 @@ export function graderFromEnv(env: Env = process.env): Grader {
   }
   const { runDir } = pass;
   const sweepId = env.SAGE_EVAL_SWEEP_ID?.trim();
+  const judge = activeJudge(sweepSettings);
   return createGrader({
     capUsd: sweepSettings.spendingCapUsd,
-    modelId: sweepSettings.judge.model,
+    cloud: judge.cloud,
+    effort: judge.cloud === "claude" ? judge.effort : undefined,
+    modelId: judge.model,
     runDir: runDir ?? ".",
     sweepId:
       sweepId !== undefined && sweepId.length > 0
