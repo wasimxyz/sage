@@ -109,9 +109,9 @@ It exits with the command’s own exit code, so a failing test still fails `make
 
 - A worktree without its own copy uses the one in the main checkout.
 - With no file, as in CI and a fresh clone, the check passes and says it skipped. It does the same outside a git checkout.
-- If git tracks the file or doesn’t ignore it, or the file isn’t UTF-8, the check fails before it searches.
+- If git tracks the file or doesn’t ignore it, or the file isn’t UTF-8, the check fails before it searches. It does the same when a keyword holds `\E`, which `git grep` can’t find.
 
-The report lists paths, line numbers, and commits, and shows each keyword in a path as `***`. It never prints a matching line, and when a keyword would still show, it prints only the count. That way a coding agent that runs `make check` doesn’t see your words.
+The report lists paths, line numbers, and commits, and shows each keyword in a path as `***`. It never prints a matching line, and when a keyword would still show, it prints only the count. Git’s own warnings, such as one about a folder it can’t open, get the same mask. That way a coding agent that runs `make check` doesn’t see your words.
 
 To clear a commit, rewrite it before you push. Text that a remote already has fails the check only while it’s on disk, staged, or in a file that an unpushed commit changes.
 

@@ -6,12 +6,14 @@
 #
 # The file is gitignored and must be UTF-8. Each line is one keyword, matched
 # as plain text in any case. Blank lines and lines that start with # are
-# skipped. A worktree without its own copy uses the one in the main checkout.
-# With no file, as in CI and a fresh clone, the check passes with a note.
+# skipped. A keyword can't hold \E, which git grep can't find. A worktree
+# without its own copy uses the one in the main checkout. With no file, as in
+# CI and a fresh clone, the check passes with a note.
 #
 # The report names only paths, line numbers, and commits, with each keyword in
 # a path shown as ***. It never prints a matching line. If a keyword would
-# still show, it prints only how many places matched.
+# still show, it prints only how many places matched. Git's own warnings, which
+# can name a path, get the same mask.
 set -eu
 
 name=.private-keywords
@@ -58,7 +60,11 @@ if [ "$(locale charmap 2>/dev/null)" != UTF-8 ]; then
 fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/sage-private-keywords.XXXXXX")
+capturing=false
 cleanup() {
+  if [ "$capturing" = true ]; then
+    release_warnings
+  fi
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -78,6 +84,13 @@ count=$(grep -c '' "$patterns")
 
 if [ "$(locale charmap 2>/dev/null)" != UTF-8 ] && LC_ALL=C grep -q "$(printf '[\200-\377]')" "$patterns"; then
   echo "A keyword in $file has a letter outside ASCII, which needs a UTF-8 locale, and none was found. Install C.UTF-8 or en_US.UTF-8." >&2
+  exit 1
+fi
+
+# git grep never finds a fixed string that holds \E, so such a keyword would
+# never match.
+if grep -q -F '\E' "$patterns"; then
+  echo "A keyword in $file holds \\E, which git grep can't find. Change that keyword." >&2
   exit 1
 fi
 
@@ -122,6 +135,23 @@ mask() {
     }' "$patterns" -
 }
 
+# Git's own warnings, such as one about a folder it can't open, can name a path
+# with a keyword in it. While the search runs, they go to a file. This prints
+# them with the same mask and last guard as the report.
+warnings="$work/warnings"
+release_warnings() {
+  exec 2>&3 3>&-
+  capturing=false
+  if [ -s "$warnings" ]; then
+    mask <"$warnings" >"$work/masked-warnings"
+    if grep -a -q -i -F -f "$patterns" "$work/masked-warnings"; then
+      echo "Git printed warnings that would show a keyword, so they're left out." >&2
+    else
+      cat "$work/masked-warnings" >&2
+    fi
+  fi
+}
+
 # Runs git grep over $1, which is --untracked, --cached, or a commit, and the
 # paths after it. Prints each match as "path:line", or "path (binary)". The
 # matching lines never leave this function.
@@ -145,6 +175,9 @@ search_paths() {
   matches grep -a -i -F -f "$patterns" "$1" >"$work/hits"
   mask <"$work/hits" | sed "s/^/$2/; s/\$/ (path)/" >>"$found"
 }
+
+exec 3>&2 2>"$warnings"
+capturing=true
 
 has_head=false
 if git -C "$root" rev-parse -q --verify HEAD >/dev/null; then
@@ -205,6 +238,8 @@ for rev in $revs; do
   mask <"$work/located" | sed "s/^/commit $short /" >>"$found"
   search_paths "$work/lines" "commit $short "
 done
+
+release_warnings
 
 if [ -s "$found" ]; then
   places=$(grep -c '' "$found")

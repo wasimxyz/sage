@@ -90,6 +90,11 @@ printf 'caf\351\n' >"$repo/.private-keywords"
 run
 finds "A Latin-1 keywords file" "isn't UTF-8"
 
+# git grep can't find a keyword that holds \E, so it's refused.
+printf 'Juniper\\Evale\n' >"$repo/.private-keywords"
+run
+finds "A keyword with \\E" 'holds \E'
+
 # The first line starts with a byte order mark. Keywords are trimmed, CRLF
 # included. "Vale" sits inside "Juniper Vale". "a.c" is plain text, so "abc" in
 # readme.md doesn't match. Ignored files, the keywords file among them, aren't
@@ -144,6 +149,41 @@ printf 'x\000Juniper Vale\000' >"$repo/data.bin"
 run
 finds "A binary file" "data.bin (binary)"
 rm "$repo/data.bin"
+
+# Git warns about a folder it can't open, and the warning names the folder. Git
+# can't commit that folder either, so the check passes. Root can still open it,
+# so this case runs only when the folder is shut.
+mkdir "$repo/Juniper Vale"
+printf 'x\n' >"$repo/Juniper Vale/notes.md"
+chmod 000 "$repo/Juniper Vale"
+if [ ! -r "$repo/Juniper Vale" ]; then
+  run
+  chmod 755 "$repo/Juniper Vale"
+  passes "A folder git can't open"
+  if printf '%s\n' "$out" | grep -iq -e juniper -e vale; then
+    fail "A folder git can't open: git's warning printed a keyword. Output: $out"
+  fi
+fi
+chmod 755 "$repo/Juniper Vale"
+rm -r "$repo/Juniper Vale"
+
+# A git error that quotes a keyword is masked too, and the check still fails. A
+# stand-in git fails each search this way.
+mkdir "$work/bin"
+real_git=$(command -v git)
+cat >"$work/bin/git" <<EOF
+#!/bin/sh
+for arg; do
+  if [ "\$arg" = grep ]; then
+    echo "fatal: can't search for 'Juniper Vale'" >&2
+    exit 128
+  fi
+done
+exec "$real_git" "\$@"
+EOF
+chmod +x "$work/bin/git"
+run "" PATH="$work/bin:$PATH"
+finds "A git error" "can't search for '***'"
 
 # A commit no remote has, even after a later commit removes the file.
 printf 'line one\nMet Juniper Vale today.\n' >"$repo/notes.md"
