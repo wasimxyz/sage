@@ -813,7 +813,7 @@ test("the report holds the agreement, the disagreements, and what was not graded
     costUsd: 0.5,
     generatedAt: "2026-11-15T10:00:00.000Z",
     humanGraded: 3,
-    judge: { model: "acme/judge-1" },
+    judge: { cloud: "gateway", model: "acme/judge-1" },
     notGraded: 1,
     rubricHash: "abcdef0123",
     samples: ["sweep-1"],

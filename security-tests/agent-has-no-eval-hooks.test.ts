@@ -32,10 +32,12 @@ const forbidden: [string, RegExp][] = [
   ["the eval content folder (evals/content)", /evals\/content/u],
   ["the AI Gateway provider (@ai-sdk/gateway)", /@ai-sdk\/gateway/u],
   ["the AI Gateway client (createGateway)", /createGateway/u],
+  ["the Claude plan backend (claude-cli, claude-plan)", /claude-(?:cli|plan)/u],
+  ["the claude CLI's print mode (claude -p)", /["'`]claude["'`]\s*,\s*\[?\s*["'`]-p/u],
   ["an eval root (.eval-roots)", /\.eval-roots/u],
 ];
 
-test("nothing under agent/agent/ mentions the eval suite or the cloud gateway", () => {
+test("nothing under agent/agent/ mentions the eval suite, the cloud gateway, or the Claude plan backend", () => {
   const files = filesUnder(agentApp);
   assert.ok(files.length > 0, "agent/agent/ has files to check");
   for (const file of files) {

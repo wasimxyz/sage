@@ -212,7 +212,16 @@ export interface SetupSummary {
   toolUse: ToolUse;
 }
 
+/**
+ * Where the judge and the simulated user ran: `claude` on a Claude plan, where
+ * costs are API prices and nothing is billed unless usage credits are on, or
+ * `gateway` on AI Gateway.
+ * Reports from before the Claude plan all ran on AI Gateway.
+ */
+export type Cloud = "claude" | "gateway";
+
 export interface SetupReport {
+  cloud: Cloud;
   gitCommit: string;
   items: ReportItem[];
   judgeModel: string;
@@ -253,6 +262,7 @@ export type SweepAxes = Partial<Record<DimensionKey, (string | number)[]>>;
 export interface SweepSummary {
   actual: { costUsd: number | null; hours: number | null };
   axes: SweepAxes;
+  cloud: Cloud;
   estimate: { costUsd: number; hours: number };
   judgeCheckMisses: JudgeCheckMiss[];
   judgeCheckPassed: boolean;

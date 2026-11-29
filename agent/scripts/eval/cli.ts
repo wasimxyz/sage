@@ -1,10 +1,12 @@
 // Command line for the runner:
 //
-//   run.ts [--sweep <name>] [--resume <sweep id>] [--compare <sweep id>] [--dry-run] [--yes] [eve filters]
+//   run.ts [--sweep <name>] [--resume <sweep id>] [--compare <sweep id>] [--cloud <claude|gateway>] [--dry-run] [--yes] [eve filters]
 //
 // `make eval` passes `ARGS` straight through, so the eve filters here are the
 // ones people use: `--tag`, `--exclude-tag`, and a few switches. The runner
 // owns the target URL, the concurrency, and the output files.
+
+import { CLOUD_VALUES, type Cloud } from "../../evals/lib/schema.ts";
 
 export const URL_MESSAGE =
   "make eval controls the target URL; do not pass --url in ARGS.";
@@ -20,6 +22,8 @@ export class CliError extends Error {
 }
 
 export interface CliOptions {
+  /** Where the judge and the simulated user run. Set by `--cloud`, and wins over the sweep file. */
+  cloud?: Cloud;
   /** The finished sweep that `head-to-head` and `calibration` read. Set by `--compare`. */
   compare?: string;
   dryRun: boolean;
@@ -54,6 +58,9 @@ Options (in ARGS):
   --compare <id>   For the head-to-head sweep: the finished sweep whose top
                    setups the judge compares. For the calibration sweep: the
                    sweep whose sample is used.
+  --cloud <name>   Where the judge and the simulated user run: claude (your
+                   Claude plan) or gateway (AI Gateway). Wins over cloud in
+                   the sweep file. make eval CLOUD=<name> sets it.
   --dry-run        Plan, build the Chat prompt overlays, check them, start the
                    grade target, and print the estimate. Runs no models.
   --yes            Skip the question after the estimate
@@ -106,6 +113,14 @@ function sweepIdValue(name: string, value: string): string {
   return value;
 }
 
+function cloudValue(name: string, value: string): Cloud {
+  const found = CLOUD_VALUES.find((cloud) => cloud === value);
+  if (found === undefined) {
+    throw new CliError(`${name} needs one of: ${CLOUD_VALUES.join(", ")}.`);
+  }
+  return found;
+}
+
 function applyArg(options: CliOptions, arg: string, reader: ArgReader): void {
   const name = optionName(arg);
   const takeValue = (): string =>
@@ -116,6 +131,8 @@ function applyArg(options: CliOptions, arg: string, reader: ArgReader): void {
     options.resume = sweepIdValue(name, takeValue());
   } else if (name === "--compare") {
     options.compare = sweepIdValue(name, takeValue());
+  } else if (name === "--cloud") {
+    options.cloud = cloudValue(name, takeValue());
   } else if (valueOptions.has(name)) {
     options.eveFilters.push(name, takeValue());
   } else if (switchOptions.has(name)) {

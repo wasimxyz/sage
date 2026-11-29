@@ -32,6 +32,7 @@ import {
   formatUsd,
 } from "@/lib/reports/format.ts";
 import type {
+  Cloud,
   JudgeCheckMiss,
   SweepData,
   SweepSummary,
@@ -128,7 +129,11 @@ function SweepBody({
             value={`${formatHours(summary.estimate.hours)} · ${formatHours(summary.actual.hours)}`}
           />
           <Stat
-            label="Cost, estimated · actual"
+            label={
+              summary.cloud === "claude"
+                ? "Cost at API prices, estimated · actual"
+                : "Cost, estimated · actual"
+            }
             value={`${formatUsd(summary.estimate.costUsd)} · ${formatUsd(summary.actual.costUsd)}`}
           />
         </CardContent>
@@ -144,7 +149,12 @@ function SweepBody({
           </p>
         </div>
         <RankingLegend />
-        <RankingTable rows={rows} sort={sort} sweepId={sweep.id} />
+        <RankingTable
+          cloud={summary.cloud}
+          rows={rows}
+          sort={sort}
+          sweepId={sweep.id}
+        />
       </section>
     </>
   );
@@ -238,10 +248,12 @@ const ariaSort = { asc: "ascending", desc: "descending" } as const;
 const arrow = { asc: "↑", desc: "↓" } as const;
 
 function RankingTable({
+  cloud,
   rows,
   sort,
   sweepId,
 }: {
+  cloud: Cloud;
   rows: RankingRow[];
   sort: RankingSort;
   sweepId: string;
@@ -279,7 +291,11 @@ function RankingTable({
             </TableHead>
             {sortableColumns.map((column) => (
               <SortHead
-                column={column}
+                column={
+                  column.key === "cost" && cloud === "claude"
+                    ? { ...column, label: "Cost at API prices" }
+                    : column
+                }
                 key={column.key}
                 sort={sort}
                 sweepId={sweepId}

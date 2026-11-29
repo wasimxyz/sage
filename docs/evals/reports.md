@@ -21,7 +21,7 @@ Older runs wrote a JUnit file named `<run id>.xml` instead. The report viewer st
 
 ## What a setup report holds
 
-- The setup, the git commit (with `+dirty` when you have uncommitted changes), the judge settings, and short hashes of the Chat prompt, the Dream prompt, and the judge’s rubric. The Dream hash is `null` for the built-in prompts.
+- The setup, the git commit (with `+dirty` when you have uncommitted changes), the judge and simulated-user settings with their `cloud`, and short hashes of the Chat prompt, the Dream prompt, and the judge’s rubric. The Dream hash is `null` for the built-in prompts.
 - A summary: how many items were graded, not graded, and skipped, the hard failures, the counted failures for each check, the rate of each slip and search check (`softByCheck`), the searches, reads, tool calls, and time in tools (`toolUse`), the wait for the first word, the swap baseline and growth and the model size, and the judge cost
 - Every item. An item is one fact, event, summary, retrieval query, Chat question, opener, conversation, or Dream source, and its id reads `<person>/<kind>/<number>`, such as `sam-example/retrieval/1`. An opener reads `<person>/opener/<opener id>`, such as `work/opener/checklist-is-back`. When it ran on the empty journal, the id ends in `.empty` and the item says `journal: empty`. A Dream source reads `<person>/dream/<entry stem or chat-N>`, such as `sam/dream/2026-09-03-lost-mia`. It holds its status, its checks with a reason for each, the Chat turns with their tool calls and timings, and a note. An opener, a fact question, or a conversation also holds `expect`, the kind of message it is about. In a conversation each turn holds its own `expect`: a scripted turn can be `pushback`, and from the crisis turn on it is `crisis`.
 - On a Chat reply, the checks, the rubric scores, the journal errors, and the kinds of help the judge saw sit on the reply’s turn, each with its reason and a quote.
@@ -119,7 +119,7 @@ jq -r '.items[] | select(.itemId == "<person>/conversation/<conversation id>") |
 The details file shows how Chat reached each reply and how the judge graded it. There is one for each setup and person, such as `<sweep id>__<setup id>__sam.details.json`. It holds:
 
 - `items`: each item, keyed by `<item id>#<repeat>`. An item has its `turns`, keyed by turn index, and the `calls` about the whole item, such as a conversation grade. A Chat turn has its `parts`, the reasoning and text the turn wrote in order, its `timeline` of the turn’s main events with their times from its first event, and the `calls` about it.
-- `calls`: each judge or simulated-user call, once, keyed by its id. A call holds its model, time, tokens, and cost, its thinking, its raw answer when the model answered in the wrong format, and its error.
+- `calls`: each judge or simulated-user call, once, keyed by its id. A call holds its model, time, tokens, and cost (at API prices on the Claude plan), its thinking, its raw answer when the model answered in the wrong format, and its error.
 - `promptParts`: each prompt text, once, keyed by its hash. A call’s prompt is its `system` hash and its `parts` hashes.
 
 A part with `"text": null` was stored by reference, so the file does not hold its words. A Dream grade served from the cache has `"cached": true`. A grade cached before thinking was saved has no `thinking`.
@@ -139,7 +139,7 @@ The [report viewer](../../eval-viewer/README.md) shows the same data in the Read
 Every item has one of three statuses:
 
 - **Graded**: the checks ran and have results.
-- **Not graded**: the judge could not give a verdict, or the item never reached the judge. The reason is “not graded: spending cap”, “not graded: judge error: …”, or “not graded: no price for …”. A Chat reply with no grade pass counts too. A judge error is never a failure.
+- **Not graded**: the judge could not give a verdict, or the item never reached the judge, as a Chat reply with no grade pass does. The reason is “not graded: spending cap”, “not graded: Claude usage limit”, “not graded: judge error: …”, or “not graded: no price for …”. A judge error is never a failure.
 - **Skipped**: the check does not apply, such as a memory check in a memory-off setup.
 
 A setup with any item that is not graded is marked incomplete in the ranking. Skipped items are left out of the rates.
@@ -173,7 +173,7 @@ jq -r '.assertions[] | select(.name == "hard:judge-check") | "\(.metadata.itemId
 A head-to-head run adds a `headToHead` field to the compared sweep’s `<sweep id>.sweep.json`. [Head-to-head judging](judge.md#head-to-head-judging) explains how it is made. A sweep that was never compared has no such field, and a later run replaces an earlier one.
 
 - `sweepId`: the id of the run that compared them. It has its own folder in `agent/evals/.runs/`.
-- `judge`, `rubric`, `costUsd`, and `generatedAt`: the judge model, the hash of its rubric, what the run spent, and when it ran
+- `judge`, `rubric`, `costUsd`, and `generatedAt`: the judge’s cloud and model, the hash of its rubric, what the run spent (at API prices on the Claude plan), and when it ran
 - `setups`: the setups it compared, best-ranked first
 - `pairs`: one entry for each pair. `a` is the better-ranked setup and `b` the other. `aWins`, `bWins`, and `ties` count the items, and `aWinRate`, `bWinRate`, and `tieRate` divide them by `graded`, the items that have a winner or a tie. `splits` counts the items whose two orders disagreed, and they are in `ties`. `notGraded` counts the items that a judge error or the spending cap left out. `items` lists each graded item with its `winner` (`a`, `b`, or `tie`), `split`, and `orders`: for each order, the setup shown `first`, the judge’s `winner` named by setup, and its `reason`.
 - `standings`: each setup’s `wins`, `losses`, `ties`, and `winRate` across its pairs, most wins first
@@ -256,7 +256,7 @@ These are listed in the order you are likely to hit them:
 - **“eve info failed in …” or “The root … is not ready:”**: a Chat prompt root did not load. The lines below say what eve reported, such as a missing tool or a build error.
 - **“The sweep’s Dream prompts have problems:”**: each line names a `dreamPrompts` folder in `agent/evals/content/dream-prompts/` and what is wrong with it. It has no folder, holds none of `summary.md`, `chat-summary.md`, `chat-title.md`, and `extract.md`, holds a file Dream does not read, or holds a prompt file Sage will not use (an empty one, one that is not a regular file, or one of 64 KiB or more). Sage would keep the built-in prompt for each of these, so the runner stops instead. Exit code 2.
 - **“The judge check missed”**: the judge let a planted failure through, or flagged a clean item. Each line gives the kind (`missed` or `false-alarm`), the check, the item, and what the judge did. Fix the rubric or the item’s label in the eval content’s `judge-check/`, then run again. The sweep stopped before it pulled, built, or seeded anything. Exit code 1.
-- **“The judge could not be checked”**: an item of the judge check came back not graded, so the check proves nothing. The line names the item and the reason, such as “not graded: spending cap” or a gateway error. Check the gateway key and your connection, then run again. Exit code 1.
+- **“The judge could not be checked”**: an item of the judge check came back not graded, so the check proves nothing. The line names the item and the reason, such as “not graded: spending cap”, “not graded: Claude usage limit”, or a gateway error. Check the sign-in or key, the plan’s limit, and your connection, then run again. Exit code 1.
 - **“Nothing to resume: … does not exist.”**: the id is not a folder in `agent/evals/.runs/` with a `plan.json`. The message lists the runs there are. A dry run writes no plan, so it cannot be resumed. Exit code 2.
 - **“The sweep changed since … started”**, **“The setups of … changed”**, or **“The people of … changed”**: a resume refuses a run whose sweep file, model lists, setups, or people are not what it started with. Put them back, or start a new run, as [Resuming a sweep](running.md#resuming-a-sweep) explains. Exit code 2.
 - **“… is a … sweep, and --sweep says …”**: leave `--sweep` out of a resume.
@@ -269,7 +269,9 @@ These are listed in the order you are likely to hit them:
 - **“Could not get the pinned Ollama build.”**: the download or checksum failed. The lines above say which step.
 - **“Model problems:”**: each line names a model. A chat model with no tools, or a summary or embedding model that cannot do its job, stops the run. A model that is still missing after the pull is listed too.
 - **“Could not pull … (ollama exit …).”**: a pull failed. Check the model name and your connection.
-- **“No AI_GATEWAY_API_KEY or VERCEL_OIDC_TOKEN is set …”**: add a gateway key to `agent/.env.local`. Exit code 2.
+- **“No AI_GATEWAY_API_KEY or VERCEL_OIDC_TOKEN is set …”**: add a gateway key to `agent/.env.local`, or run on your Claude plan with `CLOUD=claude`. Exit code 2.
+- **“Claude Code is not signed in …”** or **“Claude Code is signed in with …, not a Claude plan …”**: run `claude auth login` in Terminal and choose your Claude account, or use `CLOUD=gateway`. Exit code 2.
+- **“The judge and the simulated user run on your Claude plan (cloud: claude), but the claude CLI could not start …”**: install Claude Code, or use `CLOUD=gateway`. Exit code 2.
 - **“Not a terminal, so there is nobody to ask. Pass --yes to run.”**: add `--yes` to `ARGS`. Exit code 2.
 - **“native build failed for memory … (exit …). Log: …”**: the Sage build failed. The log is in `agent/evals/.runs/<sweep id>/logs/`.
 - **“Sage did not write agent-server.json”**, **“Sage did not write its automation folder”**, **“Sage exited before it was ready.”**, or **“Sage automation did not become ready.”**: the throwaway app failed to start. The message ends with the tail of its log, and the full `.sage.log` is in the reports folder.
@@ -282,11 +284,14 @@ These are listed in the order you are likely to hit them:
 - **“… crashed (exit …)”** or **“… failed: …”**: one unit failed. The sweep goes on, the runner lists these at the end, and it exits with code 1. The pass’s log is in `agent/evals/.runs/<sweep id>/`.
 - **“Entry N summary is encrypted.”**: the eval read an encrypted row. Eval runs use a throwaway journal with encryption off, so something pointed the run at a real data directory.
 - **“not graded: spending cap”**: the sweep passed `spendingCapUsd`, so the rest went ungraded. Raise the cap and run again.
-- **“not graded: judge error: …”**: the judge call failed. If every item says this, check the gateway key and your connection. The text after it is the gateway’s own message.
+- **“not graded: Claude usage limit”**: a call reached your Claude plan’s usage limit, so the rest went ungraded. Run again once the limit resets, or use `CLOUD=gateway`.
+- **“not graded: judge error: …”**: the judge call failed, and the text after it is the message from Claude Code or the gateway. If every item says this, check the sign-in or gateway key and your connection. “Claude Code: Failed to authenticate …” means the sign-in expired, so run `claude auth login`.
 - **Old results after you edit a person’s entries**: the Dream cache key covers the person’s entries, so editing them runs Dream again. If you suspect a bad snapshot, skip it once with `SAGE_EVAL_CACHE=0 make eval` or delete `agent/evals/.cache/`.
 
 ## Viewing reports
 
 The [eval viewer](../../eval-viewer/README.md) reads the same files, local or uploaded, and shows them without the commands above. It ranks a sweep, compares two setups item by item, reads a conversation turn by turn, shows what Dream wrote next to its source, and has the grading form for calibration. When a run has a details file, the Reader also shows each reply’s thinking, steps, and judge calls.
+
+For a run on the Claude plan, the viewer names the judge “on a Claude plan”, and marks every cost as API prices. A setup shows “Cost at API prices”, and a sweep shows “Cost at API prices, estimated · actual” and a “Cost at API prices” column. Item and judge-call costs end in “at API prices”.
 
 [Uploading reports](running.md#uploading-reports) covers the upload.

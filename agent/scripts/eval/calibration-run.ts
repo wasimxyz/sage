@@ -23,6 +23,7 @@ import {
   loadHumanGrades,
 } from "../../evals/lib/calibration.ts";
 import type { RecordedEvalResult } from "../../evals/lib/recorder.ts";
+import type { JudgeSettings } from "../../evals/lib/schema.ts";
 
 /** The label the eval records its score under. */
 export const CALIBRATION_LABEL = "soft:calibration";
@@ -114,7 +115,7 @@ export function readCalibration(
 export interface CalibrationReportInput {
   costUsd: number;
   humanGraded: number;
-  judgeModel: string;
+  judge: JudgeSettings;
   reading: CalibrationReading;
   samples: readonly string[];
   sweepId: string;
@@ -135,7 +136,7 @@ export function calibrationReportOf(
     costUsd: input.costUsd,
     generatedAt: now.toISOString(),
     humanGraded: input.humanGraded,
-    judge: { model: input.judgeModel },
+    judge: input.judge,
     notGraded: Math.max(
       notGraded.length,
       input.humanGraded - comparisons.length

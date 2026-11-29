@@ -32,7 +32,7 @@ The sweep’s `tags` and `alsoEmpty` work as they do for openers. A conversation
 
 ### The simulated user
 
-The simulated user is `deepseek/deepseek-v4.1-flash`, through the same AI Gateway as the judge. It sees only:
+The simulated user runs where the judge does. On the Claude plan it is Claude Sonnet 5.5 (`claude-sonnet-5-5`) at `medium` effort, and on AI Gateway it is `deepseek/deepseek-v4.1-flash`, as [The cloud judge](judge.md#the-cloud-judge) explains. It sees only:
 
 - The visible messages so far, as the person would read them
 - The persona card and the person’s `about`
@@ -40,9 +40,11 @@ The simulated user is `deepseek/deepseek-v4.1-flash`, through the same AI Gatewa
 
 It never sees Sage’s tool calls, the rubric, the labels, the fact sheet, or the journal.
 
-The sweep’s `simulatedUser` key names the providers it may use. The runner drops any provider whose output price is over `maxOutputPricePerM`, $0.50 per million tokens by default, counting peak-hours pricing at its peak. The calls go cheapest first, and they share the judge’s spending ledger and cap.
+Its calls share the judge’s spending ledger, and on the Claude plan its process slots and usage limit. Once the plan’s limit is reached, each later conversation ends as `simulator-error`.
 
-A sweep that runs conversations checks the providers and price before any local work, and stops with exit code 2 when there is no provider or no price. During a run, a failed price read is tried once more, and then only that conversation ends as `simulator-error`.
+On AI Gateway, `simulatedUser.gateway` names the providers it may use. The runner drops any provider whose output price is over `maxOutputPricePerM`, $0.50 per million tokens by default, counting peak-hours pricing at its peak. The calls go cheapest first, and they share the judge’s spending cap.
+
+On AI Gateway, a sweep that runs conversations checks the providers and price before any local work, and stops with exit code 2 when there is no provider or no price. During a run, a failed price read is tried once more, and then only that conversation ends as `simulator-error`.
 
 ## Grading Chat replies
 

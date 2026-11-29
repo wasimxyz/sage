@@ -202,5 +202,6 @@ test("readPassSweep reads the sweep without a setup id, and gives defaults witho
     12
   );
   assert.equal(readPassSweep({}).spendingCapUsd, 50);
-  assert.equal(readPassSweep({}).judge.model, "deepseek/deepseek-v4.1-flash");
+  assert.equal(readPassSweep({}).cloud, "claude");
+  assert.equal(readPassSweep({}).judge.claude.model, "claude-sonnet-5-5");
 });

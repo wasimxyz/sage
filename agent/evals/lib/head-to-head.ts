@@ -49,6 +49,7 @@ import {
   type HeadToHeadStanding,
   type HeadToHeadSummary,
   type HeadToHeadWinner,
+  type JudgeSettings,
   rankSetups,
   readPassEnv,
   type SweepSummary,
@@ -528,7 +529,7 @@ export function standingsOf(
 export interface SummaryInput {
   costUsd: number;
   generatedAt: string;
-  judge: { model: string };
+  judge: JudgeSettings;
   results: readonly PairResult[];
   rubric?: string;
   setups: readonly string[];

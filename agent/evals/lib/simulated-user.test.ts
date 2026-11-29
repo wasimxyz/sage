@@ -9,9 +9,9 @@ import { MockLanguageModelV4 } from "ai/test";
 import { loadJudgeCalls, sideFilesOf } from "./details.ts";
 import { LEDGER_FILE, reserve, totals } from "./ledger.ts";
 import {
+  type GatewaySimulatedUserSettings,
   parsePersonCase,
   parseSweepFile,
-  type SimulatedUserSettings,
 } from "./schema.ts";
 import {
   afterCrisisText,
@@ -145,7 +145,7 @@ function turnAnswer(message: string, done = false): string {
 function simulator(
   answers: readonly (Error | string)[],
   overrides: Partial<SimulatedUserOptions> = {},
-  settings: Partial<SimulatedUserSettings> = {}
+  settings: Partial<GatewaySimulatedUserSettings> = {}
 ) {
   const { model, seen } = scriptedModel(answers);
   const runDir = join(mkdtempSync(join(tmpdir(), "sage-sim-")), "run");
@@ -164,7 +164,11 @@ function simulator(
     model,
     retryDelayMs: 0,
     runDir,
-    settings: { ...parseSweepFile({}).simulatedUser, ...settings },
+    settings: {
+      cloud: "gateway",
+      ...parseSweepFile({}).simulatedUser.gateway,
+      ...settings,
+    },
     sweepId: "sweep-1",
     ...overrides,
   });
@@ -436,9 +440,36 @@ test("calls go only to the sweep's providers that are within the price limit, ch
   assert.equal(lookups.length, 0);
 });
 
+test("on the Claude plan the simulated user looks up no providers or prices, and sends no temperature", async () => {
+  const { model, seen } = scriptedModel([turnAnswer("ok")]);
+  let lookedUp = false;
+  const user = createSimulatedUser({
+    allowedProviders: () => {
+      lookedUp = true;
+      return Promise.reject(new Error("no gateway on the plan"));
+    },
+    capUsd: 0,
+    loadPrices: () => {
+      lookedUp = true;
+      return Promise.reject(new Error("no gateway on the plan"));
+    },
+    model,
+    retryDelayMs: 0,
+    runDir: join(mkdtempSync(join(tmpdir(), "sage-sim-")), "run"),
+    settings: { cloud: "claude", effort: "medium", model: "claude-sonnet-5-5" },
+    sweepId: "sweep-1",
+  });
+  const result = await user.next(input());
+  assert.ok(result.ok);
+  assert.equal(lookedUp, false);
+  assert.equal(seen[0]?.temperature, undefined);
+  assert.equal(seen[0]?.providerOptions, undefined);
+});
+
 test("resolveRouting drops a provider that is over the limit now, and says which", async () => {
   const routing = await resolveRouting(
     {
+      cloud: "gateway" as const,
       maxOutputPricePerM: 0.5,
       model: MODEL,
       providers: ["morph", "pareto", "deepinfra"],
@@ -478,6 +509,7 @@ test("resolveRouting prices output at the dearest provider the sweep names, not 
       providers: ["morph", "deepinfra", "relace"],
     });
   const settings = {
+    cloud: "gateway" as const,
     maxOutputPricePerM: 0.5,
     model: MODEL,
     providers: ["morph", "deepinfra"],
@@ -496,7 +528,12 @@ test("resolveRouting prices output at the dearest provider the sweep names, not 
 
 test("resolveRouting matches the gateway's provider names without regard to case when it prices", async () => {
   const routing = await resolveRouting(
-    { maxOutputPricePerM: 0.5, model: MODEL, providers: ["deepinfra"] },
+    {
+      cloud: "gateway" as const,
+      maxOutputPricePerM: 0.5,
+      model: MODEL,
+      providers: ["deepinfra"],
+    },
     () =>
       Promise.resolve({
         maxOutputPerM: 0.5,
@@ -510,6 +547,7 @@ test("resolveRouting matches the gateway's provider names without regard to case
 test("a lookup with no per-provider prices is priced at its dearest, as before", async () => {
   const routing = await resolveRouting(
     {
+      cloud: "gateway" as const,
       maxOutputPricePerM: 0.5,
       model: MODEL,
       providers: ["morph", "deepinfra"],
@@ -650,6 +688,7 @@ test("resolveSimulatedUser gives the routing and the price the first call would 
       Promise.resolve({ [MODEL]: { inputPerM: 0.2, outputPerM: 0.6 } }),
     runDir: join(mkdtempSync(join(tmpdir(), "sage-sim-")), "run"),
     settings: {
+      cloud: "gateway" as const,
       maxOutputPricePerM: 0.5,
       model: MODEL,
       providers: ["deepinfra"],
@@ -665,6 +704,7 @@ test("resolveSimulatedUser gives the routing and the price the first call would 
 
 test("resolveSimulatedUser says why when it cannot, and never throws", async () => {
   const settings = {
+    cloud: "gateway" as const,
     maxOutputPricePerM: 0.5,
     model: MODEL,
     providers: ["morph"],

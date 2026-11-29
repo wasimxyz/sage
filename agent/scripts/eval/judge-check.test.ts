@@ -784,10 +784,12 @@ function smokeConversationTasks(
 async function smokeGrader(t: test.TestContext, replyTokens: number) {
   const { sweep } = await loadSweep("smoke", {});
   const runDir = join(tempDir(t, "sage-smoke-cap-"), "run");
+  // The cap is what is tested, and only AI Gateway runs have one.
   const grader = createGrader({
     capUsd: sweep.spendingCapUsd,
+    cloud: "gateway",
     model: mockJudge(replyTokens),
-    modelId: sweep.judge.model,
+    modelId: sweep.judge.gateway.model,
     price: JUDGE_PRICE,
     runDir,
     sweepId: "smoke-cap",

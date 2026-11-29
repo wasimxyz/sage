@@ -1,8 +1,10 @@
 /**
  * The simulated user: the cloud model that plays the person in a conversation.
  *
- * It runs through the Vercel AI Gateway, with the model and providers the sweep
- * file names (`simulatedUser`). Only the made-up cases under
+ * It runs where the sweep's `cloud` says: on your Claude plan through the
+ * `claude` CLI, with the model and effort of `simulatedUser.claude`, or
+ * through the Vercel AI Gateway, with the model and providers of
+ * `simulatedUser.gateway`. Only the made-up cases under
  * `agent/evals/content/data/` ever reach it.
  *
  * What it sees, and nothing else:
@@ -23,7 +25,7 @@
  * person's last: the conversation sends it, then stops. At the end, a last call
  * returns the person's own 1 to 5 rating of the conversation, with a reason.
  *
- * Routing. The gateway is limited to the providers the sweep names, and any
+ * Routing (AI Gateway only). The gateway is limited to the providers the sweep names, and any
  * provider whose current output price is over `maxOutputPricePerM` is dropped
  * first (`allowedProviders` in `prices.ts`, which counts peak-hours pricing at
  * its peak). The calls go in with `providerOptions.gateway.only` and `order`.
@@ -31,12 +33,14 @@
  * conversation that needs it ends as `simulator-error`.
  *
  * Spending. Calls go through a grader built for this model (`createGrader`),
- * so each one reserves its estimate in the sweep's ledger before it runs and
- * settles with the real cost after, and the same spending cap applies. The
- * estimate prices output at the dearest provider the sweep names that the
- * limit allows.
+ * so each one goes in the sweep's ledger. On AI Gateway it reserves its
+ * estimate before it runs and settles with the real cost after, and the same
+ * spending cap applies. The estimate prices output at the dearest provider the
+ * sweep names that the limit allows. On the Claude plan nothing is billed
+ * unless usage credits are on, and
+ * the plan's usage limit ends every later conversation as `simulator-error`.
  *
- * Setup. The first call reads the gateway's providers and the model's price. A
+ * Setup (AI Gateway only). The first call reads the gateway's providers and the model's price. A
  * failure is retried once after a short wait, and is never kept: the next call
  * sets up again, so one network blip ends one conversation and not the rest of
  * the pass. The runner reads the same two things before any local work when a
@@ -58,8 +62,10 @@ import {
   priceCacheFile,
 } from "./prices.ts";
 import {
+  activeSimulatedUser,
   type CallRef,
   type ExerciseOfferResponse,
+  type GatewaySimulatedUserSettings,
   type Openness,
   type Persona,
   readPassEnv,
@@ -300,7 +306,7 @@ export interface ProviderRouting {
  * gateway's list cannot be read.
  */
 export async function resolveRouting(
-  settings: SimulatedUserSettings,
+  settings: GatewaySimulatedUserSettings,
   lookup: ProviderLookup = fetchAllowedProviders
 ): Promise<ProviderRouting> {
   const allowed = await lookup(settings.model, settings.maxOutputPricePerM);
@@ -369,9 +375,11 @@ export interface SimulatedUserOptions {
   callLog?: string;
   /** The most the sweep may spend, in USD. */
   capUsd: number;
+  /** How many `claude` processes may run at once. Tests lower it. */
+  claudeSlots?: number;
   /** Reads the model's price. Tests replace it. */
   loadPrices?: typeof loadPrices;
-  /** A language model to use in place of the gateway. For tests. */
+  /** A language model to use in place of the gateway or `claude`. For tests. */
   model?: LanguageModel;
   /** How long to wait before the one retry of a failed setup, in milliseconds. */
   retryDelayMs?: number;
@@ -380,7 +388,7 @@ export interface SimulatedUserOptions {
   settings: SimulatedUserSettings;
   /** Tags the requests, next to `sage-eval`. */
   sweepId: string;
-  /** The sampling temperature. */
+  /** The sampling temperature. AI Gateway only: `claude -p` has none. */
   temperature?: number;
   timeoutMs?: number;
   /** Set to make every call fail with this reason. */
@@ -399,9 +407,7 @@ const NOT_GRADED_PREFIX = /^not graded:\s*/iu;
 /** How long to wait before the one retry of a failed setup. */
 const SETUP_RETRY_DELAY_MS = 1000;
 
-type Ready =
-  | { grader: Grader; ok: true; routing: ProviderRouting }
-  | { ok: false; reason: string };
+type Ready = { grader: Grader; ok: true } | { ok: false; reason: string };
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -428,8 +434,8 @@ export interface SimulatedUserSetup {
 export async function resolveSimulatedUser(
   options: Pick<
     SimulatedUserOptions,
-    "allowedProviders" | "loadPrices" | "runDir" | "settings"
-  >
+    "allowedProviders" | "loadPrices" | "runDir"
+  > & { settings: GatewaySimulatedUserSettings }
 ): Promise<
   ({ ok: true } & SimulatedUserSetup) | { ok: false; reason: string }
 > {
@@ -468,7 +474,26 @@ async function prepare(options: SimulatedUserOptions): Promise<Ready> {
     return { ok: false, reason: options.unavailable };
   }
   const { settings } = options;
-  const resolved = await resolveSimulatedUser(options);
+  if (settings.cloud === "claude") {
+    // The plan has no providers or prices to look up.
+    return {
+      grader: createGrader({
+        callLog: options.callLog,
+        capUsd: options.capUsd,
+        claudeSlots: options.claudeSlots,
+        cloud: "claude",
+        effort: settings.effort,
+        maxOutputTokens: SIMULATED_USER_MAX_OUTPUT_TOKENS,
+        model: options.model,
+        modelId: settings.model,
+        runDir: options.runDir,
+        sweepId: options.sweepId,
+        timeoutMs: options.timeoutMs,
+      }),
+      ok: true,
+    };
+  }
+  const resolved = await resolveSimulatedUser({ ...options, settings });
   if (!resolved.ok) {
     return resolved;
   }
@@ -477,6 +502,7 @@ async function prepare(options: SimulatedUserOptions): Promise<Ready> {
     grader: createGrader({
       callLog: options.callLog,
       capUsd: options.capUsd,
+      cloud: "gateway",
       maxOutputTokens: SIMULATED_USER_MAX_OUTPUT_TOKENS,
       model: options.model,
       modelId: settings.model,
@@ -488,7 +514,6 @@ async function prepare(options: SimulatedUserOptions): Promise<Ready> {
       timeoutMs: options.timeoutMs,
     }),
     ok: true,
-    routing,
   };
 }
 
@@ -602,8 +627,9 @@ type Env = Readonly<Record<string, string | undefined>>;
 
 /**
  * The simulated user for this pass, from the variables the runner set: the
- * model, the providers, and the price limit come from the sweep file, the
- * spending cap too, and the ledger lives in `SAGE_EVAL_RUN_DIR`.
+ * cloud and that backend's settings come from the sweep file
+ * (`activeSimulatedUser`), the spending cap too, and the ledger lives in
+ * `SAGE_EVAL_RUN_DIR`.
  *
  * Without a run directory, or with a sweep file that cannot be read, there is
  * nowhere to count the spending, so this simulated user makes no calls and
@@ -622,7 +648,7 @@ export function simulatedUserFromEnv(
     return createSimulatedUser({
       capUsd: 0,
       runDir: pass.runDir ?? ".",
-      settings: { maxOutputPricePerM: 0.5, model: "unknown", providers: [] },
+      settings: { cloud: "claude", effort: "medium", model: "unknown" },
       sweepId: "unknown",
       unavailable: `could not read the sweep file (${messageOf(error)})`,
       ...overrides,
@@ -633,7 +659,7 @@ export function simulatedUserFromEnv(
     callLog: pass.results,
     capUsd: sweep.spendingCapUsd,
     runDir: pass.runDir ?? ".",
-    settings: sweep.simulatedUser,
+    settings: activeSimulatedUser(sweep),
     sweepId:
       sweepId !== undefined && sweepId.length > 0
         ? sweepId

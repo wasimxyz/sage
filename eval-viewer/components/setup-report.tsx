@@ -120,7 +120,14 @@ export function SetupReportView({ report }: { report: SetupReport }) {
               label="Dream prompt sha"
               value={report.promptShas.dream ?? "built in"}
             />
-            <Stat label="Judge" value={report.judgeModel || "—"} />
+            <Stat
+              label="Judge"
+              value={
+                report.judgeModel.length === 0
+                  ? "—"
+                  : `${report.judgeModel}${report.cloud === "claude" ? " on a Claude plan" : ""}`
+              }
+            />
             <Stat
               label="People"
               value={report.people.length > 0 ? report.people.join(", ") : "—"}
@@ -142,7 +149,10 @@ export function SetupReportView({ report }: { report: SetupReport }) {
               label="Rubric spread"
               value={formatSpread(summary.rubricSpread)}
             />
-            <Stat label="Cost" value={formatUsd(summary.costUsd)} />
+            <Stat
+              label={report.cloud === "claude" ? "Cost at API prices" : "Cost"}
+              value={formatUsd(summary.costUsd)}
+            />
             <Stat
               label="First word, median"
               value={formatMs(summary.firstWordMedianMs)}

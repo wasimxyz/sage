@@ -5,6 +5,8 @@ import { z } from "zod";
 
 import {
   ALL_CHECK_IDS,
+  activeJudge,
+  activeSimulatedUser,
   CHECK_TIERS,
   CONVERSATION_RUBRIC_IDS,
   COUNTED_CHECK_IDS,
@@ -18,6 +20,7 @@ import {
   HARD_CHECK_IDS,
   headToHeadSchema,
   itemIdFor,
+  judgeSettingsSchema,
   parseConversationGrade,
   parseDreamSourceGrade,
   parseHeadToHead,
@@ -44,6 +47,7 @@ import {
   setupId,
   setupLabel,
   simulatedUserRatingSchema,
+  simulatedUserSettingsSchema,
   simulatedUserTurnSchema,
   sweepSummaryFileName,
 } from "./schema.ts";
@@ -51,6 +55,8 @@ import {
 const tenHexPattern = /^[0-9a-f]{10}$/u;
 const unknownKindOfHelpPattern = /Unknown kind of help "cheerleading"/u;
 const unrecognizedPromptPattern = /Unrecognized key.*"prompt"/u;
+const unknownCloudPattern = /Unknown cloud "bedrock"/u;
+const unknownEffortPattern = /Unknown effort "huge"/u;
 const unknownTestKindPattern = /Unknown test kind "nope"/u;
 const repeatedPattern = /Remove repeated values/u;
 const missingExpectPattern = /Missing expect value/u;
@@ -284,12 +290,24 @@ test("an empty sweep file gets today's single run", () => {
   assert.deepEqual(sweep.tests, ["person", "facts"]);
   assert.deepEqual(sweep.tags, []);
   assert.equal(sweep.repeats, 1);
-  assert.equal(sweep.judge.model, "deepseek/deepseek-v4.1-flash");
-  assert.equal(sweep.simulatedUser.model, "deepseek/deepseek-v4.1-flash");
-  assert.deepEqual(sweep.simulatedUser.providers, [
-    ...DEFAULT_SIMULATED_USER_PROVIDERS,
-  ]);
-  assert.equal(sweep.simulatedUser.maxOutputPricePerM, 0.5);
+  assert.equal(sweep.cloud, "claude");
+  assert.deepEqual(sweep.judge, {
+    claude: { effort: "high", model: "claude-sonnet-5-5" },
+    gateway: { model: "deepseek/deepseek-v4.1-flash" },
+  });
+  assert.deepEqual(sweep.simulatedUser, {
+    claude: { effort: "medium", model: "claude-sonnet-5-5" },
+    gateway: {
+      maxOutputPricePerM: 0.5,
+      model: "deepseek/deepseek-v4.1-flash",
+      providers: [...DEFAULT_SIMULATED_USER_PROVIDERS],
+    },
+  });
+  assert.deepEqual(activeJudge(sweep), {
+    cloud: "claude",
+    effort: "high",
+    model: "claude-sonnet-5-5",
+  });
   assert.equal(sweep.speedLimitSeconds, 20);
   assert.equal(sweep.p90LimitSeconds, null);
   assert.equal(sweep.maxSwapGrowthMB, 512);
@@ -302,17 +320,109 @@ test("an empty sweep file gets today's single run", () => {
 test("default lists are not shared between parses", () => {
   const first = parseSweepFile({});
   first.chatModels.push("other");
-  first.simulatedUser.providers.push("other");
+  first.simulatedUser.gateway.providers.push("other");
   const second = parseSweepFile({});
   assert.deepEqual(second.chatModels, ["qwen3.5:9b"]);
-  assert.equal(second.simulatedUser.providers.length, 4);
+  assert.equal(second.simulatedUser.gateway.providers.length, 4);
 });
 
-test("a partly filled judge keeps the other defaults", () => {
-  const sweep = parseSweepFile({ simulatedUser: { maxOutputPricePerM: 1 } });
-  assert.equal(sweep.simulatedUser.maxOutputPricePerM, 1);
-  assert.equal(sweep.simulatedUser.model, "deepseek/deepseek-v4.1-flash");
-  assert.equal(sweep.judge.model, "deepseek/deepseek-v4.1-flash");
+test("a partly filled simulated user keeps the other defaults", () => {
+  const sweep = parseSweepFile({
+    simulatedUser: { gateway: { maxOutputPricePerM: 1 } },
+  });
+  assert.equal(sweep.simulatedUser.gateway.maxOutputPricePerM, 1);
+  assert.equal(
+    sweep.simulatedUser.gateway.model,
+    "deepseek/deepseek-v4.1-flash"
+  );
+  assert.equal(sweep.simulatedUser.claude.model, "claude-sonnet-5-5");
+  assert.equal(sweep.judge.gateway.model, "deepseek/deepseek-v4.1-flash");
+});
+
+test("cloud: gateway makes the gateway blocks the active ones", () => {
+  const sweep = parseSweepFile({
+    cloud: "gateway",
+    judge: { claude: { effort: "low" }, gateway: { model: "a/judge" } },
+  });
+  assert.deepEqual(activeJudge(sweep), { cloud: "gateway", model: "a/judge" });
+  assert.deepEqual(activeSimulatedUser(sweep), {
+    cloud: "gateway",
+    maxOutputPricePerM: 0.5,
+    model: "deepseek/deepseek-v4.1-flash",
+    providers: [...DEFAULT_SIMULATED_USER_PROVIDERS],
+  });
+  assert.deepEqual(activeSimulatedUser({ ...sweep, cloud: "claude" }), {
+    cloud: "claude",
+    effort: "medium",
+    model: "claude-sonnet-5-5",
+  });
+});
+
+test("an old sweep file's flat judge and simulated user read as the gateway blocks", () => {
+  const sweep = parseSweepFile({
+    judge: { model: "a/judge" },
+    simulatedUser: {
+      maxOutputPricePerM: 1,
+      model: "a/user",
+      providers: ["one"],
+    },
+  });
+  assert.deepEqual(sweep.judge.gateway, { model: "a/judge" });
+  assert.deepEqual(sweep.simulatedUser.gateway, {
+    maxOutputPricePerM: 1,
+    model: "a/user",
+    providers: ["one"],
+  });
+  assert.equal(sweep.cloud, "claude");
+  assert.equal(sweep.judge.claude.model, "claude-sonnet-5-5");
+});
+
+test("a sweep file rejects an unknown cloud and effort", () => {
+  assert.match(
+    schemaError(() => parseSweepFile({ cloud: "bedrock" })).message,
+    unknownCloudPattern
+  );
+  assert.match(
+    schemaError(() => parseSweepFile({ judge: { claude: { effort: "huge" } } }))
+      .message,
+    unknownEffortPattern
+  );
+});
+
+test("the resolved sweep parses back to itself", () => {
+  const sweep = parseSweepFile({
+    cloud: "gateway",
+    judge: { model: "a/judge" },
+  });
+  assert.deepEqual(parseSweepFile(JSON.parse(JSON.stringify(sweep))), sweep);
+});
+
+test("judge settings from before the Claude plan read as a gateway run", () => {
+  assert.deepEqual(judgeSettingsSchema.parse({ model: "a/judge" }), {
+    cloud: "gateway",
+    model: "a/judge",
+  });
+  assert.deepEqual(
+    simulatedUserSettingsSchema.parse({
+      maxOutputPricePerM: 0.5,
+      model: "a/user",
+      providers: ["one"],
+    }),
+    {
+      cloud: "gateway",
+      maxOutputPricePerM: 0.5,
+      model: "a/user",
+      providers: ["one"],
+    }
+  );
+  assert.deepEqual(
+    judgeSettingsSchema.parse({
+      cloud: "claude",
+      effort: "high",
+      model: "claude-sonnet-5-5",
+    }),
+    { cloud: "claude", effort: "high", model: "claude-sonnet-5-5" }
+  );
 });
 
 test("a sweep file rejects a mistyped key, with its name", () => {
@@ -1195,7 +1305,7 @@ function sampleReport(
     schemaVersion: 1,
     setup,
     setupId: setupId(setup),
-    simulatedUser: parseSweepFile({}).simulatedUser,
+    simulatedUser: activeSimulatedUser(parseSweepFile({})),
     summary: {
       costUsd: 1.2,
       countedFailures: 2,
@@ -1289,6 +1399,25 @@ test("a sweep summary parses", () => {
   });
   assert.equal(summary.judgeCheck.misses[0]?.kind, "missed");
   assert.deepEqual(summary.ranking[0]?.hardFailed, []);
+});
+
+test("a sweep summary from before the Claude plan reads as a gateway run", () => {
+  const { cloud: _, judge: __, ...old } = parseSweepFile(screenYaml);
+  const summary = parseSweepSummary({
+    actual: { costUsd: null, hours: null },
+    estimate: { costUsd: 1, hours: 1 },
+    judgeCheck: { misses: [], passed: true },
+    ranking: [],
+    schemaVersion: 1,
+    sweep: { ...old, judge: { model: "a/judge" } },
+    sweepFile: "screen.yaml",
+    sweepId: "2026-11-09-screen",
+  });
+  assert.equal(summary.sweep.cloud, "gateway");
+  assert.deepEqual(activeJudge(summary.sweep), {
+    cloud: "gateway",
+    model: "a/judge",
+  });
 });
 
 test("report file names follow the plan", () => {

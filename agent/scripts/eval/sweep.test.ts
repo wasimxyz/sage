@@ -17,6 +17,10 @@ import {
 import { tempDir } from "./test-fixtures.ts";
 
 const pattern5 = /only head-to-head and calibration read it/u;
+const unusedJudgeModelPattern =
+  /^flat\.yaml sets judge\.model straight under judge\. That is the AI Gateway block now, so this run on the Claude plan doesn't use it\./u;
+const unusedProvidersPattern =
+  /sets simulatedUser\.providers straight under simulatedUser\./u;
 
 const pattern1 = /Thinking "high" is not supported yet/u;
 const pattern2 = /No sweep file .*Sweeps here: smoke/u;
@@ -91,9 +95,9 @@ test("only the deep and dream sweeps include long-history, and the deep sweeps r
     assert.deepEqual(deep.sweep.tests, ["person", "conversations"], name);
     assert.equal(deep.sweep.repeats, 3, name);
     assert.deepEqual(deep.sweep.memory, memory, name);
-    assert.equal(deep.sweep.simulatedUser.maxOutputPricePerM, 0.5);
+    assert.equal(deep.sweep.simulatedUser.gateway.maxOutputPricePerM, 0.5);
     assert.equal(
-      deep.sweep.simulatedUser.model,
+      deep.sweep.simulatedUser.gateway.model,
       "deepseek/deepseek-v4.1-flash"
     );
   }
@@ -188,7 +192,10 @@ test("the calibration and head-to-head sweeps run alone, with the judge and a ca
   const calibration = await loadSweep("calibration", {}, dir);
   assert.deepEqual(calibration.sweep.tests, ["calibration"]);
   assert.equal(calibration.sweep.compare, undefined);
-  assert.equal(calibration.sweep.judge.model, "deepseek/deepseek-v4.1-flash");
+  assert.equal(
+    calibration.sweep.judge.gateway.model,
+    "deepseek/deepseek-v4.1-flash"
+  );
   assert.equal(calibration.sweep.spendingCapUsd, 10);
 
   const headToHead = await loadSweep("head-to-head", {}, dir);
@@ -221,6 +228,34 @@ test("--compare names the sweep to read, and wins over the file", async (t) => {
   );
   // A sweep that reads no other sweep refuses a name for one, and says why.
   await assert.rejects(loadSweep("person", {}, dir, { compare: id }), pattern5);
+});
+
+test("an old flat judge model is named as unused on the Claude plan, and not on AI Gateway", async (t) => {
+  const dir = sweepsIn(t, {
+    blocks: "judge:\n  gateway:\n    model: a/judge\n",
+    flat: "judge:\n  model: a/judge\nsimulatedUser:\n  providers: [one]\n",
+  });
+  const flat = await loadSweep("flat", {}, dir);
+  assert.equal(flat.notes.length, 2);
+  assert.match(flat.notes[0] ?? "", unusedJudgeModelPattern);
+  assert.match(flat.notes[1] ?? "", unusedProvidersPattern);
+  assert.deepEqual(
+    (await loadSweep("flat", {}, dir, { cloud: "gateway" })).notes,
+    []
+  );
+  assert.deepEqual((await loadSweep("blocks", {}, dir)).notes, []);
+});
+
+test("--cloud wins over the file's cloud, and the resolved JSON carries it", async (t) => {
+  const dir = sweepsIn(t, {
+    gateway: "cloud: gateway\n",
+    plain: "tests: [ person ]\n",
+  });
+  assert.equal((await loadSweep("plain", {}, dir)).sweep.cloud, "claude");
+  assert.equal((await loadSweep("gateway", {}, dir)).sweep.cloud, "gateway");
+  const switched = await loadSweep("gateway", {}, dir, { cloud: "claude" });
+  assert.equal(switched.sweep.cloud, "claude");
+  assert.equal(JSON.parse(resolvedSweepJson(switched.sweep)).cloud, "claude");
 });
 
 test("the resolved JSON carries compare, so every pass reads the same sweep", async (t) => {

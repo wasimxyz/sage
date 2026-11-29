@@ -1,5 +1,6 @@
 import {
   type CheckResult,
+  type Cloud,
   type CountedByCheck,
   type DeclineMark,
   type DimensionKey,
@@ -95,12 +96,33 @@ function versionProblem(root: Obj): string | undefined {
 
 // --- readers ---------------------------------------------------------------
 
+/** Reports from before the Claude plan have no `cloud`, and ran on AI Gateway. */
+function cloudOf(value: unknown): Cloud {
+  return value === "claude" ? "claude" : "gateway";
+}
+
+/**
+ * The judge model a sweep file names for its cloud: `judge.<cloud>.model`, or
+ * `judge.model` in a sweep from before the Claude plan.
+ */
+function sweepJudgeModel(sweep: Obj, cloud: Cloud): string | null {
+  const judge = object(sweep.judge ?? {}, "sweep.judge");
+  const flat = optionalText(judge, "model", "sweep.judge");
+  if (flat !== undefined) {
+    return flat;
+  }
+  const block = object(judge[cloud] ?? {}, `sweep.judge.${cloud}`);
+  return optionalText(block, "model", `sweep.judge.${cloud}`) ?? null;
+}
+
 function readSetupReport(root: Obj): SetupReport {
   const promptShas = object(root.promptShas ?? {}, "promptShas");
+  const judge = object(root.judge ?? {}, "judge");
   return {
+    cloud: cloudOf(judge.cloud),
     gitCommit: textOr(root, "gitCommit", "", ""),
     items: list(root, "items", readItem),
-    judgeModel: textOr(object(root.judge ?? {}, "judge"), "model", "", "judge"),
+    judgeModel: textOr(judge, "model", "", "judge"),
     people: textList(root, "people"),
     promptShas: {
       chat: textOr(promptShas, "chat", "", "promptShas"),
@@ -364,24 +386,21 @@ function readSweepSummary(root: Obj): SweepSummary {
   const judgeCheck = object(root.judgeCheck ?? {}, "judgeCheck");
   const estimate = object(root.estimate ?? {}, "estimate");
   const actual = object(root.actual ?? {}, "actual");
+  const cloud = cloudOf(sweep.cloud);
   return {
     actual: {
       costUsd: nullableNumber(actual, "costUsd", "actual"),
       hours: nullableNumber(actual, "hours", "actual"),
     },
     axes: readAxes(sweep),
+    cloud,
     estimate: {
       costUsd: numberOr(estimate, "costUsd", 0, "estimate"),
       hours: numberOr(estimate, "hours", 0, "estimate"),
     },
     judgeCheckMisses: list(judgeCheck, "misses", readMiss, "judgeCheck"),
     judgeCheckPassed: requiredBoolean(judgeCheck, "passed", "judgeCheck"),
-    judgeModel:
-      optionalText(
-        object(sweep.judge ?? {}, "sweep.judge"),
-        "model",
-        "sweep.judge"
-      ) ?? null,
+    judgeModel: sweepJudgeModel(sweep, cloud),
     ranking: list(root, "ranking", readRankingEntry),
     repeats: nullableNumber(sweep, "repeats", "sweep"),
     sweepFile: textOr(root, "sweepFile", "", ""),

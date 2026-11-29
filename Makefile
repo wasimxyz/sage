@@ -96,10 +96,12 @@ test-security:
 	$(HOLD) sh security-tests/agent-dev-modules.sh
 	$(HOLD) sh security-tests/package-local-isolated.sh
 
-# Runs a sweep file from agent/evals/content/sweeps. SWEEP picks the file. ARGS adds
-# runner options (--dry-run, --yes) and eve filters (--tag example).
+# Runs a sweep file from agent/evals/content/sweeps. SWEEP picks the file. CLOUD picks
+# where the judge and the simulated user run (claude or gateway), and only when it is
+# on the make command line: other tools export CLOUD too. ARGS adds runner options
+# (--dry-run, --yes) and eve filters (--tag example).
 eval:
-	node --experimental-strip-types agent/scripts/eval/run.ts --sweep $(or $(SWEEP),default) $(ARGS)
+	node --experimental-strip-types agent/scripts/eval/run.ts --sweep $(or $(SWEEP),default) $(if $(filter command line,$(origin CLOUD)),--cloud $(CLOUD)) $(ARGS)
 
 eval-upload:
 	sh scripts/eval-upload.sh

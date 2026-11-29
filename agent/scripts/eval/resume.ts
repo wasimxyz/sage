@@ -203,7 +203,7 @@ export function checkResume(
   }
   if (recorded.sweepHash !== current.sweepHash) {
     throw new ResumeError(
-      `The sweep changed since ${sweepId} started (${recorded.sweepFile}: hash ${recorded.sweepHash} then, ${current.sweepHash} now). That covers the sweep file, a model list set in the environment (SAGE_CHAT_MODELS and the others), and defaults the schema fills in. Put it back as it was, or start a new run.`
+      `The sweep changed since ${sweepId} started (${recorded.sweepFile}: hash ${recorded.sweepHash} then, ${current.sweepHash} now). That covers the sweep file, a model list set in the environment (SAGE_CHAT_MODELS and the others), CLOUD, and defaults the schema fills in. Put it back as it was, or start a new run.`
     );
   }
   if (!sameList(recorded.setupIds, current.setupIds)) {

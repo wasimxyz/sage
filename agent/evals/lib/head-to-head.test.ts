@@ -595,7 +595,7 @@ test("the summary fits the sweep summary's schema, and says who won", () => {
   const summary = buildHeadToHeadSummary({
     costUsd: 0.4,
     generatedAt: "2026-11-15T10:00:00.000Z",
-    judge: { model: "acme/judge-1" },
+    judge: { cloud: "gateway", model: "acme/judge-1" },
     results: RESULTS,
     rubric: "abcdef0123",
     setups: [SETUP_A, SETUP_B, SETUP_C],

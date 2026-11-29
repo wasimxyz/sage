@@ -200,6 +200,19 @@ export function priceCacheFile(runDir: string): string {
   return join(runDir, "prices.json");
 }
 
+const claudeVersionPattern = /^(claude-[a-z]+-\d+)-(\d+)$/u;
+
+/**
+ * The gateway id that prices a Claude model, for the estimate of a plan run:
+ * `claude-sonnet-5-5` is `anthropic/claude-sonnet-5.5`, and `claude-opus-5`
+ * is `anthropic/claude-opus-5`. The plan bills nothing within its limits, so this is only what
+ * the calls would cost at API prices.
+ */
+export function apiPriceId(claudeModel: string): string {
+  const match = claudeVersionPattern.exec(claudeModel);
+  return `anthropic/${match === null ? claudeModel : `${match[1]}.${match[2]}`}`;
+}
+
 /**
  * Prices in USD per million tokens, keyed by gateway model id such as
  * `deepseek/deepseek-v4.1-flash`.

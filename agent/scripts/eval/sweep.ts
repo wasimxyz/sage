@@ -12,6 +12,7 @@ import { loadYaml } from "eve/evals/loaders";
 
 import { evalContentDir } from "../../evals/lib/content.ts";
 import {
+  type Cloud,
   expandSetups,
   parseSweepFile,
   type Setup,
@@ -80,6 +81,44 @@ export function applyModelOverrides(
   return { applied, doc: next };
 }
 
+/** The AI Gateway keys that sweep files from before `cloud` put straight under the role. */
+const FLAT_GATEWAY_KEYS = ["model", "providers", "maxOutputPricePerM"];
+
+/**
+ * A line for each role whose settings an old sweep file puts straight under
+ * it (`judge: { model }`). They are the AI Gateway block now, so a run on the
+ * Claude plan does not use them, and the runner says so.
+ */
+export function unusedGatewayNotes(
+  doc: Record<string, unknown>,
+  sweep: Pick<SweepFile, "cloud">,
+  file: string
+): string[] {
+  if (sweep.cloud !== "claude") {
+    return [];
+  }
+  const notes: string[] = [];
+  for (const role of ["judge", "simulatedUser"] as const) {
+    const block = doc[role];
+    if (
+      block === null ||
+      typeof block !== "object" ||
+      Array.isArray(block) ||
+      "gateway" in block
+    ) {
+      continue;
+    }
+    const flat = FLAT_GATEWAY_KEYS.filter((key) => key in block);
+    if (flat.length > 0) {
+      const them = flat.length === 1 ? "it" : "them";
+      notes.push(
+        `${file} sets ${flat.map((key) => `${role}.${key}`).join(", ")} straight under ${role}. That is the AI Gateway block now, so this run on the Claude plan doesn't use ${them}. Run with CLOUD=gateway, or move ${them} under ${role}.gateway.`
+      );
+    }
+  }
+  return notes;
+}
+
 /**
  * The agent turns thinking on or off with one header. Levels such as `high`
  * parse in the sweep schema but would run as plain "on", so they stop here.
@@ -96,6 +135,8 @@ export function thinkingProblems(sweep: Pick<SweepFile, "thinking">): string[] {
 export interface LoadedSweep {
   /** The sweep file's name, such as `smoke`. */
   name: string;
+  /** Lines the runner prints about the file, such as a setting this run does not use. */
+  notes: string[];
   /** Variables whose model lists replaced the file's. */
   overrides: string[];
   /** Absolute path of the YAML file. */
@@ -105,6 +146,8 @@ export interface LoadedSweep {
 }
 
 export interface SweepOverrides {
+  /** From `--cloud`. It wins over `cloud` in the file. */
+  cloud?: Cloud;
   /** From `--compare`. It wins over `compare` in the file. */
   compare?: string;
 }
@@ -135,10 +178,11 @@ export async function loadSweep(
     throw error;
   }
   const { applied, doc: withModels } = applyModelOverrides(doc, env);
-  const withOverrides =
-    overrides.compare === undefined
-      ? withModels
-      : { ...withModels, compare: overrides.compare };
+  const withOverrides = {
+    ...withModels,
+    ...(overrides.cloud === undefined ? {} : { cloud: overrides.cloud }),
+    ...(overrides.compare === undefined ? {} : { compare: overrides.compare }),
+  };
   const sweep = parseSweepFile(withOverrides, `sweep file ${name}.yaml`);
   const problems = thinkingProblems(sweep);
   if (problems.length > 0) {
@@ -146,7 +190,14 @@ export async function loadSweep(
       `Invalid sweep file ${name}.yaml\n  ${problems.join("\n  ")}`
     );
   }
-  return { name, overrides: applied, path, setups: expandSetups(sweep), sweep };
+  return {
+    name,
+    notes: unusedGatewayNotes(withOverrides, sweep, `${name}.yaml`),
+    overrides: applied,
+    path,
+    setups: expandSetups(sweep),
+    sweep,
+  };
 }
 
 const fractionPattern = /\.\d+Z$/u;
