@@ -5,8 +5,8 @@
 # commit, that means its message and the files it adds or changes.
 #
 # The file is gitignored and must be UTF-8. Each line is one keyword, matched
-# as plain text in any case. Blank lines and lines that start with # are
-# skipped. A keyword can't hold \E, which git grep can't find. A worktree
+# as a whole word in any case, so a short name inside a longer word doesn't
+# count. Blank lines and lines that start with # are skipped. A keyword can't hold \E, which git grep can't find. A worktree
 # without its own copy uses the one in the main checkout. With no file, as in
 # CI and a fresh clone, the check passes with a note.
 #
@@ -104,7 +104,9 @@ matches() {
 
 # Prints each line it reads with every stretch of text that any keyword covers
 # replaced by ***. Masking all keywords at once means a keyword inside another,
-# such as a first name and a full name, can't leave part of the longer one.
+# such as a first name and a full name, can't leave part of the longer one. It
+# and the last guards match inside longer words too, so they hide more than the
+# search finds.
 mask() {
   awk '
     NR == FNR { keywords[n++] = tolower($0); next }
@@ -158,7 +160,7 @@ release_warnings() {
 locate() {
   where=$1
   shift
-  matches git -C "$root" --literal-pathspecs grep -n -z -i -F --no-color -f "$patterns" "$where" -- "$@" >"$work/grep"
+  matches git -C "$root" --literal-pathspecs grep -n -z -i -F -w --no-color -f "$patterns" "$where" -- "$@" >"$work/grep"
   LC_ALL=C tr '\0' '\034' <"$work/grep" | LC_ALL=C awk -v where="$where" '
     BEGIN { FS = "\034" }
     NF >= 3 { path = $1; at = ":" $2 }
@@ -172,7 +174,7 @@ locate() {
 # Adds each path in the newline-separated list $1 that holds a keyword to the
 # report, after $2.
 search_paths() {
-  matches grep -a -i -F -f "$patterns" "$1" >"$work/hits"
+  matches grep -a -i -F -w -f "$patterns" "$1" >"$work/hits"
   mask <"$work/hits" | sed "s/^/$2/; s/\$/ (path)/" >>"$found"
 }
 
@@ -222,7 +224,7 @@ fi
 for rev in $revs; do
   short=$(git -C "$root" rev-parse --short "$rev")
   git -C "$root" log -1 --format=%B "$rev" >"$work/message"
-  matches grep -a -i -F -f "$patterns" "$work/message" >"$work/hits"
+  matches grep -a -i -F -w -f "$patterns" "$work/message" >"$work/hits"
   if [ -s "$work/hits" ]; then
     echo "commit $short message" >>"$found"
   fi

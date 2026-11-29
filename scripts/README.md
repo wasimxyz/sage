@@ -105,7 +105,7 @@ It exits with the command’s own exit code, so a failing test still fails `make
 - Their paths
 - Each commit on this branch that no remote has yet: its message, and the files it adds or changes
 
-`.private-keywords` sits at the repo root, and `.gitignore` keeps it out of git. Save it as UTF-8, with one keyword per line, and the check skips blank lines and lines that start with `#`. Each keyword matches as plain text in any case, accented letters included, so `Sam` also matches `same`.
+`.private-keywords` sits at the repo root, and `.gitignore` keeps it out of git. Save it as UTF-8, with one keyword per line, and the check skips blank lines and lines that start with `#`. Each keyword matches as a whole word or phrase in any case, accented letters included. A letter, digit, or underscore on either side stops a match, so `Sam` matches `Sam’s` and `sam-notes.md`, but not `same` or `SamNotes`.
 
 - A worktree without its own copy uses the one in the main checkout.
 - With no file, as in CI and a fresh clone, the check passes and says it skipped. It does the same outside a git checkout.
