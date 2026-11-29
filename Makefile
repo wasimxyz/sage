@@ -1,4 +1,4 @@
-.PHONY: setup check check-native-sdk-version test test-js test-zig test-frontend test-agent test-eval-viewer test-scripts test-security fe-build build dev reset-dev seed-dev seed-local screenshots eval eval-upload eval-viewer-build eval-viewer-dev eval-viewer-start package package-local package-archive precommit
+.PHONY: setup check check-native-sdk-version check-private-keywords test test-js test-zig test-frontend test-agent test-eval-viewer test-scripts test-security fe-build build dev reset-dev seed-dev seed-local screenshots eval eval-upload eval-viewer-build eval-viewer-dev eval-viewer-start package package-local package-archive precommit
 
 # `native build` / `native test` drive this repo's ejected build.zig.
 # Pass the global CLI only when it is actually installed; otherwise
@@ -36,7 +36,13 @@ check-native-sdk-version:
 		exit 1; \
 	fi
 
-check: check-native-sdk-version
+# Fail when a keyword from the gitignored .private-keywords file shows up in a
+# file, a path, or a commit no remote has yet. With no file, as in CI, it
+# passes with a note. `make check` and `make test` both run it.
+check-private-keywords:
+	$(HOLD) sh scripts/private-keywords.sh
+
+check: check-private-keywords check-native-sdk-version
 	sh scripts/release-version.sh
 	native check
 	npm --prefix frontend run check
@@ -54,7 +60,7 @@ TEST_JS_GROUPS := test-frontend test-agent test-eval-viewer test-scripts test-se
 HOLD_OUTPUT := HOLD="sh scripts/held-output.sh"
 
 test:
-	@$(MAKE) --no-print-directory -k -j $(HOLD_OUTPUT) test-zig $(TEST_JS_GROUPS)
+	@$(MAKE) --no-print-directory -k -j $(HOLD_OUTPUT) test-zig $(TEST_JS_GROUPS) check-private-keywords
 
 # Every group but the Zig tests. CI runs this on Linux.
 test-js:
@@ -81,6 +87,7 @@ test-scripts:
 	$(HOLD) sh scripts/reset-dev.test.sh
 	$(HOLD) sh scripts/held-output.test.sh
 	$(HOLD) sh scripts/seed-local.test.sh
+	$(HOLD) sh scripts/private-keywords.test.sh
 
 test-security:
 	$(HOLD) node --test --experimental-strip-types security-tests/*.test.ts

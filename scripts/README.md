@@ -1,6 +1,6 @@
 # Scripts
 
-These shell scripts package the Mac app, upload eval reports, reset and seed the dev app, seed Sage Local, and capture screenshots. Each section names the `make` command that runs them.
+These shell scripts package the Mac app, upload eval reports, reset and seed the dev app, seed Sage Local, capture screenshots, and check for private keywords. Each section names the `make` command that runs them.
 
 The eval runner is TypeScript, and it lives in `agent/scripts/eval/`. The seeding steps live in `agent/scripts/`. The canirun catalog refresh lives in `frontend/scripts/`, as [Models](../docs/models.md#how-recommendations-work) explains.
 
@@ -96,6 +96,26 @@ The release workflow runs it with the pushed tag, which must be `v<version>` or 
 `make test` runs its test groups at once, each command through `held-output.sh`. The script holds a command’s output until the command ends. Then it prints a `==>` line with the command, its exit code, and its run time, followed by the output.
 
 It exits with the command’s own exit code, so a failing test still fails `make test`. `make test` runs `held-output.test.sh`, which checks that.
+
+## Private keywords
+
+`make check-private-keywords` runs `private-keywords.sh`, and `make check` and `make test` run it too. It fails when a word or phrase from your `.private-keywords` file shows up in what a push would send:
+
+- The files on disk that git tracks or doesn’t ignore, and staged changes
+- Their paths
+- Each commit on this branch that no remote has yet: its message, and the files it adds or changes
+
+`.private-keywords` sits at the repo root, and `.gitignore` keeps it out of git. Save it as UTF-8, with one keyword per line, and the check skips blank lines and lines that start with `#`. Each keyword matches as plain text in any case, accented letters included, so `Sam` also matches `same`.
+
+- A worktree without its own copy uses the one in the main checkout.
+- With no file, as in CI and a fresh clone, the check passes and says it skipped. It does the same outside a git checkout.
+- If git tracks the file or doesn’t ignore it, or the file isn’t UTF-8, the check fails before it searches. It does the same when a keyword holds `\E`, which `git grep` can’t find.
+
+The report lists paths, line numbers, and commits, and shows each keyword in a path as `***`. It never prints a matching line, and when a keyword would still show, it prints only the count. Git’s own warnings, such as one about a folder it can’t open, get the same mask. That way a coding agent that runs `make check` doesn’t see your words.
+
+To clear a commit, rewrite it before you push. Text that a remote already has fails the check only while it’s on disk, staged, or in a file that an unpushed commit changes.
+
+It doesn’t search other branches, tags, commits a remote already has, symlink targets, or text inside an image. `make test` runs `private-keywords.test.sh`, which checks the script against throwaway repos and made-up keywords.
 
 ## Eval
 

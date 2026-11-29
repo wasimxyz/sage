@@ -11,8 +11,11 @@ This page explains how the lock and encryption are tested: the unit suite, the s
 - The agent tests: eval fixtures, the eval runner in `agent/scripts/eval/` (including the order it loads settings in), scripts such as the dev auth hook, and the encrypted session storage in `agent/packages/world-encrypted-local`
 - The eval viewer unit tests in `eval-viewer/lib/reports/`
 - The security tests in `security-tests/`
+- The private keyword check
 
-`make check` validates `app.json`, checks the pinned Native SDK CLI version, and runs the lint and type checks for the frontend, the agent, and the eval viewer.
+`make check` runs the private keyword check, validates `app.json`, checks the pinned Native SDK CLI version, and runs the lint and type checks for the frontend, the agent, and the eval viewer.
+
+The private keyword check fails when a word from your gitignored `.private-keywords` file shows up in the repo or in a commit no remote has yet. Its report shows only where each one is. [Scripts](../../scripts/README.md#private-keywords) has the details.
 
 ## The Zig suite
 
