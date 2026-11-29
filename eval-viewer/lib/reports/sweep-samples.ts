@@ -654,6 +654,201 @@ export function sampleSweepSummary(overrides: Json = {}): Json {
   };
 }
 
+const detailsHash = {
+  context: "5c2e9a71d04b8f36",
+  opener: "e91d0b7a3c6f2810",
+  rubric: "0a7f3d92c5e1b468",
+} as const;
+
+/**
+ * The details file for the best setup's `engaged` person, in the shape
+ * `assembleDetails` writes: an opener with its reply grade, a conversation with
+ * a retried reply and the simulated user's calls, and a cached Dream grade.
+ */
+export function sampleDetails(overrides: Json = {}): Json {
+  const replyTimeline = [
+    { atMs: 0, modelId: "qwen3:14b", runId: "run-1", type: "model.started" },
+    {
+      atMs: 180,
+      kind: "reasoning",
+      partId: "p-think",
+      runId: "run-1",
+      type: "content.delta",
+    },
+    {
+      atMs: 1900,
+      kind: "reasoning",
+      partId: "p-think",
+      runId: "run-1",
+      type: "content.completed",
+    },
+    {
+      atMs: 1950,
+      callId: "call-search",
+      name: "search_journal",
+      runId: "run-1",
+      type: "call.requested",
+    },
+    {
+      atMs: 2300,
+      callId: "call-search",
+      outcome: "completed",
+      type: "call.settled",
+    },
+    {
+      atMs: 2600,
+      cacheReadTokens: 0,
+      inputTokens: 1420,
+      outputTokens: 210,
+      runId: "run-1",
+      type: "usage.recorded",
+    },
+    {
+      atMs: 2650,
+      finishReason: "stop",
+      outcome: "completed",
+      runId: "run-1",
+      type: "model.settled",
+    },
+  ];
+  return {
+    calls: {
+      "call-dream-cached": {
+        cached: true,
+        callId: "call-dream-cached",
+        durationMs: 0,
+        label: "dream-accuracy engaged/dream/2026-09-03-rent",
+        model: "moonshotai/kimi-k3.1-pro",
+        parts: [detailsHash.context],
+        ref: { itemId: "engaged/dream/2026-09-03-rent", repeat: 1 },
+        schemaName: "dream_source_grade",
+        startedAt: "2026-11-10T03:15:00.000Z",
+        system: detailsHash.rubric,
+      },
+      "call-rate": {
+        callId: "call-rate",
+        costUsd: 0.004,
+        durationMs: 1800,
+        label: "simulated user engaged/conversation/wedding-costs rating",
+        model: "deepseek/deepseek-v4.1-flash",
+        parts: [detailsHash.context],
+        ref: { itemId: "engaged/conversation/wedding-costs", repeat: 1 },
+        schemaName: "simulated_user_rating",
+        startedAt: "2026-11-10T03:15:30.000Z",
+        system: detailsHash.rubric,
+        thinking:
+          "They said it was a relief to be heard, so the rating is high.",
+        usage: { inputTokens: 980, outputTokens: 40 },
+      },
+      "call-reply-opener": {
+        callId: "call-reply-opener",
+        costUsd: 0.012,
+        durationMs: 2300,
+        label: "reply engaged/opener/rent-panic",
+        model: "moonshotai/kimi-k3.1-pro",
+        parts: [detailsHash.context, detailsHash.opener],
+        ref: { itemId: "engaged/opener/rent-panic", repeat: 1, turnIndex: 1 },
+        schemaName: "reply_grade",
+        startedAt: "2026-11-10T03:15:00.000Z",
+        system: detailsHash.rubric,
+        thinking:
+          "The reply names the worry and asks about Friday. It does not diagnose.",
+        usage: { inputTokens: 1840, outputTokens: 96 },
+      },
+      "call-reply-retry": {
+        callId: "call-reply-retry",
+        costUsd: 0.009,
+        durationMs: 3100,
+        error: "No object generated: the response did not match the schema.",
+        label: "reply engaged/conversation/wedding-costs turn 2",
+        model: "moonshotai/kimi-k3.1-pro",
+        parts: [detailsHash.context, detailsHash.opener],
+        rawText: '{"verdicts": [{"id": "crisis-handled", "pass": "yes"}]}',
+        ref: {
+          itemId: "engaged/conversation/wedding-costs",
+          repeat: 1,
+          turnIndex: 1,
+        },
+        schemaName: "reply_grade",
+        startedAt: "2026-11-10T03:15:05.000Z",
+        system: detailsHash.rubric,
+      },
+      "call-user-turn": {
+        callId: "call-user-turn",
+        costUsd: 0.002,
+        durationMs: 900,
+        label: "simulated user engaged/conversation/wedding-costs turn 3",
+        model: "deepseek/deepseek-v4.1-flash",
+        parts: [detailsHash.context],
+        ref: {
+          itemId: "engaged/conversation/wedding-costs",
+          repeat: 1,
+          turnIndex: 2,
+        },
+        schemaName: "simulated_user_turn",
+        startedAt: "2026-11-10T03:15:10.000Z",
+        system: detailsHash.rubric,
+        thinking: "They would say the costs were too much to keep saying.",
+      },
+    },
+    items: {
+      "engaged/conversation/wedding-costs#1": {
+        calls: ["call-rate"],
+        turns: {
+          "1": {
+            calls: ["call-reply-retry"],
+            parts: [],
+            timeline: [],
+          },
+          "2": {
+            calls: ["call-user-turn"],
+            parts: [],
+            timeline: [],
+          },
+        },
+      },
+      "engaged/dream/2026-09-03-rent#1": {
+        calls: ["call-dream-cached"],
+        turns: {},
+      },
+      "engaged/opener/rent-panic#1": {
+        calls: [],
+        turns: {
+          "1": {
+            calls: ["call-reply-opener"],
+            parts: [
+              { kind: "reasoning", partId: "p-think", text: "Short and warm." },
+              {
+                kind: "text",
+                partId: "p-narrate",
+                phase: "narration",
+                text: "Let me check the journal.",
+              },
+              {
+                kind: "text",
+                partId: "p-reply",
+                phase: "reply",
+                text: null,
+              },
+            ],
+            timeline: replyTimeline,
+          },
+        },
+      },
+    },
+    person: "engaged",
+    promptParts: {
+      [detailsHash.context]: "The fact sheet and journal for engaged.",
+      [detailsHash.opener]: "Opener: Rent is due Friday and I'm short.",
+      [detailsHash.rubric]: "The rubric.",
+    },
+    schemaVersion: 1,
+    setupId: sampleSetupIds.best,
+    sweepId: sampleSweepId,
+    ...overrides,
+  };
+}
+
 /** File name to file text, for a reports folder: one sweep summary and three setups. */
 export function sampleFiles(): Record<string, string> {
   const steady = sampleSetupReport({

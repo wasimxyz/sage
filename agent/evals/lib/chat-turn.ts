@@ -8,6 +8,7 @@
  */
 import type { EveEvalToolCall } from "eve/evals";
 
+import { writeTurnDetails } from "./details.ts";
 import { type ItemRef, recordCheck, type ScoreHost } from "./record.ts";
 import type {
   Journal,
@@ -196,6 +197,8 @@ export async function runChatQuestion(
     failure = errorText(error);
   }
   recordTurnWorks(t, item, setup, sent, failure);
+  // The reply is the transcript row's turn 1, the one after the message.
+  writeTurnDetails(item, 1, sent?.turn.events ?? []);
   if (sent !== undefined) {
     recordSearchChecks(t, item, chat, setup, sent.turn);
   }

@@ -10,6 +10,7 @@ import { formatJournalContext } from "../lib/judge-context.ts";
 import { personEvals, tagsFor } from "../lib/pass.ts";
 import { compareCurrentAndStale, currentOutranksStale } from "../lib/rank.ts";
 import {
+  type ItemRef,
   itemMetadata,
   makeItem,
   personItemId,
@@ -44,7 +45,7 @@ export default await personEvals("extraction", ({ pass, person }) => {
   const gradeCurrentState = (
     fact: { reference: string; stale?: string },
     empty: boolean,
-    label: string,
+    item: ItemRef,
     output: string
   ): Promise<Graded> | undefined => {
     if (fact.stale === undefined) {
@@ -55,8 +56,9 @@ export default await personEvals("extraction", ({ pass, person }) => {
       : gradeExtraction({
           context,
           current: fact.reference,
-          label: `current-state ${label}`,
+          label: `current-state ${item.itemId}`,
           output,
+          ref: { itemId: item.itemId, repeat: item.repeat },
           stale: fact.stale,
         });
   };
@@ -119,9 +121,10 @@ export default await personEvals("extraction", ({ pass, person }) => {
                 context,
                 label: `fact-factuality ${item.itemId}`,
                 output,
+                ref: { itemId: item.itemId, repeat: item.repeat },
                 reference: fact.reference,
               }),
-          gradeCurrentState(fact, texts.length === 0, item.itemId, output),
+          gradeCurrentState(fact, texts.length === 0, item, output),
         ]);
         recordGraded(
           t,
@@ -191,6 +194,7 @@ export default await personEvals("extraction", ({ pass, person }) => {
                 context,
                 label: `event-factuality ${item.itemId}`,
                 output: texts.join("\n"),
+                ref: { itemId: item.itemId, repeat: item.repeat },
                 reference: event.reference,
               });
         recordGraded(

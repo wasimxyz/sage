@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { mock } from "node:test";
@@ -7,6 +7,12 @@ import test, { mock } from "node:test";
 import { MockLanguageModelV4 } from "ai/test";
 import { z } from "zod";
 
+import {
+  loadJudgeCalls,
+  loadPromptParts,
+  promptHashOf,
+  sideFilesOf,
+} from "./details.ts";
 import { gradesFileName } from "./dream-grade-cache.ts";
 import { formatFactSheet, formatSourceForJudge } from "./dream-judge-input.ts";
 import {
@@ -22,6 +28,7 @@ import {
   graderFromEnv,
   ITEM_TITLES,
   JUDGE_TEMPERATURE,
+  type JudgeCall,
   NOT_GRADED_SPENDING_CAP,
   RUBRICS,
   type RubricKind,
@@ -32,7 +39,12 @@ import {
 import { journalContextLayout } from "./judge-context.ts";
 import { LEDGER_FILE, reserve, totals } from "./ledger.ts";
 import type { ModelPrice } from "./prices.ts";
-import { ENV_RUN_DIR, ENV_SWEEP_FILE, parseSweepFile } from "./schema.ts";
+import {
+  ENV_RESULTS,
+  ENV_RUN_DIR,
+  ENV_SWEEP_FILE,
+  parseSweepFile,
+} from "./schema.ts";
 
 const referenceTheAnswerKeyPattern =
   /Reference \(the answer key\):\nThe author is engaged/u;
@@ -49,6 +61,7 @@ const notGradedJudgeError2Pattern = /^not graded: judge error:/u;
 const notGradedNoPricePattern = /not graded: no price for nobody\/unlisted/u;
 const setupIdPattern = /^[0-9a-f]{10}$/u;
 const notGradedNoRunPattern = /not graded: no run directory/u;
+const boomPattern = /boom/u;
 
 const couldNotReadTheSweepPattern = /could not read the sweep/u;
 const MODEL_ID = "moonshotai/kimi-k3.1-pro";
@@ -920,5 +933,193 @@ test("graderFromEnv takes the judge model and the cap from the sweep file", asyn
   assert.match(
     readFileSync(join(runDir, "prices.json"), "utf8"),
     acmeJudge1Pattern
+  );
+});
+
+// ---------------------------------------------------------------------------
+// The judge-calls file
+// ---------------------------------------------------------------------------
+
+const FACT_INPUT = {
+  context: "The author is engaged.",
+  label: "fact-factuality sam/fact/2",
+  output: "Jordan is your fiancé.",
+  ref: { itemId: "sam/fact/2", repeat: 1 },
+  reference: "The author is engaged to Jordan.",
+};
+
+/** A results file in a folder of its own, the way a pass has one. */
+function resultsFile(): string {
+  return join(
+    mkdtempSync(join(tmpdir(), "sage-grader-log-")),
+    "grade.results.jsonl"
+  );
+}
+
+/** A reply with its reasoning first, as a reasoning model writes one. */
+function replyingWithReasoning(
+  text: string,
+  reasoning: string
+): MockLanguageModelV4 {
+  return new MockLanguageModelV4({
+    doGenerate: () =>
+      Promise.resolve({
+        ...generateResult(text),
+        content: [
+          { text: reasoning, type: "reasoning" as const },
+          { text, type: "text" as const },
+        ],
+      }),
+  });
+}
+
+test("a judged call is logged with its thinking, its ref, its usage, and its prompt", async () => {
+  const results = resultsFile();
+  const { grader } = graderWith(
+    replyingWithReasoning(verdict(), "Jordan is the fiancé, so it passes."),
+    { callLog: results }
+  );
+  const graded = await grader.factuality(FACT_INPUT);
+  assert.equal(graded.notGraded, false);
+
+  const rows = loadJudgeCalls(sideFilesOf(results).judgeCalls);
+  assert.equal(rows.length, 1);
+  const [row] = rows;
+  assert.equal(row.callId, graded.callId);
+  assert.equal(row.thinking, "Jordan is the fiancé, so it passes.");
+  assert.deepEqual(row.ref, { itemId: "sam/fact/2", repeat: 1 });
+  assert.equal(row.label, FACT_INPUT.label);
+  assert.equal(row.schemaName, "factuality_grade");
+  assert.equal(row.model, MODEL_ID);
+  assert.deepEqual(row.usage, { inputTokens: 1000, outputTokens: 200 });
+  assert.equal(row.rawText, undefined);
+  assert.equal(row.error, undefined);
+
+  // The rubric and the parts are in the prompt-parts file, under the hashes the row names.
+  const texts = new Map(
+    loadPromptParts(sideFilesOf(results).promptParts).map((part) => [
+      part.hash,
+      part.text,
+    ])
+  );
+  assert.equal(row.system, promptHashOf(RUBRICS.factuality));
+  assert.equal(texts.get(row.system), RUBRICS.factuality);
+  assert.equal(row.parts.length, 2);
+  assert.equal(texts.get(row.parts[0]), "The author is engaged.");
+});
+
+test("a wrong-format answer is logged with its raw text and its error", async () => {
+  const results = resultsFile();
+  const { grader } = graderWith(mockReplying("Yes, the author is engaged."), {
+    callLog: results,
+  });
+  const graded = await grader.factuality(FACT_INPUT);
+  assert.equal(graded.notGraded, true);
+
+  const [row] = loadJudgeCalls(sideFilesOf(results).judgeCalls);
+  assert.equal(row.rawText, "Yes, the author is engaged.");
+  assert.ok((row.error ?? "").length > 0);
+  assert.equal(row.thinking, undefined);
+});
+
+test("a call that fails outright is logged with its error and no cost", async () => {
+  const results = resultsFile();
+  const { grader } = graderWith(mockThrowing(new Error("boom")), {
+    callLog: results,
+  });
+  const graded = await grader.factuality(FACT_INPUT);
+  assert.equal(graded.notGraded, true);
+
+  const [row] = loadJudgeCalls(sideFilesOf(results).judgeCalls);
+  assert.match(row.error ?? "", boomPattern);
+  assert.equal(row.costUsd, 0);
+  assert.equal(row.rawText, undefined);
+});
+
+test("two calls about the same person write the fact sheet once", async () => {
+  const results = resultsFile();
+  const { grader } = graderWith(mockReplying(verdict()), { callLog: results });
+  await grader.factuality(FACT_INPUT);
+  await grader.factuality({
+    ...FACT_INPUT,
+    label: "fact-factuality sam/fact/3",
+    ref: { itemId: "sam/fact/3", repeat: 1 },
+  });
+
+  assert.equal(loadJudgeCalls(sideFilesOf(results).judgeCalls).length, 2);
+  const sheet = promptHashOf("The author is engaged.");
+  const written = loadPromptParts(sideFilesOf(results).promptParts).filter(
+    (part) => part.hash === sheet
+  );
+  assert.equal(written.length, 1);
+});
+
+test("a grader with no results file logs nothing", async () => {
+  const elsewhere = resultsFile();
+  const { grader } = graderWith(mockReplying(verdict()));
+  const graded = await grader.factuality(FACT_INPUT);
+  assert.equal(graded.notGraded, false);
+  assert.equal(existsSync(sideFilesOf(elsewhere).judgeCalls), false);
+  assert.equal(existsSync(sideFilesOf(elsewhere).promptParts), false);
+});
+
+test("a Dream grade served from the cache is logged as a call that spent nothing", () => {
+  const results = resultsFile();
+  const { grader } = graderWith(mockReplying(verdict()), { callLog: results });
+  const call: JudgeCall<typeof factualityGradeSchema> = {
+    instructions: RUBRICS.dreamSource,
+    item: "Source: the entry says so.",
+    label: "dream-accuracy sam/dream/x",
+    ref: { itemId: "sam/dream/x", repeat: 1 },
+    schema: factualityGradeSchema,
+    schemaName: "dream_source_grade",
+  };
+  const callId = grader.recordCached?.(call, "The source says so.");
+  assert.ok(callId);
+
+  const [row] = loadJudgeCalls(sideFilesOf(results).judgeCalls);
+  assert.equal(row.callId, callId);
+  assert.equal(row.cached, true);
+  assert.equal(row.costUsd, 0);
+  assert.equal(row.thinking, "The source says so.");
+  assert.deepEqual(row.ref, { itemId: "sam/dream/x", repeat: 1 });
+});
+
+test("a cached Dream grade with no results file returns no call id and writes nothing", () => {
+  const elsewhere = resultsFile();
+  const { grader } = graderWith(mockReplying(verdict()));
+  const call: JudgeCall<typeof factualityGradeSchema> = {
+    instructions: RUBRICS.dreamSource,
+    item: "Source.",
+    label: "dream-accuracy sam/dream/x",
+    schema: factualityGradeSchema,
+    schemaName: "dream_source_grade",
+  };
+  assert.equal(grader.recordCached?.(call), undefined);
+  assert.equal(existsSync(sideFilesOf(elsewhere).judgeCalls), false);
+});
+
+test("graderFromEnv logs beside the pass's results file, and logs nothing without one", () => {
+  const results = resultsFile();
+  const call: JudgeCall<typeof factualityGradeSchema> = {
+    instructions: RUBRICS.dreamSource,
+    item: "Source.",
+    label: "dream-accuracy sam/dream/x",
+    schema: factualityGradeSchema,
+    schemaName: "dream_source_grade",
+  };
+  const env = {
+    [ENV_RUN_DIR]: tempRunDir(),
+    [ENV_SWEEP_FILE]: sweepFile({ judge: { model: "acme/judge-1" } }),
+  };
+  const bare = graderFromEnv(env);
+  assert.equal(bare.recordCached?.(call), undefined);
+
+  const logged = graderFromEnv({ ...env, [ENV_RESULTS]: results });
+  const callId = logged.recordCached?.(call);
+  assert.ok(callId);
+  assert.deepEqual(
+    loadJudgeCalls(sideFilesOf(results).judgeCalls).map((row) => row.callId),
+    [callId]
   );
 });

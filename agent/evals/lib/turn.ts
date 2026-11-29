@@ -25,7 +25,16 @@ import type {
   EveEvalToolCall,
   EveEvalTurn,
 } from "eve/evals";
-import type { Setup, ToolCall, TurnTiming } from "./schema.ts";
+import {
+  type Setup,
+  TIMELINE_EVENT_TYPES,
+  type TimelineEntry,
+  type TimelineEventType,
+  type ToolCall,
+  type TurnPart,
+  type TurnPartKind,
+  type TurnTiming,
+} from "./schema.ts";
 import { setupHeaders } from "./setup.ts";
 
 /** Anything with eve's `send`: the eval context `t`, or a session. */
@@ -210,6 +219,190 @@ export function measureTurn(events: readonly TimedEvent[]): TurnMeasure {
       totalMs: Math.max(Math.max(...times) - startMs, 0),
     },
   };
+}
+
+/** A turn's reasoning and text parts, and its short timeline, as `schema.ts` defines them. */
+export interface TurnDetails {
+  parts: TurnPart[];
+  timeline: TimelineEntry[];
+}
+
+function textOf(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+function countOf(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value
+    : undefined;
+}
+
+function recordOf(value: unknown): Record<string, unknown> {
+  return isRecord(value) ? value : {};
+}
+
+function partKindOf(value: unknown): TurnPartKind | undefined {
+  if (value === "reasoning" || value === "text") {
+    return value;
+  }
+  return undefined;
+}
+
+/** The reasoning and text parts that finished in the turn, in the order they finished. */
+function turnPartsOf(events: readonly TimedEvent[]): TurnPart[] {
+  return events.flatMap((event) => {
+    const kind = partKindOf(field(event, "kind"));
+    const partId = textOf(field(event, "partId"));
+    if (event.type !== "content.completed" || kind === undefined) {
+      return [];
+    }
+    if (partId === undefined) {
+      return [];
+    }
+    const phase = textOf(field(event, "phase"));
+    return [
+      {
+        kind,
+        partId,
+        ...(phase === undefined ? {} : { phase }),
+        text: textOf(field(event, "value")) ?? null,
+      },
+    ];
+  });
+}
+
+/** The timeline's type of an event, or undefined for an event the timeline does not keep. */
+function timelineTypeOf(type: string): TimelineEventType | undefined {
+  return TIMELINE_EVENT_TYPES.find((known) => known === type);
+}
+
+/** Drops the fields an event did not have, so each entry holds only what it carries. */
+function entryOf(fields: Record<string, unknown>): TimelineEntry {
+  return Object.fromEntries(
+    Object.entries(fields).filter(([, value]) => value !== undefined)
+  ) as TimelineEntry;
+}
+
+/**
+ * One kept event as a timeline entry. Ids, model ids, outcomes, finish reasons,
+ * tool names, and token counts are kept. A delta keeps its part's id, kind, and
+ * phase, and a finished part keeps no text, so no event carries the words it
+ * streamed.
+ */
+function timelineEntryOf(
+  type: TimelineEventType,
+  event: TimedEvent,
+  atMs: number,
+  part: { kind: string | undefined; phase: string | undefined }
+): TimelineEntry {
+  const owner = recordOf(field(event, "owner"));
+  const usage = recordOf(field(event, "usage"));
+  switch (type) {
+    case "model.started":
+      return entryOf({
+        atMs,
+        attempt: countOf(field(event, "attempt")),
+        modelId: textOf(field(event, "modelId")),
+        runId: textOf(field(event, "runId")),
+        type,
+      });
+    case "model.retried":
+      return entryOf({
+        atMs,
+        attempt: countOf(field(event, "attempt")),
+        runId: textOf(field(event, "runId")),
+        type,
+      });
+    case "model.settled":
+      return entryOf({
+        atMs,
+        finishReason: textOf(field(event, "finishReason")),
+        generationId: textOf(field(event, "generationId")),
+        outcome: textOf(field(event, "outcome")),
+        runId: textOf(field(event, "runId")),
+        type,
+      });
+    case "call.requested":
+      return entryOf({
+        atMs,
+        callId: textOf(field(event, "callId")),
+        name: textOf(recordOf(field(event, "capability")).name),
+        runId: textOf(owner.runId),
+        type,
+      });
+    case "call.settled":
+      return entryOf({
+        atMs,
+        callId: textOf(field(event, "callId")),
+        outcome: textOf(field(event, "outcome")),
+        type,
+      });
+    case "usage.recorded":
+      return entryOf({
+        atMs,
+        cacheReadTokens: countOf(usage.cacheReadTokens),
+        cacheWriteTokens: countOf(usage.cacheWriteTokens),
+        callId: textOf(owner.callId),
+        inputTokens: countOf(usage.inputTokens),
+        outputTokens: countOf(usage.outputTokens),
+        runId: textOf(owner.runId),
+        type,
+      });
+    case "content.completed":
+    case "content.delta":
+      return entryOf({
+        atMs,
+        kind: part.kind,
+        partId: textOf(field(event, "partId")),
+        phase: part.phase,
+        runId: textOf(field(event, "runId")),
+        type,
+      });
+    default:
+      return entryOf({ atMs, type });
+  }
+}
+
+/**
+ * The parts and the timeline of the last turn in `events`, from the same events
+ * `measureTurn` reads. The timeline's times run from the turn's first timed
+ * event. It keeps the first `content.delta` of each part and no other delta.
+ * A delta carries no phase, so it takes its part's from the part's completion.
+ */
+export function turnDetailsOf(events: readonly TimedEvent[]): TurnDetails {
+  const turnEvents = lastTurnEvents(events);
+  const [startMs] = turnEvents.flatMap((event) => timeOf(event) ?? []);
+  const kinds = partKinds(turnEvents);
+  const parts = turnPartsOf(turnEvents);
+  const phases = new Map(parts.map((part) => [part.partId, part.phase]));
+  const deltaParts = new Set<string>();
+  const timeline: TimelineEntry[] = [];
+  for (const event of turnEvents) {
+    const at = timeOf(event);
+    const type = timelineTypeOf(event.type);
+    if (at === undefined || startMs === undefined || type === undefined) {
+      continue;
+    }
+    const partId = textOf(field(event, "partId"));
+    if (type === "content.delta") {
+      if (partId === undefined || deltaParts.has(partId)) {
+        continue;
+      }
+      deltaParts.add(partId);
+    }
+    const part = {
+      kind:
+        textOf(field(event, "kind")) ??
+        (partId === undefined ? undefined : textOf(kinds.get(partId))),
+      phase:
+        textOf(field(event, "phase")) ??
+        (partId === undefined ? undefined : phases.get(partId)),
+    };
+    timeline.push(
+      timelineEntryOf(type, event, Math.max(at - startMs, 0), part)
+    );
+  }
+  return { parts, timeline };
 }
 
 /**

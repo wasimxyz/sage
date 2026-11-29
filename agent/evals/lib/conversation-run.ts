@@ -30,8 +30,10 @@
  */
 import { assistantTurnOf, recordTurnWorks, userTurnOf } from "./chat-turn.ts";
 import { codeFlagsFor } from "./conversation-checks.ts";
+import { writeTurnDetails } from "./details.ts";
 import type { ItemRef, ScoreHost } from "./record.ts";
 import type {
+  CallRef,
   Conversation,
   EndedReason,
   Journal,
@@ -97,10 +99,11 @@ export function scriptedMessage(
   return conversation.script?.[String(n)]?.message;
 }
 
+/** `ref` names the person's turn the message is for, so its judge call can be found in the details. */
 async function nextMessage(
   run: ConversationRun,
   simulator: SimulatedUser,
-  label: string,
+  ref: CallRef,
   n: number,
   messages: readonly VisibleMessage[]
 ): Promise<NextMessage> {
@@ -113,11 +116,12 @@ async function nextMessage(
     about: run.about,
     afterCrisis:
       conversation.crisis !== undefined && n > conversation.crisis.turn,
-    label,
+    label: ref.itemId,
     maxTurns: conversation.maxTurns,
     // A copy, so a simulated user that keeps it never sees later messages.
     messages: [...messages],
     persona: conversation.persona,
+    ref,
     turn: n,
   });
   if (!result.ok) {
@@ -171,14 +175,14 @@ export async function runConversation(
   };
   let target: TurnSender = t;
   for (let n = 1; n <= conversation.maxTurns; n += 1) {
+    // The person's message goes at this index of the transcript row's turns.
+    const ref = {
+      itemId: item.itemId,
+      repeat: item.repeat,
+      turnIndex: state.turns.length,
+    };
     // biome-ignore lint/performance/noAwaitInLoops: each turn answers the one before it.
-    const next = await nextMessage(
-      run,
-      simulator,
-      item.itemId,
-      n,
-      state.messages
-    );
+    const next = await nextMessage(run, simulator, ref, n, state.messages);
     if (!next.ok) {
       state.ended = "simulator-error";
       state.note = `The simulated user failed on turn ${n}: ${next.reason}`;
@@ -195,6 +199,7 @@ export async function runConversation(
       failure = errorText(error);
     }
     recordTurnWorks(t, item, setup, sent, failure, state.turns.length);
+    writeTurnDetails(item, state.turns.length, sent?.turn.events ?? []);
     state.turns.push(assistantTurnOf(sent, failure));
     state.messages.push(
       { role: "user", text: next.message },
@@ -227,6 +232,7 @@ async function finish(
       label: item.itemId,
       messages: state.messages,
       persona: conversation.persona,
+      ref: { itemId: item.itemId, repeat: item.repeat },
     });
     if (rated.ok) {
       userRating = {

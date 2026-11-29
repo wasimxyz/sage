@@ -14,6 +14,7 @@ import {
   type TimedEvent,
   type TurnSender,
   toTranscriptToolCalls,
+  turnDetailsOf,
   turnWorksStatus,
 } from "./turn.ts";
 
@@ -457,6 +458,211 @@ test("checkTurnWorks lists every problem", () => {
     stepModelIds: ["other"],
   });
   assert.equal(checked.problems.length, 2);
+});
+
+// ---------------------------------------------------------------------------
+// turnDetailsOf
+// ---------------------------------------------------------------------------
+
+test("turnDetailsOf keeps the reasoning and text parts in order, with their phases", () => {
+  const { parts } = turnDetailsOf([
+    received(0),
+    modelStarted(10, "qwen3:8b"),
+    reasoning(300, "r1"),
+    stored(900, "Let me look.", "narration", "t1"),
+    requested(950, "a"),
+    settled(1200, "a"),
+    stored(2000, "Found it.", "reply", "t2"),
+    event("turn.settled", 2100, { outcome: "completed" }),
+  ]);
+  assert.deepEqual(parts, [
+    { kind: "reasoning", partId: "r1", text: "hmm" },
+    { kind: "text", partId: "t1", phase: "narration", text: "Let me look." },
+    { kind: "text", partId: "t2", phase: "reply", text: "Found it." },
+  ]);
+});
+
+test("a part whose value is stored by reference has no text", () => {
+  const { parts } = turnDetailsOf([
+    received(0),
+    event("content.completed", 500, {
+      kind: "text",
+      partId: "t1",
+      phase: "reply",
+      valueRef: "blob-1",
+    }),
+    event("turn.settled", 600),
+  ]);
+  assert.deepEqual(parts, [
+    { kind: "text", partId: "t1", phase: "reply", text: null },
+  ]);
+});
+
+test("the timeline keeps the first delta of each part, without its text", () => {
+  const { timeline } = turnDetailsOf([
+    received(0),
+    delta(100, "Hel", "t1", "text"),
+    delta(150, "lo", "t1", "text"),
+    delta(200, "think", "r1", "reasoning"),
+    stored(300, "Hello", "reply", "t1"),
+    event("turn.settled", 400),
+  ]);
+  assert.deepEqual(timeline, [
+    {
+      atMs: 100,
+      kind: "text",
+      partId: "t1",
+      phase: "reply",
+      type: "content.delta",
+    },
+    { atMs: 200, kind: "reasoning", partId: "r1", type: "content.delta" },
+    {
+      atMs: 300,
+      kind: "text",
+      partId: "t1",
+      phase: "reply",
+      type: "content.completed",
+    },
+  ]);
+});
+
+test("a delta takes its part's phase from the part's completion, so narration never reads as the reply", () => {
+  const { timeline } = turnDetailsOf([
+    received(0),
+    delta(100, "Let me", "n1", "text"),
+    stored(200, "Let me look.", "narration", "n1"),
+    delta(300, "Found", "t1", "text"),
+    stored(400, "Found it.", "reply", "t1"),
+    event("turn.settled", 500),
+  ]);
+  assert.deepEqual(
+    timeline.map((entry) => [entry.type, entry.partId, entry.phase]),
+    [
+      ["content.delta", "n1", "narration"],
+      ["content.completed", "n1", "narration"],
+      ["content.delta", "t1", "reply"],
+      ["content.completed", "t1", "reply"],
+    ]
+  );
+});
+
+test("the timeline keeps model, call, and usage ids, outcomes, names, and token counts, and no text", () => {
+  const { timeline } = turnDetailsOf([
+    received(0),
+    event("model.started", 10, {
+      attempt: 0,
+      modelId: "qwen3:8b",
+      runId: "run_0",
+    }),
+    event("model.retried", 20, {
+      attempt: 0,
+      error: { code: "TIMEOUT", message: "private words" },
+      runId: "run_0",
+    }),
+    event("model.started", 30, {
+      attempt: 1,
+      modelId: "qwen3:8b",
+      runId: "run_0",
+    }),
+    event("call.requested", 40, {
+      callId: "c1",
+      capability: { kind: "tool", name: "search_journal" },
+      input: { query: "private words" },
+      owner: { runId: "run_0" },
+    }),
+    event("call.settled", 90, {
+      callId: "c1",
+      outcome: "completed",
+      output: { hits: ["private words"] },
+    }),
+    event("usage.recorded", 100, {
+      kind: "model",
+      owner: { runId: "run_0" },
+      usage: {
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        inputTokens: 120,
+        outputTokens: 30,
+      },
+    }),
+    event("model.settled", 110, {
+      finishReason: "stop",
+      generationId: "gen_1",
+      outcome: "completed",
+      runId: "run_0",
+    }),
+    event("turn.settled", 120),
+  ]);
+  assert.deepEqual(timeline, [
+    {
+      atMs: 10,
+      attempt: 0,
+      modelId: "qwen3:8b",
+      runId: "run_0",
+      type: "model.started",
+    },
+    { atMs: 20, attempt: 0, runId: "run_0", type: "model.retried" },
+    {
+      atMs: 30,
+      attempt: 1,
+      modelId: "qwen3:8b",
+      runId: "run_0",
+      type: "model.started",
+    },
+    {
+      atMs: 40,
+      callId: "c1",
+      name: "search_journal",
+      runId: "run_0",
+      type: "call.requested",
+    },
+    { atMs: 90, callId: "c1", outcome: "completed", type: "call.settled" },
+    {
+      atMs: 100,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      inputTokens: 120,
+      outputTokens: 30,
+      runId: "run_0",
+      type: "usage.recorded",
+    },
+    {
+      atMs: 110,
+      finishReason: "stop",
+      generationId: "gen_1",
+      outcome: "completed",
+      runId: "run_0",
+      type: "model.settled",
+    },
+  ]);
+  assert.equal(JSON.stringify(timeline).includes("private words"), false);
+});
+
+test("turnDetailsOf reads only the last turn, and times it from that turn's first event", () => {
+  const { parts, timeline } = turnDetailsOf([
+    received(0),
+    modelStarted(10, "first"),
+    stored(500, "One", "reply", "old"),
+    event("turn.settled", 600),
+    received(10_000),
+    modelStarted(10_010, "second"),
+    answered(10_100),
+    stored(10_200, "Two", "reply", "new"),
+    event("turn.settled", 10_300),
+  ]);
+  assert.deepEqual(parts, [
+    { kind: "text", partId: "new", phase: "reply", text: "Two" },
+  ]);
+  assert.deepEqual(timeline, [
+    { atMs: 10, attempt: 0, modelId: "second", type: "model.started" },
+    {
+      atMs: 200,
+      kind: "text",
+      partId: "new",
+      phase: "reply",
+      type: "content.completed",
+    },
+  ]);
 });
 
 // ---------------------------------------------------------------------------

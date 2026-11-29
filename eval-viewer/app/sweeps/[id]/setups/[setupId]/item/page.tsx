@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 
 import { ItemReader } from "@/components/item-reader";
 import { ReportProblem } from "@/components/report-problem";
-import { loadSetupReport } from "@/lib/load-reports";
+import { loadDetails, loadSetupReport } from "@/lib/load-reports";
 import { itemKey, itemShortId } from "@/lib/reports/item-view.ts";
 import { decodeParam, sweepHref } from "@/lib/reports/sweep-view.ts";
 
@@ -78,8 +78,11 @@ export default async function Page({
   if (item === undefined) {
     notFound();
   }
+  // Each person has their own details file. Older runs have none.
+  const details = await loadDetails(data.sweepId, data.setupId, item.person);
   return (
     <ItemReader
+      details={details}
       item={item}
       next={report.items[index + 1]}
       previous={index > 0 ? report.items[index - 1] : undefined}

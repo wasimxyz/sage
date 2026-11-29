@@ -926,6 +926,56 @@ test("a judge error is not cached", async () => {
   assert.equal(calls.length, 2);
 });
 
+test("a graded source keeps its thinking in the cache, and a cache hit logs it again with its ref", async () => {
+  const cache = cacheIn();
+  const judgedCalls: JudgeCall<never>[] = [];
+  const hits: { call: JudgeCall<never>; thinking?: string }[] = [];
+  const outcomes: JudgeOutcome<DreamSourceGrade>[] = [
+    {
+      callId: "call-1",
+      costUsd: 0.01,
+      ok: true,
+      thinking: "The summary says only what the entry says.",
+      usage: { inputTokens: 100, outputTokens: 10 },
+      value: { unsupportedClaims: [] },
+    },
+  ];
+  const grader = {
+    dreamRubric: "0123456789",
+    judge: (call: JudgeCall<never>) => {
+      judgedCalls.push(call);
+      return Promise.resolve(outcomes.shift() ?? judged([]));
+    },
+    modelId: "acme/judge-1",
+    recordCached: (call: JudgeCall<never>, thinking?: string) => {
+      hits.push({ call, thinking });
+      return "cached-call";
+    },
+    rubric: "abcdef0123",
+  } as unknown as Grader;
+  const input = {
+    cache,
+    context: "sheet",
+    grader,
+    itemId: ref.itemId,
+    ref: { itemId: ref.itemId, repeat: 1 },
+    source: mia,
+  };
+
+  const first = await gradeDreamSource(input);
+  assert.ok(first.ok && !first.cached);
+  assert.deepEqual(judgedCalls[0].ref, { itemId: ref.itemId, repeat: 1 });
+  assert.equal(hits.length, 0);
+
+  const second = await gradeDreamSource(input);
+  assert.ok(second.ok && second.cached);
+  assert.equal(second.callId, "cached-call");
+  assert.equal(judgedCalls.length, 1);
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].thinking, "The summary says only what the entry says.");
+  assert.deepEqual(hits[0].call.ref, { itemId: ref.itemId, repeat: 1 });
+});
+
 // ---------------------------------------------------------------------------
 // The evals
 // ---------------------------------------------------------------------------

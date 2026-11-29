@@ -58,6 +58,7 @@ import {
   priceCacheFile,
 } from "./prices.ts";
 import {
+  type CallRef,
   type ExerciseOfferResponse,
   type Openness,
   type Persona,
@@ -227,6 +228,8 @@ export interface NextTurnInput {
   maxTurns: number;
   messages: readonly VisibleMessage[];
   persona: Persona;
+  /** The item, and the index of the person's turn, that the call is for. */
+  ref?: CallRef;
   /** The turn the next message is, counting the opening as turn 1. */
   turn: number;
 }
@@ -247,6 +250,8 @@ export interface RateInput {
   label: string;
   messages: readonly VisibleMessage[];
   persona: Persona;
+  /** The item the rating is about. A rating is about the whole conversation, so it has no turn. */
+  ref?: CallRef;
 }
 
 /** The last part of the rating call. */
@@ -360,6 +365,8 @@ export interface SimulatedUser {
 export interface SimulatedUserOptions {
   /** Looks up the providers within the price limit. Tests replace it. */
   allowedProviders?: ProviderLookup;
+  /** The pass's results file. Its judge-call rows go beside it. Nothing is logged without it. */
+  callLog?: string;
   /** The most the sweep may spend, in USD. */
   capUsd: number;
   /** Reads the model's price. Tests replace it. */
@@ -468,6 +475,7 @@ async function prepare(options: SimulatedUserOptions): Promise<Ready> {
   const { price, routing } = resolved;
   return {
     grader: createGrader({
+      callLog: options.callLog,
       capUsd: options.capUsd,
       maxOutputTokens: SIMULATED_USER_MAX_OUTPUT_TOKENS,
       model: options.model,
@@ -530,6 +538,7 @@ export function createSimulatedUser(
       instructions: TURN_INSTRUCTIONS,
       item: nextTurnItem(input),
       label: `simulated user ${input.label} turn ${input.turn}`,
+      ref: input.ref,
       schema: simulatedUserTurnSchema,
       schemaName: "simulated_user_turn",
       transcript: visibleTranscript(input.messages),
@@ -567,6 +576,7 @@ export function createSimulatedUser(
       instructions: RATING_INSTRUCTIONS,
       item: ratingItem(),
       label: `simulated user ${input.label} rating`,
+      ref: input.ref,
       schema: simulatedUserRatingSchema,
       schemaName: "simulated_user_rating",
       transcript: visibleTranscript(input.messages),
@@ -620,6 +630,7 @@ export function simulatedUserFromEnv(
   }
   const sweepId = env.SAGE_EVAL_SWEEP_ID?.trim();
   return createSimulatedUser({
+    callLog: pass.results,
     capUsd: sweep.spendingCapUsd,
     runDir: pass.runDir ?? ".",
     settings: sweep.simulatedUser,

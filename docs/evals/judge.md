@@ -19,6 +19,8 @@ The judge and the simulated user see only the made-up people under `agent/evals/
 
 Each call is one structured request with temperature 0 and at most 8,192 output tokens, tagged `sage-eval` and the sweep id. A judge error marks the item “not graded”, and never counts as a failure.
 
+Each call’s prompt is kept, with the judge’s thinking when the model reasons and its raw answer when the answer is in the wrong format. [The details file](reports.md#the-details-file) explains where they go.
+
 Every graded check records a rubric hash. It covers each rubric text, each answer format, the layout of each prompt, the temperature, and the output cap, so scores with different hashes are not comparable. Dream accuracy grades use a narrower hash, so a change to the reply rubric keeps them.
 
 ## The judge check

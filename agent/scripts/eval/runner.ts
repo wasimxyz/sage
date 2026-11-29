@@ -39,6 +39,7 @@ import { priceCacheFile } from "../../evals/lib/prices.ts";
 import {
   dreamKeyId,
   type Memory,
+  type ReportDetails,
   type Setup,
   type SetupReport,
   type SweepSummary,
@@ -134,6 +135,7 @@ import {
 } from "./plan.ts";
 import { captureCommand, killAllTracked, terminateAllTracked } from "./proc.ts";
 import {
+  assembleDetails,
   assembleSetupReport,
   assembleSweepSummary,
   describeRanking,
@@ -676,6 +678,7 @@ async function writeAllReports(
   const content = await contentCommit();
   const peopleIds = plan.people.map((person) => person.id);
   const reports: SetupReport[] = [];
+  const details: ReportDetails[] = [];
   for (const setup of plan.setups) {
     const data = collectSetupData(
       ctx.runDir,
@@ -684,6 +687,15 @@ async function writeAllReports(
     );
     if (data.rows.length === 0 && data.transcripts.length === 0) {
       continue;
+    }
+    for (const person of data.details) {
+      details.push(
+        assembleDetails({
+          ...person,
+          setupId: setupIdOf(setup),
+          sweepId: ctx.sweepId,
+        })
+      );
     }
     reports.push(
       assembleSetupReport({
@@ -712,7 +724,7 @@ async function writeAllReports(
     sweepFile: `${loaded.name}.yaml`,
     sweepId: ctx.sweepId,
   });
-  const written = writeReports(ctx.reportsDir, reports, summary);
+  const written = writeReports(ctx.reportsDir, reports, summary, details);
   log(
     `Wrote ${written.length} file${written.length === 1 ? "" : "s"} to ${ctx.reportsDir}`
   );
