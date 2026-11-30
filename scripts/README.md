@@ -1,6 +1,6 @@
 # Scripts
 
-These shell scripts package the Mac app, upload eval reports, reset and seed the dev app, seed Sage Local, capture screenshots, and check for private keywords. Each section names the `make` command that runs them.
+These shell scripts package the Mac app, render its icon, upload eval reports, reset and seed the dev app, seed Sage Local, capture screenshots, and check for private keywords. Each section names the `make` command that runs them.
 
 The eval runner is TypeScript, and it lives in `agent/scripts/eval/`. The seeding steps live in `agent/scripts/`. The canirun catalog refresh lives in `frontend/scripts/`, as [Models](../docs/models.md#how-recommendations-work) explains.
 
@@ -22,6 +22,8 @@ The script then does two things for [dictation](../docs/dictation.md):
 - **The microphone text**: it replaces `NSMicrophoneUsageDescription` in `Info.plist` with “Sage listens only while you dictate. Audio stays on this Mac and is never saved.” using PlistBuddy. `native package` writes its own text, which says “recording”. The script adds the key if `native package` left it out. This step must run before the final signing, because editing the plist after it breaks the seal.
 
 `make test` runs `security-tests/dictation-no-audio.test.ts`, which checks that the plist step and the library copy come before `sign-app.sh`, and that the text matches the one `build.zig` gives the dev build.
+
+It also adds the [app icon](#app-icon) for macOS 26 and later. It copies `assets/Assets.car` into `Contents/Resources/` and sets `CFBundleIconName` to `AppIcon` in `Info.plist`, also before the final signing. It stops if `assets/Assets.car` is missing.
 
 `make package-archive` runs `make package`, then `make release-archive`. That runs these scripts in order on the app that already contains the Chat agent and Node.js:
 
@@ -62,6 +64,18 @@ Apple can’t staple a ZIP, so for an app, `notarize.sh` uploads a ZIP and stapl
 Building the speech library needs the macOS 26 SDK. The release workflow, `.github/workflows/release.yml`, runs on `macos-26` and stops early when the SDK is older.
 
 `ci.yml` stays on `macos-latest`, because `native check` and `native test` do not build the library. On a Mac without that SDK, add `-Dspeech=false` to the build, and Sage runs without the mic.
+
+## App icon
+
+Sage’s icon is a white leaf on a blue sky, with a night sky for dark mode. Its files are in `assets/`:
+
+- `AppIcon.icns`: the light icon at every size. `app.json` lists it, so `native package` ships it as it is. macOS 15 and older show it, and `make dev` shows it in the Dock.
+- `AppIcon.icon`: the Icon Composer source, with a day sky, a night sky, and the leaf. Icon Composer comes with Xcode.
+- `Assets.car`: `AppIcon.icon` compiled. macOS 26 and later show it in place of `AppIcon.icns`. They show the night sky when **Icon & widget style** in System Settings > Appearance is Dark.
+
+`make app-icon` runs `render-app-icon.sh`, which builds all three. It draws `scripts/app-icon.html`, a copy of the icon mockup’s drawing code, in headless Chrome. It writes `AppIcon.icns` and the two skies in `AppIcon.icon`, then compiles `Assets.car` with Xcode’s `actool`. `AppIcon.icon/Assets/leaf.svg` is written by hand.
+
+The script needs Google Chrome and Xcode 26 or later. Run it after you change the page or `AppIcon.icon`, and commit what it writes. Packaging only copies `Assets.car`, so it needs neither.
 
 ## Sage Local
 

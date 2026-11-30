@@ -3760,7 +3760,7 @@ pub fn main(init: std.process.Init) !void {
         .window_title = if (dev_mode) "Sage (dev)" else "Sage",
         .bundle_id = app_id,
         .data_dir = data_dir,
-        .icon_path = "assets/icon.svg",
+        .icon_path = "assets/AppIcon.icns",
         .bridge = app.bridge(dev_mode),
         .builtin_bridge = .{
             .enabled = true,
