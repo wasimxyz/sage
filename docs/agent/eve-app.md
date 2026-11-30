@@ -60,7 +60,7 @@ Sage numbers entries and chats separately, so a plain 12 could be either. The to
 - `get_chat` takes only `chat-12`. An entry id gets an error that says to call `get_journal_entry`, and a plain number gets one that shows the right shape.
 - `facts__search_memories` names each hit’s source the same way, or `you` for a memory you added.
 
-`lib/ids.ts` adds the prefixes. The agent server’s answers keep plain numbers.
+`lib/ids.ts` adds the prefixes. The agent server’s answers keep plain numbers. `instructions.md` tells the model to name an entry or chat by its date in a reply, never by its id.
 
 Sage never gives a deleted entry’s or chat’s id to a new one. So `get_journal_entry` or `get_chat` with an id from an old chat never returns a different entry or chat. [The journal](../journal.md#what-an-entry-holds) and [Chat storage](storage.md#the-tables) cover the counters.
 
