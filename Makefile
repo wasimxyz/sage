@@ -89,6 +89,7 @@ test-scripts:
 	$(HOLD) sh scripts/seed-local.test.sh
 	$(HOLD) sh scripts/private-keywords.test.sh
 	$(HOLD) sh scripts/sign-app.test.sh
+	$(HOLD) sh scripts/unpack-app.test.sh
 
 test-security:
 	$(HOLD) node --test --experimental-strip-types security-tests/*.test.ts
@@ -216,8 +217,8 @@ package-archive: package
 # Developer ID, the app and then the DMG go to Apple's notary service, and the
 # ZIP is made last from the stapled app. Without it, the app stays ad hoc and
 # the notarize and check steps skip. The release workflow runs package and this
-# as separate steps, so no npm install script runs while the signing key is on
-# the runner.
+# in separate jobs, so the signing key is only on a runner that installs no npm
+# package.
 release-archive:
 	sh scripts/sign-app.sh zig-out/package/Sage.app
 	sh scripts/notarize.sh zig-out/package/Sage.app

@@ -4,20 +4,56 @@ on:
   push:
     tags: ["v*"]
 
-permissions:
-  contents: write
+# Each job asks for the token scopes it uses. Only the publish job can write.
+permissions: {}
 
 concurrency:
   group: release
   cancel-in-progress: false
 
+# A runner gets every secret its job uses when the job starts, and a process
+# on the runner can read them from the runner's memory. So a job that uses a
+# signing secret installs no npm package. The build job runs npm install
+# scripts and gets no secret. The sign job installs nothing. The publish job
+# installs the Native SDK CLI and gets only the update key.
 jobs:
-  release:
-    name: Package and publish
+  check-secrets:
+    name: Check the signing secrets
+    # Fail before the long build when a signing secret is missing. This job
+    # checks out nothing and installs nothing.
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the signing secrets
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          NOTARY_API_KEY: ${{ secrets.NOTARY_API_KEY }}
+          NOTARY_API_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
+          NOTARY_API_ISSUER_ID: ${{ secrets.NOTARY_API_ISSUER_ID }}
+        run: |
+          missing=""
+          [ -n "$MACOS_CERTIFICATE_P12" ] || missing="$missing MACOS_CERTIFICATE_P12"
+          [ -n "$MACOS_CERTIFICATE_PASSWORD" ] || missing="$missing MACOS_CERTIFICATE_PASSWORD"
+          [ -n "$NOTARY_API_KEY" ] || missing="$missing NOTARY_API_KEY"
+          [ -n "$NOTARY_API_KEY_ID" ] || missing="$missing NOTARY_API_KEY_ID"
+          [ -n "$NOTARY_API_ISSUER_ID" ] || missing="$missing NOTARY_API_ISSUER_ID"
+          if [ -n "$missing" ]; then
+            echo "These secrets are not set:$missing. docs/release.md explains each one." >&2
+            exit 1
+          fi
+
+  build:
+    name: Build and package
+    needs: check-secrets
     # Packaging builds the speech library for macOS 26, which needs the macOS 26
     # SDK. `macos-26` is arm64 with Xcode 26. `macos-latest` points at it today,
     # but a pinned label keeps the SDK from moving under a release.
     runs-on: macos-26
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,39 +74,20 @@ jobs:
             exit 1
           fi
           sh scripts/release-version.sh "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
-      # Fail before the long build when a signing secret is missing.
-      - name: Check the signing secrets
-        env:
-          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
-          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-          NOTARY_API_KEY: ${{ secrets.NOTARY_API_KEY }}
-          NOTARY_API_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
-          NOTARY_API_ISSUER_ID: ${{ secrets.NOTARY_API_ISSUER_ID }}
-        run: |
-          missing=""
-          [ -n "$MACOS_CERTIFICATE_P12" ] || missing="$missing MACOS_CERTIFICATE_P12"
-          [ -n "$MACOS_CERTIFICATE_PASSWORD" ] || missing="$missing MACOS_CERTIFICATE_PASSWORD"
-          [ -n "$NOTARY_API_KEY" ] || missing="$missing NOTARY_API_KEY"
-          [ -n "$NOTARY_API_KEY_ID" ] || missing="$missing NOTARY_API_KEY_ID"
-          [ -n "$NOTARY_API_ISSUER_ID" ] || missing="$missing NOTARY_API_ISSUER_ID"
-          if [ -n "$missing" ]; then
-            echo "These secrets are not set:$missing. docs/release.md explains each one." >&2
-            exit 1
-          fi
       # Pinned to a commit, because a tag can be moved to other code, and this
-      # job later holds the signing key.
+      # job builds the app that gets signed.
       - uses: vercel-labs/setup-zig@83c1594f26b86da8a9a8ddd9b5ee5f3af0f96943 # v1.0.2
         with:
           version: 0.16.0
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-          # No npm cache: this job later holds the signing key, and a cache
-          # entry can come from another workflow run.
+          # No npm cache: this job builds the app that gets signed, and a
+          # cache entry can come from another workflow run.
       - name: Install the pinned Native SDK CLI
         # Same as ci.yml: skip the CLI's scriptc postinstall, which downloads
-        # from GitHub releases. Packaging and `native update sign` never use
-        # scriptc, so a failed scriptc download cannot block a release.
+        # from GitHub releases. Packaging never uses scriptc, so a failed
+        # scriptc download cannot block a release.
         run: npm install -g --ignore-scripts "@native-sdk/cli@$(cat .native-sdk-version)"
       - name: Install dependencies
         run: |
@@ -81,10 +98,41 @@ jobs:
       - run: make check
       - run: make test
       # Tests need the agent's dev modules. `make package` installs it again
-      # with --omit=dev, so it must run after them. It runs npm install scripts,
-      # so it runs before the signing key is on the runner.
+      # with --omit=dev, so it must run after them.
       - name: Package the app
         run: make package
+      # upload-artifact makes a ZIP, which loses the app's symlinks and file
+      # modes, so the app travels as a tar.
+      - name: Pack the app
+        run: tar -cf "$RUNNER_TEMP/Sage.app.tar" -C zig-out/package Sage.app
+      - name: Upload the app
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app
+          path: ${{ runner.temp }}/Sage.app.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    name: Sign and notarize
+    needs: build
+    # A fresh runner that installs nothing, because `make release-archive`
+    # needs only the tools that come with macOS and Xcode.
+    runs-on: macos-26
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download the app
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app
+          path: ${{ runner.temp }}/app
+      # The build job ran npm code, so its tar is not trusted. This takes only
+      # Sage.app, and stops if a link in it points outside the app, because
+      # codesign writes through links while the key is loaded.
+      - name: Unpack the app
+        run: sh scripts/unpack-app.sh "$RUNNER_TEMP/app/Sage.app.tar" zig-out/package
       - name: Import the signing certificate
         env:
           MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
@@ -109,10 +157,44 @@ jobs:
             security delete-keychain "$keychain"
           fi
           rm -f "$RUNNER_TEMP/sage-notary.p8" "$RUNNER_TEMP/sage-signing.p12"
+      - name: Upload the signed files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: |
+            zig-out/package/Sage-${{ needs.build.outputs.version }}-macos.dmg
+            zig-out/package/Sage-${{ needs.build.outputs.version }}-macos-update.zip
+          if-no-files-found: error
+          retention-days: 1
+          # The DMG and the ZIP are compressed already.
+          compression-level: 0
+
+  publish:
+    name: Publish
+    needs: [build, sign]
+    # The Native SDK CLI is an npm package, so the feed is signed on a runner
+    # that never gets the signing secrets.
+    runs-on: macos-26
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Install the pinned Native SDK CLI
+        # Same as ci.yml: skip the CLI's scriptc postinstall, which downloads
+        # from GitHub releases. `native update sign` never uses scriptc.
+        run: npm install -g --ignore-scripts "@native-sdk/cli@$(cat .native-sdk-version)"
+      - name: Download the signed files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: zig-out/package
       - name: Sign the update feed
         env:
           UPDATE_PRIVATE_KEY: ${{ secrets.UPDATE_PRIVATE_KEY }}
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
           if [ -z "$UPDATE_PRIVATE_KEY" ]; then
             echo "The UPDATE_PRIVATE_KEY secret is not set." >&2
@@ -137,8 +219,8 @@ jobs:
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
-          PRERELEASE: ${{ steps.version.outputs.prerelease }}
+          VERSION: ${{ needs.build.outputs.version }}
+          PRERELEASE: ${{ needs.build.outputs.prerelease }}
         run: |
           title="Sage ${GITHUB_REF_NAME#v}"
           cp "zig-out/package/Sage-$VERSION-macos.dmg" zig-out/package/Sage.dmg
