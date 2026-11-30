@@ -4,8 +4,8 @@
 # package`, so no npm install script runs while the key is on the runner.
 #
 # Reads MACOS_CERTIFICATE_P12 (the .p12, as base64), MACOS_CERTIFICATE_PASSWORD,
-# and NOTARY_API_KEY (the .p8, as base64). Adds SAGE_SIGN_IDENTITY,
-# SAGE_NOTARY_KEY, and SAGE_SIGNING_KEYCHAIN to $GITHUB_ENV for later steps.
+# and NOTARY_API_KEY (the .p8, as base64). Adds SAGE_SIGN_IDENTITY and
+# SAGE_NOTARY_KEY to $GITHUB_ENV for the signing step.
 set -eu
 
 : "${RUNNER_TEMP:?run this on a GitHub Actions runner}"
@@ -25,8 +25,8 @@ trap 'rm -f "$p12"' EXIT
 printf '%s' "$MACOS_CERTIFICATE_P12" | base64 --decode >"$p12"
 printf '%s' "$NOTARY_API_KEY" | base64 --decode >"$key"
 
-# A random password the job never prints. The keychain lives only as long as
-# the runner, and the last workflow step deletes it.
+# A random password the job never prints. The workflow step right after
+# signing deletes this keychain by its path, even when this script fails.
 password="$(openssl rand -hex 32)"
 security create-keychain -p "$password" "$keychain"
 security set-keychain-settings -lut 21600 "$keychain"
@@ -50,6 +50,5 @@ fi
 {
   echo "SAGE_SIGN_IDENTITY=$identity"
   echo "SAGE_NOTARY_KEY=$key"
-  echo "SAGE_SIGNING_KEYCHAIN=$keychain"
 } >>"$GITHUB_ENV"
 echo "Imported Developer ID identity $identity"

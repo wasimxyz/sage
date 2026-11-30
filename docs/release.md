@@ -51,10 +51,12 @@ Five repository secrets hold what the workflow needs. It checks that all five ar
 
 To make them:
 
-1. In Xcode, open Settings > Accounts, select the team, and choose **Manage Certificates**. Click + and choose **Developer ID Application**. Only the Account Holder can make one.
-2. In Keychain Access, find the certificate under My Certificates and export it as a `.p12` with a password.
-3. In App Store Connect, open Users and Access > Integrations > App Store Connect API, then Team Keys, and generate a key. Download its `.p8`, which Apple lets you download only once.
-4. Store the secrets:
+1. In Xcode, open Settings > Accounts, select the team, and choose **Manage Certificates**.
+2. Click + and choose **Developer ID Application**, which only the Account Holder can make.
+3. In Keychain Access, find the certificate under My Certificates and export it as a `.p12` with a password.
+4. In App Store Connect, open Users and Access > Integrations > App Store Connect API, then Team Keys, and generate a key.
+5. Download its `.p8`, which Apple lets you download only once.
+6. Store the secrets:
 
 ```sh
 base64 -i DeveloperID.p12 | gh secret set MACOS_CERTIFICATE_P12
@@ -104,8 +106,9 @@ The packaged app carries a pinned Ollama. `scripts/fetch-ollama.sh` holds its ve
 
 1. Open the [Ollama releases page](https://github.com/ollama/ollama/releases) and find the new release. Take the SHA-256 of `ollama-darwin.tgz` from that release’s `sha256sum.txt`, and the SHA-256 of `LICENSE` at its tag.
 2. Change `OLLAMA_VERSION`, `expected_sha`, and `license_sha` in `scripts/fetch-ollama.sh`.
-3. Run `make package`, then check that `Sage.app/Contents/Resources/ollama/ollama --version` prints the new version and that `lipo -archs` on that file still says `arm64`. Also check that no new program sits in a subfolder of `Contents/Resources/ollama/`, because `sign-app.sh` stops the release on a program it does not know.
-4. Send the change as a small PR of its own.
+3. Run `make package`, then check that `Sage.app/Contents/Resources/ollama/ollama --version` prints the new version and that `lipo -archs` on that file still says `arm64`.
+4. Check that no new program sits in a subfolder of `Contents/Resources/ollama/`, because `sign-app.sh` stops the release on a program it does not know.
+5. Send the change as a small PR of its own.
 
 ## Cut a release
 
@@ -131,25 +134,27 @@ To rehearse a release, push a tag such as `v0.1.1-rc.1`. An `rc` tag builds the 
 3. Checks that the five [signing secrets](#the-secrets) are set.
 4. Installs Zig, Node.js, the pinned Native SDK CLI, and the dependencies.
 5. Runs `native validate app.json`, `make check`, and `make test`.
-6. Runs `make package`, which builds the `.app` with Chat, Node.js, Ollama, and the speech library inside. It runs npm install scripts, so no signing secret is on the runner yet.
+6. Runs `make package`, which builds the `.app` with Chat, Node.js, Ollama, and the speech library inside.
 7. Puts the certificate in a temporary keychain with `scripts/import-signing-certificate.sh`.
-8. Runs `make release-archive`. It signs the app with the Developer ID, notarizes the app and then the DMG, builds the update ZIP from the notarized app, and checks that Gatekeeper accepts them.
-9. Signs the ZIP into `native-update.json`. The signer also checks that the ZIP holds an arm64 app with the right bundle ID and version.
-10. Copies the DMG to `Sage.dmg`, creates a draft release with the four files, then publishes it. Publishing last means “latest” never points at a release that is missing its ZIP or `Sage.dmg`.
-11. Deletes the temporary keychain and the `.p8`, even when an earlier step failed.
+8. Runs `make release-archive`, which signs and notarizes the app and the DMG, builds the update ZIP from the notarized app, and checks that Gatekeeper accepts all three.
+9. Deletes the temporary keychain and the `.p8`, even when an earlier step failed.
+10. Signs the ZIP into `native-update.json`. The signer also checks that the ZIP holds an arm64 app with the right bundle ID and version.
+11. Copies the DMG to `Sage.dmg`, creates a draft release with the four files, then publishes it. Publishing last means “latest” never points at a release that is missing its ZIP or `Sage.dmg`.
+
+The signing key is on the runner only from step 7 to step 9. Steps 4 to 6 run npm install scripts and other npm code, and they finish before the key arrives. A process that one of them starts could keep running into later steps, though, so this order lowers the risk and does not remove it.
 
 GitHub writes the release notes. The feed’s own notes are empty, so the update dialog says only that the version is ready to install.
 
 ## If the workflow fails
 
-A failure before step 10 publishes nothing. If Apple rejects a submission in step 8, the notary log printed above the error says why. Fix the cause, delete the tag, and push it again:
+A failure before step 11 publishes nothing. If Apple rejects a submission in step 8, the notary log printed above the error says why. Fix the cause, delete the tag, and push it again:
 
 ```sh
 git tag -d v0.1.1
 git push origin :refs/tags/v0.1.1
 ```
 
-A failure during step 10 can leave a draft release. Delete the draft on GitHub first, since creating a release fails when one already exists for the tag.
+A failure during step 11 can leave a draft release. Delete the draft on GitHub first, since creating a release fails when one already exists for the tag.
 
 ## Install a release
 

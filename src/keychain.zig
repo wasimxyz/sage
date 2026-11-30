@@ -6,10 +6,10 @@ const objc = @import("objc.zig");
 /// it (#48). The item is a generic password holding the raw 32-byte key,
 /// created with a SecAccessControl requiring user presence — Touch ID or the
 /// Mac login password — so macOS itself refuses to hand the key out without
-/// the user. In a signed build it never syncs and never leaves this Mac
-/// (kSecAttrAccessibleWhenUnlockedThisDeviceOnly via the access control).
-/// Builds without a provisioning profile get the weaker fallback described in
-/// `storeKey`.
+/// the user. In a build with a provisioning profile it never syncs and never
+/// leaves this Mac (kSecAttrAccessibleWhenUnlockedThisDeviceOnly via the
+/// access control). Builds without a provisioning profile get the weaker
+/// fallback described in `storeKey`.
 ///
 /// All Security.framework calls go through dlopen'd symbols and the
 /// Objective-C runtime, in the same style as touchid.zig: the Native SDK

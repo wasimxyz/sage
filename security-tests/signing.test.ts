@@ -119,7 +119,7 @@ test("Developer ID signing uses the hardened runtime and never --deep", () => {
   );
 });
 
-test("the signing key reaches the runner only after npm has run", () => {
+test("the signing key is on the runner only while the app is signed", () => {
   const workflow = read(".github/workflows/release.yml");
   const steps = workflow.split(/\n {6}- /);
   const stepNamed = (name: string) =>
@@ -144,6 +144,38 @@ test("the signing key reaches the runner only after npm has run", () => {
   );
   assert.match(steps[importCert], /import-signing-certificate\.sh/);
   assert.match(steps[archive], /run: make release-archive/);
+
+  const cleanup = stepNamed("Remove the signing certificate");
+  assert.equal(
+    cleanup,
+    archive + 1,
+    "release.yml must remove the signing certificate right after signing, so no later step can sign with it or read the notary key."
+  );
+  assert.match(
+    steps[cleanup],
+    /if: always\(\)/,
+    "The Remove the signing certificate step must run even when an earlier step failed."
+  );
+  assert.match(
+    steps[cleanup],
+    /security delete-keychain "\$keychain"/,
+    "The Remove the signing certificate step no longer deletes the keychain."
+  );
+  assert.match(
+    steps[cleanup],
+    /keychain="\$RUNNER_TEMP\/sage-signing\.keychain-db"/,
+    "The Remove the signing certificate step must find the keychain by its fixed path, so it also cleans up after a failed import."
+  );
+  assert.match(
+    read("scripts/import-signing-certificate.sh"),
+    /keychain="\$RUNNER_TEMP\/sage-signing\.keychain-db"/,
+    "import-signing-certificate.sh puts the keychain somewhere the Remove the signing certificate step does not look."
+  );
+  assert.match(
+    steps[cleanup],
+    /sage-notary\.p8/,
+    "The Remove the signing certificate step no longer deletes the notary key."
+  );
 
   for (const [index, step] of steps.entries()) {
     if (

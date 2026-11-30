@@ -101,6 +101,17 @@ jobs:
           SAGE_NOTARY_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
           SAGE_NOTARY_ISSUER: ${{ secrets.NOTARY_API_ISSUER_ID }}
         run: make release-archive
+      # Remove the key as soon as signing is done, so no later step can sign
+      # with it or read the notary key. The path is fixed, so this also cleans
+      # up after an import that failed partway.
+      - name: Remove the signing certificate
+        if: always()
+        run: |
+          keychain="$RUNNER_TEMP/sage-signing.keychain-db"
+          if [ -e "$keychain" ]; then
+            security delete-keychain "$keychain"
+          fi
+          rm -f "$RUNNER_TEMP/sage-notary.p8" "$RUNNER_TEMP/sage-signing.p12"
       - name: Sign the update feed
         env:
           UPDATE_PRIVATE_KEY: ${{ secrets.UPDATE_PRIVATE_KEY }}
@@ -144,10 +155,3 @@ jobs:
             gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes --title "$title" $files
             gh release edit "$GITHUB_REF_NAME" --draft=false --latest
           fi
-      - name: Remove the signing certificate
-        if: always()
-        run: |
-          if [ -n "${SAGE_SIGNING_KEYCHAIN:-}" ]; then
-            security delete-keychain "$SAGE_SIGNING_KEYCHAIN" || true
-          fi
-          rm -f "$RUNNER_TEMP/sage-notary.p8" "$RUNNER_TEMP/sage-signing.p12"
