@@ -2,6 +2,7 @@ const std = @import("std");
 const agent_instructions = @import("agent_instructions");
 const native_sdk = @import("native_sdk");
 const ollama = @import("ollama.zig");
+const search_mod = @import("search.zig");
 const vault_mod = @import("vault.zig");
 
 pub const chunk_bytes: usize = 8 * 1024;
@@ -108,6 +109,56 @@ pub const pending_page_limit: usize = 4096;
 /// batch, so a run still reaches all of them.
 pub const dream_pending_limit: usize = 4096;
 
+/// What `Store.searchEntries` is asked for.
+pub const EntrySearch = struct {
+    /// The words the query holds. An entry that holds one of them, other than
+    /// a stop word, matches whatever its vectors score.
+    text: []const u8 = "",
+    /// The query as a vector, made with the model's query prefix. Null when it
+    /// could not be made. The search then matches words only.
+    vector: ?[]const f32 = null,
+    /// Keeps the search to entries dated inside it.
+    range: ?DateRange = null,
+    limit: i64 = 5,
+};
+
+/// What `Store.searchChats` is asked for.
+pub const ChatSearch = struct {
+    /// The words the query holds, as in `EntrySearch`.
+    text: []const u8 = "",
+    /// The query as a vector, or null, as in `EntrySearch`.
+    vector: ?[]const f32 = null,
+    /// Keeps the search to messages saved inside it.
+    range: ?InstantRange = null,
+    /// A chat to leave out, such as the one being answered, or 0.
+    exclude: i64 = 0,
+    limit: i64 = 5,
+};
+
+/// A search by words reads this many entries from the store at a time. A page
+/// holds titles and bodies, so the store may refuse it as too large, and the
+/// search then halves the page.
+const entry_words_page_rows: i64 = 128;
+/// A search by meaning reads about this many bytes of vectors from the store
+/// at a time. Each read of the store has a cost of its own, so fewer, larger
+/// reads are faster. The store refuses one past 8 MB.
+const vector_page_bytes: usize = 2 * 1024 * 1024;
+
+/// How many vectors as long as the query's fill `vector_page_bytes`: 675 of
+/// 768 numbers. Stored vectors longer than the query's can still make a page
+/// too large, and the search then halves it.
+fn vectorPageRows(dimensions: usize) i64 {
+    const row_bytes = dimensions * @sizeOf(f32) + 64;
+    return @intCast(std.math.clamp(vector_page_bytes / row_bytes, 16, 4096));
+}
+/// Words alone keep at most this many entries or chat messages: the top of the
+/// BM25 ranking, as many as one search can show. A word that most of the
+/// journal holds would otherwise keep nearly all of it. A vector that reaches
+/// its cutoff keeps its entry or message whatever its place here.
+const max_word_hits: usize = 25;
+/// A search by words shows this much of an entry around its first match.
+const word_snippet_window: usize = 240;
+
 /// Whether chat `chat_conversation` may have had an event with no saved_at
 /// saved inside `[from, to)`. Those events are from before saved_at existed,
 /// so all that is known is that each was saved between the chat's `created_at`
@@ -175,13 +226,13 @@ const chat_list_page_sql = std.fmt.comptimePrint(
     .{ .unstamped = chatUnstampedActiveSql("?1", "?2"), .active = chatActiveInRangeSql("?1", "?2") },
 );
 
-/// One page of indexed chat messages for `semanticSearchChats`, after the
-/// last one read, that were saved inside a range. Parameters: ?1 chat to
+/// One page of indexed chat messages for `searchChats`, after the last one
+/// read, that were saved inside a range. Parameters: ?1 chat to
 /// leave out, ?2 and ?3 the last chat id and message read, ?4 and ?5 the
 /// range, ?6 the page size.
 const chat_search_page_sql =
     \\SELECT chat_embedding.conversation_id, chat_embedding.chunk_index AS seq,
-    \\       chat_embedding.embedding, chat_event.saved_at,
+    \\       chat_embedding.embedding, chat_embedding.chunk_text, chat_event.saved_at,
     \\       chat_conversation.created_at, chat_conversation.updated_at
     \\FROM chat_embedding
     \\INNER JOIN chat_conversation ON chat_conversation.id = chat_embedding.conversation_id
@@ -1112,47 +1163,56 @@ pub const Store = struct {
         return true;
     }
 
-    /// Rank chat messages against `query_vector` by cosine similarity and
-    /// write the best as JSON. A message scoring under `min_chat_score` is
-    /// left out, and each chat shows at most `chat_hits_per_conversation`.
-    /// `exclude` is a chat to leave out, such as the one being answered, or 0.
+    /// Search chat messages by meaning and by words, and write the best as
+    /// JSON. A message is kept when its vector scores at least
+    /// `min_chat_score`, or when it is among the top `max_word_hits` of the
+    /// BM25 ranking, which needs a word of the query that is not a stop word.
+    /// Two rankings are merged by Reciprocal Rank Fusion: the messages by
+    /// cosine, and the messages by BM25 over the text stored with each
+    /// vector. Each chat shows at most `chat_hits_per_conversation`.
+    /// `request.exclude` is a chat to leave out, such as the one being
+    /// answered, or 0.
     ///
     /// A message counts as inside `range` when it was saved inside it. A
     /// message saved before saved_at existed counts when the span in which it
     /// could have been saved overlaps the range: the chat's `created_at` to
     /// its `unstamped_until`.
     ///
-    /// The answer adds `matched` (messages kept before `limit`),
-    /// `belowCutoff`, `unreadable` (a vector that cannot be compared with
-    /// the query), and `unindexed` (chats whose newest messages have no rows
-    /// yet).
-    pub fn semanticSearchChats(
-        self: *Store,
-        query_vector: []const f32,
-        range: ?InstantRange,
-        exclude: i64,
-        limit: i64,
-        writer: *std.Io.Writer,
-    ) !void {
-        const take: usize = @intCast(@max(@min(limit, 25), 1));
+    /// A hit's `score` is its cosine, or 0 when only a word found it. The
+    /// answer adds `matched` (messages kept before the per-chat cap and
+    /// `limit`), `belowCutoff` and `unreadable` (messages compared by vector
+    /// that no word kept: not close enough, or a vector that cannot be
+    /// compared with the query), and `unindexed` (chats whose newest messages
+    /// have no rows yet, so neither kind of search sees them). With no
+    /// `vector` it says `"keywordOnly":true`.
+    pub fn searchChats(self: *Store, request: ChatSearch, writer: *std.Io.Writer) !void {
+        const take: usize = @intCast(@max(@min(request.limit, 25), 1));
         var arena = std.heap.ArenaAllocator.init(self.allocator);
         defer arena.deinit();
         const a = arena.allocator();
-        const span = range orelse InstantRange.unbounded;
+        const span = request.range orelse InstantRange.unbounded;
+        const query = search_mod.Query.parse(request.text);
+        var words = search_mod.Scan.init(query);
 
-        var hits = std.ArrayList(ChatHit).empty;
+        var candidates = std.ArrayList(ChatHit).empty;
         var below_cutoff: i64 = 0;
         var unreadable: i64 = 0;
         var last_chat: i64 = 0;
         var last_seq: i64 = -1;
         var page_size: i64 = 64;
-        while (true) {
-            var rows = ChatIndexRows.init(self.allocator);
+        // One page's rows and decrypted text. The memory is kept for the next
+        // page, so a scan does not ask the system for memory row by row.
+        var page = std.heap.ArenaAllocator.init(self.allocator);
+        defer page.deinit();
+        // With no vector and no word to count, there is nothing to read.
+        while (request.vector != null or query.count > 0) {
+            _ = page.reset(.retain_capacity);
+            var rows = ChatIndexRows.init(page.allocator());
             defer rows.deinit();
             const outcome = self.db.query(
                 chat_search_page_sql,
                 &.{
-                    .{ .integer = exclude },
+                    .{ .integer = request.exclude },
                     .{ .integer = last_chat },
                     .{ .integer = last_seq },
                     .{ .text = &span.from },
@@ -1173,37 +1233,70 @@ pub const Store = struct {
             for (rows.rows.items) |row| {
                 last_chat = row.conversation_id;
                 last_seq = row.seq;
-                const vec = decodeVectorAlloc(self.allocator, row.embedding) catch |err| switch (err) {
-                    error.InvalidEmbedding => {
-                        unreadable += 1;
-                        continue;
-                    },
-                    else => |e| return e,
+                const by_vector: VectorScore = if (request.vector) |query_vector|
+                    scoreVector(query_vector, row.embedding, min_chat_score)
+                else
+                    .unreadable;
+                // The text stored with the vector is the whole message, up to
+                // `ollama.max_message_bytes`.
+                var by_words = false;
+                if (query.count > 0) {
+                    var aad_buf: [80]u8 = undefined;
+                    const text = try self.plainField(page.allocator(), vault_mod.aadChatChunk(&aad_buf, row.conversation_id, row.seq), row.chunk_text);
+                    // The key is the place this message takes if it is kept.
+                    by_words = try words.add(a, @intCast(candidates.items.len), &.{text});
+                }
+                const kept: ?f32 = switch (by_vector) {
+                    .kept => |score| score,
+                    else => null,
                 };
-                defer self.allocator.free(vec);
-                if (vec.len != query_vector.len) {
-                    unreadable += 1;
+                if (kept == null and !by_words) {
+                    if (request.vector != null) countMiss(by_vector, &below_cutoff, &unreadable);
                     continue;
                 }
-                const score = cosineSimilarity(query_vector, vec);
-                if (score < min_chat_score) {
-                    below_cutoff += 1;
-                    continue;
-                }
-                try hits.append(a, .{
+                try candidates.append(a, .{
                     .conversation_id = row.conversation_id,
                     .saved_at = if (row.saved_at) |value| try a.dupe(u8, value) else null,
-                    .score = score,
+                    .score = kept,
                     .seq = row.seq,
+                    .vector = by_vector,
                 });
             }
         }
 
-        std.mem.sort(ChatHit, hits.items, {}, ChatHit.higherScore);
+        // Words alone keep only the top of their ranking. A message past it
+        // that no vector kept counts as its vector stood.
+        const word_ranked = try words.rank(a);
+        const by_bm25 = try a.alloc(i64, @min(word_ranked.len, max_word_hits));
+        for (by_bm25, word_ranked[0..by_bm25.len]) |*key, item| key.* = item.key;
+        const top_words = try a.alloc(bool, candidates.items.len);
+        @memset(top_words, false);
+        for (by_bm25) |key| top_words[@intCast(key)] = true;
+        for (candidates.items, top_words) |hit, top| {
+            if (hit.score != null or top or request.vector == null) continue;
+            countMiss(hit.vector, &below_cutoff, &unreadable);
+        }
+
+        // Two rankings of the kept messages, by their place in `candidates`.
+        var by_cosine = std.ArrayList(i64).empty;
+        for (candidates.items, 0..) |hit, index| {
+            if (hit.score != null) try by_cosine.append(a, @intCast(index));
+        }
+        std.mem.sort(i64, by_cosine.items, @as([]const ChatHit, candidates.items), struct {
+            fn before(hits: []const ChatHit, first: i64, second: i64) bool {
+                const left = hits[@intCast(first)].score.?;
+                const right = hits[@intCast(second)].score.?;
+                if (left != right) return left > right;
+                return first < second;
+            }
+        }.before);
+        const fused = try search_mod.fuse(i64, a, &.{ by_cosine.items, by_bm25 });
+
         var shown = std.ArrayList(ChatHit).empty;
         var per_chat = std.AutoHashMap(i64, usize).init(a);
-        for (hits.items) |hit| {
+        for (fused) |item| {
             if (shown.items.len >= take) break;
+            const hit = candidates.items[@intCast(item.key)];
             const entry = try per_chat.getOrPut(hit.conversation_id);
             if (!entry.found_existing) entry.value_ptr.* = 0;
             if (entry.value_ptr.* >= chat_hits_per_conversation) continue;
@@ -1235,16 +1328,24 @@ pub const Store = struct {
             try writeJsonStringStreaming(writer, meta.created_at);
             try writer.writeAll(",\"chatUpdatedAt\":");
             try writeJsonStringStreaming(writer, meta.updated_at);
-            try writer.print(",\"score\":{d:.4},\"snippet\":", .{hit.score});
-            try writeJsonStringStreaming(writer, try listSnippet(a, text));
+            try writer.print(",\"score\":{d:.4},\"snippet\":", .{hit.score orelse 0});
+            // A message that only a word found may be long, and the word may
+            // be deep in it.
+            const snippet = if (hit.score == null)
+                try wordSnippet(a, text, &query, list_snippet_window)
+            else
+                try listSnippet(a, text);
+            try writeJsonStringStreaming(writer, snippet);
             try writer.writeByte('}');
         }
-        try writer.print("],\"matched\":{d},\"belowCutoff\":{d},\"unreadable\":{d},\"unindexed\":{d}}}", .{
-            hits.items.len,
+        try writer.print("],\"matched\":{d},\"belowCutoff\":{d},\"unreadable\":{d},\"unindexed\":{d}", .{
+            fused.len,
             below_cutoff,
             unreadable,
-            try self.countUnindexedChats(span, exclude),
+            try self.countUnindexedChats(span, request.exclude),
         });
+        if (request.vector == null) try writer.writeAll(",\"keywordOnly\":true");
+        try writer.writeAll("}");
     }
 
     /// List the chats with messages saved inside `range`, without ranking
@@ -1860,95 +1961,119 @@ pub const Store = struct {
         try writer.writeAll("]}");
     }
 
-    /// Rank entries against `query_vector` by cosine similarity and write the
-    /// top matches as JSON. An entry scores as the better of its summary vector
-    /// and its chunk vectors, so one with no summary is found through its text,
-    /// and one whose summary misses a detail is found through the passage that
-    /// holds it. A summary needs `min_summary_score` and a chunk needs
-    /// `min_chunk_score`; an entry passes when either does. One result per
-    /// entry, and its snippet is the text that scored best, the summary or the
-    /// passage.
+    /// Search entries by meaning and by words, and write the best as JSON.
+    ///
+    /// Three rankings feed one list. An entry's summary vector ranks it by
+    /// meaning, and so does the best of its chunk vectors, so one with no
+    /// summary is found through its text, and one whose summary misses a
+    /// detail is found through the passage that holds it. A summary needs
+    /// `min_summary_score` and a chunk needs `min_chunk_score` to count. The
+    /// third ranking is BM25 over each entry's title and body, which finds a
+    /// name or a word the vectors miss. `search_mod.fuse` merges the three by
+    /// Reciprocal Rank Fusion, so the answer is in that order.
+    ///
+    /// An entry is kept when a vector reaches its cutoff, or when it is among
+    /// the top `max_word_hits` of the BM25 ranking, which needs at least one
+    /// word of the query that is not a stop word. One result per entry. Its
+    /// `score` is its best cosine, or 0 when only words found it, and its
+    /// snippet is the text that scored best: the summary, the passage, or for
+    /// a word match the words around the first match.
     ///
     /// The answer adds counts the caller can turn into a note: `matched`
     /// (kept before `limit`), `belowCutoff` (entries compared and not close
-    /// enough), and `unreadable` (entries with nothing the query can be
-    /// compared with: a vector of another length, or one made by an older
-    /// recipe, which waits to be embedded again).
+    /// enough, and not kept by words), and `unreadable` (entries with nothing
+    /// the query can be compared with, and not kept by words: a vector of
+    /// another length, or one made by an older recipe, which waits to be
+    /// embedded again).
     ///
-    /// With a `range`, only entries dated inside it are ranked, and the
-    /// answer also gives `total` (every entry in the range), `unsummarized`
-    /// (no summary and no chunks, so nothing to search), and, when the range
-    /// holds no entries, the dates `nearest` to it.
-    pub fn semanticSearchEntries(self: *Store, query_vector: []const f32, range: ?DateRange, limit: i64, writer: *std.Io.Writer) !void {
-        return self.semanticSearchEntriesWith(.{}, query_vector, range, limit, writer);
+    /// With no `vector`, because the query could not be embedded, only words
+    /// match, and the answer says `"keywordOnly":true`.
+    ///
+    /// With a `range`, only entries dated inside it are read, by meaning and
+    /// by words, and the answer also gives `total` (every entry in the range),
+    /// `unsummarized` (no summary and no chunks, so nothing for a search by
+    /// meaning to read), and, when the range holds no entries, the dates
+    /// `nearest` to it.
+    pub fn searchEntries(self: *Store, request: EntrySearch, writer: *std.Io.Writer) !void {
+        return self.searchEntriesWith(.{}, request, writer);
     }
 
-    /// `semanticSearchEntries` with its cutoffs given, so a test can hold the
-    /// two kinds of vector to different values.
-    fn semanticSearchEntriesWith(
-        self: *Store,
-        cutoffs: EntryCutoffs,
-        query_vector: []const f32,
-        range: ?DateRange,
-        limit: i64,
-        writer: *std.Io.Writer,
-    ) !void {
-        const take: usize = @intCast(@max(@min(limit, 25), 1));
+    /// `searchEntries` with its cutoffs given, so a test can hold the two
+    /// kinds of vector to different values.
+    fn searchEntriesWith(self: *Store, cutoffs: EntryCutoffs, request: EntrySearch, writer: *std.Io.Writer) !void {
+        const take: usize = @intCast(@max(@min(request.limit, 25), 1));
         var arena = std.heap.ArenaAllocator.init(self.allocator);
         defer arena.deinit();
         const a = arena.allocator();
-        const span = range orelse DateRange.unbounded;
+        const span = request.range orelse DateRange.unbounded;
 
         var matches = std.AutoHashMap(i64, EntryMatch).init(a);
-        try self.scanSummaryVectors(query_vector, span, cutoffs.summary, &matches);
-        try self.scanChunkVectors(query_vector, span, cutoffs.chunk, &matches);
-
-        var hits = std.ArrayList(EntryHit).empty;
-        var below_cutoff: i64 = 0;
-        var unreadable: i64 = 0;
+        if (request.vector) |vector| {
+            try self.scanSummaryVectors(vector, span, cutoffs.summary, &matches);
+            try self.scanChunkVectors(vector, span, cutoffs.chunk, &matches);
+        }
+        var summary_ranked = std.ArrayList(ScoredId).empty;
+        var chunk_ranked = std.ArrayList(ScoredId).empty;
         var found = matches.iterator();
         while (found.next()) |item| {
             const match = item.value_ptr.*;
-            if (match.score) |score| {
-                try hits.append(a, .{
-                    .id = item.key_ptr.*,
-                    .score = score,
-                    .from_summary = match.from_summary,
-                    .chunk_index = match.chunk_index,
-                });
-            } else if (match.compared) {
-                below_cutoff += 1;
-            } else {
-                unreadable += 1;
-            }
+            if (match.summary) |score| try summary_ranked.append(a, .{ .id = item.key_ptr.*, .score = score });
+            if (match.chunk) |score| try chunk_ranked.append(a, .{ .id = item.key_ptr.*, .score = score });
         }
-        std.mem.sort(EntryHit, hits.items, {}, EntryHit.ranksBefore);
+
+        // The query's words are read from the text itself, so an entry that
+        // has no vector yet is still found.
+        const query = search_mod.Query.parse(request.text);
+        var words = search_mod.Scan.init(query);
+        if (query.count > 0) try self.scanEntryWords(a, &words, span);
+        const word_ranked = try words.rank(a);
+        const word_ids = try a.alloc(i64, @min(word_ranked.len, max_word_hits));
+        var by_words = std.AutoHashMap(i64, void).init(a);
+        for (word_ids, word_ranked[0..word_ids.len]) |*id, item| {
+            id.* = item.key;
+            try by_words.put(item.key, {});
+        }
+
+        const fused = try search_mod.fuse(i64, a, &.{
+            try rankedIds(a, summary_ranked.items),
+            try rankedIds(a, chunk_ranked.items),
+            word_ids,
+        });
+
+        var below_cutoff: i64 = 0;
+        var unreadable: i64 = 0;
+        var compared = matches.iterator();
+        while (compared.next()) |item| {
+            const match = item.value_ptr.*;
+            if (match.best() != null or by_words.contains(item.key_ptr.*)) continue;
+            if (match.compared) below_cutoff += 1 else unreadable += 1;
+        }
 
         try writer.writeAll("{\"entries\":[");
-        const count = @min(hits.items.len, take);
-        for (hits.items[0..count], 0..) |hit, index| {
+        const count = @min(fused.len, take);
+        for (fused[0..count], 0..) |item, index| {
             if (index > 0) try writer.writeAll(",");
-            const shown = try self.loadEntryHit(a, hit);
-            var snippet_buf: [240]u8 = undefined;
-            const snippet = excerptLead(shown.snippet, &snippet_buf);
+            const match = matches.get(item.key) orelse EntryMatch{};
+            const shown = try self.loadEntryHit(a, item.key, match, &query);
             try writer.writeAll("{\"id\":");
-            try writer.print("{d}", .{hit.id});
+            try writer.print("{d}", .{item.key});
             try writer.writeAll(",\"title\":");
             try writeJsonStringStreaming(writer, shown.title);
             try writer.writeAll(",\"date\":");
             try writeJsonStringStreaming(writer, shown.date);
             try writer.writeAll(",\"score\":");
-            try writer.print("{d:.4}", .{hit.score});
+            try writer.print("{d:.4}", .{match.best() orelse 0});
             try writer.writeAll(",\"snippet\":");
-            try writeJsonStringStreaming(writer, snippet);
+            try writeJsonStringStreaming(writer, shown.snippet);
             try writer.writeByte('}');
         }
-        try writer.print("],\"matched\":{d},\"belowCutoff\":{d},\"unreadable\":{d}", .{ hits.items.len, below_cutoff, unreadable });
-        if (range) |bounded| {
+        try writer.print("],\"matched\":{d},\"belowCutoff\":{d},\"unreadable\":{d}", .{ fused.len, below_cutoff, unreadable });
+        if (request.range) |bounded| {
             const counts = try self.countEntriesInRange(bounded);
             try writer.print(",\"total\":{d},\"unsummarized\":{d}", .{ counts.total, counts.unsummarized });
             if (counts.total == 0) try self.writeNearestDates(a, bounded, writer);
         }
+        if (request.vector == null) try writer.writeAll(",\"keywordOnly\":true");
         try writer.writeAll("}");
     }
 
@@ -1961,10 +2086,9 @@ pub const Store = struct {
         matches: *std.AutoHashMap(i64, EntryMatch),
     ) !void {
         var last_id: i64 = 0;
-        var page_size: i64 = 32;
+        var page_size = vectorPageRows(query_vector.len);
         while (true) {
-            var rows = EmbeddingRows.init(self.allocator);
-            defer rows.deinit();
+            var rows: VectorScanRows = .{ .matches = matches, .query_vector = query_vector, .cutoff = cutoff, .kind = .summary };
             const outcome = self.db.query(
                 \\SELECT entry_summary.entry_id AS id, entry_summary.embedding, entry_summary.embed_version
                 \\FROM entry_summary
@@ -1976,7 +2100,7 @@ pub const Store = struct {
             ,
                 &.{ .{ .integer = last_id }, .{ .integer = page_size }, .{ .text = &span.from }, .{ .text = &span.to } },
                 &rows,
-                EmbeddingRows.collect,
+                VectorScanRows.collect,
             );
             if (outcome == .rejected and page_size > 1) {
                 page_size = @max(1, @divTrunc(page_size, 2));
@@ -1984,14 +2108,8 @@ pub const Store = struct {
             }
             if (outcome != .ok) return error.SqliteQueryFailed;
             if (rows.failed) return error.SqlitePageFailed;
-            if (rows.rows.items.len == 0) break;
-            for (rows.rows.items) |row| {
-                last_id = row.entry_id;
-                // A summary from an older recipe has a vector that does not fit
-                // a query made now. It waits to be embedded again.
-                const readable = row.embed_version >= summary_embed_version;
-                try noteEntryVector(self.allocator, matches, query_vector, row.entry_id, row.embedding, readable, .summary, cutoff);
-            }
+            if (rows.rows == 0) break;
+            last_id = rows.last_entry;
         }
     }
 
@@ -2005,10 +2123,9 @@ pub const Store = struct {
     ) !void {
         var last_entry: i64 = 0;
         var last_chunk: i64 = -1;
-        var page_size: i64 = 32;
+        var page_size = vectorPageRows(query_vector.len);
         while (true) {
-            var rows = EmbeddingRows.init(self.allocator);
-            defer rows.deinit();
+            var rows: VectorScanRows = .{ .matches = matches, .query_vector = query_vector, .cutoff = cutoff, .kind = .chunk };
             const outcome = self.db.query(
                 \\SELECT entry_embedding.entry_id AS id, entry_embedding.chunk_index, entry_embedding.embedding
                 \\FROM entry_embedding
@@ -2027,7 +2144,56 @@ pub const Store = struct {
                     .{ .text = &span.to },
                 },
                 &rows,
-                EmbeddingRows.collect,
+                VectorScanRows.collect,
+            );
+            if (outcome == .rejected and page_size > 1) {
+                page_size = @max(1, @divTrunc(page_size, 2));
+                continue;
+            }
+            if (outcome != .ok) return error.SqliteQueryFailed;
+            if (rows.failed) return error.SqlitePageFailed;
+            if (rows.rows == 0) break;
+            last_entry = rows.last_entry;
+            last_chunk = rows.last_chunk;
+        }
+    }
+
+    /// Read the title and body of each entry dated inside `span` into `scan`,
+    /// which counts the query's words in them. Nothing is kept: the text is
+    /// decrypted for one page of entries, counted, and dropped, and the scan
+    /// holds only how often each word occurred. A body that fits one query row
+    /// comes with its page. A larger one is read through `loadBody`, which
+    /// reads it in slices.
+    fn scanEntryWords(self: *Store, a: std.mem.Allocator, scan: *search_mod.Scan, span: DateRange) !void {
+        var last_id: i64 = 0;
+        var page_size: i64 = entry_words_page_rows;
+        // One page's rows and decrypted text. The memory is kept for the next
+        // page, so a scan does not ask the system for memory row by row.
+        var page = std.heap.ArenaAllocator.init(self.allocator);
+        defer page.deinit();
+        const pa = page.allocator();
+        while (true) {
+            _ = page.reset(.retain_capacity);
+            var rows = EntryTextRows.init(pa);
+            defer rows.deinit();
+            const outcome = self.db.query(
+                \\SELECT id, title,
+                \\       CASE WHEN length(CAST(body AS BLOB)) <= ?4 THEN body END AS body,
+                \\       length(CAST(body AS BLOB)) AS body_bytes
+                \\FROM journal_entry
+                \\WHERE id > ?1 AND entry_date BETWEEN ?2 AND ?3
+                \\ORDER BY id
+                \\LIMIT ?5;
+            ,
+                &.{
+                    .{ .integer = last_id },
+                    .{ .text = &span.from },
+                    .{ .text = &span.to },
+                    .{ .integer = @intCast(stored_column_read_bytes) },
+                    .{ .integer = page_size },
+                },
+                &rows,
+                EntryTextRows.collect,
             );
             if (outcome == .rejected and page_size > 1) {
                 page_size = @max(1, @divTrunc(page_size, 2));
@@ -2036,28 +2202,50 @@ pub const Store = struct {
             if (outcome != .ok) return error.SqliteQueryFailed;
             if (rows.failed) return error.SqlitePageFailed;
             if (rows.rows.items.len == 0) break;
+
             for (rows.rows.items) |row| {
-                last_entry = row.entry_id;
-                last_chunk = row.chunk_index;
-                try noteEntryVector(self.allocator, matches, query_vector, row.entry_id, row.embedding, true, .{ .chunk = row.chunk_index }, cutoff);
+                last_id = row.id;
+                const title = try self.plainField(pa, vault_mod.aad_entry_title, row.title);
+                if (row.body_bytes <= stored_column_read_bytes) {
+                    const body = try self.plainField(pa, vault_mod.aad_entry_body, row.body);
+                    _ = try scan.add(a, row.id, &.{ title, body });
+                    continue;
+                }
+                const loaded = try self.loadBody(row.id);
+                defer self.allocator.free(loaded.body);
+                defer self.allocator.free(loaded.format);
+                _ = try scan.add(a, row.id, &.{ title, loaded.body });
             }
         }
     }
 
+    /// The plain text of a stored field. Nothing is copied when nothing is
+    /// encrypted. With encryption on, the text is decrypted into `a`.
+    fn plainField(self: *Store, a: std.mem.Allocator, aad: []const u8, stored: []const u8) ![]const u8 {
+        if (self.vault) |v| {
+            if (v.enabled) return v.decryptField(a, aad, stored);
+        }
+        return stored;
+    }
+
     const ShownEntry = struct { date: []const u8, snippet: []const u8, title: []const u8 };
 
-    /// The title, date, and matching text of a hit, decrypted into `a`.
-    fn loadEntryHit(self: *Store, a: std.mem.Allocator, hit: EntryHit) !ShownEntry {
+    /// The title, date, and matching text of a hit, decrypted into `a`. The
+    /// text is the summary or the chunk that scored best, or, for an entry
+    /// that only a word found, the body around the first word.
+    fn loadEntryHit(self: *Store, a: std.mem.Allocator, id: i64, match: EntryMatch, query: *const search_mod.Query) !ShownEntry {
+        if (match.best() == null) return self.loadEntryWords(a, id, query);
+        const from_summary = match.fromSummary();
         var rows = EmbeddingRows.init(self.allocator);
         defer rows.deinit();
-        const outcome = if (hit.from_summary) self.db.query(
+        const outcome = if (from_summary) self.db.query(
             \\SELECT journal_entry.id, journal_entry.entry_date, journal_entry.title,
             \\       entry_summary.summary AS chunk_text
             \\FROM journal_entry
             \\INNER JOIN entry_summary ON entry_summary.entry_id = journal_entry.id
             \\WHERE journal_entry.id = ?1;
         ,
-            &.{.{ .integer = hit.id }},
+            &.{.{ .integer = id }},
             &rows,
             EmbeddingRows.collect,
         ) else self.db.query(
@@ -2067,7 +2255,7 @@ pub const Store = struct {
             \\INNER JOIN entry_embedding ON entry_embedding.entry_id = journal_entry.id
             \\WHERE journal_entry.id = ?1 AND entry_embedding.chunk_index = ?2;
         ,
-            &.{ .{ .integer = hit.id }, .{ .integer = hit.chunk_index } },
+            &.{ .{ .integer = id }, .{ .integer = match.chunk_index } },
             &rows,
             EmbeddingRows.collect,
         );
@@ -2077,12 +2265,41 @@ pub const Store = struct {
         const row = rows.rows.items[0];
         const title = try self.decryptFromStorage(vault_mod.aad_entry_title, row.title);
         defer self.allocator.free(title);
-        const text_aad = if (hit.from_summary) vault_mod.aad_entry_summary else vault_mod.aad_chunk_text;
+        const text_aad = if (from_summary) vault_mod.aad_entry_summary else vault_mod.aad_chunk_text;
         const text = try self.decryptFromStorage(text_aad, row.chunk_text);
         defer self.allocator.free(text);
+        var snippet_buf: [240]u8 = undefined;
         return .{
             .date = try a.dupe(u8, row.date),
-            .snippet = try a.dupe(u8, text),
+            .snippet = try a.dupe(u8, excerptLead(text, &snippet_buf)),
+            .title = try a.dupe(u8, title),
+        };
+    }
+
+    /// The title, date, and a snippet for an entry that a word found: the
+    /// body around the first word it holds, or its start when only the title
+    /// holds one.
+    fn loadEntryWords(self: *Store, a: std.mem.Allocator, id: i64, query: *const search_mod.Query) !ShownEntry {
+        var rows = QueryRows.init(self.allocator);
+        defer rows.deinit();
+        const outcome = self.db.query(
+            "SELECT id, entry_date, title FROM journal_entry WHERE id = ?1;",
+            &.{.{ .integer = id }},
+            &rows,
+            QueryRows.collect,
+        );
+        if (outcome != .ok) return error.SqliteQueryFailed;
+        if (rows.failed) return error.SqlitePageFailed;
+        if (rows.rows.items.len == 0) return error.NotFound;
+        const row = rows.rows.items[0];
+        const title = try self.decryptFromStorage(vault_mod.aad_entry_title, row.title);
+        defer self.allocator.free(title);
+        const loaded = try self.loadBody(id);
+        defer self.allocator.free(loaded.body);
+        defer self.allocator.free(loaded.format);
+        return .{
+            .date = try a.dupe(u8, row.date),
+            .snippet = try wordSnippet(a, loaded.body, query, word_snippet_window),
             .title = try a.dupe(u8, title),
         };
     }
@@ -5619,38 +5836,58 @@ const EntryCutoffs = struct {
     chunk: f32 = min_chunk_score,
 };
 
-/// Where an entry stands in a search so far.
+/// Where an entry stands in a search by meaning so far.
 const EntryMatch = struct {
-    /// The best score among the vectors that reached their kind's cutoff.
-    score: ?f32 = null,
-    /// Whether that vector is the summary's. Otherwise it is the chunk at
-    /// `chunk_index`.
-    from_summary: bool = false,
+    /// The summary's score, when it reached the summary cutoff.
+    summary: ?f32 = null,
+    /// The best chunk's score, when one reached the chunk cutoff, and which
+    /// chunk it is.
+    chunk: ?f32 = null,
     chunk_index: i64 = 0,
     /// Some vector of the entry could be compared with the query.
     compared: bool = false,
+
+    /// The better of the two scores, or null when neither reached its cutoff.
+    fn best(self: EntryMatch) ?f32 {
+        const summary = self.summary orelse return self.chunk;
+        const chunk = self.chunk orelse return summary;
+        return @max(summary, chunk);
+    }
+
+    /// Whether the summary is the text that scored best. It wins a tie.
+    fn fromSummary(self: EntryMatch) bool {
+        const summary = self.summary orelse return false;
+        const chunk = self.chunk orelse return true;
+        return summary >= chunk;
+    }
 };
 
 const EntryVector = union(enum) { summary, chunk: i64 };
 
-const EntryHit = struct {
+/// An entry and the score of one of its vectors.
+const ScoredId = struct {
     id: i64,
     score: f32,
-    from_summary: bool,
-    chunk_index: i64,
 
-    fn ranksBefore(_: void, first: EntryHit, second: EntryHit) bool {
+    fn ranksBefore(_: void, first: ScoredId, second: ScoredId) bool {
         if (first.score != second.score) return first.score > second.score;
         return first.id < second.id;
     }
 };
 
+/// The ids of `scored`, best first.
+fn rankedIds(a: std.mem.Allocator, scored: []ScoredId) ![]const i64 {
+    std.mem.sort(ScoredId, scored, {}, ScoredId.ranksBefore);
+    const ids = try a.alloc(i64, scored.len);
+    for (scored, ids) |item, *id| id.* = item.id;
+    return ids;
+}
+
 /// Compare one stored vector with the query and record the result on its
 /// entry. A vector is compared only when `readable` is true, it decodes, and
-/// it is as long as the query. It becomes the entry's best when it scores at
-/// least `cutoff` and beats the best so far.
+/// it is as long as the query. It becomes the entry's best of its kind when it
+/// scores at least `cutoff` and beats the best so far.
 fn noteEntryVector(
-    allocator: std.mem.Allocator,
     matches: *std.AutoHashMap(i64, EntryMatch),
     query_vector: []const f32,
     entry_id: i64,
@@ -5662,39 +5899,123 @@ fn noteEntryVector(
     const slot = try matches.getOrPut(entry_id);
     if (!slot.found_existing) slot.value_ptr.* = .{};
     if (!readable) return;
-    const vec = decodeVectorAlloc(allocator, blob) catch |err| switch (err) {
-        error.InvalidEmbedding => return,
-        else => |e| return e,
-    };
-    defer allocator.free(vec);
-    if (vec.len != query_vector.len) return;
+    const score = cosineSimilarityStored(query_vector, blob) orelse return;
     const match = slot.value_ptr;
     match.compared = true;
-    const score = cosineSimilarity(query_vector, vec);
     if (score < cutoff) return;
-    if (match.score) |best| {
-        if (score <= best) return;
-    }
-    match.score = score;
     switch (kind) {
-        .summary => match.from_summary = true,
+        .summary => {
+            if (match.summary == null or score > match.summary.?) match.summary = score;
+        },
         .chunk => |index| {
-            match.from_summary = false;
-            match.chunk_index = index;
+            if (match.chunk == null or score > match.chunk.?) {
+                match.chunk = score;
+                match.chunk_index = index;
+            }
         },
     }
 }
 
+/// Scores the vectors of each page as the store hands it over, so a scan
+/// copies none of them. A page holds `id` and `embedding`, and
+/// `embed_version` for a summary or `chunk_index` for a chunk. The collector
+/// keeps the last row it read, which the next page starts after. Scoring a
+/// vector twice changes nothing, so a page the store refuses partway through
+/// can be read again.
+const VectorScanRows = struct {
+    matches: *std.AutoHashMap(i64, EntryMatch),
+    query_vector: []const f32,
+    cutoff: f32,
+    kind: enum { summary, chunk },
+    rows: usize = 0,
+    last_entry: i64 = 0,
+    last_chunk: i64 = -1,
+    failed: bool = false,
+
+    const Column = enum { id, chunk_index, embed_version, embedding, other };
+
+    fn collect(context: *anyopaque, bytes: []const u8) void {
+        const self: *VectorScanRows = @ptrCast(@alignCast(context));
+        self.notePage(bytes) catch {
+            self.failed = true;
+        };
+    }
+
+    fn notePage(self: *VectorScanRows, bytes: []const u8) !void {
+        var at: usize = 0;
+        const column_count = try readU32(bytes, &at);
+        const row_count = try readU32(bytes, &at);
+        var columns: [8]Column = undefined;
+        if (column_count > columns.len) return error.TooManyColumns;
+        for (columns[0..column_count]) |*column| {
+            column.* = std.meta.stringToEnum(Column, try readBytes(bytes, &at)) orelse .other;
+        }
+        for (0..row_count) |_| {
+            var entry_id: i64 = 0;
+            var chunk_index: i64 = 0;
+            var embed_version: i64 = 0;
+            var embedding: []const u8 = &.{};
+            for (columns[0..column_count]) |column| {
+                const cell = try readCell(bytes, &at);
+                switch (column) {
+                    .id => entry_id = cellInteger(cell),
+                    .chunk_index => chunk_index = cellInteger(cell),
+                    .embed_version => embed_version = cellInteger(cell),
+                    .embedding => embedding = switch (cell) {
+                        .text, .blob => |value| value,
+                        else => &.{},
+                    },
+                    .other => {},
+                }
+            }
+            switch (self.kind) {
+                // A summary from an older recipe has a vector that does not
+                // fit a query made now. It waits to be embedded again.
+                .summary => try noteEntryVector(self.matches, self.query_vector, entry_id, embedding, embed_version >= summary_embed_version, .summary, self.cutoff),
+                .chunk => try noteEntryVector(self.matches, self.query_vector, entry_id, embedding, true, .{ .chunk = chunk_index }, self.cutoff),
+            }
+            self.rows += 1;
+            self.last_entry = entry_id;
+            self.last_chunk = chunk_index;
+        }
+    }
+};
+
+/// A chat message a search kept. `score` is its cosine, and null when only a
+/// word of the query found it. `vector` is how its vector stood, which says
+/// how to count it if words alone held it and the word ranking drops it.
 const ChatHit = struct {
     conversation_id: i64,
     saved_at: ?[]const u8,
-    score: f32,
+    score: ?f32,
     seq: i64,
-
-    fn higherScore(_: void, first: ChatHit, second: ChatHit) bool {
-        return first.score > second.score;
-    }
+    vector: VectorScore,
 };
+
+/// How one stored vector stands against the query.
+const VectorScore = union(enum) {
+    /// The vector cannot be compared with the query: it does not decode, or it
+    /// has another length.
+    unreadable,
+    /// It was compared and scored under the cutoff.
+    below,
+    /// It scored at least the cutoff.
+    kept: f32,
+};
+
+fn scoreVector(query_vector: []const f32, blob: []const u8, cutoff: f32) VectorScore {
+    const score = cosineSimilarityStored(query_vector, blob) orelse return .unreadable;
+    return if (score < cutoff) .below else .{ .kept = score };
+}
+
+/// Counts a message that was not kept: under the cutoff, or not comparable.
+fn countMiss(vector: VectorScore, below_cutoff: *i64, unreadable: *i64) void {
+    switch (vector) {
+        .below => below_cutoff.* += 1,
+        .unreadable => unreadable.* += 1,
+        .kept => unreachable,
+    }
+}
 
 /// The earlier of two optional ISO instants, which sort as text.
 fn earlierInstant(first: ?[]const u8, second: ?[]const u8) ?[]const u8 {
@@ -6223,6 +6544,61 @@ pub fn cosineSimilarity(left: []const f32, right: []const f32) f32 {
     const denom = @sqrt(left_norm) * @sqrt(right_norm);
     if (denom == 0) return 0;
     return dot / denom;
+}
+
+/// `cosineSimilarity` of `query` and a stored vector, read straight from its
+/// bytes, so a scan of thousands of vectors allocates nothing for them. Null
+/// when the bytes are not a vector as long as the query.
+///
+/// It adds eight numbers at a time, so its sums can differ from
+/// `cosineSimilarity` in the last bits. A test holds the two together.
+fn cosineSimilarityStored(query: []const f32, blob: []const u8) ?f32 {
+    if (blob.len < 4 or blob.len != query.len * @sizeOf(f32)) return null;
+    const sums = storedDotSums(query, blob);
+    const denom = @sqrt(sums.left_norm) * @sqrt(sums.right_norm);
+    if (denom == 0) return 0;
+    return sums.dot / denom;
+}
+
+const DotSums = struct { dot: f32, left_norm: f32, right_norm: f32 };
+
+/// The dot product of `query` and the little-endian vector in `blob`, and the
+/// squared length of each. The caller checks that `blob` holds exactly
+/// `query.len` numbers. The loops run once per number of every vector a
+/// search reads, so they take eight numbers at a time. The build's own bounds
+/// checks stay on: turning them off here measured no faster.
+fn storedDotSums(query: []const f32, blob: []const u8) DotSums {
+    std.debug.assert(blob.len == query.len * @sizeOf(f32));
+    const lanes = 8;
+    const Lanes = @Vector(lanes, f32);
+    var dot: Lanes = @splat(0);
+    var left_norm: Lanes = @splat(0);
+    var right_norm: Lanes = @splat(0);
+    var index: usize = 0;
+    // The stored bytes are little-endian. A big-endian machine reads them
+    // one number at a time below.
+    if (comptime @import("builtin").cpu.arch.endian() == .little) {
+        while (index + lanes <= query.len) : (index += lanes) {
+            const left: Lanes = query[index..][0..lanes].*;
+            const right: Lanes = @bitCast(blob[index * @sizeOf(f32) ..][0 .. lanes * @sizeOf(f32)].*);
+            dot += left * right;
+            left_norm += left * left;
+            right_norm += right * right;
+        }
+    }
+    var sums: DotSums = .{
+        .dot = @reduce(.Add, dot),
+        .left_norm = @reduce(.Add, left_norm),
+        .right_norm = @reduce(.Add, right_norm),
+    };
+    while (index < query.len) : (index += 1) {
+        const left = query[index];
+        const right: f32 = @bitCast(std.mem.readInt(u32, blob[index * @sizeOf(f32) ..][0..4], .little));
+        sums.dot += left * right;
+        sums.left_norm += left * left;
+        sums.right_norm += right * right;
+    }
+    return sums;
 }
 
 fn decodeVectorAlloc(allocator: std.mem.Allocator, blob: []const u8) ![]f32 {
@@ -6868,6 +7244,7 @@ const ChatIndexRows = struct {
         conversation_id: i64 = 0,
         seq: i64 = 0,
         embedding: []u8 = &.{},
+        chunk_text: []u8 = &.{},
         event: []u8 = &.{},
         saved_at: ?[]u8 = null,
         first_at: ?[]u8 = null,
@@ -6879,6 +7256,7 @@ const ChatIndexRows = struct {
 
         fn free(row: Row, allocator: std.mem.Allocator) void {
             allocator.free(row.embedding);
+            allocator.free(row.chunk_text);
             allocator.free(row.event);
             if (row.saved_at) |value| allocator.free(value);
             if (row.first_at) |value| allocator.free(value);
@@ -6934,6 +7312,8 @@ const ChatIndexRows = struct {
                     row.seq = cellInteger(cell);
                 } else if (std.mem.eql(u8, name, "embedding")) {
                     row.embedding = try dupeCell(self.allocator, cell);
+                } else if (std.mem.eql(u8, name, "chunk_text")) {
+                    row.chunk_text = try dupeCell(self.allocator, cell);
                 } else if (std.mem.eql(u8, name, "event")) {
                     row.event = try dupeCell(self.allocator, cell);
                 } else if (std.mem.eql(u8, name, "saved_at")) {
@@ -7246,6 +7626,12 @@ fn excerptLeadN(text: []const u8, buf: []u8, window: usize) []const u8 {
 /// The start of `text` with each run of whitespace collapsed to one space,
 /// cut at `list_snippet_window` bytes on a character boundary.
 fn listSnippet(allocator: std.mem.Allocator, text: []const u8) ![]const u8 {
+    return listSnippetN(allocator, text, list_snippet_window);
+}
+
+/// `listSnippet` with the cut given. `window` is at most `list_snippet_window`.
+fn listSnippetN(allocator: std.mem.Allocator, text: []const u8, window: usize) ![]const u8 {
+    std.debug.assert(window <= list_snippet_window);
     var collapsed = std.ArrayList(u8).empty;
     defer collapsed.deinit(allocator);
     var pending_space = false;
@@ -7260,10 +7646,24 @@ fn listSnippet(allocator: std.mem.Allocator, text: []const u8) ![]const u8 {
         }
         try collapsed.append(allocator, byte);
         // A few bytes past the window is enough to know the text goes on.
-        if (collapsed.items.len >= list_snippet_window + excerpt_ellipsis.len) break;
+        if (collapsed.items.len >= window + excerpt_ellipsis.len) break;
     }
     var buf: [list_snippet_window + excerpt_ellipsis.len]u8 = undefined;
-    return allocator.dupe(u8, excerptLeadN(collapsed.items, &buf, list_snippet_window));
+    return allocator.dupe(u8, excerptLeadN(collapsed.items, &buf, window));
+}
+
+/// About `window` bytes of `text` around the first word it holds that is a
+/// term of `query`, with each run of whitespace collapsed. The window starts a
+/// quarter of its length before the word, so the words that lead up to it
+/// show. When no term occurs, as when only the title held one, it is the start
+/// of the text.
+fn wordSnippet(allocator: std.mem.Allocator, text: []const u8, query: *const search_mod.Query, window: usize) ![]const u8 {
+    const found = search_mod.firstMatch(query, text) orelse return listSnippetN(allocator, text, window);
+    const start = utf8AlignStart(text, found -| window / 4);
+    const tail = try listSnippetN(allocator, text[start..], window);
+    if (start == 0) return tail;
+    defer allocator.free(tail);
+    return std.fmt.allocPrint(allocator, "{s}{s}", .{ excerpt_ellipsis, tail });
 }
 
 fn excerptFor(title: []const u8, body: []const u8, query: []const u8, buf: []u8) []const u8 {
@@ -7331,6 +7731,72 @@ pub const KvRows = struct {
                     row.value = text;
                 } else {
                     self.allocator.free(text);
+                }
+            }
+            try self.rows.append(self.allocator, row);
+        }
+    }
+};
+
+/// Collects an entry's id, title, and, when it fits a query row, its body, for
+/// a search by words. `body_bytes` is the stored size of the body, which is
+/// read only when it is under the limit the query gave.
+const EntryTextRows = struct {
+    allocator: std.mem.Allocator,
+    rows: std.ArrayList(Row) = .empty,
+    failed: bool = false,
+
+    const Row = struct {
+        id: i64 = 0,
+        title: []u8 = &.{},
+        body: []u8 = &.{},
+        body_bytes: usize = 0,
+
+        fn free(row: Row, allocator: std.mem.Allocator) void {
+            allocator.free(row.title);
+            allocator.free(row.body);
+        }
+    };
+
+    fn init(allocator: std.mem.Allocator) EntryTextRows {
+        return .{ .allocator = allocator };
+    }
+
+    fn deinit(self: *EntryTextRows) void {
+        for (self.rows.items) |row| row.free(self.allocator);
+        self.rows.deinit(self.allocator);
+    }
+
+    fn collect(context: *anyopaque, bytes: []const u8) void {
+        const self: *EntryTextRows = @ptrCast(@alignCast(context));
+        self.appendPage(bytes) catch {
+            self.failed = true;
+        };
+    }
+
+    fn appendPage(self: *EntryTextRows, bytes: []const u8) !void {
+        var at: usize = 0;
+        const column_count = try readU32(bytes, &at);
+        const row_count = try readU32(bytes, &at);
+        var names: [8][]const u8 = undefined;
+        if (column_count > names.len) return error.TooManyColumns;
+        for (0..column_count) |index| {
+            names[index] = try readBytes(bytes, &at);
+        }
+        for (0..row_count) |_| {
+            var row: Row = .{};
+            errdefer row.free(self.allocator);
+            for (0..column_count) |index| {
+                const cell = try readCell(bytes, &at);
+                const name = names[index];
+                if (std.mem.eql(u8, name, "id")) {
+                    row.id = cellInteger(cell);
+                } else if (std.mem.eql(u8, name, "body_bytes")) {
+                    row.body_bytes = @intCast(@max(0, cellInteger(cell)));
+                } else if (std.mem.eql(u8, name, "title")) {
+                    row.title = try dupeCell(self.allocator, cell);
+                } else if (std.mem.eql(u8, name, "body")) {
+                    row.body = try dupeCell(self.allocator, cell);
                 }
             }
             try self.rows.append(self.allocator, row);
@@ -9252,6 +9718,48 @@ test "cosineSimilarity ranks a matching vector higher" {
     try std.testing.expect(cosineSimilarity(&query, &close) > cosineSimilarity(&query, &far));
 }
 
+test "cosineSimilarityStored agrees with cosineSimilarity on random vectors of any length" {
+    const a = std.testing.allocator;
+    var prng = std.Random.DefaultPrng.init(0x5eed);
+    const random = prng.random();
+    // Lengths below, at, and past the eight numbers added at a time, odd
+    // ones, and the lengths embedding models use.
+    const lengths = [_]usize{ 1, 2, 3, 7, 8, 9, 15, 16, 17, 31, 33, 383, 768, 1024, 4096 };
+    for (lengths) |len| {
+        for (0..20) |_| {
+            const query = try a.alloc(f32, len);
+            defer a.free(query);
+            const stored = try a.alloc(f32, len);
+            defer a.free(stored);
+            for (query, stored) |*left, *right| {
+                left.* = random.floatNorm(f32);
+                right.* = random.floatNorm(f32);
+            }
+            const blob = try encodeVector(a, stored);
+            defer a.free(blob);
+            const fast = cosineSimilarityStored(query, blob) orelse return error.TestUnexpectedResult;
+            try std.testing.expectApproxEqAbs(cosineSimilarity(query, stored), fast, 1e-5);
+            // The same vector scores 1, and its opposite scores -1.
+            const same = try encodeVector(a, query);
+            defer a.free(same);
+            try std.testing.expectApproxEqAbs(@as(f32, 1), cosineSimilarityStored(query, same).?, 1e-5);
+            for (query) |*value| value.* = -value.*;
+            try std.testing.expectApproxEqAbs(@as(f32, -1), cosineSimilarityStored(query, same).?, 1e-5);
+        }
+    }
+
+    // A zero vector scores 0, and bytes that are not a vector as long as the
+    // query are not compared.
+    const zero = [_]f32{0} ** 9;
+    const ones = [_]f32{1} ** 9;
+    const zero_blob = try encodeVector(a, &zero);
+    defer a.free(zero_blob);
+    try std.testing.expectEqual(@as(?f32, 0), cosineSimilarityStored(&ones, zero_blob));
+    try std.testing.expectEqual(@as(?f32, null), cosineSimilarityStored(ones[0..8], zero_blob));
+    try std.testing.expectEqual(@as(?f32, null), cosineSimilarityStored(&ones, zero_blob[0..35]));
+    try std.testing.expectEqual(@as(?f32, null), cosineSimilarityStored(&.{}, &.{}));
+}
+
 test "semanticSearch returns the closest entry" {
     var store = try testStore();
     defer store.deinit();
@@ -9371,7 +9879,7 @@ test "pending summaries include an entry edited after it was summarized" {
     try std.testing.expectEqualStrings("{\"ids\":[1,2,3]}", json);
 }
 
-test "semanticSearchEntries ranks the entries that pass the cutoff" {
+test "searchEntries ranks the entries that pass the cutoff" {
     var store = try testStore();
     defer store.deinit();
 
@@ -9387,7 +9895,7 @@ test "semanticSearchEntries ranks the entries that pass the cutoff" {
     var output: [8192]u8 = undefined;
     var writer = std.Io.Writer.fixed(&output);
     const query = [_]f32{ 1.0, 0.0, 0.0 };
-    try store.semanticSearchEntries(&query, null, 5, &writer);
+    try store.searchEntries(.{ .vector = &query, .limit = 5 }, &writer);
     const json = writer.buffered();
     const first = std.mem.indexOf(u8, json, "\"id\":1") orelse return error.TestUnexpectedResult;
     const second = std.mem.indexOf(u8, json, "\"id\":2") orelse return error.TestUnexpectedResult;
@@ -9399,17 +9907,17 @@ test "semanticSearchEntries ranks the entries that pass the cutoff" {
     try std.testing.expect(std.mem.indexOf(u8, json, "\"total\"") == null);
 }
 
-test "semanticSearchEntries returns no rows when nothing is summarized" {
+test "searchEntries returns no rows when nothing is summarized" {
     var store = try testStore();
     defer store.deinit();
     var output: [256]u8 = undefined;
     var writer = std.Io.Writer.fixed(&output);
     const query = [_]f32{ 1.0, 0.0 };
-    try store.semanticSearchEntries(&query, null, 5, &writer);
+    try store.searchEntries(.{ .vector = &query, .limit = 5 }, &writer);
     try std.testing.expectEqualStrings("{\"entries\":[],\"matched\":0,\"belowCutoff\":0,\"unreadable\":0}", writer.buffered());
 }
 
-test "semanticSearchEntries keeps to entries dated inside the range" {
+test "searchEntries keeps to entries dated inside the range" {
     var store = try testStore();
     defer store.deinit();
     const vec = [_]f32{ 1.0, 0.0, 0.0 };
@@ -9420,7 +9928,7 @@ test "semanticSearchEntries keeps to entries dated inside the range" {
     var output: [8192]u8 = undefined;
     var writer = std.Io.Writer.fixed(&output);
     const range = DateRange.parse("2026-08-29", "2026-08-31").?;
-    try store.semanticSearchEntries(&vec, range, 5, &writer);
+    try store.searchEntries(.{ .vector = &vec, .range = range, .limit = 5 }, &writer);
     const json = writer.buffered();
     try std.testing.expect(std.mem.indexOf(u8, json, "\"id\":1,") == null);
     try std.testing.expect(std.mem.indexOf(u8, json, "\"id\":2,") != null);
@@ -9428,7 +9936,7 @@ test "semanticSearchEntries keeps to entries dated inside the range" {
     try std.testing.expect(std.mem.indexOf(u8, json, "],\"matched\":2,\"belowCutoff\":0,\"unreadable\":0,\"total\":2,\"unsummarized\":0}") != null);
 }
 
-test "semanticSearchEntries counts what the cutoff dropped and what has no summary" {
+test "searchEntries counts what the cutoff dropped and what has no summary" {
     var store = try testStore();
     defer store.deinit();
     const near = [_]f32{ 1.0, 0.0, 0.0 };
@@ -9440,19 +9948,19 @@ test "semanticSearchEntries counts what the cutoff dropped and what has no summa
     var output: [8192]u8 = undefined;
     var writer = std.Io.Writer.fixed(&output);
     const range = DateRange.parse("2026-08-01", "2026-08-31").?;
-    try store.semanticSearchEntries(&near, range, 5, &writer);
+    try store.searchEntries(.{ .vector = &near, .range = range, .limit = 5 }, &writer);
     const json = writer.buffered();
     try std.testing.expect(std.mem.indexOf(u8, json, "],\"matched\":1,\"belowCutoff\":1,\"unreadable\":0,\"total\":3,\"unsummarized\":1}") != null);
 }
 
-test "semanticSearchEntries names the nearest dates when the range holds no entries" {
+test "searchEntries names the nearest dates when the range holds no entries" {
     var store = try testStore();
     defer store.deinit();
     const vec = [_]f32{ 1.0, 0.0, 0.0 };
 
     var after_all: [512]u8 = undefined;
     var writer = std.Io.Writer.fixed(&after_all);
-    try store.semanticSearchEntries(&vec, DateRange.parse("2026-09-01", "2026-09-30").?, 5, &writer);
+    try store.searchEntries(.{ .vector = &vec, .range = DateRange.parse("2026-09-01", "2026-09-30").?, .limit = 5 }, &writer);
     try std.testing.expectEqualStrings(
         "{\"entries\":[],\"matched\":0,\"belowCutoff\":0,\"unreadable\":0,\"total\":0,\"unsummarized\":0,\"nearest\":{\"before\":\"2026-08-31\",\"after\":null}}",
         writer.buffered(),
@@ -9460,12 +9968,12 @@ test "semanticSearchEntries names the nearest dates when the range holds no entr
 
     var between: [512]u8 = undefined;
     writer = std.Io.Writer.fixed(&between);
-    try store.semanticSearchEntries(&vec, DateRange.parse("2026-08-30", "2026-08-30").?, 5, &writer);
+    try store.searchEntries(.{ .vector = &vec, .range = DateRange.parse("2026-08-30", "2026-08-30").?, .limit = 5 }, &writer);
     try std.testing.expect(std.mem.indexOf(u8, writer.buffered(), "\"nearest\":{\"before\":\"2026-08-29\",\"after\":\"2026-08-31\"}") != null);
 
     var before_all: [512]u8 = undefined;
     writer = std.Io.Writer.fixed(&before_all);
-    try store.semanticSearchEntries(&vec, DateRange.parse("2026-01-01", "2026-01-31").?, 5, &writer);
+    try store.searchEntries(.{ .vector = &vec, .range = DateRange.parse("2026-01-01", "2026-01-31").?, .limit = 5 }, &writer);
     try std.testing.expect(std.mem.indexOf(u8, writer.buffered(), "\"nearest\":{\"before\":null,\"after\":\"2026-08-28\"}") != null);
 }
 
@@ -9606,7 +10114,7 @@ test "DateRange.parse rejects dates that are not on the calendar" {
     try std.testing.expect(DateRange.parse("2026-01-31", "2026-12-31") != null);
 }
 
-test "semanticSearchEntries counts summaries it cannot compare" {
+test "searchEntries counts summaries it cannot compare" {
     var store = try testStore();
     defer store.deinit();
     const near = [_]f32{ 1.0, 0.0, 0.0 };
@@ -9623,16 +10131,16 @@ test "semanticSearchEntries counts summaries it cannot compare" {
     var ranged: [8192]u8 = undefined;
     var writer = std.Io.Writer.fixed(&ranged);
     const range = DateRange.parse("2026-08-01", "2026-08-31").?;
-    try store.semanticSearchEntries(&near, range, 5, &writer);
+    try store.searchEntries(.{ .vector = &near, .range = range, .limit = 5 }, &writer);
     try std.testing.expect(std.mem.indexOf(u8, writer.buffered(), "],\"matched\":1,\"belowCutoff\":0,\"unreadable\":2,\"total\":3,\"unsummarized\":0}") != null);
 
     var unranged: [8192]u8 = undefined;
     writer = std.Io.Writer.fixed(&unranged);
-    try store.semanticSearchEntries(&near, null, 5, &writer);
+    try store.searchEntries(.{ .vector = &near, .limit = 5 }, &writer);
     try std.testing.expect(std.mem.endsWith(u8, writer.buffered(), "],\"matched\":1,\"belowCutoff\":0,\"unreadable\":2}"));
 }
 
-test "semanticSearchEntries without a range says when the cutoff dropped everything" {
+test "searchEntries without a range says when the cutoff dropped everything" {
     var store = try testStore();
     defer store.deinit();
     const far = [_]f32{ 0.0, 1.0, 0.0 };
@@ -9641,7 +10149,7 @@ test "semanticSearchEntries without a range says when the cutoff dropped everyth
     var output: [8192]u8 = undefined;
     var writer = std.Io.Writer.fixed(&output);
     const query = [_]f32{ 1.0, 0.0, 0.0 };
-    try store.semanticSearchEntries(&query, null, 5, &writer);
+    try store.searchEntries(.{ .vector = &query, .limit = 5 }, &writer);
     try std.testing.expectEqualStrings("{\"entries\":[],\"matched\":0,\"belowCutoff\":1,\"unreadable\":0}", writer.buffered());
 }
 
@@ -9668,7 +10176,7 @@ test "encrypted replaceSummary stores ciphertext" {
 
     var output: [8192]u8 = undefined;
     var writer = std.Io.Writer.fixed(&output);
-    try rig.store.semanticSearchEntries(&vec, null, 5, &writer);
+    try rig.store.searchEntries(.{ .vector = &vec, .limit = 5 }, &writer);
     try std.testing.expect(std.mem.indexOf(u8, writer.buffered(), "A walk in the fog.") != null);
 }
 
@@ -10669,7 +11177,7 @@ fn expectSearchNamesSenders(store: *Store) !void {
     const match = [_]f32{ 1, 0, 0 };
     var out: [4096]u8 = undefined;
     var writer = std.Io.Writer.fixed(&out);
-    try store.semanticSearchChats(&match, null, 0, 5, &writer);
+    try store.searchChats(.{ .vector = &match, .limit = 5 }, &writer);
     const json = writer.buffered();
     try std.testing.expect(std.mem.indexOf(u8, json, "\"message\":0,\"role\":\"user\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, json, "\"message\":2,\"role\":\"assistant\"") != null);
@@ -11098,7 +11606,7 @@ test "migration 24 forgets eve sessions and marks chats with events for conversi
     try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM chat_conversation WHERE id = 2 AND event_format = 27;"));
 }
 
-test "semanticSearchChats ranks messages, keeps two per chat, and leaves out the excluded chat" {
+test "searchChats ranks messages, keeps two per chat, and leaves out the excluded chat" {
     var store = try testStore();
     defer store.deinit();
     const sleep = try saveChatEvents(&store, "Sleep", two_turn_chat);
@@ -11115,7 +11623,7 @@ test "semanticSearchChats ranks messages, keeps two per chat, and leaves out the
 
     var out: [8192]u8 = undefined;
     var writer = std.Io.Writer.fixed(&out);
-    try store.semanticSearchChats(&match, null, 0, 5, &writer);
+    try store.searchChats(.{ .vector = &match, .limit = 5 }, &writer);
     const json = writer.buffered();
     // Sleep has three matches but shows two, then Other fills the rest.
     try std.testing.expect(std.mem.startsWith(u8, json, "{\"hits\":[{\"chatId\":1,\"title\":\"Sleep\",\"message\":0,\"role\":\"user\""));
@@ -11126,12 +11634,12 @@ test "semanticSearchChats ranks messages, keeps two per chat, and leaves out the
 
     var excluded_out: [8192]u8 = undefined;
     var excluded = std.Io.Writer.fixed(&excluded_out);
-    try store.semanticSearchChats(&match, null, sleep, 5, &excluded);
+    try store.searchChats(.{ .vector = &match, .exclude = sleep, .limit = 5 }, &excluded);
     try std.testing.expect(std.mem.indexOf(u8, excluded.buffered(), "\"chatId\":1,") == null);
     try std.testing.expect(std.mem.indexOf(u8, excluded.buffered(), "\"chatId\":2,") != null);
 }
 
-test "semanticSearchChats reads each message's saved_at and falls back to the chat's span" {
+test "searchChats reads each message's saved_at and falls back to the chat's span" {
     var store = try testStore();
     defer store.deinit();
     const recent = try saveChatEvents(&store, "Recent", two_turn_chat);
@@ -11151,14 +11659,14 @@ test "semanticSearchChats reads each message's saved_at and falls back to the ch
     const october = InstantRange.parse("2026-10-19T07:00:00.000Z", "2026-10-26T07:00:00.000Z").?;
     var out: [8192]u8 = undefined;
     var writer = std.Io.Writer.fixed(&out);
-    try store.semanticSearchChats(&vec, october, 0, 10, &writer);
+    try store.searchChats(.{ .vector = &vec, .range = october, .limit = 10 }, &writer);
     try std.testing.expect(std.mem.indexOf(u8, writer.buffered(), "\"savedAt\":\"2026-10-20T09:00:00.000Z\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, writer.buffered(), "\"chatId\":2,") == null);
 
     const march = InstantRange.parse("2026-03-02T08:00:00.000Z", "2026-03-03T08:00:00.000Z").?;
     var march_out: [8192]u8 = undefined;
     var march_writer = std.Io.Writer.fixed(&march_out);
-    try store.semanticSearchChats(&vec, march, 0, 10, &march_writer);
+    try store.searchChats(.{ .vector = &vec, .range = march, .limit = 10 }, &march_writer);
     try std.testing.expect(std.mem.indexOf(u8, march_writer.buffered(), "\"chatId\":1,") == null);
     try std.testing.expect(std.mem.indexOf(u8, march_writer.buffered(), "\"chatId\":2,\"title\":\"Older\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, march_writer.buffered(), "\"savedAt\":null") != null);
@@ -11233,7 +11741,7 @@ test "a chat picked up after the upgrade keeps its old messages out of the month
     const june = InstantRange.parse("2026-06-01T07:00:00.000Z", "2026-06-08T07:00:00.000Z").?;
     var june_out: [8192]u8 = undefined;
     var june_search = std.Io.Writer.fixed(&june_out);
-    try store.semanticSearchChats(&vec, june, 0, 10, &june_search);
+    try store.searchChats(.{ .vector = &vec, .range = june, .limit = 10 }, &june_search);
     try std.testing.expectEqualStrings("{\"hits\":[],\"matched\":0,\"belowCutoff\":0,\"unreadable\":0,\"unindexed\":0}", june_search.buffered());
     var june_list_out: [8192]u8 = undefined;
     var june_list = std.Io.Writer.fixed(&june_list_out);
@@ -11244,7 +11752,7 @@ test "a chat picked up after the upgrade keeps its old messages out of the month
     const march = InstantRange.parse("2026-03-01T00:00:00.000Z", "2026-03-03T00:00:00.000Z").?;
     var march_out: [8192]u8 = undefined;
     var march_search = std.Io.Writer.fixed(&march_out);
-    try store.semanticSearchChats(&vec, march, 0, 10, &march_search);
+    try store.searchChats(.{ .vector = &vec, .range = march, .limit = 10 }, &march_search);
     try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, march_search.buffered(), "\"savedAt\":null"));
     try std.testing.expect(std.mem.indexOf(u8, march_search.buffered(), "Mostly the move") == null);
     var march_list_out: [8192]u8 = undefined;
@@ -11256,7 +11764,7 @@ test "a chat picked up after the upgrade keeps its old messages out of the month
     const october = InstantRange.parse("2026-10-19T07:00:00.000Z", "2026-10-26T20:00:00.000Z").?;
     var october_out: [8192]u8 = undefined;
     var october_search = std.Io.Writer.fixed(&october_out);
-    try store.semanticSearchChats(&vec, october, 0, 10, &october_search);
+    try store.searchChats(.{ .vector = &vec, .range = october, .limit = 10 }, &october_search);
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, october_search.buffered(), "\"message\":"));
     try std.testing.expect(std.mem.indexOf(u8, october_search.buffered(), "\"savedAt\":\"2026-10-26T09:00:00.000Z\"") != null);
     var october_list_out: [8192]u8 = undefined;
@@ -11272,14 +11780,14 @@ test "a chat picked up after the upgrade keeps its old messages out of the month
     try std.testing.expect(std.mem.indexOf(u8, year_list.buffered(), "\"firstAt\":\"2026-03-01T10:00:00.000Z\",\"lastAt\":\"2026-10-26T09:00:00.000Z\"") != null);
 }
 
-test "semanticSearchChats counts chats whose index is behind" {
+test "searchChats counts chats whose index is behind" {
     var store = try testStore();
     defer store.deinit();
     _ = try saveChatEvents(&store, "Sleep", two_turn_chat);
     const vec = [_]f32{ 1, 0, 0 };
     var out: [1024]u8 = undefined;
     var writer = std.Io.Writer.fixed(&out);
-    try store.semanticSearchChats(&vec, null, 0, 5, &writer);
+    try store.searchChats(.{ .vector = &vec, .limit = 5 }, &writer);
     try std.testing.expectEqualStrings("{\"hits\":[],\"matched\":0,\"belowCutoff\":0,\"unreadable\":0,\"unindexed\":1}", writer.buffered());
 }
 
@@ -12498,7 +13006,7 @@ const partly_x = [_]f32{ 0.6, 0.8, 0 };
 
 fn searchEntriesJson(store: *Store, buffer: []u8, query: []const f32, range: ?DateRange, cutoffs: EntryCutoffs) ![]const u8 {
     var writer = std.Io.Writer.fixed(buffer);
-    try store.semanticSearchEntriesWith(cutoffs, query, range, 5, &writer);
+    try store.searchEntriesWith(cutoffs, .{ .vector = query, .range = range, .limit = 5 }, &writer);
     return writer.buffered();
 }
 
@@ -12688,7 +13196,7 @@ test "an encrypted summary is read, embedded again, and still found" {
     try std.testing.expect(std.mem.indexOf(u8, json, "A walk in the fog.") != null);
 }
 
-test "semanticSearchEntries finds an entry that has no summary through its chunks" {
+test "searchEntries finds an entry that has no summary through its chunks" {
     var store = try testStore();
     defer store.deinit();
     try store.replaceEmbeddings(
@@ -12710,7 +13218,7 @@ test "semanticSearchEntries finds an entry that has no summary through its chunk
     try std.testing.expect(std.mem.indexOf(u8, json, "],\"matched\":1,\"belowCutoff\":0,\"unreadable\":0,\"total\":3,\"unsummarized\":2}") != null);
 }
 
-test "semanticSearchEntries scores an entry by the better of its summary and its chunks" {
+test "searchEntries scores an entry by the better of its summary and its chunks" {
     var store = try testStore();
     defer store.deinit();
     // Entry 1: the summary misses it and a passage holds it.
@@ -12732,7 +13240,7 @@ test "semanticSearchEntries scores an entry by the better of its summary and its
     try std.testing.expect(std.mem.endsWith(u8, json, "],\"matched\":2,\"belowCutoff\":0,\"unreadable\":0}"));
 }
 
-test "semanticSearchEntries holds each kind of vector to its own cutoff" {
+test "searchEntries holds each kind of vector to its own cutoff" {
     var store = try testStore();
     defer store.deinit();
     // Entry 1 has only a summary and entry 2 only a passage, both scoring 0.6.
@@ -12752,7 +13260,7 @@ test "semanticSearchEntries holds each kind of vector to its own cutoff" {
     try std.testing.expect(std.mem.endsWith(u8, strict_chunks, "],\"matched\":1,\"belowCutoff\":1,\"unreadable\":0}"));
 }
 
-test "semanticSearchEntries counts a summary from an older version as unreadable until it is embedded again" {
+test "searchEntries counts a summary from an older version as unreadable until it is embedded again" {
     var store = try testStore();
     defer store.deinit();
     // Entry 1 has an old summary and nothing else. Entry 2 has an old summary
@@ -12780,7 +13288,7 @@ test "semanticSearchEntries counts a summary from an older version as unreadable
     try std.testing.expect(std.mem.indexOf(u8, after, "],\"matched\":2,\"belowCutoff\":0,\"unreadable\":0,") != null);
 }
 
-test "semanticSearchEntries reads encrypted passages" {
+test "searchEntries reads encrypted passages" {
     var rig: EncRig = undefined;
     try rig.init("correct horse");
     defer rig.deinit();
@@ -12879,4 +13387,725 @@ test "loadConversationText names the day the chat was created" {
     }
     var expected: [10]u8 = undefined;
     try std.testing.expectEqualStrings(localDayOfInstant("2026-06-15T12:00:00.000Z", &expected), loaded.date);
+}
+
+// --- search by words, fused with search by meaning (Phase 2) ---
+
+/// Saves a plain entry, which takes the next id.
+fn saveEntryText(store: *Store, title: []const u8, date: []const u8, body: []const u8) !void {
+    const payload = try std.fmt.allocPrint(
+        std.testing.allocator,
+        "{{\"id\":null,\"title\":\"{s}\",\"date\":\"{s}\",\"wordCount\":1,\"format\":\"plain\",\"offset\":0,\"chunk\":\"{s}\",\"done\":true}}",
+        .{ title, date, body },
+    );
+    defer std.testing.allocator.free(payload);
+    var output: [256]u8 = undefined;
+    _ = try store.save(payload, &output);
+}
+
+fn searchEntriesFor(store: *Store, buffer: []u8, text: []const u8, vector: ?[]const f32, range: ?DateRange) ![]const u8 {
+    var writer = std.Io.Writer.fixed(buffer);
+    try store.searchEntries(.{ .text = text, .vector = vector, .range = range, .limit = 5 }, &writer);
+    return writer.buffered();
+}
+
+fn searchChatsFor(store: *Store, buffer: []u8, text: []const u8, vector: ?[]const f32, range: ?InstantRange, exclude: i64) ![]const u8 {
+    var writer = std.Io.Writer.fixed(buffer);
+    try store.searchChats(.{ .text = text, .vector = vector, .range = range, .exclude = exclude, .limit = 10 }, &writer);
+    return writer.buffered();
+}
+
+test "searchEntries finds an entry by a rare name that its vectors miss" {
+    var store = try testStore();
+    defer store.deinit();
+    try saveEntryText(&store, "Lunch", "2026-09-05", "Lunch with Priya today. She is moving to Austin in March.");
+    // The passage points away from the query, as the vectors of a name often do.
+    try store.replaceEmbeddings(4, &.{"Lunch with Priya today. She is moving to Austin in March."}, &.{&unit_y}, "nomic-embed-text:v1.5");
+
+    var output: [8192]u8 = undefined;
+    const by_meaning = try searchEntriesFor(&store, &output, "", &unit_x, null);
+    try std.testing.expect(std.mem.indexOf(u8, by_meaning, "\"id\":4") == null);
+    try std.testing.expect(std.mem.endsWith(u8, by_meaning, "],\"matched\":0,\"belowCutoff\":1,\"unreadable\":0}"));
+
+    var other: [8192]u8 = undefined;
+    const json = try searchEntriesFor(&store, &other, "Priya", &unit_x, null);
+    try std.testing.expect(std.mem.startsWith(u8, json, "{\"entries\":[{\"id\":4,\"title\":\"Lunch\",\"date\":\"2026-09-05\",\"score\":0.0000,\"snippet\":\"Lunch with Priya today."));
+    // The entry no longer counts as one the cutoff dropped.
+    try std.testing.expect(std.mem.endsWith(u8, json, "],\"matched\":1,\"belowCutoff\":0,\"unreadable\":0}"));
+    try std.testing.expect(std.mem.indexOf(u8, json, "keywordOnly") == null);
+}
+
+test "searchEntries ranks by fusing the lists, so an entry two lists agree on comes first" {
+    var store = try testStore();
+    defer store.deinit();
+    // Entry 1 is the closest in meaning. Entry 2 is closer to nothing, but it
+    // is the only one that holds the word.
+    try store.replaceSummary(1, "A walk.", &unit_x, "qwen3:8b", "nomic-embed-text:v1.5");
+    try store.replaceSummary(2, "Building Sage.", &mostly_x, "qwen3:8b", "nomic-embed-text:v1.5");
+
+    var output: [8192]u8 = undefined;
+    const json = try searchEntriesFor(&store, &output, "machine", &unit_x, null);
+    const second = std.mem.indexOf(u8, json, "\"id\":2,") orelse return error.TestUnexpectedResult;
+    const first = std.mem.indexOf(u8, json, "\"id\":1,") orelse return error.TestUnexpectedResult;
+    try std.testing.expect(second < first);
+    // The score stays the cosine, whatever put the entry first.
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"score\":0.8000") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"score\":1.0000") != null);
+    try std.testing.expect(std.mem.endsWith(u8, json, "],\"matched\":2,\"belowCutoff\":0,\"unreadable\":0}"));
+}
+
+test "searchEntries keeps words from entries outside the date range" {
+    var store = try testStore();
+    defer store.deinit();
+    var output: [8192]u8 = undefined;
+
+    // "quiet" is in the body of entry 2 (08-29) and the title of entry 3 (08-31).
+    const late = try searchEntriesFor(&store, &output, "quiet", null, DateRange.parse("2026-08-30", "2026-08-31").?);
+    try std.testing.expect(std.mem.indexOf(u8, late, "\"id\":3,") != null);
+    try std.testing.expect(std.mem.indexOf(u8, late, "\"id\":2,") == null);
+    try std.testing.expect(std.mem.endsWith(u8, late, "],\"matched\":1,\"belowCutoff\":0,\"unreadable\":0,\"total\":1,\"unsummarized\":1,\"keywordOnly\":true}"));
+
+    var early_out: [8192]u8 = undefined;
+    const early = try searchEntriesFor(&store, &early_out, "quiet", null, DateRange.parse("2026-08-28", "2026-08-29").?);
+    try std.testing.expect(std.mem.indexOf(u8, early, "\"id\":2,") != null);
+    try std.testing.expect(std.mem.indexOf(u8, early, "\"id\":3,") == null);
+
+    var empty_out: [8192]u8 = undefined;
+    const empty = try searchEntriesFor(&store, &empty_out, "quiet", null, DateRange.parse("2026-09-01", "2026-09-30").?);
+    try std.testing.expectEqualStrings(
+        "{\"entries\":[],\"matched\":0,\"belowCutoff\":0,\"unreadable\":0,\"total\":0,\"unsummarized\":0,\"nearest\":{\"before\":\"2026-08-31\",\"after\":null},\"keywordOnly\":true}",
+        empty,
+    );
+}
+
+test "searchEntries keeps the date range for words and vectors together" {
+    var store = try testStore();
+    defer store.deinit();
+    try store.replaceSummary(2, "Building Sage.", &unit_x, "qwen3:8b", "nomic-embed-text:v1.5");
+    try store.replaceSummary(3, "A quiet evening.", &unit_x, "qwen3:8b", "nomic-embed-text:v1.5");
+
+    var output: [8192]u8 = undefined;
+    // Entry 2 holds the word and is dated outside the range. Entry 3 is the
+    // only one the range lets in.
+    const json = try searchEntriesFor(&store, &output, "page", &unit_x, DateRange.parse("2026-08-30", "2026-08-31").?);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"id\":2,") == null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"id\":3,") != null);
+    try std.testing.expect(std.mem.endsWith(u8, json, "],\"matched\":1,\"belowCutoff\":0,\"unreadable\":0,\"total\":1,\"unsummarized\":0}"));
+}
+
+test "searchEntries ignores stop words in the query" {
+    var store = try testStore();
+    defer store.deinit();
+    var output: [8192]u8 = undefined;
+    // Every entry holds "the" and "of". None of them is a match for it.
+    const none = try searchEntriesFor(&store, &output, "the and of to", null, null);
+    try std.testing.expectEqualStrings("{\"entries\":[],\"matched\":0,\"belowCutoff\":0,\"unreadable\":0,\"keywordOnly\":true}", none);
+
+    try store.replaceSummary(1, "A walk.", &unit_x, "qwen3:8b", "nomic-embed-text:v1.5");
+    var other: [8192]u8 = undefined;
+    const by_meaning = try searchEntriesFor(&store, &other, "what was the", &unit_x, null);
+    try std.testing.expect(std.mem.indexOf(u8, by_meaning, "\"id\":1,") != null);
+    try std.testing.expect(std.mem.endsWith(u8, by_meaning, "],\"matched\":1,\"belowCutoff\":0,\"unreadable\":0}"));
+}
+
+test "searchEntries finds a friend named Will, May, or Don, and don't is not Don" {
+    var store = try testStore();
+    defer store.deinit();
+    try saveEntryText(&store, "Coffee", "2026-09-05", "Coffee with Will at the corner place.");
+    try saveEntryText(&store, "Birthday", "2026-09-06", "Don turned forty, and May baked the cake.");
+    try saveEntryText(&store, "Stuck", "2026-09-07", "I don't know what to do, and I won't pretend.");
+
+    var will_out: [8192]u8 = undefined;
+    const will = try searchEntriesFor(&store, &will_out, "Will", null, null);
+    try std.testing.expect(std.mem.indexOf(u8, will, "\"id\":4,") != null);
+    try std.testing.expect(std.mem.endsWith(u8, will, "],\"matched\":1,\"belowCutoff\":0,\"unreadable\":0,\"keywordOnly\":true}"));
+
+    var may_out: [8192]u8 = undefined;
+    try std.testing.expect(std.mem.indexOf(u8, try searchEntriesFor(&store, &may_out, "May", null, null), "\"id\":5,") != null);
+
+    var don_out: [8192]u8 = undefined;
+    const don = try searchEntriesFor(&store, &don_out, "Don", null, null);
+    try std.testing.expect(std.mem.indexOf(u8, don, "\"id\":5,") != null);
+    try std.testing.expect(std.mem.indexOf(u8, don, "\"id\":6,") == null);
+    try std.testing.expect(std.mem.endsWith(u8, don, "],\"matched\":1,\"belowCutoff\":0,\"unreadable\":0,\"keywordOnly\":true}"));
+}
+
+test "searchEntries keeps by words alone only the top of the word ranking" {
+    var store = try testStore();
+    defer store.deinit();
+    // Thirty entries hold "rain", and each summary is far from the query.
+    for (0..30) |index| {
+        var body_buf: [64]u8 = undefined;
+        const body = try std.fmt.bufPrint(&body_buf, "Rain again, day {d}.", .{index});
+        try saveEntryText(&store, "Weather", "2026-09-05", body);
+        try store.replaceSummary(@intCast(4 + index), "Weather.", &unit_y, "qwen3:8b", "nomic-embed-text:v1.5");
+    }
+
+    var words_out: [8192]u8 = undefined;
+    const words_only = try searchEntriesFor(&store, &words_out, "rain", null, null);
+    try std.testing.expect(std.mem.endsWith(u8, words_only, "],\"matched\":25,\"belowCutoff\":0,\"unreadable\":0,\"keywordOnly\":true}"));
+
+    // The five past the top of the word ranking count as under the cutoff.
+    var vector_out: [8192]u8 = undefined;
+    const with_vector = try searchEntriesFor(&store, &vector_out, "rain", &unit_x, null);
+    try std.testing.expect(std.mem.endsWith(u8, with_vector, "],\"matched\":25,\"belowCutoff\":5,\"unreadable\":0}"));
+
+    // The scores tie, so the word ranking goes by id and entry 33 is last.
+    // Its vector keeps it.
+    try store.replaceSummary(33, "Rain.", &unit_x, "qwen3:8b", "nomic-embed-text:v1.5");
+    var kept_out: [8192]u8 = undefined;
+    const kept = try searchEntriesFor(&store, &kept_out, "rain", &unit_x, null);
+    try std.testing.expect(std.mem.startsWith(u8, kept, "{\"entries\":[{\"id\":33,"));
+    try std.testing.expect(std.mem.endsWith(u8, kept, "],\"matched\":26,\"belowCutoff\":4,\"unreadable\":0}"));
+}
+
+test "searchChats keeps by words alone only the top of the word ranking" {
+    var store = try testStore();
+    defer store.deinit();
+    var events = std.ArrayList(u8).empty;
+    defer events.deinit(std.testing.allocator);
+    try events.append(std.testing.allocator, '[');
+    for (0..30) |index| {
+        if (index > 0) try events.append(std.testing.allocator, ',');
+        var line_buf: [128]u8 = undefined;
+        try events.appendSlice(std.testing.allocator, try std.fmt.bufPrint(&line_buf, "{{\"type\":\"message.received\",\"data\":{{\"message\":\"fog {d}\",\"turnId\":\"t{d}\"}}}}", .{ index, index }));
+    }
+    try events.append(std.testing.allocator, ']');
+    const id = try saveChatEvents(&store, "Fog", events.items);
+    try indexChatWith(&store, id, &unit_y);
+
+    var words_out: [8192]u8 = undefined;
+    const words_only = try searchChatsFor(&store, &words_out, "fog", null, null, 0);
+    try std.testing.expect(std.mem.endsWith(u8, words_only, "],\"matched\":25,\"belowCutoff\":0,\"unreadable\":0,\"unindexed\":0,\"keywordOnly\":true}"));
+
+    var vector_out: [8192]u8 = undefined;
+    const with_vector = try searchChatsFor(&store, &vector_out, "fog", &unit_x, null, 0);
+    try std.testing.expect(std.mem.endsWith(u8, with_vector, "],\"matched\":25,\"belowCutoff\":5,\"unreadable\":0,\"unindexed\":0}"));
+}
+
+test "searchEntries reads every vector when they take several pages" {
+    var store = try testStore();
+    defer store.deinit();
+    // Vectors of 8,192 numbers fill a page with 63 of them, so 70 summaries
+    // take two pages and 140 chunks take three.
+    const dimensions = 8192;
+    try std.testing.expectEqual(@as(i64, 63), vectorPageRows(dimensions));
+    try std.testing.expect(store.db.exec(&.{.{
+        .sql = "WITH RECURSIVE n(i) AS (SELECT 4 UNION ALL SELECT i + 1 FROM n WHERE i < 73) " ++
+            "INSERT INTO journal_entry (id, entry_date, title, body, word_count) SELECT i, '2026-09-05', 'Entry', 'Text.', 1 FROM n;",
+    }}) == .ok);
+    const near = try std.testing.allocator.alloc(f32, dimensions);
+    defer std.testing.allocator.free(near);
+    const far = try std.testing.allocator.alloc(f32, dimensions);
+    defer std.testing.allocator.free(far);
+    @memset(near, 0);
+    @memset(far, 0);
+    near[0] = 1;
+    far[1] = 1;
+    for (4..74) |id| {
+        // Entry 72's summary and entry 73's second chunk are the only near
+        // vectors, and each is the last of its kind.
+        const summary: []const f32 = if (id == 72) near else far;
+        try store.replaceSummary(@intCast(id), "A day.", summary, "qwen3:8b", "nomic-embed-text:v1.5");
+        const second: []const f32 = if (id == 73) near else far;
+        try store.replaceEmbeddings(@intCast(id), &.{ "First.", "Second." }, &.{ far, second }, "nomic-embed-text:v1.5");
+    }
+
+    var output: [8192]u8 = undefined;
+    const json = try searchEntriesFor(&store, &output, "", near, null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"id\":72,") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"id\":73,\"title\":\"Entry\",\"date\":\"2026-09-05\",\"score\":1.0000,\"snippet\":\"Second.\"") != null);
+    try std.testing.expect(std.mem.endsWith(u8, json, "],\"matched\":2,\"belowCutoff\":68,\"unreadable\":0}"));
+}
+
+test "searchEntries matches a plural, a possessive, a title, and any case" {
+    var store = try testStore();
+    defer store.deinit();
+    try saveEntryText(&store, "Maya's move", "2026-09-05", "We packed the Boxes for the van.");
+    var output: [8192]u8 = undefined;
+
+    // The body says "crows". The query says "crow".
+    try std.testing.expect(std.mem.indexOf(u8, try searchEntriesFor(&store, &output, "crow", null, null), "\"id\":1,") != null);
+    // The title says "Maya's" and the body says "Boxes".
+    var second: [8192]u8 = undefined;
+    const json = try searchEntriesFor(&store, &second, "MAYA box", null, null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"id\":4,") != null);
+    // Only the title holds "evening", so the snippet is the start of the body.
+    var third: [8192]u8 = undefined;
+    const titled = try searchEntriesFor(&store, &third, "evening", null, null);
+    try std.testing.expect(std.mem.indexOf(u8, titled, "\"id\":3,\"title\":\"Quiet evening\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, titled, "\"snippet\":\"The apartment was still after dinner.") != null);
+}
+
+test "searchEntries shows the words around the first match" {
+    var store = try testStore();
+    defer store.deinit();
+    const body = "alpha beta gamma delta epsilon " ** 20 ++ "then the needle turned up. " ++ "zeta eta theta iota kappa " ** 20;
+    try saveEntryText(&store, "Long", "2026-09-05", body);
+    var output: [8192]u8 = undefined;
+    const json = try searchEntriesFor(&store, &output, "needle", null, null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"snippet\":\"…") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "then the needle turned up.") != null);
+    // A window, not the whole entry.
+    try std.testing.expect(json.len < 600);
+}
+
+test "searchEntries reads a body too large for one query row" {
+    var store = try testStore();
+    defer store.deinit();
+    const big = try std.testing.allocator.alloc(u8, 3 * stored_column_read_bytes);
+    defer std.testing.allocator.free(big);
+    @memset(big, 'x');
+    for (0..big.len / 8) |index| big[index * 8 + 7] = ' ';
+    @memcpy(big[big.len - 24 ..][0..10], " zeppelin ");
+    try std.testing.expect(store.db.exec(&.{.{
+        .sql = "INSERT INTO journal_entry (id, entry_date, title, body, word_count) VALUES (4, '2026-09-05', 'Big', ?1, 1);",
+        .params = &.{.{ .text = big }},
+    }}) == .ok);
+
+    var output: [8192]u8 = undefined;
+    const json = try searchEntriesFor(&store, &output, "zeppelin", null, null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"id\":4,\"title\":\"Big\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "zeppelin") != null);
+    // The big entry is in the scan beside small ones, so the rest still count.
+    var other: [8192]u8 = undefined;
+    try std.testing.expect(std.mem.indexOf(u8, try searchEntriesFor(&store, &other, "crows", null, null), "\"id\":1,") != null);
+}
+
+test "searchEntries reads encrypted titles and bodies" {
+    var rig: EncRig = undefined;
+    try rig.init("correct horse");
+    defer rig.deinit();
+    try rig.store.setRowsEncrypted(true);
+    try saveEntryText(&rig.store, "Lunch", "2026-09-05", "Lunch with Priya today.");
+
+    const raw = try rig.rawTitle(1);
+    defer std.testing.allocator.free(raw);
+    try std.testing.expect(vault_mod.Vault.isEncryptedField(raw));
+
+    var output: [8192]u8 = undefined;
+    const json = try searchEntriesFor(&rig.store, &output, "priya crows", null, null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"id\":4,\"title\":\"Lunch\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"id\":1,\"title\":\"Morning walk\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "Lunch with Priya today.") != null);
+    try std.testing.expect(std.mem.endsWith(u8, json, "],\"matched\":2,\"belowCutoff\":0,\"unreadable\":0,\"keywordOnly\":true}"));
+
+    // A body past one query row is read through loadBody and decrypted.
+    const big = try std.testing.allocator.alloc(u8, 2 * stored_column_read_bytes);
+    defer std.testing.allocator.free(big);
+    @memset(big, 'x');
+    for (0..big.len / 8) |index| big[index * 8 + 7] = ' ';
+    @memcpy(big[big.len - 24 ..][0..10], " zeppelin ");
+    const stored = try rig.store.encryptForStorage(vault_mod.aad_entry_body, big);
+    defer std.testing.allocator.free(stored);
+    try std.testing.expect(stored.len > stored_column_read_bytes);
+    const stored_title = try rig.store.encryptForStorage(vault_mod.aad_entry_title, "Big");
+    defer std.testing.allocator.free(stored_title);
+    try std.testing.expect(rig.store.db.exec(&.{.{
+        .sql = "INSERT INTO journal_entry (id, entry_date, title, body, word_count) VALUES (9, '2026-09-06', ?1, ?2, 1);",
+        .params = &.{ .{ .text = stored_title }, .{ .text = stored } },
+    }}) == .ok);
+    var other: [8192]u8 = undefined;
+    const found = try searchEntriesFor(&rig.store, &other, "zeppelin", null, null);
+    try std.testing.expect(std.mem.indexOf(u8, found, "\"id\":9,\"title\":\"Big\"") != null);
+}
+
+test "searchEntries leaves no plaintext in the database files" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = ".keep", .data = "" });
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const keep_len = try tmp.dir.realPathFile(io, ".keep", &path_buf);
+    const data_dir = std.fs.path.dirname(path_buf[0..keep_len]) orelse return error.NoDir;
+
+    const entry_word = "quincunxentry";
+    const chat_word = "pomegranatechat";
+    var rig: FileRig = undefined;
+    try rig.init(data_dir);
+    defer rig.deinit();
+    try saveEntryText(&rig.store, "Orchard", "2026-09-05", "We planted a " ++ entry_word ++ " of trees.");
+    const chat = try saveChatEvents(&rig.store, "Fruit", "[{\"type\":\"message.received\",\"data\":{\"message\":\"I ate a " ++ chat_word ++ " today.\"}}]");
+    try indexChatWith(&rig.store, chat, &unit_x);
+    try std.testing.expect(try dbFilesContain(tmp.dir, entry_word));
+    try std.testing.expect(try dbFilesContain(tmp.dir, chat_word));
+
+    try rig.vault.enable("correct horse");
+    try rig.store.setRowsEncrypted(true);
+    try rig.store.scrubStorage();
+    try std.testing.expect(!try dbFilesContain(tmp.dir, entry_word));
+    try std.testing.expect(!try dbFilesContain(tmp.dir, chat_word));
+
+    // Searching decrypts in memory, finds the words, and writes nothing.
+    var output: [8192]u8 = undefined;
+    const entries = try searchEntriesFor(&rig.store, &output, entry_word, &unit_x, null);
+    try std.testing.expect(std.mem.indexOf(u8, entries, "\"title\":\"Orchard\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, entries, entry_word) != null);
+    var other: [8192]u8 = undefined;
+    const chats = try searchChatsFor(&rig.store, &other, chat_word, &unit_x, null, 0);
+    try std.testing.expect(std.mem.indexOf(u8, chats, "\"title\":\"Fruit\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, chats, chat_word) != null);
+    var keywords: [8192]u8 = undefined;
+    try std.testing.expect(std.mem.indexOf(u8, try searchEntriesFor(&rig.store, &keywords, entry_word, null, null), "\"title\":\"Orchard\"") != null);
+
+    try std.testing.expect(!try dbFilesContain(tmp.dir, entry_word));
+    try std.testing.expect(!try dbFilesContain(tmp.dir, chat_word));
+    try std.testing.expect(!try dbFilesContain(tmp.dir, "Orchard"));
+}
+
+test "searchChats finds a message by a name its vector misses" {
+    var store = try testStore();
+    defer store.deinit();
+    const id = try saveChatEvents(&store, "Sleep", two_turn_chat);
+    try indexChatWith(&store, id, &unit_y);
+
+    var output: [8192]u8 = undefined;
+    const json = try searchChatsFor(&store, &output, "Lisbon", &unit_x, null, 0);
+    try std.testing.expect(std.mem.startsWith(u8, json, "{\"hits\":[{\"chatId\":1,\"title\":\"Sleep\",\"message\":3,\"role\":\"user\""));
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"score\":0.0000,\"snippet\":\"Mostly the move to Lisbon.\"") != null);
+    // The other three messages were compared and no word kept them.
+    try std.testing.expect(std.mem.endsWith(u8, json, "],\"matched\":1,\"belowCutoff\":3,\"unreadable\":0,\"unindexed\":0}"));
+}
+
+test "searchChats fuses words and vectors, keeps two messages per chat, and leaves out the excluded chat" {
+    var store = try testStore();
+    defer store.deinit();
+    const busy = try saveChatEvents(&store, "Busy",
+        \\[{"type":"message.received","data":{"message":"fog 0","turnId":"t0"}},{"type":"message.received","data":{"message":"fog 1","turnId":"t1"}},{"type":"message.received","data":{"message":"fog 2","turnId":"t2"}},{"type":"message.received","data":{"message":"fog 3","turnId":"t3"}},{"type":"message.received","data":{"message":"fog 4","turnId":"t4"}}]
+    );
+    const quiet = try saveChatEvents(&store, "Quiet",
+        \\[{"type":"message.received","data":{"message":"other fog","turnId":"t0"}}]
+    );
+    try indexChatWith(&store, busy, &unit_y);
+    try indexChatWith(&store, quiet, &unit_y);
+
+    var output: [8192]u8 = undefined;
+    const json = try searchChatsFor(&store, &output, "fog", null, null, 0);
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, json, "\"chatId\":1,"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, json, "\"chatId\":2,"));
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"snippet\":\"fog 0\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"snippet\":\"fog 2\"") == null);
+    try std.testing.expect(std.mem.endsWith(u8, json, "],\"matched\":6,\"belowCutoff\":0,\"unreadable\":0,\"unindexed\":0,\"keywordOnly\":true}"));
+
+    var excluded_out: [8192]u8 = undefined;
+    const excluded = try searchChatsFor(&store, &excluded_out, "fog", null, null, busy);
+    try std.testing.expect(std.mem.indexOf(u8, excluded, "\"chatId\":1,") == null);
+    try std.testing.expect(std.mem.indexOf(u8, excluded, "\"chatId\":2,") != null);
+    try std.testing.expect(std.mem.indexOf(u8, excluded, "\"matched\":1,") != null);
+
+    // With vectors, a message that the vector ranks first and a word ranks
+    // first beats the rest, and the cap still holds.
+    try setChatVector(&store, quiet, 0, &unit_x);
+    var vector_out: [8192]u8 = undefined;
+    const fused = try searchChatsFor(&store, &vector_out, "fog", &unit_x, null, 0);
+    try std.testing.expect(std.mem.startsWith(u8, fused, "{\"hits\":[{\"chatId\":2,"));
+    try std.testing.expect(std.mem.indexOf(u8, fused, "\"score\":1.0000") != null);
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, fused, "\"chatId\":1,"));
+    try std.testing.expect(std.mem.indexOf(u8, fused, "keywordOnly") == null);
+}
+
+test "searchChats keeps words to messages saved inside the range" {
+    var store = try testStore();
+    defer store.deinit();
+    const recent = try saveChatEvents(&store, "Recent", two_turn_chat);
+    const older = try saveChatEvents(&store, "Older", two_turn_chat);
+    try indexChatWith(&store, recent, &unit_y);
+    try indexChatWith(&store, older, &unit_y);
+    try setSavedAt(&store, recent, "2026-10-20T09:00:00.000Z");
+    // Messages from before saved_at existed count by the chat's span.
+    try setSavedAt(&store, older, null);
+    try std.testing.expect(store.db.exec(&.{.{
+        .sql = "UPDATE chat_conversation SET created_at = '2026-03-01T10:00:00.000Z', updated_at = '2026-03-02T10:00:00.000Z' WHERE id = ?1;",
+        .params = &.{.{ .integer = older }},
+    }}) == .ok);
+
+    const october = InstantRange.parse("2026-10-19T07:00:00.000Z", "2026-10-26T07:00:00.000Z").?;
+    var output: [8192]u8 = undefined;
+    const json = try searchChatsFor(&store, &output, "Lisbon", &unit_x, october, 0);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"chatId\":1,\"title\":\"Recent\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"savedAt\":\"2026-10-20T09:00:00.000Z\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"chatId\":2,") == null);
+
+    const march = InstantRange.parse("2026-03-02T08:00:00.000Z", "2026-03-03T08:00:00.000Z").?;
+    var march_out: [8192]u8 = undefined;
+    const earlier = try searchChatsFor(&store, &march_out, "Lisbon", null, march, 0);
+    try std.testing.expect(std.mem.indexOf(u8, earlier, "\"chatId\":1,") == null);
+    try std.testing.expect(std.mem.indexOf(u8, earlier, "\"chatId\":2,\"title\":\"Older\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, earlier, "\"savedAt\":null") != null);
+}
+
+test "searchChats answers by words alone when there is no vector, and counts chats not indexed yet" {
+    var store = try testStore();
+    defer store.deinit();
+    _ = try saveChatEvents(&store, "Sleep", two_turn_chat);
+    var output: [1024]u8 = undefined;
+    try std.testing.expectEqualStrings(
+        "{\"hits\":[],\"matched\":0,\"belowCutoff\":0,\"unreadable\":0,\"unindexed\":1,\"keywordOnly\":true}",
+        try searchChatsFor(&store, &output, "Lisbon", null, null, 0),
+    );
+}
+
+test "searchChats reads encrypted messages" {
+    var rig: EncRig = undefined;
+    try rig.init("correct horse");
+    defer rig.deinit();
+    const id = try saveChatEvents(&rig.store, "Sleep", two_turn_chat);
+    try indexChatWith(&rig.store, id, &unit_y);
+    try rig.store.setRowsEncrypted(true);
+
+    var output: [8192]u8 = undefined;
+    const json = try searchChatsFor(&rig.store, &output, "lisbon", &unit_x, null, 0);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"snippet\":\"Mostly the move to Lisbon.\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"title\":\"Sleep\"") != null);
+}
+
+// --- search timing ---
+
+/// Words for the timing test's journal. A draw takes one of these about half
+/// the time, so a few words make up most of the text, as in a real journal.
+const bench_common_words = [_][]const u8{
+    "the",     "and",     "was",    "with",   "that",   "this",   "have",    "from",   "they",   "were",    "walked", "morning", "evening",
+    "today",   "dinner",  "friend", "work",   "home",   "tired",  "happy",   "quiet",  "rain",   "coffee",  "phone",  "mother",  "father",
+    "sister",  "week",    "moving", "trip",   "book",   "music",  "garden",  "window", "street", "kitchen", "doctor", "sleep",   "dream",
+    "thought", "feeling", "plan",   "money",  "school", "letter", "weather", "city",   "river",  "bridge",  "market", "winter",  "summer",
+    "spring",  "autumn",  "light",  "shadow",
+};
+
+/// A word for the timing test: a common one, or one of 2,000 made-up words.
+fn benchWord(random: std.Random, scratch: *[12]u8) []const u8 {
+    if (random.float(f32) < 0.55) return bench_common_words[random.uintLessThan(usize, bench_common_words.len)];
+    var made_up = std.Random.DefaultPrng.init(random.uintLessThan(u64, 2000));
+    const letters = made_up.random();
+    const len = 3 + letters.uintLessThan(usize, 7);
+    for (scratch[0..len]) |*ch| ch.* = 'a' + letters.uintLessThan(u8, 26);
+    return scratch[0..len];
+}
+
+/// About `target` bytes of sentences, with capitals, commas, and paragraph
+/// breaks, and `rare` at the end when it is not empty.
+fn benchText(allocator: std.mem.Allocator, random: std.Random, target: usize, rare: []const u8) ![]u8 {
+    var text = std.ArrayList(u8).empty;
+    errdefer text.deinit(allocator);
+    var scratch: [12]u8 = undefined;
+    while (text.items.len < target) {
+        const words = 6 + random.uintLessThan(usize, 12);
+        for (0..words) |index| {
+            if (index > 0) try text.append(allocator, ' ');
+            const start = text.items.len;
+            try text.appendSlice(allocator, benchWord(random, &scratch));
+            if (index == 0) text.items[start] = std.ascii.toUpper(text.items[start]);
+            if (index > 0 and index + 1 < words and random.uintLessThan(u8, 9) == 0) try text.append(allocator, ',');
+        }
+        try text.appendSlice(allocator, if (random.uintLessThan(u8, 6) == 0) ".\n\n" else ". ");
+    }
+    if (rare.len > 0) {
+        try text.append(allocator, ' ');
+        try text.appendSlice(allocator, rare);
+        try text.append(allocator, '.');
+    }
+    return text.toOwnedSlice(allocator);
+}
+
+/// A random vector of length one, which scores near 0 against any other.
+fn benchVector(random: std.Random, out: []f32) void {
+    var norm: f32 = 0;
+    for (out) |*value| {
+        value.* = random.floatNorm(f32);
+        norm += value.* * value.*;
+    }
+    norm = @sqrt(norm);
+    for (out) |*value| value.* /= norm;
+}
+
+const BenchTimes = struct { first_ms: f64, fastest_ms: f64, median_ms: f64, matched: usize };
+
+/// Runs a search once, which is the first time the process reads what it
+/// needs, and five times more, and gives the first time, the fastest and the
+/// middle of the five, and how many matches the answer reports.
+fn benchTimes(search_fn: anytype, store: *Store, request: anytype) !BenchTimes {
+    const io = std.testing.io;
+    var buffer: [64 * 1024]u8 = undefined;
+    var runs: [5]f64 = undefined;
+    var first_ms: f64 = 0;
+    var matched: usize = 0;
+    for (0..runs.len + 1) |run| {
+        var writer = std.Io.Writer.fixed(&buffer);
+        const started = std.Io.Clock.Timestamp.now(io, .awake).raw.nanoseconds;
+        try search_fn(store, request, &writer);
+        const finished = std.Io.Clock.Timestamp.now(io, .awake).raw.nanoseconds;
+        const elapsed = @as(f64, @floatFromInt(finished - started)) / 1_000_000.0;
+        if (run == 0) first_ms = elapsed else runs[run - 1] = elapsed;
+        const json = writer.buffered();
+        const at = std.mem.indexOf(u8, json, "\"matched\":") orelse return error.TestUnexpectedResult;
+        const digits = json[at + "\"matched\":".len ..];
+        const end = std.mem.indexOfAny(u8, digits, ",}") orelse digits.len;
+        matched = try std.fmt.parseInt(usize, digits[0..end], 10);
+    }
+    std.mem.sort(f64, &runs, {}, std.sort.asc(f64));
+    return .{ .first_ms = first_ms, .fastest_ms = runs[0], .median_ms = runs[2], .matched = matched };
+}
+
+fn benchReport(out: *std.ArrayList(u8), name: []const u8, times: BenchTimes) !void {
+    const line = try std.fmt.allocPrint(std.heap.page_allocator, "search-bench  {s:<38} first {d:>7.1} ms   fastest {d:>7.1} ms   median {d:>7.1} ms   matched {d}\n", .{ name, times.first_ms, times.fastest_ms, times.median_ms, times.matched });
+    defer std.heap.page_allocator.free(line);
+    try out.appendSlice(std.heap.page_allocator, line);
+}
+
+fn benchEntries(store: *Store, request: EntrySearch, writer: *std.Io.Writer) anyerror!void {
+    try store.searchEntries(request, writer);
+}
+
+fn benchChats(store: *Store, request: ChatSearch, writer: *std.Io.Writer) anyerror!void {
+    try store.searchChats(request, writer);
+}
+
+// Times one search over a journal as big as a heavy user's: 5,000 entries of
+// about 2,000 bytes and 2,000 chat messages, with encryption on, a vector of
+// 768 numbers for each summary, chunk, and message, and the store on the page
+// allocator the app gives it. The test is skipped unless SAGE_SEARCH_BENCH is
+// set, and its times mean little in a Debug build. To run it:
+//
+//   SAGE_SEARCH_BENCH=1 SAGE_SEARCH_BENCH_OUT=/tmp/search-bench.txt make test-zig \
+//     NATIVE_TEST_FLAGS="-Doptimize=ReleaseSafe -Dtest-shards=1 -Dtest-filter=search-bench"
+//
+// ReleaseSafe is the build Sage ships. ReleaseFast is faster.
+//
+// It writes the times to the file that SAGE_SEARCH_BENCH_OUT names, and to the
+// test's output.
+test "search-bench: one search of 5,000 entries and 2,000 chat messages with encryption on" {
+    if (std.testing.environ.getPosix("SAGE_SEARCH_BENCH") == null) return error.SkipZigTest;
+    const io = std.testing.io;
+    const allocator = std.heap.page_allocator;
+    const entry_count: usize = 5000;
+    const chat_count: usize = 40;
+    const messages_per_chat: usize = 50;
+    const dimensions: usize = 768;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = ".keep", .data = "" });
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const keep_len = try tmp.dir.realPathFile(io, ".keep", &path_buf);
+    const data_dir = std.fs.path.dirname(path_buf[0..keep_len]) orelse return error.NoDir;
+
+    const open_result = try native_sdk.RelationalStore.openMigrated(allocator, data_dir, &migrations);
+    const db = switch (open_result.outcome) {
+        .ok => open_result.database.?,
+        else => return error.SqliteMigrationFailed,
+    };
+    var store = Store.init(allocator, db);
+    defer store.deinit();
+    var vault = try vault_mod.Vault.init(allocator, io, &store.db);
+    defer vault.deinit();
+    store.vault = &vault;
+    try vault.enable("correct horse");
+
+    var prng = std.Random.DefaultPrng.init(0x5a6e);
+    const random = prng.random();
+    const vector = try allocator.alloc(f32, dimensions);
+    defer allocator.free(vector);
+
+    // Entries, and for each a summary and two chunks, all encrypted.
+    var body_bytes: usize = 0;
+    var next_id: usize = 1;
+    while (next_id <= entry_count) {
+        var arena = std.heap.ArenaAllocator.init(allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var statements = std.ArrayList(native_sdk.relational_store.Statement).empty;
+        const first = next_id;
+        while (statements.items.len < 32 and next_id <= entry_count) : (next_id += 1) {
+            // "Austin" is in every 50th entry, and "Priya" too in every 500th.
+            const rare: []const u8 = if (next_id % 500 == 0) "Priya Austin" else if (next_id % 50 == 0) "Austin" else "";
+            const text = try benchText(a, random, 1950 + random.uintLessThan(usize, 100), rare);
+            body_bytes += text.len;
+            const params = try a.alloc(native_sdk.relational_store.Value, 5);
+            params[0] = .{ .integer = @intCast(next_id) };
+            params[1] = .{ .text = try std.fmt.allocPrint(a, "2026-{d:0>2}-{d:0>2}", .{ 1 + (next_id / 28) % 12, 1 + next_id % 28 }) };
+            params[2] = .{ .text = try store.encryptForStorage(vault_mod.aad_entry_title, try std.fmt.allocPrint(a, "Entry {d}", .{next_id})) };
+            params[3] = .{ .text = try store.encryptForStorage(vault_mod.aad_entry_body, text) };
+            params[4] = .{ .integer = 330 };
+            try statements.append(a, .{
+                .sql = "INSERT INTO journal_entry (id, entry_date, title, body, word_count) VALUES (?1, ?2, ?3, ?4, ?5);",
+                .params = params,
+            });
+        }
+        try std.testing.expect(store.db.exec(statements.items) == .ok);
+        for (first..next_id) |id| {
+            const body = try store.loadBody(@intCast(id));
+            defer allocator.free(body.body);
+            defer allocator.free(body.format);
+            const middle = utf8AlignEnd(body.body, 0, @min(body.body.len / 2, ollama.max_chunk_bytes));
+            const chunks = [_][]const u8{ body.body[0..middle], body.body[middle..@min(body.body.len, middle + ollama.max_chunk_bytes)] };
+            var vectors: [2][]f32 = undefined;
+            for (&vectors) |*item| {
+                item.* = try a.alloc(f32, dimensions);
+                benchVector(random, item.*);
+            }
+            try store.replaceEmbeddings(@intCast(id), &chunks, &.{ vectors[0], vectors[1] }, "nomic-embed-text:v1.5");
+            benchVector(random, vector);
+            try store.replaceSummary(@intCast(id), "A short summary of the day, about three hundred bytes long, that says what happened and how it went, who was there, and what was left to do the next morning.", vector, "qwen3:8b", "nomic-embed-text:v1.5");
+        }
+    }
+
+    // Chats: 40 of 50 messages, each indexed with a vector.
+    var message_count: usize = 0;
+    for (0..chat_count) |chat_index| {
+        var arena = std.heap.ArenaAllocator.init(allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var events = std.ArrayList(u8).empty;
+        try events.append(a, '[');
+        for (0..messages_per_chat) |message_index| {
+            if (message_index > 0) try events.append(a, ',');
+            const rare: []const u8 = if ((chat_index * messages_per_chat + message_index) % 100 == 0) "Priya Austin" else "";
+            const text = try benchText(a, random, 150 + random.uintLessThan(usize, 250), rare);
+            // The text holds a line break, which JSON writes as \n.
+            const escaped = try std.mem.replaceOwned(u8, a, text, "\n", " ");
+            try events.appendSlice(a, if (message_index % 2 == 0) "{\"type\":\"message.received\",\"data\":{\"message\":\"" else "{\"type\":\"message.completed\",\"data\":{\"message\":\"");
+            try events.appendSlice(a, escaped);
+            try events.appendSlice(a, "\"}}");
+            message_count += 1;
+        }
+        try events.append(a, ']');
+        const id = try saveChatEvents(&store, "Chat", events.items);
+        var batch = try store.chatMessagesToIndex(id, chat_index_batch_messages * 2);
+        defer batch.deinit(store.allocator);
+        const vectors = try a.alloc([]const f32, batch.messages.len);
+        for (vectors) |*item| {
+            const one = try a.alloc(f32, dimensions);
+            benchVector(random, one);
+            item.* = one;
+        }
+        try std.testing.expect(try store.addChatMessageEmbeddings(id, batch, vectors, "nomic-embed-text:v1.5"));
+    }
+
+    benchVector(random, vector);
+    var report = std.ArrayList(u8).empty;
+    defer report.deinit(std.heap.page_allocator);
+    {
+        const head = try std.fmt.allocPrint(
+            std.heap.page_allocator,
+            "search-bench  build {s}, {d} entries ({d} bytes of body), {d} chat messages, {d}-number vectors, encryption on\n",
+            .{ @tagName(@import("builtin").mode), entry_count, body_bytes, message_count, dimensions },
+        );
+        defer std.heap.page_allocator.free(head);
+        try report.appendSlice(std.heap.page_allocator, head);
+    }
+    const query = "Priya moving Austin";
+    try benchReport(&report, "entries, vectors only", try benchTimes(benchEntries, &store, EntrySearch{ .vector = vector }));
+    try benchReport(&report, "entries, words only (embedding down)", try benchTimes(benchEntries, &store, EntrySearch{ .text = query }));
+    try benchReport(&report, "entries, words and vectors", try benchTimes(benchEntries, &store, EntrySearch{ .text = query, .vector = vector }));
+    try benchReport(&report, "chats, vectors only", try benchTimes(benchChats, &store, ChatSearch{ .vector = vector }));
+    try benchReport(&report, "chats, words only (embedding down)", try benchTimes(benchChats, &store, ChatSearch{ .text = query }));
+    try benchReport(&report, "chats, words and vectors", try benchTimes(benchChats, &store, ChatSearch{ .text = query, .vector = vector }));
+    const many_words = "priya austin moving morning evening dinner friend coffee phone mother sister garden window kitchen doctor weather";
+    try benchReport(&report, "entries, words and vectors, 16 words", try benchTimes(benchEntries, &store, EntrySearch{ .text = many_words, .vector = vector }));
+    const range = DateRange.parse("2026-03-01", "2026-05-31").?;
+    try benchReport(&report, "entries, words and vectors, 3 months", try benchTimes(benchEntries, &store, EntrySearch{ .text = query, .vector = vector, .range = range }));
+
+    std.debug.print("\n{s}", .{report.items});
+    if (std.testing.environ.getPosix("SAGE_SEARCH_BENCH_OUT")) |path| {
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = report.items });
+    }
 }

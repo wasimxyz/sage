@@ -3189,28 +3189,38 @@ fn completeAgentJob(self: *App, job: *agent_server.Job) void {
                 agent_server.replyJson(io, job.stream, 404, "Not Found", "{\"error\":\"not_found\"}");
                 return;
             }
-            if (job.err) |_| {
-                agent_server.replyJson(io, job.stream, 503, "Service Unavailable", "{\"error\":\"embed_failed\"}");
-                return;
-            }
-            if (job.vectors.len == 0) {
-                const empty = switch (job.target) {
-                    .journal => "{\"entries\":[]}",
-                    .chats => "{\"hits\":[]}",
-                    .facts, .events => "{\"results\":[]}",
-                };
-                agent_server.replyJson(io, job.stream, 200, "OK", empty);
+            // A search of entries or chats that could not embed its query
+            // still answers, by the words of the query alone, and says so.
+            // Facts and events are found by meaning only.
+            const vector: ?[]const f32 = if (job.err == null and job.vectors.len > 0) job.vectors[0] else null;
+            if (vector == null and job.target.needsMemory()) {
+                if (job.err != null) {
+                    agent_server.replyJson(io, job.stream, 503, "Service Unavailable", "{\"error\":\"embed_failed\"}");
+                } else {
+                    agent_server.replyJson(io, job.stream, 200, "OK", "{\"results\":[]}");
+                }
                 return;
             }
             var body = std.Io.Writer.Allocating.init(allocator);
             defer body.deinit();
-            const search = switch (job.target) {
-                .journal => self.store.semanticSearchEntries(job.vectors[0], job.range, job.limit, &body.writer),
-                .chats => self.store.semanticSearchChats(job.vectors[0], job.chat_range, job.exclude, job.limit, &body.writer),
-                .facts => self.store.semanticSearchFacts(job.vectors[0], job.limit, &body.writer),
-                .events => self.store.semanticSearchEvents(job.vectors[0], job.limit, &body.writer),
+            const found = switch (job.target) {
+                .journal => self.store.searchEntries(.{
+                    .text = job.query,
+                    .vector = vector,
+                    .range = job.range,
+                    .limit = job.limit,
+                }, &body.writer),
+                .chats => self.store.searchChats(.{
+                    .text = job.query,
+                    .vector = vector,
+                    .range = job.chat_range,
+                    .exclude = job.exclude,
+                    .limit = job.limit,
+                }, &body.writer),
+                .facts => self.store.semanticSearchFacts(vector.?, job.limit, &body.writer),
+                .events => self.store.semanticSearchEvents(vector.?, job.limit, &body.writer),
             };
-            search catch {
+            found catch {
                 agent_server.replyJson(io, job.stream, 500, "Internal Server Error", "{\"error\":\"internal\"}");
                 return;
             };
@@ -3902,6 +3912,7 @@ test {
     _ = @import("agent_server.zig");
     _ = @import("eve_sidecar.zig");
     _ = @import("dream.zig");
+    _ = @import("search.zig");
     _ = dictation_mod;
     _ = display_awake;
     _ = microphone;
@@ -5714,6 +5725,144 @@ test "agent get_entry refuses while securing" {
     }
     try std.testing.expect(std.mem.indexOf(u8, response.items, "409") != null);
     try std.testing.expect(std.mem.indexOf(u8, response.items, "\"error\":\"locked\"") != null);
+}
+
+/// Runs `job` through `completeAgentJob` on a loopback connection and returns
+/// what the client read. The job's own stream is replaced. The caller frees
+/// the reply.
+fn agentReply(app: *App, job: agent_server.Job) ![]u8 {
+    const io = std.testing.io;
+    app.agent.io = io;
+    const bind = try std.Io.net.IpAddress.parseIp4("127.0.0.1", 0);
+    var listener = try std.Io.net.IpAddress.listen(&bind, io, .{ .reuse_address = true });
+    defer listener.deinit(io);
+    const port = listener.socket.address.getPort();
+    const client_addr = try std.Io.net.IpAddress.parseIp4("127.0.0.1", port);
+    const client = try std.Io.net.IpAddress.connect(&client_addr, io, .{ .mode = .stream, .protocol = .tcp });
+    defer client.close(io);
+    const server_stream = try listener.accept(io);
+
+    const owned = try std.testing.allocator.create(agent_server.Job);
+    owned.* = job;
+    owned.stream = server_stream;
+    completeAgentJob(app, owned);
+
+    var response: std.ArrayList(u8) = .empty;
+    errdefer response.deinit(std.testing.allocator);
+    var reader_buf: [256]u8 = undefined;
+    var dest: [256]u8 = undefined;
+    var reader = client.reader(io, &reader_buf);
+    while (true) {
+        const n = reader.interface.readSliceShort(&dest) catch break;
+        if (n == 0) break;
+        try response.appendSlice(std.testing.allocator, dest[0..n]);
+    }
+    return response.toOwnedSlice(std.testing.allocator);
+}
+
+test "a journal or chat search that could not embed its query answers by words and says so" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+
+    // Ollama is not running, so the query has no vector.
+    const entries = try agentReply(&rig.app, .{
+        .kind = .search_ready,
+        .stream = undefined,
+        .target = .journal,
+        .query = try std.testing.allocator.dupe(u8, "the crows"),
+        .err = error.OllamaNotRunning,
+    });
+    defer std.testing.allocator.free(entries);
+    try std.testing.expect(std.mem.indexOf(u8, entries, "200 OK") != null);
+    try std.testing.expect(std.mem.indexOf(u8, entries, "\"id\":1,\"title\":\"Morning walk\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, entries, "\"keywordOnly\":true") != null);
+    try std.testing.expect(std.mem.indexOf(u8, entries, "embed_failed") == null);
+
+    // The model is not pulled, which is a different error with the same answer.
+    const missing = try agentReply(&rig.app, .{
+        .kind = .search_ready,
+        .stream = undefined,
+        .target = .journal,
+        .query = try std.testing.allocator.dupe(u8, "fog"),
+        .err = error.ModelNotPulled,
+    });
+    defer std.testing.allocator.free(missing);
+    try std.testing.expect(std.mem.indexOf(u8, missing, "\"id\":1,") != null);
+    try std.testing.expect(std.mem.indexOf(u8, missing, "\"keywordOnly\":true") != null);
+
+    const chats = try agentReply(&rig.app, .{
+        .kind = .search_ready,
+        .stream = undefined,
+        .target = .chats,
+        .query = try std.testing.allocator.dupe(u8, "lisbon"),
+        .err = error.OllamaTimeout,
+    });
+    defer std.testing.allocator.free(chats);
+    try std.testing.expect(std.mem.indexOf(u8, chats, "200 OK") != null);
+    try std.testing.expect(std.mem.indexOf(u8, chats, "{\"hits\":[],\"matched\":0,\"belowCutoff\":0,\"unreadable\":0,\"unindexed\":0,\"keywordOnly\":true}") != null);
+}
+
+test "a search with a vector is not keyword only" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    const vectors = try std.testing.allocator.alloc([]f32, 1);
+    vectors[0] = try std.testing.allocator.dupe(f32, &.{ 1, 0, 0 });
+    const reply = try agentReply(&rig.app, .{
+        .kind = .search_ready,
+        .stream = undefined,
+        .target = .journal,
+        .query = try std.testing.allocator.dupe(u8, "the crows"),
+        .vectors = vectors,
+    });
+    defer std.testing.allocator.free(reply);
+    try std.testing.expect(std.mem.indexOf(u8, reply, "200 OK") != null);
+    try std.testing.expect(std.mem.indexOf(u8, reply, "\"id\":1,") != null);
+    try std.testing.expect(std.mem.indexOf(u8, reply, "keywordOnly") == null);
+}
+
+test "a search of facts or events that could not embed its query is still an error" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    const reply = try agentReply(&rig.app, .{
+        .kind = .search_ready,
+        .stream = undefined,
+        .target = .facts,
+        .query = try std.testing.allocator.dupe(u8, "crows"),
+        .err = error.OllamaNotRunning,
+    });
+    defer std.testing.allocator.free(reply);
+    // A build with memory off has no such route. One with memory on says the
+    // embedding failed.
+    if (build_options.memory_enabled) {
+        try std.testing.expect(std.mem.indexOf(u8, reply, "503") != null);
+        try std.testing.expect(std.mem.indexOf(u8, reply, "embed_failed") != null);
+    } else {
+        try std.testing.expect(std.mem.indexOf(u8, reply, "404") != null);
+    }
+    try std.testing.expect(std.mem.indexOf(u8, reply, "keywordOnly") == null);
+}
+
+test "a search that could not embed its query still refuses while locked" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    var output: [8192]u8 = undefined;
+    _ = try rig.app.lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
+    try markScrubPending(&rig.app, true);
+    const reply = try agentReply(&rig.app, .{
+        .kind = .search_ready,
+        .stream = undefined,
+        .target = .journal,
+        .query = try std.testing.allocator.dupe(u8, "crows"),
+        .err = error.OllamaNotRunning,
+    });
+    defer std.testing.allocator.free(reply);
+    try std.testing.expect(std.mem.indexOf(u8, reply, "409") != null);
+    try std.testing.expect(std.mem.indexOf(u8, reply, "\"error\":\"locked\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, reply, "keywordOnly") == null);
 }
 
 test "encryption.enable reports ok when only the file rebuild fails" {

@@ -38,6 +38,19 @@ The Zig tests cover:
 
 The test names in `src/` give the full list.
 
+### The search timing test
+
+One test, `search-bench` in `src/journal.zig`, builds a journal of 5,000 entries and 2,000 chat messages with encryption on, and times Chat’s searches over it. It is skipped unless `SAGE_SEARCH_BENCH` is set, and a Debug build says little, so run it in an optimized build:
+
+```sh
+SAGE_SEARCH_BENCH=1 SAGE_SEARCH_BENCH_OUT=/tmp/search-bench.txt make test-zig \
+  NATIVE_TEST_FLAGS="-Doptimize=ReleaseSafe -Dtest-shards=1 -Dtest-filter=search-bench"
+```
+
+`-Dtest-filter` runs only the tests whose name holds that text. Use `-Doptimize=ReleaseSafe` for the build Sage ships, and `ReleaseFast` for the fastest one. The test prints each time to its output, and writes the same lines to the file `SAGE_SEARCH_BENCH_OUT` names.
+
+If one search of entries takes more than about 150 ms on the loop thread, the next step is a cached index, which Sage does not have.
+
 ## The security tests
 
 `security-tests/` holds small tests that read source files and scripts to check a security rule still holds. `make test` runs them all:

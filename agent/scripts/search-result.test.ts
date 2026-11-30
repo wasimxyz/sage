@@ -27,6 +27,7 @@ test("readReply treats missing or odd fields as empty", () => {
   assert.deepEqual(readReply(null), {
     belowCutoff: 0,
     entries: [],
+    keywordOnly: false,
     matched: 0,
     nearest: null,
     total: 0,
@@ -38,6 +39,7 @@ test("readReply treats missing or odd fields as empty", () => {
     {
       belowCutoff: 0,
       entries: [],
+      keywordOnly: false,
       matched: 0,
       nearest: { after: null, before: null },
       total: 0,
@@ -250,4 +252,79 @@ test("a reply that is not a list of entries passes through", () => {
   const odd = { error: "nope" };
   assert.equal(shapeQueryResult(odd), odd);
   assert.equal(shapeQueryResult(null), null);
+});
+
+const keywordNote =
+  "Search by meaning isn't working right now, so this found entries by the words in the query only. Try the exact words the user would have written.";
+
+test("only a literal true marks a search as words only", () => {
+  assert.equal(readReply({ keywordOnly: true }).keywordOnly, true);
+  for (const odd of [false, "true", 1, null]) {
+    assert.equal(readReply({ keywordOnly: odd }).keywordOnly, false);
+  }
+});
+
+test("a search by words alone says so, with the entries it found", () => {
+  const entries = [entry(1), entry(2)];
+  assert.deepEqual(
+    shapeQueryResult({ entries, keywordOnly: true, matched: 2 }),
+    { entries, note: keywordNote }
+  );
+  assert.deepEqual(shapeQueryResult({ entries: [], keywordOnly: true }), {
+    entries: [],
+    note: `${keywordNote} No entry holds those words.`,
+  });
+});
+
+test("a ranged search by words alone says so and leaves out the notes about meaning", () => {
+  const result = search(
+    {
+      entries: [entry(1)],
+      keywordOnly: true,
+      matched: 1,
+      total: 4,
+      unsummarized: 3,
+    },
+    true
+  );
+  assert.deepEqual(result.entries, [entry(1)]);
+  assert.equal(result.note, keywordNote);
+
+  const more = search(
+    { entries: [entry(1)], keywordOnly: true, matched: 6, total: 6 },
+    true
+  );
+  assert.equal(
+    more.note,
+    `${keywordNote} Showing 1 of 6 matches. Narrow when to see the rest.`
+  );
+});
+
+test("an empty range says so and does not blame the search", () => {
+  const result = search(
+    {
+      entries: [],
+      keywordOnly: true,
+      nearest: { after: null, before: "2026-02-27" },
+      total: 0,
+    },
+    true
+  );
+  assert.equal(
+    result.note,
+    "No entries are dated from 2026-03-01 to 2026-03-31. The nearest entry is 2026-02-27."
+  );
+});
+
+test("a search with meaning behind it carries no words-only note", () => {
+  const entries = [entry(1)];
+  assert.deepEqual(
+    shapeQueryResult({ entries, keywordOnly: false, matched: 1 }),
+    entries
+  );
+  assert.equal(
+    "note" in
+      search({ entries, keywordOnly: false, matched: 1, total: 1 }, true),
+    false
+  );
 });

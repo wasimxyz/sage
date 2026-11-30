@@ -85,6 +85,14 @@ SQL cannot match text inside ciphertext, so search decrypts in memory instead. J
 
 Both return newest first and stop at 25 results, and chat search keeps at most 3 message hits per conversation. Each search reads the whole journal and every saved transcript, which is fast enough at personal-journal sizes.
 
+Chat’s search by words works the same way, and it keeps nothing on disk:
+
+- It decrypts the title and body of each entry in the date range, and the text stored with each indexed chat message, one page at a time.
+- It counts the words of the query in that text, scores each entry or message, and drops the text.
+- It builds no index and writes no table or file, so the words are as unreadable on disk as the rest. A test checks that no database file holds a plaintext word after a search.
+
+`src/search.zig` does the counting, and the loop thread does the reading, because only that thread touches SQLite. On a journal of 5,000 entries of about 2,000 bytes and 2,000 chat messages, one search of entries takes about 110 ms in a ReleaseSafe build, which is the build Sage ships, and 70 ms in a ReleaseFast build. Both numbers are from an M2 Pro. The words take about 75 ms and 45 ms of that, and the vectors take the rest. One search of chats takes about 20 ms and 8 ms. [Testing](testing.md#the-search-timing-test) says how to run the timing again.
+
 ## Unlocking
 
 Unlocking with a password happens in three steps in `handleLockUnlock` in `src/main.zig`:

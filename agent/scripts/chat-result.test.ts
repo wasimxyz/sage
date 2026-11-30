@@ -134,6 +134,42 @@ test("shapeChatSearch explains an empty or partial search", () => {
   );
 });
 
+test("shapeChatSearch says when it could match words only", () => {
+  const found = shapeChatSearch({
+    payload: {
+      hits: [hit(1, 0)],
+      keywordOnly: true,
+      matched: 1,
+      unindexed: 0,
+    },
+    range: null,
+    today,
+  });
+  assert.equal(found.chats.length, 1);
+  assert.equal(
+    found.note,
+    "Search by meaning isn't working right now, so this found messages by the words in the query only. Try the exact words the user would have said."
+  );
+
+  const none = shapeChatSearch({
+    payload: { hits: [], keywordOnly: true, matched: 0, unindexed: 1 },
+    range: week,
+    today,
+  });
+  assert.equal(
+    none.note,
+    "Search by meaning isn't working right now, so this found messages by the words in the query only. Try the exact words the user would have said. No earlier chat from 2026-10-19 to 2026-10-25 holds those words. 1 chat has messages this search can't see yet. Dream in the sidebar adds it."
+  );
+
+  // Only a literal true counts.
+  const odd = shapeChatSearch({
+    payload: { hits: [], keywordOnly: "true", matched: 0 },
+    range: null,
+    today,
+  });
+  assert.equal(odd.note, "No earlier chat matches.");
+});
+
 test("shapeChatList shows a summary or the first message", () => {
   const result = shapeChatList({
     payload: {

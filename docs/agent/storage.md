@@ -129,13 +129,13 @@ Each message hit includes the conversation id and the event `seq`, so the Chat s
 
 ## The message index
 
-Chat’s `search_chats` tool ranks User and Sage messages by meaning, in every build. Each message with text has one row in `chat_embedding`:
+Chat’s `search_chats` tool ranks User and Sage messages by meaning and by words, in every build. Each message with text has one row in `chat_embedding`:
 
 - `chunk_index`: the message’s event `seq`
 - `chunk_text`: the message text, cut at 8,000 bytes and encrypted with the label `chat_embedding:<conversation_id>:<seq>`
 - `embedding` and `model`: the vector and the embedding model that made it
 
-A message is cut, never split, so a long message still has one row, keyed by its `seq`. Sage embeds each one as a document, with the prefix its model expects, as [Dream](../dream.md#embedding-prefixes) explains. Migration `0027_embed_prefixes.sql` cleared every row and every chat’s index state once, so each chat is indexed again.
+A message is cut, never split, so a long message still has one row, keyed by its `seq`. The search by words reads `chunk_text`, so a word past the cut is not found, and a message that has no row yet is not found by words either. Sage embeds each one as a document, with the prefix its model expects, as [Dream](../dream.md#embedding-prefixes) explains. Migration `0027_embed_prefixes.sql` cleared every row and every chat’s index state once, so each chat is indexed again.
 
 The row does not say whether the user or Sage sent the message. Search reads that from the message’s own event, and only for the hits it keeps.
 

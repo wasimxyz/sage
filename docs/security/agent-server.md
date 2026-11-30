@@ -25,13 +25,17 @@ In a build with memory off, the memory routes return `404`.
 
 - `GET /health`: confirms the server is up. It still needs the token.
 - `GET /features`: reports whether this build has memory on
-- `POST /journal/search`: searches entries by meaning. The body is `{ "query", "limit" }`, and an optional `embedding` array skips Ollama and ranks with that vector, which must be made as a search query, with the model’s query prefix. A `query` that isn’t text, or is too long, is a 400.
-  - Each entry scores as the better of its summary vector and its chunk vectors, and each kind has its own cutoff, as [The eve app](../agent/eve-app.md#searching-by-time) explains. A result’s `snippet` is the summary or the chunk that scored best.
-  - The answer adds `matched`, `belowCutoff`, and `unreadable`: the entries kept before `limit`, the entries compared but under their cutoffs, and the entries with nothing that can be compared with the query, such as a summary made with another model or one that waits to be embedded again.
+- `POST /journal/search`: searches entries by meaning and by words. The body is `{ "query", "limit" }`, and an optional `embedding` array skips Ollama and ranks with that vector, which must be made as a search query, with the model’s query prefix. A `query` that isn’t text, or is too long, is a 400.
+  - Three rankings feed one list: the summary vectors, the best chunk vector of each entry, and BM25 over each entry’s title and body. Reciprocal Rank Fusion merges them, and the results come in that order. [The eve app](../agent/eve-app.md#how-a-search-ranks) explains the words.
+  - An entry is kept when its summary or a chunk reaches its own cutoff, or when it is among the top 25 by BM25, which needs a word of the query that is not a stop word. A result’s `score` is its best cosine, or 0 when only words found it. Its `snippet` is the summary or the chunk that scored best, or the text around the first match for an entry only words found.
+  - The answer adds `matched`, `belowCutoff`, and `unreadable`: the entries kept before `limit`, the entries compared but under their cutoffs, and the entries with nothing that can be compared with the query, such as a summary made with another model or one that waits to be embedded again. An entry that its words kept counts in neither of the last two.
+  - When Ollama cannot embed the query, the route still answers 200 with the word matches alone and adds `"keywordOnly":true`. A missing model, a stopped server, and a timeout all end this way, and a `503` no longer comes from this route.
   - `from` and `to` (`YYYY-MM-DD`, both or neither) keep the search to entries dated in that span. Both must be real days, and `from` can’t be after `to`, or the route returns 400. The answer also gives `total` and `unsummarized` (entries with neither a summary nor embedded text), plus `nearest` when no entry falls in the span.
   - With `from` and `to` and no `query`, the route lists the entries in the span without ranking them or calling Ollama. It picks up to `limit` entries evenly from the entries in the span, oldest first, so a stretch with many entries gets more of them. It adds `total`, plus `nearest` when no entry falls in the span. An entry with no summary shows the start of its body.
 - `GET /journal/entry/{id}`: one decrypted entry
-- `POST /chats/search`: searches chat messages by meaning. The body is `{ "query", "limit" }`, with the same optional `embedding` as journal search. Messages that score under their cutoff, 0.52, are left out, and each chat shows at most 2. The answer adds `matched`, `belowCutoff`, and `unreadable`, as journal search does, plus `unindexed`: chats with messages that have no embedding yet.
+- `POST /chats/search`: searches chat messages by meaning and by words. The body is `{ "query", "limit" }`, with the same optional `embedding` as journal search.
+  - A message is kept when its vector scores at least its cutoff, 0.52, or when it is among the top 25 by BM25 over its text. Reciprocal Rank Fusion merges the ranking by cosine with BM25 over the text stored with each message. Each chat shows at most 2 messages.
+  - The answer adds `matched`, `belowCutoff`, and `unreadable`, as journal search does, plus `unindexed`: chats with messages that have no embedding yet. A search by words cannot see those either. Without a vector the answer says `"keywordOnly":true`, as journal search does.
   - `from` and `to` are ISO UTC times such as `2026-10-19T07:00:00.000Z`, both or neither, with `from` before `to`. They keep the search to messages saved from `from` up to, but not including, `to`. A message saved before Sage kept that time counts when its chat’s span, from `created_at` to `unstamped_until`, overlaps the time, as [Chat storage](../agent/storage.md#the-tables) explains.
   - `exclude` is a chat id to leave out, such as the one being answered.
   - With `from` and `to` and no `query`, the route lists the chats active in that time without calling Ollama. It picks up to `limit` chats evenly, oldest first, and adds `total`. Each chat has its summary, or the start of its first User message.
@@ -39,7 +43,7 @@ In a build with memory off, the memory routes return `404`.
 - `GET /chats/{id}`: part of one decrypted chat: its title, times, and summary, and its last 5 User and Sage messages. `?message={seq}` returns that message and up to 2 on each side instead. An unknown chat is a 404 with `{ "error": "not_found" }`. A `message` that is not a User or Sage message of the chat is a 404 with `{ "error": "message_not_found" }`, so the agent can tell the two apart. Message numbers are event positions and have gaps, so only a number Sage has shown is sure to work.
 - `GET /agent/instructions`: the extra Chat instructions saved in Settings > Agent, as `{ "user" }`. Missing text is an empty string.
 - `GET /memory/profile`: the newest profile facts, up to 50. Each fact includes `sourceType` and `sourceId`.
-- `POST /memory/facts/search`: ranked search over facts, with the same body as journal search. Each result includes `sourceType` and `sourceId`. Facts that score under 0.52 are left out and counted in `belowCutoff`, and the query carries no prefix.
+- `POST /memory/facts/search`: ranked search over facts, with the same body as journal search. Each result includes `sourceType` and `sourceId`. Facts that score under 0.52 are left out and counted in `belowCutoff`, and the query carries no prefix. Facts are found by meaning only, so this route answers `503` when Ollama cannot embed the query.
 - `POST /memory/events/search`: ranked search over dated events, with the same body as journal search. Each result includes `sourceType` and `sourceId`. Events that score under 0.52 are left out and counted in `belowCutoff`, and the query carries no prefix.
 
 While Sage is locked, the search, fetch, chat, memory, and instruction routes return `409` with `{ "error": "locked" }`. The agent then asks you to unlock Sage.
@@ -51,6 +55,8 @@ The listener runs on its own background thread, not the window loop. It passes e
 Each read waits at most two seconds for the rest of the request, and an unfinished request then gets `408` and the socket closes. At most 16 connections are served at once. Past that, Sage answers `503` and closes.
 
 Database work runs on the app’s loop thread, the same rule as the bridge. When a search body has no `embedding`, Sage embeds the query on a worker thread with the usual Ollama watchdog.
+
+A search by words runs on the loop thread too. It decrypts the text it counts in memory, keeps no index, and writes nothing, as [Encryption at rest](encryption.md#searching-encrypted-entries) explains.
 
 ## The Chat port
 

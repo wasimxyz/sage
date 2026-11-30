@@ -59,11 +59,24 @@ Dictation has a path of its own, not a job queue, because audio arrives continuo
 
 One worker thread per session feeds the ring to the speech engine. The engine reports text from its own threads into a result queue, which wakes the loop thread, and the loop thread turns the results into window events. [Dictation](dictation.md#threads) covers each step.
 
+## Searching
+
+Chat searches entries and past chats by meaning and by words. The agent server turns each request into a job on the loop thread, as [Local agent server](security/agent-server.md) explains. Four steps answer it:
+
+1. A worker embeds the query with Ollama, with the model’s query prefix.
+2. The loop thread scores the stored vectors against it and ranks them. An entry has a summary vector and chunk vectors, and a chat message has one.
+3. The same thread reads the text it searches, counts the query’s words in it, and scores each entry or message with BM25. An entry’s text is its title and body, and a message’s text is the one stored in its index row. Both are decrypted in memory when encryption is on.
+4. `src/search.zig` merges the rankings with Reciprocal Rank Fusion, and the loop thread writes the answer.
+
+Word search keeps nothing. Sage builds no keyword index, writes no table or file for it, and forgets the counts when the search ends. A search with a date range reads only the entries and messages inside it, so the scan stays as small as the question. If Ollama cannot embed the query, steps 2 and 4 run on the word ranking alone and the answer says `keywordOnly`.
+
+[Encryption at rest](security/encryption.md#searching-encrypted-entries) covers what the scan reads and how long it takes.
+
 ## Ollama
 
 Ollama is the local model server that runs the models. Sage ships a pinned copy, starts it at launch on the Ollama port in [Builds](#builds), and stops it on quit. Sage uses it for these jobs:
 
-- **Embeddings**: `nomic-embed-text` turns entries, chat messages, summaries, and memories into vectors, so Chat can find them by meaning. Any pulled tag works, and `SAGE_EMBED_MODEL` changes the name Sage looks for.
+- **Embeddings**: `nomic-embed-text` turns entries, chat messages, summaries, and memories into vectors, so Chat can find them by meaning. Chat also matches the words of a query against the text itself, as [Searching](#searching) explains. Any pulled tag works, and `SAGE_EMBED_MODEL` changes the name Sage looks for.
 - **Dream**: the summary model writes entry and chat summaries and chat titles, and in a memory build it extracts memories. The default is `qwen3.5:9b`, and `SAGE_SUMMARY_MODEL` changes it.
 - **Tidy**: the same summary model cleans up dictated or selected text through `POST /api/generate`. It waits behind Dream, because Ollama answers requests for one model in turn.
 - **Chat**: the eve agent calls the chat model you pick. The Chat screen lists pulled chat models through `ollama.models`.

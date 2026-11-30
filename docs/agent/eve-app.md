@@ -49,9 +49,9 @@ Before each model call, the agent asks Ollama’s `/api/tags` about the model. I
 
 Four tools read the journal and past chats through Sage’s agent server:
 
-- **`search_journal`**: finds entries by meaning, by time, or both. Each entry has an id, title, date, and snippet. A search by meaning also returns a score. It ranks each entry by the better of its summary and the chunks of its text, so an entry Dream hasn’t summarized still appears once Sage has embedded it. An empty result with no `note` tells the model to suggest Dream in the sidebar.
+- **`search_journal`**: finds entries by meaning and by words, by time, or both. Each entry has an id, title, date, and snippet. A search with a query also returns a score, which is 0 for an entry that only its words found. It ranks each entry by the better of its summary and the chunks of its text, and by the words of its title and body, so an entry Dream hasn’t summarized still appears, and so does one that holds a name its vectors miss. An empty result with no `note` tells the model to suggest Dream in the sidebar.
 - **`get_journal_entry`**: reads one full entry by id
-- **`search_chats`**: finds what was said in earlier chats, by meaning, by time, or both
+- **`search_chats`**: finds what was said in earlier chats, by meaning and by words, by time, or both
 - **`get_chat`**: reads part of one earlier chat by id
 
 ### Ids
@@ -66,9 +66,25 @@ Sage numbers entries and chats separately, so a plain 12 could be either. The to
 
 Sage never gives a deleted entry’s or chat’s id to a new one. So `get_journal_entry` or `get_chat` with an id from an old chat never returns a different entry or chat. [The journal](../journal.md#what-an-entry-holds) and [Chat storage](storage.md#the-tables) cover the counters.
 
-A search by meaning leaves out matches that score under a cutoff against the query. Each kind of vector has its own cutoff in `src/journal.zig`: `min_summary_score` for a summary, `min_chunk_score` for a chunk of an entry, `min_chat_score` for a chat message, and `min_memory_score` for a fact or an event. An entry matches when its summary or any of its chunks reaches its own cutoff.
+### How a search ranks
+
+A search by meaning leaves out matches that score under a cutoff against the query. Each kind of vector has its own cutoff in `src/journal.zig`: `min_summary_score` for a summary, `min_chunk_score` for a chunk of an entry, `min_chat_score` for a chat message, and `min_memory_score` for a fact or an event. An entry matches by meaning when its summary or any of its chunks reaches its own cutoff.
 
 The values were measured with `nomic-embed-text` and its task prefixes on the dev seed in `scripts/seed`: 25 entries, 55 questions with known right entries, and the seeded chat messages. A summary needs 0.50. A chunk, a chat message, and a fact or event need 0.52. Each keeps about 95% of right matches and drops nearly every match for an unrelated question. Another embedding model needs its own values.
+
+A search by words reads the text itself, in `src/search.zig`, and the rest of this section covers it:
+
+- **Words**: a word is a run of letters and digits, in lower case. Letters outside ASCII count, such as “café” and “Привет”. Each Han character or kana is a word of its own.
+- **Stop words**: a short list of English words, such as “the” and “and”, never counts as a word of the query. A word that is also a common first name, such as “Will”, “May”, or “Don”, isn’t on the list. The query keeps at most 16 words, each once.
+- **Folds**: “Mom’s” is “mom”, and a plural is its singular, so “cats” matches “cat” and “boxes” matches “box”. Nothing heavier happens, so “running” stays “running”.
+- **Contractions**: “don’t” and “won’t” are no word at all, so a search for “Don” never finds “don’t”.
+- **BM25**: it scores each entry on its title and body, and each chat message on its text. How rare a word is comes from the entries or messages the search reads, so a search limited to one month weighs its words against that month.
+- **Fusion**: Reciprocal Rank Fusion, with a constant of 60, merges the rankings. Entries have one for summary vectors, one for chunk vectors, and one for BM25. Chat messages have one for vectors and one for BM25.
+- **Kept**: an entry or message stays when its vector reaches its cutoff, or when it is among the top 25 by BM25. So a common word keeps at most 25, not the whole journal.
+
+An entry that only a word found has a `score` of 0, and its snippet is the text around the first match. A search by words needs neither Dream nor a summary. It keeps nothing between searches, as [Searching](../architecture.md#searching) explains.
+
+When Ollama cannot embed the query, a search still answers with the word matches. The result then carries a `note` that says the search matched words only, so the model tries the exact words the user would have written.
 
 ### Searching by time
 
@@ -87,15 +103,16 @@ A phrase the tool can’t read returns an error that asks for `YYYY-MM-DD..YYYY-
 
 Every dated result names the days it searched as `range`, and today’s date, so the model can check how it read the words. What comes back depends on the arguments:
 
-- **`when` and `query`**: only entries dated in the span are ranked by meaning.
+- **`when` and `query`**: only entries dated in the span are searched, by meaning and by words.
 - **`when` alone**: entries picked evenly from the ones in the span, oldest first, 10 by default. A stretch with many entries gets more of them. An entry without a summary shows the start of its body.
-- **`query` alone**: the same as before, a plain list of entries. When the list is empty because every summary scored under the cutoff, or none could be compared, the result adds a `note` that says so.
+- **`query` alone**: the same as before, a plain list of entries. When the list is empty because every vector scored under its cutoff and no entry held a word, or none could be compared, the result adds a `note` that says so.
 
 When the entries don’t tell the whole story, the result adds a `note` in plain words:
 
+- Search by meaning isn’t working right now, so the entries matched words only.
 - Matches under the cutoff were left out, with how many.
 - Only some of the matches or entries are shown, with the total.
-- Entries in the span aren’t indexed yet, with no summary and no embedded text, so a search by meaning can’t see them.
+- Entries in the span aren’t indexed yet, with no summary and no embedded text, so a search by meaning can’t see them. A word match still can.
 - Entries have nothing the search can compare with the query, such as a summary made with another embedding model, or one that waits to be embedded again. Leave out `query` to read them.
 - Nothing is dated in the span. The result also gives `nearest`, the dates of the entries on either side, so the model can offer them.
 
@@ -107,9 +124,9 @@ Evals set `SAGE_TODAY` to pin it. Packaged Chat never does.
 
 `search_chats` and `get_chat` are on in every build. `search_journal` never searches chats.
 
-Sage keeps one embedding for each User and Sage message, so a search ranks both what you said and what Sage replied. [Chat storage](storage.md#the-message-index) covers when messages get their embeddings. A search works like `search_journal`:
+Sage keeps one embedding for each User and Sage message, so a search ranks both what you said and what Sage replied. The words of a message come from the text stored with its embedding, so a message needs its row before a search by words can find it. [Chat storage](storage.md#the-message-index) covers when messages get their embeddings. A search works like `search_journal`:
 
-- **`query`**: messages are ranked by meaning. Messages that score under 0.52 are left out (`min_chat_score` in `src/journal.zig`), and each chat shows at most 2 messages. Results are grouped by chat, and each hit has a message number.
+- **`query`**: messages are ranked by meaning and by words. A message stays when it scores at least 0.52 (`min_chat_score` in `src/journal.zig`) or is among the top 25 by its words, and each chat shows at most 2 messages. Results are grouped by chat, and each hit has a message number.
 - **`when` alone**: the chats from that time, picked evenly, oldest first, 10 by default. Each shows Dream’s summary, or its first message when Dream hasn’t summarized it.
 - **`when` and `query`**: only messages from that time are ranked.
 
