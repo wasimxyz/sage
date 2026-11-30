@@ -278,21 +278,36 @@ pub const Vault = struct {
     }
 
     /// Write the key check when it is missing or does not open with the key
-    /// in memory. Only a key from a slot comes through here: enable, and an
-    /// unlock with the password or the recovery key. A key from the Keychain
-    /// is the thing the check is for, so it never writes one. A failed write
-    /// changes nothing, and the next unlock tries again.
+    /// in memory, after an unlock with the password or the recovery key.
     fn ensureKeyCheck(self: *Vault) void {
         var key = self.key orelse return;
         defer std.crypto.secureZero(u8, &key);
         if (self.checkKey(&key) == .match) return;
-        const sealed = self.sealKeyCheck(&key) catch return;
+        self.writeKeyCheck(&key);
+    }
+
+    /// Write the key check for a key that has shown it opens this journal: it
+    /// came from a slot, or it opened a stored field. A key from the Keychain
+    /// that has done neither is the thing the check is for, so it never comes
+    /// here. A failed write changes nothing, and a later unlock tries again.
+    pub fn writeKeyCheck(self: *Vault, key: *const [data_key_len]u8) void {
+        const sealed = self.sealKeyCheck(key) catch return;
         const outcome = self.db.exec(&.{.{
             .sql = upsert_sql,
             .params = &.{ .{ .text = key_check_key }, .{ .text = &sealed } },
         }});
         if (outcome != .ok) return;
         self.keepKeyCheck(&sealed);
+    }
+
+    /// Say whether `key` opens a field stored in the encrypted form, such as
+    /// one from `Store.sampleEncryptedField`.
+    pub fn keyOpensField(self: *const Vault, key: *const [data_key_len]u8, aad: []const u8, stored: []const u8) bool {
+        if (!isEncryptedField(stored)) return false;
+        const plaintext = openField(self.allocator, key, aad, stored) catch return false;
+        std.crypto.secureZero(u8, plaintext);
+        self.allocator.free(plaintext);
+        return true;
     }
 
     /// Hold a key check that is already in the database. If the copy cannot be
@@ -687,21 +702,7 @@ pub const Vault = struct {
         if (!self.enabled) return allocator.dupe(u8, stored);
         if (!isEncryptedField(stored)) return allocator.dupe(u8, stored);
         const key = self.key orelse return error.Locked;
-
-        const encoded = stored[field_prefix.len..];
-        const blob_len = std.base64.standard.Decoder.calcSizeForSlice(encoded) catch return error.CorruptField;
-        if (blob_len < nonce_len + tag_len) return error.CorruptField;
-        const blob = try allocator.alloc(u8, blob_len);
-        defer allocator.free(blob);
-        std.base64.standard.Decoder.decode(blob, encoded) catch return error.CorruptField;
-
-        const nonce: [nonce_len]u8 = blob[0..nonce_len].*;
-        const tag: [tag_len]u8 = blob[blob_len - tag_len ..][0..tag_len].*;
-        const ciphertext = blob[nonce_len .. blob_len - tag_len];
-        const plaintext = try allocator.alloc(u8, ciphertext.len);
-        errdefer allocator.free(plaintext);
-        Aes256Gcm.decrypt(plaintext, ciphertext, tag, aad, nonce, key) catch return error.CorruptField;
-        return plaintext;
+        return openField(allocator, &key, aad, stored);
     }
 
     pub fn isEncryptedField(stored: []const u8) bool {
@@ -784,6 +785,24 @@ pub const Vault = struct {
         }
     }
 };
+
+/// Decrypt one prefixed field with `key`. Returns an owned plaintext.
+fn openField(allocator: std.mem.Allocator, key: *const [data_key_len]u8, aad: []const u8, stored: []const u8) ![]u8 {
+    const encoded = stored[field_prefix.len..];
+    const blob_len = std.base64.standard.Decoder.calcSizeForSlice(encoded) catch return error.CorruptField;
+    if (blob_len < nonce_len + tag_len) return error.CorruptField;
+    const blob = try allocator.alloc(u8, blob_len);
+    defer allocator.free(blob);
+    std.base64.standard.Decoder.decode(blob, encoded) catch return error.CorruptField;
+
+    const nonce: [nonce_len]u8 = blob[0..nonce_len].*;
+    const tag: [tag_len]u8 = blob[blob_len - tag_len ..][0..tag_len].*;
+    const ciphertext = blob[nonce_len .. blob_len - tag_len];
+    const plaintext = try allocator.alloc(u8, ciphertext.len);
+    errdefer allocator.free(plaintext);
+    Aes256Gcm.decrypt(plaintext, ciphertext, tag, aad, nonce, key.*) catch return error.CorruptField;
+    return plaintext;
+}
 
 /// A damaged value opens with no key, so it reads as a mismatch, and the next
 /// unlock with the password or the recovery key writes a good one.
@@ -1483,4 +1502,22 @@ test "disable removes the key check" {
     var vault = try Vault.init(std.testing.allocator, std.testing.io, &db);
     defer vault.deinit();
     try std.testing.expectEqual(KeyCheck.unknown, vault.checkKey(&data_key));
+}
+
+test "keyOpensField opens a sealed field only with the data key and its label" {
+    var db = try testDb();
+    defer db.deinit();
+    var vault = try Vault.init(std.testing.allocator, std.testing.io, &db);
+    defer vault.deinit();
+    try vault.enable("correct horse");
+    const data_key = vault.dataKey().?;
+    const stored = try vault.encryptField(std.testing.allocator, aad_entry_body, "Morning walk");
+    defer std.testing.allocator.free(stored);
+
+    try std.testing.expect(vault.keyOpensField(&data_key, aad_entry_body, stored));
+    var other = data_key;
+    other[0] +%= 1;
+    try std.testing.expect(!vault.keyOpensField(&other, aad_entry_body, stored));
+    try std.testing.expect(!vault.keyOpensField(&data_key, aad_entry_title, stored));
+    try std.testing.expect(!vault.keyOpensField(&data_key, aad_entry_body, "Morning walk"));
 }

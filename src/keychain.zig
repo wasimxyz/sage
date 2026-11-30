@@ -114,21 +114,37 @@ pub fn storeKeyWith(ops: Ops, service: [:0]const u8, key: *const [32]u8) ?Locati
     return .login;
 }
 
-/// Read the data key back, and say which keychain held it. Returns null when
-/// neither copy could be read.
+/// Decides whether a key read from the Keychain opens this journal. The
+/// caller supplies it, since only the vault and the store can tell.
+pub const Judge = struct {
+    context: ?*anyopaque = null,
+    opens: *const fn (context: ?*anyopaque, key: *const [32]u8) bool,
+};
+
+/// Read a data key that opens this journal, and say which keychain held it.
+/// Returns null when no copy could be read or none opens the journal.
 ///
 /// The login copy comes first. A store leaves no login copy behind, so one
 /// that exists was written more recently, by an older build or one without a
 /// provisioning profile. Reading the stronger copy is the moment macOS asks
 /// for user presence. Passing the LAContext from the Touch ID prompt that just
 /// succeeded lets macOS reuse it instead of showing a second sheet.
-pub fn readKey(service: [:0]const u8, la_context: ?*anyopaque, out: *[32]u8) ?Location {
-    return readKeyWith(system_ops, service, la_context, out);
+///
+/// A copy the judge refuses is deleted, and the other copy still gets its
+/// turn. Entries written with a wrong key could never be read with the right
+/// one, and a wrong login copy must not cost a good stronger one.
+pub fn readKey(service: [:0]const u8, la_context: ?*anyopaque, judge: Judge, out: *[32]u8) ?Location {
+    return readKeyWith(system_ops, service, la_context, judge, out);
 }
 
-pub fn readKeyWith(ops: Ops, service: [:0]const u8, la_context: ?*anyopaque, out: *[32]u8) ?Location {
-    if (ops.copy(ops.context, .login, service, la_context, out) == err_sec_success) return .login;
-    if (ops.copy(ops.context, .data_protection, service, la_context, out) == err_sec_success) return .data_protection;
+pub fn readKeyWith(ops: Ops, service: [:0]const u8, la_context: ?*anyopaque, judge: Judge, out: *[32]u8) ?Location {
+    for ([_]Location{ .login, .data_protection }) |location| {
+        if (ops.copy(ops.context, location, service, la_context, out) != err_sec_success) continue;
+        if (judge.opens(judge.context, out)) return location;
+        _ = ops.delete(ops.context, location, service);
+        log.info("Deleted a Touch ID key that does not open this journal.", .{});
+    }
+    std.crypto.secureZero(u8, out);
     return null;
 }
 
@@ -522,21 +538,42 @@ test "only a missing entitlement falls back to the login keychain" {
     try std.testing.expectEqual(@as(?Location, null), storeKeyWith(no_profile.ops(), fake_service, &new_key));
 }
 
+/// Opens only `new_key`, the way the vault opens only this journal's key.
+fn opensNewKey(_: ?*anyopaque, key: *const [32]u8) bool {
+    return std.mem.eql(u8, key, &new_key);
+}
+const new_key_judge: Judge = .{ .opens = opensNewKey };
+
 test "a read takes the login copy first, then the stronger copy with the prompt's context" {
     var out: [32]u8 = undefined;
     var prompt_context: u8 = 0;
 
-    var both: FakeKeychain = .{ .entitled = true, .login = new_key, .protected = old_key };
-    try std.testing.expectEqual(@as(?Location, .login), readKeyWith(both.ops(), fake_service, &prompt_context, &out));
+    var both: FakeKeychain = .{ .entitled = true, .login = new_key, .protected = new_key };
+    try std.testing.expectEqual(@as(?Location, .login), readKeyWith(both.ops(), fake_service, &prompt_context, new_key_judge, &out));
     try std.testing.expectEqual(new_key, out);
 
     var stronger: FakeKeychain = .{ .entitled = true, .protected = new_key };
-    try std.testing.expectEqual(@as(?Location, .data_protection), readKeyWith(stronger.ops(), fake_service, &prompt_context, &out));
+    try std.testing.expectEqual(@as(?Location, .data_protection), readKeyWith(stronger.ops(), fake_service, &prompt_context, new_key_judge, &out));
     try std.testing.expectEqual(new_key, out);
     try std.testing.expectEqual(@as(?*anyopaque, &prompt_context), stronger.protected_read_context);
 
     var none: FakeKeychain = .{};
-    try std.testing.expectEqual(@as(?Location, null), readKeyWith(none.ops(), fake_service, null, &out));
+    try std.testing.expectEqual(@as(?Location, null), readKeyWith(none.ops(), fake_service, null, new_key_judge, &out));
+}
+
+test "a login copy that does not open the journal goes, and the stronger copy still opens it" {
+    var out: [32]u8 = undefined;
+    var planted: FakeKeychain = .{ .entitled = true, .login = old_key, .protected = new_key };
+    try std.testing.expectEqual(@as(?Location, .data_protection), readKeyWith(planted.ops(), fake_service, null, new_key_judge, &out));
+    try std.testing.expectEqual(new_key, out);
+    try std.testing.expect(planted.login == null);
+    try std.testing.expectEqual(new_key, planted.protected.?);
+
+    // Neither opens it: both go, and no key is handed back.
+    var neither: FakeKeychain = .{ .entitled = true, .login = old_key, .protected = old_key };
+    try std.testing.expectEqual(@as(?Location, null), readKeyWith(neither.ops(), fake_service, null, new_key_judge, &out));
+    try std.testing.expect(neither.login == null and neither.protected == null);
+    try std.testing.expectEqual(@as([32]u8, @splat(0)), out);
 }
 
 test "a move leaves only the stronger copy, read back through the prompt's context" {

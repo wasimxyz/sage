@@ -51,21 +51,22 @@ FileVault matters here too. With encryption on, Touch ID on, no password, and Fi
 
 Touch ID unlock reads the copy right after its prompt succeeds:
 
-1. Sage reads the login copy.
-2. If there is none, it reads the data protection copy with the prompt’s context.
-3. It checks the key against the journal, as [The key check](#the-key-check) explains.
+1. Sage reads the login copy and checks that its key opens the journal, as [Checking the key](#checking-the-key) explains.
+2. If the login copy can’t be read, or its key doesn’t open the journal, Sage reads the data protection copy with the prompt’s context and checks it the same way.
+3. Sage deletes each copy whose key doesn’t open the journal.
 
-The login copy comes first because a store always deletes it. A login copy that exists was written later, by an older Sage or by a build without a provisioning profile.
+The login copy comes first because a store always deletes it. A login copy that exists was written later, by an older Sage or by a build without a provisioning profile. A wrong login copy never costs a good data protection one, because that copy still gets its turn.
 
 ## Moving the copy
 
 When Touch ID unlock reads a login copy, Sage tries to move it to the data protection keychain:
 
-1. It adds the data protection copy.
-2. It reads that copy back with the same prompt context and compares the two keys.
-3. It deletes the login copy.
+1. It deletes any data protection copy, which is older than the login copy.
+2. It adds the data protection copy.
+3. It reads that copy back with the same prompt context and compares the two keys.
+4. It deletes the login copy.
 
-If any step fails, Sage removes the new copy and keeps the login one, and the unlock still goes through. A build without a provisioning profile is refused at step 1, so nothing changes.
+If any step fails, Sage removes the new copy and keeps the login one, and the unlock still goes through. A build without a provisioning profile is refused at step 2, so nothing changes.
 
 ## The copy stays on this Mac
 
@@ -76,13 +77,23 @@ Apple says items marked this device only “do not migrate to a new device”. S
 
 After a password unlock, Sage stores the copy only when the Keychain says it is missing. It asks with a request that cannot show a Touch ID prompt, and leaves the copy alone when the answer is unclear.
 
-## The key check
+## Checking the key
+
+A Keychain copy can hold the wrong key. An older Sage can write a login copy but cannot delete the data protection one, and any program running as you can add a login copy. Entries written with a wrong key could never be read with the right one, so Sage checks each key before it uses it.
 
 `enc.key_check` holds a short, fixed text sealed with the data key. Sage writes it when you turn on encryption, and after an unlock with the password or the recovery key when it is missing or does not open.
 
-A Touch ID unlock opens the check with the key it read. If the check fails, Sage deletes the Keychain copy and answers as if there were none, so the next password or recovery key unlock stores a good one.
+For a key read from the Keychain, Sage decides in this order:
 
-An older Sage can write a login copy but cannot delete the data protection one, so a copy can hold an earlier data key. Entries written with it could never be read with the right one. A journal encrypted before Sage wrote the check skips it until the next unlock with the password or the recovery key.
+1. A key that opens the key check opens the journal.
+2. Otherwise Sage tries the key on one stored encrypted field, such as an entry’s text.
+3. A key that opens that field opens the journal, and Sage writes the key check for it.
+4. A key that fails that field is refused, once Sage has checked every stored field against the data key.
+5. Otherwise, a key is let through when there is no key check yet, and refused when it fails the check.
+
+Step 3 covers two cases. A journal encrypted before the check existed gets one, and a check that an older Sage left behind for an earlier key is replaced. An older Sage knows nothing of `enc.key_check`, so turning encryption off and on there keeps the old check.
+
+A refused copy is deleted, and Touch ID unlock answers as if there were none. The next unlock with the password or the recovery key stores a good one.
 
 ## When the key is stored and deleted
 
@@ -90,7 +101,9 @@ An older Sage can write a login copy but cannot delete the data protection one, 
 - **Stored again** after an unlock with the recovery key, and before the password is removed. If the write fails after a recovery unlock, the journal still opens, and Sage warns that Touch ID will not work next time.
 - **Stored again** after an unlock with the password, when the copy is missing
 - **Moved** to the data protection keychain by a Touch ID unlock, in a build with a provisioning profile
-- **Deleted** from both keychains when you turn off Touch ID or turn off encryption, and when the key check refuses it
+- **Deleted** from both keychains when you turn off Touch ID or turn off encryption
+- **Deleted** at launch when Touch ID or encryption is off, in case an older Sage or a build without a provisioning profile left a copy it couldn’t reach
+- **Deleted**, one copy at a time, when its key doesn’t open the journal
 - **Left alone** when you change your password, because the data key does not change
 
 Every store deletes both copies first, then writes one.
@@ -103,7 +116,7 @@ With no password set, it answers “Could not read the journal key. Use your rec
 
 Versions of Sage from before the data protection keychain know only the login copy. After the copy moves, an older Sage finds none and asks for the password or the recovery key. There, an unlock with the recovery key stores a login copy, and so does turning Touch ID off and on.
 
-That login copy is read first when you return to a newer Sage, and the key check makes sure it opens the journal. Turning Touch ID off in an older Sage deletes only the login copy, and the next store in a newer Sage deletes the other one.
+That login copy is read first when you return to a newer Sage, and its key is checked like any other. Turning Touch ID off in an older Sage deletes only the login copy. The newer Sage deletes the other one at its next launch.
 
 ## How the code talks to the Keychain
 
