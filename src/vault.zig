@@ -101,6 +101,13 @@ pub const recovery_wrapped_key_key = "enc.recovery_wrapped_key";
 /// Set after an unlock with the recovery key, until a new recovery key is
 /// saved: the one just typed is no longer a secret.
 pub const recovery_rotate_key = "enc.recovery_rotate";
+/// A short, fixed text sealed with the data key, so a key read from the
+/// Keychain can be checked against this journal before Sage uses it. A copy
+/// that an older build left behind could hold an earlier data key, and new
+/// rows written with it could never be read with the real one.
+pub const key_check_key = "enc.key_check";
+const aad_key_check = "app_setting:enc.key_check";
+const key_check_text = "sage key check";
 
 const Aes256Gcm = std.crypto.aead.aes_gcm.Aes256Gcm;
 pub const data_key_len = Aes256Gcm.key_length;
@@ -108,6 +115,13 @@ const nonce_len = Aes256Gcm.nonce_length;
 const tag_len = Aes256Gcm.tag_length;
 const salt_len = 16;
 const wrapped_len = nonce_len + data_key_len + tag_len;
+const key_check_len = nonce_len + key_check_text.len + tag_len;
+const key_check_encoded_len = std.base64.standard.Encoder.calcSize(key_check_len);
+
+/// What `Vault.checkKey` says about a key. `unknown` means the journal has no
+/// check value yet: it was encrypted before Sage wrote one, and no unlock with
+/// the password or the recovery key has written one since.
+pub const KeyCheck = enum { match, mismatch, unknown };
 
 /// The shortest password Sage accepts. The password is what stands between a
 /// copied `app.db` and the data key, and Argon2id only buys about 50 ms per
@@ -203,6 +217,8 @@ pub const Vault = struct {
     wrapped_key: []u8 = &.{},
     recovery_kdf_json: []u8 = &.{},
     recovery_wrapped_key: []u8 = &.{},
+    /// The stored `enc.key_check` value, or empty when there is none yet.
+    key_check: []u8 = &.{},
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, db: *native_sdk.RelationalStore) !Vault {
         var vault: Vault = .{ .allocator = allocator, .io = io, .db = db };
@@ -217,6 +233,7 @@ pub const Vault = struct {
         if (self.wrapped_key.len > 0) self.allocator.free(self.wrapped_key);
         if (self.recovery_kdf_json.len > 0) self.allocator.free(self.recovery_kdf_json);
         if (self.recovery_wrapped_key.len > 0) self.allocator.free(self.recovery_wrapped_key);
+        if (self.key_check.len > 0) self.allocator.free(self.key_check);
     }
 
     /// The password slot is complete: both rows are present.
@@ -248,9 +265,52 @@ pub const Vault = struct {
         return self.key;
     }
 
-    /// Install a data key read back from the Keychain.
+    /// Install a data key read back from the Keychain. The caller checks it
+    /// with `checkKey` first.
     pub fn setKey(self: *Vault, key: [data_key_len]u8) void {
         self.key = key;
+    }
+
+    /// Say whether `key` opens this journal's key check.
+    pub fn checkKey(self: *const Vault, key: *const [data_key_len]u8) KeyCheck {
+        if (self.key_check.len == 0) return .unknown;
+        return if (opensKeyCheck(self.key_check, key)) .match else .mismatch;
+    }
+
+    /// Write the key check when it is missing or does not open with the key
+    /// in memory. Only a key from a slot comes through here: enable, and an
+    /// unlock with the password or the recovery key. A key from the Keychain
+    /// is the thing the check is for, so it never writes one. A failed write
+    /// changes nothing, and the next unlock tries again.
+    fn ensureKeyCheck(self: *Vault) void {
+        var key = self.key orelse return;
+        defer std.crypto.secureZero(u8, &key);
+        if (self.checkKey(&key) == .match) return;
+        const sealed = self.sealKeyCheck(&key) catch return;
+        const outcome = self.db.exec(&.{.{
+            .sql = upsert_sql,
+            .params = &.{ .{ .text = key_check_key }, .{ .text = &sealed } },
+        }});
+        if (outcome != .ok) return;
+        self.keepKeyCheck(&sealed);
+    }
+
+    /// Hold a key check that is already in the database. If the copy cannot be
+    /// made, the check reads as missing until the next launch.
+    fn keepKeyCheck(self: *Vault, sealed: []const u8) void {
+        if (self.key_check.len > 0) self.allocator.free(self.key_check);
+        self.key_check = self.allocator.dupe(u8, sealed) catch &.{};
+    }
+
+    fn sealKeyCheck(self: *const Vault, key: *const [data_key_len]u8) ![key_check_encoded_len]u8 {
+        var blob: [key_check_len]u8 = undefined;
+        try std.Io.randomSecure(self.io, blob[0..nonce_len]);
+        var tag: [tag_len]u8 = undefined;
+        Aes256Gcm.encrypt(blob[nonce_len..][0..key_check_text.len], &tag, key_check_text, aad_key_check, blob[0..nonce_len].*, key.*);
+        blob[nonce_len + key_check_text.len ..][0..tag_len].* = tag;
+        var sealed: [key_check_encoded_len]u8 = undefined;
+        _ = std.base64.standard.Encoder.encode(&sealed, &blob);
+        return sealed;
     }
 
     /// Turn encryption on: generate the data key, wrap it with the password,
@@ -268,10 +328,12 @@ pub const Vault = struct {
 
         var bundle = try self.wrapWithPassword(password, &data_key);
         defer bundle.deinit(self.allocator);
+        const check = try self.sealKeyCheck(&data_key);
 
         const outcome = self.db.exec(&.{
             .{ .sql = upsert_sql, .params = &.{ .{ .text = kdf_key }, .{ .text = bundle.kdf_json } } },
             .{ .sql = upsert_sql, .params = &.{ .{ .text = wrapped_key_key }, .{ .text = bundle.wrapped_key } } },
+            .{ .sql = upsert_sql, .params = &.{ .{ .text = key_check_key }, .{ .text = &check } } },
             .{ .sql = upsert_sql, .params = &.{ .{ .text = enabled_key }, .{ .text = "true" } } },
             .{ .sql = upsert_sql, .params = &.{ .{ .text = rewrite_pending_key }, .{ .text = "true" } } },
             .{ .sql = upsert_sql, .params = &.{ .{ .text = ciphertext_checked_key }, .{ .text = "false" } } },
@@ -283,6 +345,7 @@ pub const Vault = struct {
         const wrapped_copy = try self.allocator.dupe(u8, bundle.wrapped_key);
         self.kdf_json = kdf_copy;
         self.wrapped_key = wrapped_copy;
+        self.keepKeyCheck(&check);
         self.enabled = true;
         self.rewrite_pending = true;
         self.ciphertext_checked = false;
@@ -302,10 +365,12 @@ pub const Vault = struct {
 
         var bundle = try self.wrapWithRecoveryKey(recovery_key, &data_key);
         defer bundle.deinit(self.allocator);
+        const check = try self.sealKeyCheck(&data_key);
 
         const outcome = self.db.exec(&.{
             .{ .sql = upsert_sql, .params = &.{ .{ .text = recovery_kdf_key }, .{ .text = bundle.kdf_json } } },
             .{ .sql = upsert_sql, .params = &.{ .{ .text = recovery_wrapped_key_key }, .{ .text = bundle.wrapped_key } } },
+            .{ .sql = upsert_sql, .params = &.{ .{ .text = key_check_key }, .{ .text = &check } } },
             .{ .sql = upsert_sql, .params = &.{ .{ .text = enabled_key }, .{ .text = "true" } } },
             .{ .sql = upsert_sql, .params = &.{ .{ .text = rewrite_pending_key }, .{ .text = "true" } } },
             .{ .sql = upsert_sql, .params = &.{ .{ .text = ciphertext_checked_key }, .{ .text = "false" } } },
@@ -313,6 +378,7 @@ pub const Vault = struct {
         if (outcome != .ok) return error.SqliteWriteFailed;
 
         self.applyRecoveryBundle(&bundle);
+        self.keepKeyCheck(&check);
         self.enabled = true;
         self.rewrite_pending = true;
         self.ciphertext_checked = false;
@@ -328,6 +394,7 @@ pub const Vault = struct {
         defer std.crypto.secureZero(u8, &data_key);
         try self.unwrapWithSecret(self.kdf_json, self.wrapped_key, password, aad_wrapped_key, &data_key);
         self.key = data_key;
+        self.ensureKeyCheck();
     }
 
     /// Unwrap the data key with what someone typed as their recovery key.
@@ -347,6 +414,7 @@ pub const Vault = struct {
             else => return err,
         };
         self.key = data_key;
+        self.ensureKeyCheck();
     }
 
     /// Open one slot. A failure here means the stored key material is
@@ -389,7 +457,7 @@ pub const Vault = struct {
     pub fn disable(self: *Vault) !void {
         if (!self.enabled) return error.EncryptionNotEnabled;
         const outcome = self.db.exec(&.{.{
-            .sql = "DELETE FROM app_setting WHERE key IN (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10);",
+            .sql = "DELETE FROM app_setting WHERE key IN (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11);",
             .params = &.{
                 .{ .text = enabled_key },
                 .{ .text = kdf_key },
@@ -397,6 +465,7 @@ pub const Vault = struct {
                 .{ .text = recovery_kdf_key },
                 .{ .text = recovery_wrapped_key_key },
                 .{ .text = recovery_rotate_key },
+                .{ .text = key_check_key },
                 .{ .text = rewrite_pending_key },
                 .{ .text = disable_pending_key },
                 .{ .text = ciphertext_checked_key },
@@ -406,6 +475,8 @@ pub const Vault = struct {
         if (outcome != .ok) return error.SqliteWriteFailed;
         self.dropPasswordSlot();
         self.dropRecoverySlot();
+        if (self.key_check.len > 0) self.allocator.free(self.key_check);
+        self.key_check = &.{};
         self.recovery_rotate = false;
         self.enabled = false;
         self.rewrite_pending = false;
@@ -655,7 +726,7 @@ pub const Vault = struct {
         var rows = journal.KvRows.init(self.allocator);
         defer rows.deinit();
         const outcome = self.db.query(
-            "SELECT key, value FROM app_setting WHERE key IN (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10);",
+            "SELECT key, value FROM app_setting WHERE key IN (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11);",
             &.{
                 .{ .text = enabled_key },
                 .{ .text = kdf_key },
@@ -663,6 +734,7 @@ pub const Vault = struct {
                 .{ .text = recovery_kdf_key },
                 .{ .text = recovery_wrapped_key_key },
                 .{ .text = recovery_rotate_key },
+                .{ .text = key_check_key },
                 .{ .text = rewrite_pending_key },
                 .{ .text = disable_pending_key },
                 .{ .text = ciphertext_checked_key },
@@ -687,6 +759,8 @@ pub const Vault = struct {
                 self.recovery_wrapped_key = try self.allocator.dupe(u8, row.value);
             } else if (std.mem.eql(u8, row.key, recovery_rotate_key)) {
                 self.recovery_rotate = std.mem.eql(u8, row.value, "true");
+            } else if (std.mem.eql(u8, row.key, key_check_key) and row.value.len > 0) {
+                self.key_check = try self.allocator.dupe(u8, row.value);
             } else if (std.mem.eql(u8, row.key, rewrite_pending_key)) {
                 self.rewrite_pending = std.mem.eql(u8, row.value, "true");
             } else if (std.mem.eql(u8, row.key, disable_pending_key)) {
@@ -710,6 +784,18 @@ pub const Vault = struct {
         }
     }
 };
+
+/// A damaged value opens with no key, so it reads as a mismatch, and the next
+/// unlock with the password or the recovery key writes a good one.
+fn opensKeyCheck(stored: []const u8, key: *const [data_key_len]u8) bool {
+    if (std.base64.standard.Decoder.calcSizeForSlice(stored) catch null != key_check_len) return false;
+    var blob: [key_check_len]u8 = undefined;
+    std.base64.standard.Decoder.decode(&blob, stored) catch return false;
+    var text: [key_check_text.len]u8 = undefined;
+    const tag: [tag_len]u8 = blob[nonce_len + key_check_text.len ..][0..tag_len].*;
+    Aes256Gcm.decrypt(&text, blob[nonce_len..][0..key_check_text.len], tag, aad_key_check, blob[0..nonce_len].*, key.*) catch return false;
+    return std.mem.eql(u8, &text, key_check_text);
+}
 
 fn upsertFlag(db: *native_sdk.RelationalStore, key: []const u8, on: bool) !void {
     const outcome = db.exec(&.{.{
@@ -1280,4 +1366,121 @@ test "saving a recovery slot clears the stored rotate flag and owes a rebuild" {
     try std.testing.expect(vault.scrub_pending);
     try std.testing.expectError(error.WrongRecoveryKey, vault.unlockWithRecovery("7K2M-9QXD-3FHT-8VWZ-4BNC-6PRG"));
     try vault.unlockWithRecovery("ABCDEFGH1JKMNPQRSTVWXYZ0");
+}
+
+test "the key check accepts the data key and refuses any other" {
+    var db = try testDb();
+    defer db.deinit();
+    var data_key: [data_key_len]u8 = undefined;
+    {
+        var vault = try Vault.init(std.testing.allocator, std.testing.io, &db);
+        defer vault.deinit();
+        try vault.enable("correct horse");
+        data_key = vault.dataKey().?;
+        try std.testing.expectEqual(KeyCheck.match, vault.checkKey(&data_key));
+    }
+    // What reached the file: a fresh process checks a key before any unlock.
+    var vault = try Vault.init(std.testing.allocator, std.testing.io, &db);
+    defer vault.deinit();
+    try std.testing.expectEqual(KeyCheck.match, vault.checkKey(&data_key));
+    var other = data_key;
+    other[0] +%= 1;
+    try std.testing.expectEqual(KeyCheck.mismatch, vault.checkKey(&other));
+}
+
+test "a recovery-only enable writes the key check too" {
+    var db = try testDb();
+    defer db.deinit();
+    var vault = try Vault.init(std.testing.allocator, std.testing.io, &db);
+    defer vault.deinit();
+    try vault.enableWithRecovery(&test_recovery_key);
+    const data_key = vault.dataKey().?;
+    try std.testing.expectEqual(KeyCheck.match, vault.checkKey(&data_key));
+}
+
+fn deleteKeyCheckRow(db: *native_sdk.RelationalStore) !void {
+    const outcome = db.exec(&.{.{
+        .sql = "DELETE FROM app_setting WHERE key = ?1;",
+        .params = &.{.{ .text = key_check_key }},
+    }});
+    if (outcome != .ok) return error.SqliteWriteFailed;
+}
+
+test "a journal without a key check skips it until a slot unlock writes one" {
+    var db = try testDb();
+    defer db.deinit();
+    var data_key: [data_key_len]u8 = undefined;
+    {
+        var vault = try Vault.init(std.testing.allocator, std.testing.io, &db);
+        defer vault.deinit();
+        try vault.enable("correct horse");
+        data_key = vault.dataKey().?;
+        var bundle = try vault.wrapWithRecoveryKey(&test_recovery_key, &data_key);
+        defer bundle.deinit(std.testing.allocator);
+        try vault.saveRecoverySlot(&bundle);
+    }
+
+    // A journal encrypted before Sage wrote the check.
+    for ([_]bool{ false, true }) |by_recovery| {
+        try deleteKeyCheckRow(&db);
+        {
+            var vault = try Vault.init(std.testing.allocator, std.testing.io, &db);
+            defer vault.deinit();
+            var other = data_key;
+            other[0] +%= 1;
+            try std.testing.expectEqual(KeyCheck.unknown, vault.checkKey(&other));
+            // A key from the Keychain never writes one.
+            vault.setKey(other);
+            try std.testing.expectEqual(KeyCheck.unknown, vault.checkKey(&data_key));
+            vault.lockMemory();
+            if (by_recovery) {
+                try vault.unlockWithRecovery("7K2M-9QXD-3FHT-8VWZ-4BNC-6PRG");
+            } else {
+                try vault.unlockWithPassword("correct horse");
+            }
+            try std.testing.expectEqual(KeyCheck.match, vault.checkKey(&data_key));
+        }
+        var vault = try Vault.init(std.testing.allocator, std.testing.io, &db);
+        defer vault.deinit();
+        try std.testing.expectEqual(KeyCheck.match, vault.checkKey(&data_key));
+    }
+}
+
+test "a damaged key check is a mismatch until the next password unlock rewrites it" {
+    var db = try testDb();
+    defer db.deinit();
+    var data_key: [data_key_len]u8 = undefined;
+    {
+        var vault = try Vault.init(std.testing.allocator, std.testing.io, &db);
+        defer vault.deinit();
+        try vault.enable("correct horse");
+        data_key = vault.dataKey().?;
+    }
+    const outcome = db.exec(&.{.{
+        .sql = upsert_sql,
+        .params = &.{ .{ .text = key_check_key }, .{ .text = "not a check" } },
+    }});
+    try std.testing.expect(outcome == .ok);
+    var vault = try Vault.init(std.testing.allocator, std.testing.io, &db);
+    defer vault.deinit();
+    try std.testing.expectEqual(KeyCheck.mismatch, vault.checkKey(&data_key));
+    try vault.unlockWithPassword("correct horse");
+    try std.testing.expectEqual(KeyCheck.match, vault.checkKey(&data_key));
+}
+
+test "disable removes the key check" {
+    var db = try testDb();
+    defer db.deinit();
+    var data_key: [data_key_len]u8 = undefined;
+    {
+        var vault = try Vault.init(std.testing.allocator, std.testing.io, &db);
+        defer vault.deinit();
+        try vault.enable("correct horse");
+        data_key = vault.dataKey().?;
+        try vault.disable();
+        try std.testing.expectEqual(KeyCheck.unknown, vault.checkKey(&data_key));
+    }
+    var vault = try Vault.init(std.testing.allocator, std.testing.io, &db);
+    defer vault.deinit();
+    try std.testing.expectEqual(KeyCheck.unknown, vault.checkKey(&data_key));
 }

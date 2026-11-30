@@ -29,6 +29,7 @@ The Zig tests cover:
 - **Wrong guesses**: five free, then a five-second wait that survives a relaunch and never grows
 - **Changing the lock**: changing or removing the password, a first password, and each Touch ID prompt that gates a change, with the file rebuild after each
 - **Recovery**: unlocking with the recovery key, the rotate flag across relaunches, and replacing the key
+- **The Keychain copy**: a fake keychain drives each path in `src/keychain.zig`, including both keychains, the read order, and each failed step of a move. The app tests cover the key check, a missing or stale copy at Touch ID unlock, and a password unlock that stores a missing copy.
 - **Crashes and retries**: an enable or disable cut off mid-rewrite, and a file rebuild that fails, then succeeds
 - **Locked refusals**: the commands that refuse while locked or while a rewrite is pending, the Chat token, and the packaged Chat server waiting for unlock
 - **Session locks and idle time**: clearing the journal key and world key, and the idle timeout values

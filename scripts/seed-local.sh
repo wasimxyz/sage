@@ -142,6 +142,19 @@ if [ "$enc_enabled" = true ] &&
   fail "The dev journal is encrypted with no password. Sage Local could open the copy only with its recovery key, because the Touch ID key stays with the dev app. Set a password in make dev, or turn encryption off there, then run make seed-local again."
 fi
 
+# An encrypted copy with Touch ID on would read Sage Local's Touch ID key at
+# unlock. A build with a provisioning profile keeps that key in the data
+# protection keychain, and the security tool is "primarily focused on the
+# file-based keychain" (Apple TN3137), so this script can't count on deleting
+# it. Touch ID goes off in the copy instead, and the password still opens it.
+# Without encryption, Touch ID reads no key, so it stays on.
+touch_id=$(sqlite3 "$stage/app.db" "SELECT coalesce((SELECT value FROM app_setting WHERE key = 'lock.touch_id'), '');")
+touch_id_off=false
+if [ "$enc_enabled" = true ] && [ "$kdf_len" -gt 0 ] && [ "$wrapped_len" -gt 0 ] && [ "$touch_id" = true ]; then
+  sqlite3 "$stage/app.db" "UPDATE app_setting SET value = 'false' WHERE key = 'lock.touch_id';"
+  touch_id_off=true
+fi
+
 existing=$(local_paths | while IFS= read -r path; do
   if [ -e "$path" ]; then
     printf '%s\n' "$path"
@@ -182,3 +195,6 @@ if [ -f "$stage/.memory-feature-mode" ]; then
 fi
 
 echo "Sage Local now has a copy of the dev journal. Open Sage Local to use it. Run make package-local first if you haven't built it."
+if [ "$touch_id_off" = true ]; then
+  echo "Touch ID is off in the copy, because an old Touch ID key could still be in Sage Local's Keychain. Unlock with the password, then turn Touch ID on in Settings to store this journal's key."
+fi
