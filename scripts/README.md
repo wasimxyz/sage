@@ -49,6 +49,8 @@ The script stops on any other program, even in an ad hoc build, so `make package
 
 Apple can’t staple a ZIP, so for an app, `notarize.sh` uploads a ZIP and staples the app itself. It runs `syspolicy_check notary-submission` first, which runs the notary service’s checks before the long upload. That check warns about each file of code in `Contents/Resources`, so `notarize.sh` stops only on a finding worse than a warning.
 
+On GitHub’s macOS runners, that check also gives an “Internal Xprotect Error” for any app, even a small signed one, and a Mac doesn’t. That means the check itself failed, so `notarize.sh` doesn’t stop on it, and the notary service still runs its own malware scan. It stops on every other finding worse than a warning.
+
 `check-signed-app.sh` checks that Gatekeeper accepts the app and the DMG as notarized, and that the app in the update ZIP carries its ticket. It also runs the signature check the updater runs on a download, with the app’s own team.
 
 `unpack-app.sh` runs only in the release workflow’s sign job, before the certificate is imported. It unpacks the app the build job packed, and stops if the tar holds anything but `Sage.app` or a link in the app points outside it or to nothing. `codesign` writes through links, so such a link could change files on the runner while the key is loaded.
@@ -57,7 +59,11 @@ Apple can’t staple a ZIP, so for an app, `notarize.sh` uploads a ZIP and stapl
 
 `make test` runs `security-tests/signing.test.ts`. It checks both entitlements files, that Developer ID signing uses a timestamp and never `--deep`, that the release workflow signs in a job that installs no npm package, even in the scripts it runs, and that third-party actions are pinned.
 
-It also runs `sign-app.test.sh`, which runs `sign-app.sh` on a fake app with a stub `codesign`, and `unpack-app.test.sh`, which gives `unpack-app.sh` tars that try to reach outside the app. Both skip on Linux.
+It also runs these tests, which skip on Linux:
+
+- `sign-app.test.sh` runs `sign-app.sh` on a fake app with a stub `codesign`.
+- `unpack-app.test.sh` gives `unpack-app.sh` tars that try to reach outside the app.
+- `notarize.test.sh` runs `notarize.sh` with a stub `syspolicy_check` that prints a runner’s output, and stub notary tools.
 
 `zig build package` runs `update-archive-packaged-app.sh` itself when `app.json` has an `updates` block.
 
