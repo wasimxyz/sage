@@ -1,4 +1,4 @@
-.PHONY: setup check check-native-sdk-version check-private-keywords test test-js test-zig test-frontend test-agent test-eval-viewer test-scripts test-security fe-build build dev reset-dev seed-dev seed-local screenshots eval eval-upload eval-viewer-build eval-viewer-dev eval-viewer-start package package-local package-archive precommit
+.PHONY: setup check check-native-sdk-version check-private-keywords test test-js test-zig test-frontend test-agent test-eval-viewer test-scripts test-security fe-build build dev reset-dev seed-dev seed-local screenshots eval eval-upload eval-viewer-build eval-viewer-dev eval-viewer-start package package-local app-icon package-archive precommit
 
 # `native build` / `native test` drive this repo's ejected build.zig.
 # Pass the global CLI only when it is actually installed; otherwise
@@ -201,6 +201,11 @@ package-local:
 	/usr/libexec/PlistBuddy -c "Set :CFBundleName Sage Local" "zig-out/local/Sage Local.app/Contents/Info.plist"
 	/usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Sage Local" "zig-out/local/Sage Local.app/Contents/Info.plist"
 	sh scripts/copy-agent-into-app.sh "zig-out/local/Sage Local.app" zig-out/local/lib/libSageSpeech.dylib
+
+# Render the app icon files in assets/ from scripts/app-icon.html. Needs Google
+# Chrome and Xcode 26 or later. Commit what it writes.
+app-icon:
+	sh scripts/render-app-icon.sh
 
 package-archive: package
 	sh scripts/archive-packaged-app.sh

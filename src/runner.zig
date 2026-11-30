@@ -41,7 +41,7 @@ pub const RunOptions = struct {
     /// its journal, so the runner opens its own stores in that same directory
     /// instead of resolving the platform path a second time.
     data_dir: ?[]const u8 = null,
-    icon_path: []const u8 = "assets/icon.svg",
+    icon_path: []const u8 = "assets/AppIcon.icns",
     bridge: ?native_sdk.BridgeDispatcher = null,
     builtin_bridge: native_sdk.BridgePolicy = .{},
     security: native_sdk.SecurityPolicy = .{},
