@@ -170,6 +170,14 @@ Sage fetches the feed from `https://github.com/wasimxyz/sage/releases/latest/dow
 
 When a newer version exists, Sage offers **Install Update**. It checks the feed signature against the public key in the app, downloads the ZIP, and checks the ZIP’s size and SHA-256 against the signed feed.
 
+While the ZIP downloads, Sage shows “Updating Sage…” with a progress circle and a **Cancel** button. The Native SDK builds this sheet. `src/update_sheet.zig` replaces one of its private methods, which fixes three problems in Native SDK 0.11.1:
+
+- The SDK attaches the download sheet to the closing “A new version” sheet, so it never shows and the window stays grey until the download ends.
+- When Sage’s window is minimized, the SDK shows the sheets as free-standing panels. The download panel then never closes, and the update never installs. Sage brings its window back first instead.
+- Its progress bar never shows how much has downloaded.
+
+If a newer SDK renames or changes a method Sage uses, Sage leaves the SDK’s sheet as it is. The tests in `src/update_sheet.zig` fail first, because they check the pinned SDK’s source.
+
 A copy signed with a Developer ID also checks that the new app comes from [the same team](#the-team-cant-change). Then Sage quits, replaces the app, and opens the new one.
 
 If the swap fails, it puts the old app back.
