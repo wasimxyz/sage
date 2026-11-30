@@ -2,7 +2,7 @@ import { defineMemory, defineMemoryProvider } from "eve/memory";
 import { byPrincipal } from "eve/memory/scope";
 
 import { memoryFeatureEnabled } from "../lib/memory-feature";
-import { lastUserText } from "../lib/memory-text";
+import { recallText } from "../lib/memory-text";
 import { sageFetch } from "../lib/sage";
 
 const provider = defineMemoryProvider({
@@ -12,7 +12,7 @@ const provider = defineMemoryProvider({
         return null;
       }
       try {
-        const query = lastUserText(ctx.turn.input);
+        const query = recallText(ctx);
         if (query.length === 0) {
           return null;
         }

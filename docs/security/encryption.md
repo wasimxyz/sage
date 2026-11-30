@@ -167,7 +167,7 @@ These stay unencrypted on purpose, so the date-sorted sidebar, search by meaning
 - Dates and word counts
 - When each chat message was saved (`chat_event.saved_at`). A chat search by time filters on it before it decrypts anything.
 - For a chat from before Sage kept those times, the latest moment one of its messages could have been saved (`chat_conversation.unstamped_until`)
-- Embedding and summary vectors
+- Embedding and summary vectors, and `entry_summary.embed_version`, the number of the recipe that made a summary’s vector
 - Chat session ids, event positions, model names, Thinking settings, and context lengths
 - The highest entry id and chat id Sage has used (`entry_id_counter` and `chat_id_counter`)
 

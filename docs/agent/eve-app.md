@@ -16,6 +16,8 @@ An eve agent is a directory of files, and `agent/agent/` follows that layout:
 - `memory/`: `facts.ts` and `episodic.ts`, which recall facts and dated events in a memory build. They only read. Dream and the Memories screen write.
 - `channels/eve.ts`: the HTTP channel the frontend talks to, with its token check
 
+Each turn, the two memory slots search with your newest message. When it has fewer than 6 words, they add your message before it, so “what about her?” still names who. Sage’s replies and eve’s own notes, such as the summary line a compaction leaves, are never added. `lib/memory-text.ts` builds that text, up to about 1,000 characters.
+
 eve runs each `defineDynamic` file before every model call, so a turn with three tool calls runs it four times. The instruction files keep their answer with `ctx.memo`: `user.ts`, `profile.ts`, and `memory.ts` ask Sage once per session, and `today.ts` reads the date once per turn.
 
 Shared code lives in `agent/agent/lib/`. `sage.ts` is the client every tool uses to reach Sage’s agent server, and `bearer.ts` and `workflow-guard.ts` check the token. `local-models.ts` refuses cloud and missing models, `when.ts` reads time phrases, and `ids.ts` writes and reads the `entry-12` and `chat-12` ids.
@@ -47,7 +49,7 @@ Before each model call, the agent asks Ollama’s `/api/tags` about the model. I
 
 Four tools read the journal and past chats through Sage’s agent server:
 
-- **`search_journal`**: finds entries by meaning, by time, or both. Each entry has an id, title, date, and snippet. A search by meaning also returns a score. It ranks entry summaries, so an entry without one does not appear. An empty result with no `note` tells the model to suggest Dream in the sidebar.
+- **`search_journal`**: finds entries by meaning, by time, or both. Each entry has an id, title, date, and snippet. A search by meaning also returns a score. It ranks each entry by the better of its summary and the chunks of its text, so an entry Dream hasn’t summarized still appears once Sage has embedded it. An empty result with no `note` tells the model to suggest Dream in the sidebar.
 - **`get_journal_entry`**: reads one full entry by id
 - **`search_chats`**: finds what was said in earlier chats, by meaning, by time, or both
 - **`get_chat`**: reads part of one earlier chat by id
@@ -64,7 +66,9 @@ Sage numbers entries and chats separately, so a plain 12 could be either. The to
 
 Sage never gives a deleted entry’s or chat’s id to a new one. So `get_journal_entry` or `get_chat` with an id from an old chat never returns a different entry or chat. [The journal](../journal.md#what-an-entry-holds) and [Chat storage](storage.md#the-tables) cover the counters.
 
-A search by meaning leaves out summaries that score under 0.45 against the query. That number comes from `nomic-embed-text`, so another embedding model needs its own value (`min_summary_score` in `src/journal.zig`).
+A search by meaning leaves out matches that score under a cutoff against the query. Each kind of vector has its own cutoff in `src/journal.zig`: `min_summary_score` for a summary, `min_chunk_score` for a chunk of an entry, `min_chat_score` for a chat message, and `min_memory_score` for a fact or an event. An entry matches when its summary or any of its chunks reaches its own cutoff.
+
+The values were measured with `nomic-embed-text` and its task prefixes on the dev seed in `scripts/seed`: 25 entries, 55 questions with known right entries, and the seeded chat messages. A summary needs 0.50. A chunk, a chat message, and a fact or event need 0.52. Each keeps about 95% of right matches and drops nearly every match for an unrelated question. Another embedding model needs its own values.
 
 ### Searching by time
 
@@ -91,8 +95,8 @@ When the entries don’t tell the whole story, the result adds a `note` in plain
 
 - Matches under the cutoff were left out, with how many.
 - Only some of the matches or entries are shown, with the total.
-- Entries in the span have no summary yet, so a search by meaning can’t see them.
-- Entries have a summary the search can’t compare with the query, such as one made with another embedding model. Leave out `query` to read them.
+- Entries in the span aren’t indexed yet, with no summary and no embedded text, so a search by meaning can’t see them.
+- Entries have nothing the search can compare with the query, such as a summary made with another embedding model, or one that waits to be embedded again. Leave out `query` to read them.
 - Nothing is dated in the span. The result also gives `nearest`, the dates of the entries on either side, so the model can offer them.
 
 Every turn also starts with a line from `instructions/today.ts`, such as “Today is Sunday, October 25, 2026.” Both read the date through `todayFromEnv()`, which uses the Mac’s clock.
@@ -105,7 +109,7 @@ Evals set `SAGE_TODAY` to pin it. Packaged Chat never does.
 
 Sage keeps one embedding for each User and Sage message, so a search ranks both what you said and what Sage replied. [Chat storage](storage.md#the-message-index) covers when messages get their embeddings. A search works like `search_journal`:
 
-- **`query`**: messages are ranked by meaning. Messages that score under 0.45 are left out (`min_chat_score` in `src/journal.zig`), and each chat shows at most 2 messages. Results are grouped by chat, and each hit has a message number.
+- **`query`**: messages are ranked by meaning. Messages that score under 0.52 are left out (`min_chat_score` in `src/journal.zig`), and each chat shows at most 2 messages. Results are grouped by chat, and each hit has a message number.
 - **`when` alone**: the chats from that time, picked evenly, oldest first, 10 by default. Each shows Dream’s summary, or its first message when Dream hasn’t summarized it.
 - **`when` and `query`**: only messages from that time are ranked.
 

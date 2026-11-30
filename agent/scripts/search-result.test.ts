@@ -133,14 +133,14 @@ test("a search says when it shows only some of the matches", () => {
   );
 });
 
-test("a search counts entries that have no summary yet", () => {
+test("a search counts entries that are not indexed yet", () => {
   const many = search(
     { entries: [entry(1)], matched: 1, total: 4, unsummarized: 2 },
     true
   );
   assert.equal(
     many.note,
-    "2 entries in this range have no summary yet, so search by meaning can't see them. Dream in the sidebar adds them."
+    "2 entries in this range aren't indexed yet, so search by meaning can't see them. Dream in the sidebar adds them."
   );
 
   const one = search(
@@ -149,7 +149,7 @@ test("a search counts entries that have no summary yet", () => {
   );
   assert.equal(
     one.note,
-    "1 entry in this range has no summary yet, so search by meaning can't see it. Dream in the sidebar adds it."
+    "1 entry in this range isn't indexed yet, so search by meaning can't see it. Dream in the sidebar adds it."
   );
 });
 
@@ -187,7 +187,7 @@ test("search notes join in order", () => {
   );
   assert.equal(
     result.note,
-    "3 more entries from this range didn't match. Leave out query to see them. Showing 1 of 4 matches. Narrow when to see the rest. 2 entries in this range have no summary yet, so search by meaning can't see them. Dream in the sidebar adds them. 1 entry in this range has a summary this search can't compare, so it can't rank it. Leave out query to read it."
+    "3 more entries from this range didn't match. Leave out query to see them. Showing 1 of 4 matches. Narrow when to see the rest. 2 entries in this range aren't indexed yet, so search by meaning can't see them. Dream in the sidebar adds them. 1 entry in this range has a summary this search can't compare, so it can't rank it. Leave out query to read it."
   );
 });
 

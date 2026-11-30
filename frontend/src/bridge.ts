@@ -5,6 +5,12 @@ import {
 import type { ExportCounts } from "./lib/export-data-flow";
 import { handlerErrorMessage } from "./lib/handler-errors.ts";
 import { memoryEnabledFrom } from "./lib/memory-feature.ts";
+import {
+  collectPendingEmbeddings,
+  type PendingCursor,
+  type PendingEmbeddings,
+  type PendingPage,
+} from "./lib/pending-embeddings.ts";
 import type { NativeSdkInvokeError, NativeSdkJson } from "./zero";
 
 // Command names and allowed origins are declared in app.json and again in src/main.zig.
@@ -550,15 +556,26 @@ export async function generateChatEmbeddings(
   return { more: asBoolean(response.more) };
 }
 
-export interface PendingEmbeddings {
-  /** Chats with messages the chat search can't see yet. */
-  chatIds: number[];
-  entryIds: number[];
+export type { PendingEmbeddings } from "./lib/pending-embeddings.ts";
+
+/** Embeds the summary Sage stores for an entry again, with no summary model. */
+export async function generateSummaryEmbedding(
+  entryId: number
+): Promise<{ updated: boolean }> {
+  const response = asRecord(
+    await invoke("embeddings.generate", { summaryId: entryId })
+  );
+  return { updated: asBoolean(response.updated) };
 }
 
-export async function listPendingEmbeddings(): Promise<PendingEmbeddings> {
-  const response = asRecord(await invoke("embeddings.pending", {}));
-  const { chatIds, ids } = response;
+async function readPendingPage(after: PendingCursor): Promise<PendingPage> {
+  const response = asRecord(
+    await invoke("embeddings.pending", {
+      entryAfter: after.entryAfter,
+      summaryAfter: after.summaryAfter,
+    })
+  );
+  const { chatIds, ids, summaryIds } = response;
   if (!Array.isArray(ids)) {
     throw new Error("Unexpected bridge response.");
   }
@@ -567,7 +584,21 @@ export async function listPendingEmbeddings(): Promise<PendingEmbeddings> {
       ? chatIds.map((item) => asNumber(item))
       : [],
     entryIds: ids.map((item) => asNumber(item)),
+    moreEntries: asBoolean(response.moreEntries),
+    moreSummaries: asBoolean(response.moreSummaries),
+    summaryIds: Array.isArray(summaryIds)
+      ? summaryIds.map((item) => asNumber(item))
+      : [],
   };
+}
+
+/**
+ * Everything that needs embedding: entries, chats, and entry summaries whose
+ * vector is from an older recipe. Sage answers in pages, which this reads
+ * through.
+ */
+export function listPendingEmbeddings(): Promise<PendingEmbeddings> {
+  return collectPendingEmbeddings(readPendingPage);
 }
 
 export interface DreamStatus {

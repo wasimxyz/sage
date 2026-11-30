@@ -1573,10 +1573,9 @@ fn startEveSidecar(self: *App) void {
 }
 
 fn handleEmbeddingsPending(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
-    _ = invocation;
     const self: *App = @ptrCast(@alignCast(context));
     try requireReady(self);
-    return self.store.listPendingEmbeddings(output);
+    return self.store.listPendingEmbeddings(invocation.request.payload, output);
 }
 
 fn handleDreamStatus(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
@@ -2185,6 +2184,8 @@ fn finishEncryptionDisable(self: *App) !void {
 const status_timeout_ms = ollama.status_timeout_ms;
 /// Model load plus inference on a long entry can legitimately take a while.
 const generate_timeout_ms = 120_000;
+/// An entry's chunks go to Ollama this many at a time.
+const embed_chunks_per_call = 32;
 /// Tidy can wait behind a Dream request for the same model, then generate.
 const tidy_timeout_ms = 180_000;
 
@@ -2233,13 +2234,19 @@ const EmbedJob = struct {
     memory_subject: []u8 = &.{},
     memory_text: []u8 = &.{},
     chat_id: i64 = 0,
+    /// What the job's texts are for, which sets the prefix the embedding model
+    /// expects. Null sends them as they are, as a fact or an event does.
+    embed_task: ?ollama.EmbedTask = .document,
+    /// A `generate_summary` job's summary: when it was written, so the write
+    /// can tell that Dream has not replaced it since.
+    summarized_at: []u8 = &.{},
     /// The chat messages a `generate_chat` job embeds, read on the loop thread.
     chat_batch: journal.ChatIndexBatch = .{},
     /// A `tidy` job's text and its cleaned reply.
     tidy_text: []u8 = &.{},
     tidy_result: []u8 = &.{},
 
-    const Kind = enum { status, generate, generate_chat, models, start, delete, memory_save, setup_status, tidy };
+    const Kind = enum { status, generate, generate_chat, generate_summary, models, start, delete, memory_save, setup_status, tidy };
 };
 
 fn handleEmbeddingsStatus(context: *anyopaque, invocation: native_sdk.bridge.Invocation, responder: native_sdk.bridge.AsyncResponder) anyerror!void {
@@ -2261,6 +2268,17 @@ fn handleEmbeddingsGenerate(context: *anyopaque, invocation: native_sdk.bridge.I
     }
     if (isSecuring(self)) {
         respondFail(responder, invocation.request.id, "Sage is securing your journal.");
+        return;
+    }
+    if (journal.jsonHas(invocation.request.payload, "summaryId")) {
+        startGenerateSummaryJob(self, invocation, responder) catch |err| {
+            const message = switch (err) {
+                error.InvalidRequest => "Missing entry id.",
+                error.NotFound => "Summary not found.",
+                else => "Could not start embedding.",
+            };
+            respondFail(responder, invocation.request.id, message);
+        };
         return;
     }
     if (journal.jsonHas(invocation.request.payload, "chatId")) {
@@ -2502,6 +2520,8 @@ fn startMemorySave(
         .kind = .memory_save,
         .responder = responder,
         .request_id = try allocator.dupe(u8, invocation.request.id),
+        // A saved fact or event is embedded like the ones Dream writes, with no prefix.
+        .embed_task = null,
         .chunks = chunks,
         .generation = self.store.data_generation,
         .memory_id = id orelse 0,
@@ -2642,6 +2662,47 @@ fn startGenerateJob(self: *App, invocation: native_sdk.bridge.Invocation, respon
     chunks_owned = false;
 }
 
+/// Embed an entry's stored summary again, with no summary model: the text
+/// stays and only the vector changes. This is for a summary whose vector was
+/// made by an older recipe (`journal.summary_embed_version`). The answer's
+/// `updated` is false when there was nothing to do, or when Dream wrote a
+/// newer summary while this one was being embedded.
+fn startGenerateSummaryJob(self: *App, invocation: native_sdk.bridge.Invocation, responder: native_sdk.bridge.AsyncResponder) !void {
+    const services = self.services orelse return error.RuntimeUnavailable;
+    const allocator = self.store.allocator;
+    const id = journal.jsonI64(invocation.request.payload, "summaryId") orelse return error.InvalidRequest;
+
+    // Reading and decrypting the summary keeps the database on the loop
+    // thread; only the Ollama round-trip moves to a worker.
+    const stored = (try self.store.summaryToReembed(id)) orelse {
+        try responder.success(invocation.request.id, "{\"chunks\":0,\"dimensions\":0,\"model\":\"\",\"updated\":false}");
+        return;
+    };
+    var stored_owned = true;
+    defer if (stored_owned) stored.deinit(allocator);
+
+    const chunks = try allocator.alloc([]const u8, 1);
+    errdefer allocator.free(chunks);
+    chunks[0] = stored.text;
+
+    const job = try allocator.create(EmbedJob);
+    errdefer allocator.destroy(job);
+    job.* = .{
+        .kind = .generate_summary,
+        .responder = responder,
+        .request_id = try allocator.dupe(u8, invocation.request.id),
+        .entry_id = id,
+        .chunks = chunks,
+        .summarized_at = stored.summarized_at,
+        .generation = self.store.data_generation,
+    };
+    errdefer allocator.free(job.request_id);
+    const thread = try std.Thread.spawn(.{}, runGenerateJob, .{ self.io, allocator, self.embed_queue, services, job, self.models });
+    thread.detach();
+    // The job owns the text and the time now.
+    stored_owned = false;
+}
+
 /// Index the next chat messages that have no row, up to one batch. The
 /// answer's `more` asks the caller to call again: the chat has more messages
 /// to index, or it was saved while this batch was being embedded.
@@ -2694,19 +2755,21 @@ fn runGenerateJob(io: std.Io, allocator: std.mem.Allocator, queue: *EmbedQueue, 
     var abort: ollama.Abort = .{ .io = io };
     const watchdog = ollama.startWatchdog(&abort, generate_timeout_ms);
     const status = ollama.checkStatus(io, allocator, &abort, models);
+    ollama.finishWatchdog(&abort, watchdog);
     if (!status.running) {
         job.err = error.OllamaNotRunning;
     } else if (!status.model_pulled or status.model_name.len == 0) {
         job.err = error.ModelNotPulled;
     } else {
         job.model_name = status.model_name;
-        if (ollama.embed(io, allocator, job.chunks, job.model_name, &abort)) |vectors| {
+        // A long entry has many chunks, so they go out a batch at a time,
+        // each under its own time limit.
+        if (ollama.embedInBatches(io, allocator, job.chunks, job.model_name, job.embed_task, embed_chunks_per_call, generate_timeout_ms)) |vectors| {
             job.vectors = vectors;
         } else |err| {
             job.err = err;
         }
     }
-    ollama.finishWatchdog(&abort, watchdog);
     queue.push(io, job);
     services.wake() catch {};
 }
@@ -2734,7 +2797,7 @@ fn runGenerateChatJob(io: std.Io, allocator: std.mem.Allocator, queue: *EmbedQue
         return;
     };
     defer allocator.free(texts);
-    job.vectors = ollama.embedInBatches(io, allocator, texts, job.model_name, journal.chat_index_batch_messages, generate_timeout_ms) catch |err| {
+    job.vectors = ollama.embedInBatches(io, allocator, texts, job.model_name, .document, journal.chat_index_batch_messages, generate_timeout_ms) catch |err| {
         job.err = err;
         return;
     };
@@ -2868,6 +2931,7 @@ fn completeEmbedJob(self: *App, job: *EmbedJob) void {
         if (job.memory_occurred_at.len > 0) allocator.free(job.memory_occurred_at);
         if (job.memory_subject.len > 0) allocator.free(job.memory_subject);
         if (job.memory_text.len > 0) allocator.free(job.memory_text);
+        if (job.summarized_at.len > 0) allocator.free(job.summarized_at);
         if (job.tidy_text.len > 0) allocator.free(job.tidy_text);
         if (job.tidy_result.len > 0) allocator.free(job.tidy_result);
         job.chat_batch.deinit(allocator);
@@ -2922,6 +2986,37 @@ fn completeEmbedJob(self: *App, job: *EmbedJob) void {
             writer.writeAll(",\"model\":") catch return;
             writeJsonStringToWriter(&writer, job.model_name) catch return;
             writer.writeAll("}") catch return;
+            job.responder.success(job.request_id, writer.buffered()) catch {};
+        },
+        .generate_summary => {
+            if (job.err) |err| {
+                var pulled_buf: [256]u8 = undefined;
+                const message = switch (err) {
+                    error.OllamaNotRunning => "Local AI is not running.",
+                    error.ModelNotPulled => ollama.embedNotPulledMessage(&pulled_buf, self.models.embed),
+                    error.OllamaTimeout => "Local AI did not answer in time.",
+                    else => "Embedding failed.",
+                };
+                respondFail(job.responder, job.request_id, message);
+                return;
+            }
+            if (job.generation != self.store.data_generation) {
+                respondFail(job.responder, job.request_id, "Journal data was deleted.");
+                return;
+            }
+            if (job.vectors.len != 1) {
+                respondFail(job.responder, job.request_id, "Embedding failed.");
+                return;
+            }
+            const updated = self.store.updateSummaryEmbedding(job.entry_id, job.summarized_at, job.vectors[0], job.model_name) catch {
+                respondFail(job.responder, job.request_id, "Could not store the embeddings.");
+                return;
+            };
+            var buffer: [256]u8 = undefined;
+            var writer = std.Io.Writer.fixed(&buffer);
+            writer.print("{{\"chunks\":1,\"dimensions\":{d},\"model\":", .{job.vectors[0].len}) catch return;
+            writeJsonStringToWriter(&writer, job.model_name) catch return;
+            writer.print(",\"updated\":{}}}", .{updated}) catch return;
             job.responder.success(job.request_id, writer.buffered()) catch {};
         },
         .generate_chat => {
@@ -3110,7 +3205,7 @@ fn completeAgentJob(self: *App, job: *agent_server.Job) void {
             var body = std.Io.Writer.Allocating.init(allocator);
             defer body.deinit();
             const search = switch (job.target) {
-                .journal => self.store.semanticSearchSummaries(job.vectors[0], job.range, job.limit, &body.writer),
+                .journal => self.store.semanticSearchEntries(job.vectors[0], job.range, job.limit, &body.writer),
                 .chats => self.store.semanticSearchChats(job.vectors[0], job.chat_range, job.exclude, job.limit, &body.writer),
                 .facts => self.store.semanticSearchFacts(job.vectors[0], job.limit, &body.writer),
                 .events => self.store.semanticSearchEvents(job.vectors[0], job.limit, &body.writer),
@@ -3273,7 +3368,13 @@ fn runSearchEmbed(
     } else {
         job.model_name = status.model_name;
         const chunks = [_][]const u8{job.query};
-        if (ollama.embed(io, allocator, &chunks, job.model_name, &abort)) |vectors| {
+        // A search for entries or chats is a query, and the model reads it as
+        // one. Fact and event vectors carry no prefix, so those searches send none.
+        const task: ?ollama.EmbedTask = switch (job.target) {
+            .journal, .chats => .query,
+            .facts, .events => null,
+        };
+        if (ollama.embed(io, allocator, &chunks, job.model_name, task, &abort)) |vectors| {
             job.vectors = vectors;
         } else |err| {
             job.err = err;
@@ -4862,7 +4963,7 @@ test "stale embed jobs do not write after deleteAllData" {
     };
     completeEmbedJob(&rig.app, stale_embed);
     try std.testing.expect(std.mem.indexOf(u8, rig.capture.body(), "Journal data was deleted.") != null);
-    try std.testing.expectEqualStrings("{\"ids\":[4],\"chatIds\":[]}", try rig.app.store.listPendingEmbeddings(&output));
+    try std.testing.expectEqualStrings("{\"ids\":[4],\"chatIds\":[],\"summaryIds\":[],\"moreEntries\":false,\"moreSummaries\":false}", try rig.app.store.listPendingEmbeddings("{}", &output));
 
     rig.capture = .{};
     const fresh_embed = try allocator.create(EmbedJob);
@@ -4886,7 +4987,7 @@ test "stale embed jobs do not write after deleteAllData" {
         .generation = rig.app.store.data_generation,
     };
     completeEmbedJob(&rig.app, fresh_embed);
-    try std.testing.expectEqualStrings("{\"ids\":[],\"chatIds\":[]}", try rig.app.store.listPendingEmbeddings(&output));
+    try std.testing.expectEqualStrings("{\"ids\":[],\"chatIds\":[],\"summaryIds\":[],\"moreEntries\":false,\"moreSummaries\":false}", try rig.app.store.listPendingEmbeddings("{}", &output));
 }
 
 test "journal.export refuses while locked" {
@@ -6771,4 +6872,162 @@ test "the dictation and tidy commands are registered" {
         }
         try std.testing.expect(found);
     }
+}
+
+/// A finished `generate_summary` job, as the worker leaves it for the loop
+/// thread to complete. `summarized_at` is the time the summary was read at.
+fn finishedSummaryJob(rig: *EmbedTestRig, entry_id: i64, summarized_at: []const u8, generation: u64) !*EmbedJob {
+    const allocator = rig.app.store.allocator;
+    const job = try allocator.create(EmbedJob);
+    const chunks = try allocator.alloc([]const u8, 1);
+    chunks[0] = try allocator.dupe(u8, "A stored summary.");
+    const vector = try allocator.alloc(f32, 3);
+    vector[0] = 0;
+    vector[1] = 1;
+    vector[2] = 0;
+    const vectors = try allocator.alloc([]f32, 1);
+    vectors[0] = vector;
+    job.* = .{
+        .kind = .generate_summary,
+        .responder = rig.responder(),
+        .request_id = try allocator.dupe(u8, "t-summary"),
+        .entry_id = entry_id,
+        .chunks = chunks,
+        .vectors = vectors,
+        .model_name = try allocator.dupe(u8, "nomic-embed-text:latest"),
+        .summarized_at = try allocator.dupe(u8, summarized_at),
+        .generation = generation,
+    };
+    return job;
+}
+
+fn summaryReadAt(store: *journal.Store, entry_id: i64) ![]u8 {
+    const stored = (try store.summaryToReembed(entry_id)) orelse return error.TestUnexpectedResult;
+    defer store.allocator.free(stored.text);
+    return stored.summarized_at;
+}
+
+test "embeddings.generate with a summary id embeds the stored summary again and updates only the vector" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    const old_vector = [_]f32{ 1, 0, 0 };
+    try rig.app.store.replaceSummary(1, "A stored summary.", &old_vector, "qwen3:8b", "old-embed");
+    try std.testing.expect(rig.app.store.db.exec(&.{.{ .sql = "UPDATE entry_summary SET embed_version = 0;" }}) == .ok);
+    const read_at = try summaryReadAt(&rig.app.store, 1);
+    defer rig.app.store.allocator.free(read_at);
+
+    completeEmbedJob(&rig.app, try finishedSummaryJob(&rig, 1, read_at, rig.app.store.data_generation));
+    try std.testing.expect(std.mem.indexOf(u8, rig.capture.body(), "\"ok\":true") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rig.capture.body(), "\"updated\":true") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rig.capture.body(), "\"model\":\"nomic-embed-text:latest\"") != null);
+
+    var output: [512]u8 = undefined;
+    try std.testing.expect(std.mem.indexOf(u8, try rig.app.store.listPendingEmbeddings("{}", &output), "\"summaryIds\":[]") != null);
+    try std.testing.expectEqual(@as(i64, 1), try rig.app.store.countDataRows("SELECT count(*) AS n FROM entry_summary WHERE entry_id = 1 AND summary = 'A stored summary.' AND model = 'qwen3:8b' AND embed_model = 'nomic-embed-text:latest';"));
+}
+
+test "a summary embedded again does not overwrite a newer summary" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    const first_vector = [_]f32{ 1, 0, 0 };
+    try rig.app.store.replaceSummary(1, "A stored summary.", &first_vector, "qwen3:8b", "old-embed");
+    try std.testing.expect(rig.app.store.db.exec(&.{.{ .sql = "UPDATE entry_summary SET embed_version = 0;" }}) == .ok);
+    const read_at = try summaryReadAt(&rig.app.store, 1);
+    defer rig.app.store.allocator.free(read_at);
+
+    // Dream writes a newer summary while the first one is being embedded.
+    std.Io.sleep(std.testing.io, .fromMilliseconds(20), .awake) catch {};
+    const newer_vector = [_]f32{ 0, 0, 1 };
+    try rig.app.store.replaceSummary(1, "A newer summary.", &newer_vector, "qwen3:8b", "nomic-embed-text:latest");
+
+    completeEmbedJob(&rig.app, try finishedSummaryJob(&rig, 1, read_at, rig.app.store.data_generation));
+    try std.testing.expect(std.mem.indexOf(u8, rig.capture.body(), "\"ok\":true") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rig.capture.body(), "\"updated\":false") != null);
+    try std.testing.expectEqual(@as(i64, 1), try rig.app.store.countDataRows("SELECT count(*) AS n FROM entry_summary WHERE entry_id = 1 AND summary = 'A newer summary.' AND embedding = x'00000000000000000000803f';"));
+}
+
+test "a summary embedded again after Delete all data writes nothing" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    const vector = [_]f32{ 1, 0, 0 };
+    try rig.app.store.replaceSummary(1, "A stored summary.", &vector, "qwen3:8b", "old-embed");
+    try std.testing.expect(rig.app.store.db.exec(&.{.{ .sql = "UPDATE entry_summary SET embed_version = 0;" }}) == .ok);
+    const read_at = try summaryReadAt(&rig.app.store, 1);
+    defer rig.app.store.allocator.free(read_at);
+
+    const stale_generation = rig.app.store.data_generation;
+    var output: [512]u8 = undefined;
+    _ = try rig.app.store.deleteEmbeddings(&output);
+    completeEmbedJob(&rig.app, try finishedSummaryJob(&rig, 1, read_at, stale_generation));
+    // The message the frontend reads as "a delete ran while this call was out".
+    try std.testing.expect(std.mem.indexOf(u8, rig.capture.body(), "Journal data was deleted.") != null);
+    try std.testing.expectEqual(@as(i64, 0), try rig.app.store.countDataRows("SELECT count(*) AS n FROM entry_summary;"));
+}
+
+test "a summary that Ollama could not embed answers with the messages the frontend retries on" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    const cases = [_]struct { err: anyerror, message: []const u8 }{
+        .{ .err = error.OllamaNotRunning, .message = "Local AI is not running." },
+        .{ .err = error.OllamaTimeout, .message = "Local AI did not answer in time." },
+        .{ .err = error.ModelNotPulled, .message = "The embedding model is not downloaded." },
+        .{ .err = error.InvalidResponse, .message = "Embedding failed." },
+    };
+    for (cases) |case| {
+        rig.capture = .{};
+        const job = try finishedSummaryJob(&rig, 1, "2026-01-01T00:00:00.000Z", rig.app.store.data_generation);
+        job.err = case.err;
+        completeEmbedJob(&rig.app, job);
+        try std.testing.expect(std.mem.indexOf(u8, rig.capture.body(), "\"ok\":false") != null);
+        try std.testing.expect(std.mem.indexOf(u8, rig.capture.body(), case.message) != null);
+    }
+}
+
+test "embeddings.generate with a summary id answers at once when there is nothing to embed" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    const vector = [_]f32{ 1, 0, 0 };
+    try rig.app.store.replaceSummary(1, "A stored summary.", &vector, "qwen3:8b", "nomic-embed-text:latest");
+
+    const current = native_sdk.bridge.Invocation{
+        .request = .{ .id = "t-current", .command = "embeddings.generate", .payload = "{\"summaryId\":1}" },
+        .source = .{},
+    };
+    try handleEmbeddingsGenerate(@ptrCast(&rig.app), current, rig.responder());
+    // The summary is current, so no worker and no Ollama call.
+    try std.testing.expect(rig.capture.done.load(.acquire));
+    try std.testing.expect(std.mem.indexOf(u8, rig.capture.body(), "\"updated\":false") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rig.capture.body(), "\"ok\":true") != null);
+
+    rig.capture = .{};
+    const missing = native_sdk.bridge.Invocation{
+        .request = .{ .id = "t-missing-summary", .command = "embeddings.generate", .payload = "{\"summaryId\":2}" },
+        .source = .{},
+    };
+    try handleEmbeddingsGenerate(@ptrCast(&rig.app), missing, rig.responder());
+    try std.testing.expect(rig.capture.done.load(.acquire));
+    try std.testing.expect(std.mem.indexOf(u8, rig.capture.body(), "Summary not found.") != null);
+}
+
+test "embeddings.generate with a summary id refuses while locked" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+
+    var output: [8192]u8 = undefined;
+    _ = try rig.app.lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
+    rig.app.lock.unlocked = false;
+
+    const invocation = native_sdk.bridge.Invocation{
+        .request = .{ .id = "t-summary-locked", .command = "embeddings.generate", .payload = "{\"summaryId\":1}" },
+        .source = .{},
+    };
+    try handleEmbeddingsGenerate(@ptrCast(&rig.app), invocation, rig.responder());
+    try std.testing.expect(rig.capture.done.load(.acquire));
+    try std.testing.expect(std.mem.indexOf(u8, rig.capture.body(), "Sage is locked.") != null);
 }

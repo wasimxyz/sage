@@ -7,6 +7,8 @@ interface Nearest {
 
 // What Sage's journal search sends back. `total`, `unsummarized`, and
 // `nearest` come only with a date range, so a missing count reads as 0.
+// `unsummarized` counts the entries in the range that have neither a summary
+// nor embedded text, so there is nothing for a search by meaning to read.
 interface Reply {
   belowCutoff: number;
   entries: unknown[];
@@ -110,7 +112,7 @@ function searchNotes(reply: Reply, range: DateRange): string[] {
   if (reply.unsummarized > 0) {
     const one = reply.unsummarized === 1;
     notes.push(
-      `${countEntries(reply.unsummarized)} in this range ${one ? "has" : "have"} no summary yet, so search by meaning can't see ${one ? "it" : "them"}. Dream in the sidebar adds ${one ? "it" : "them"}.`
+      `${countEntries(reply.unsummarized)} in this range ${one ? "isn't" : "aren't"} indexed yet, so search by meaning can't see ${one ? "it" : "them"}. Dream in the sidebar adds ${one ? "it" : "them"}.`
     );
   }
   if (reply.unreadable > 0) {

@@ -8,16 +8,40 @@ Dream does different work depending on whether the build has memory on. [Memorie
 
 In every build, Dream:
 
-- Refreshes stale embeddings for each changed entry
-- Writes a short summary of each changed entry and embeds it. Chat ranks these summaries when it searches by meaning, so an entry with no summary cannot show up in that search. A search by date still lists it.
+- Refreshes stale embeddings for each changed entry, in chunks of about 1,200 bytes
+- Writes a short summary of each changed entry and embeds it. Chat ranks each entry by the better of its summary and its chunks, so an entry with no summary can still show up in a search by meaning. A search by date lists it either way.
 - Writes a short title for each changed chat from its last four User and Sage messages. It skips chats you renamed.
 - Writes a summary of each changed chat and embeds it. Chat lists these summaries when it looks up the chats from a time.
 - Embeds the User and Sage messages of each chat that the Chat screen hasn’t indexed yet, up to 1,024 per chat. [Chat storage](agent/storage.md#the-message-index) explains the index.
 
 In a memory build, Dream also:
 
-- Extracts up to 8 profile sentences, 12 facts, and 12 events from each changed entry and chat
-- Embeds each new fact and event. Profile sentences are not embedded.
+- Extracts up to 8 profile sentences, 12 facts, and 12 events from each changed entry and chat, as [Extracting memories](#extracting-memories) explains
+- Embeds each new fact and event, with no prefix. Profile sentences are not embedded.
+
+## Embedding prefixes
+
+`nomic-embed-text` reads a stored passage and a search query differently, and Ollama adds nothing to tell them apart. So Sage puts a prefix in front of each text it embeds:
+
+- `search_document: ` for an entry chunk, an entry summary, a chat message, and a chat summary
+- `search_query: ` for the query of a search of entries or chats
+
+Another embedding model gets no prefix, and neither do fact and event vectors or the queries that search them. Both go away with the old memory types.
+
+A change to the prefixes means embedding everything again. Migration `0027_embed_prefixes.sql` did that for the first ones: it cleared the chunk and chat message vectors, and set each stored summary’s `embed_version` to 0.
+
+The pass that runs when Sage loads your entries embeds them again, with no model but the embedding model. A summary keeps its text, and only its vector is made again, so Dream does not summarize the entry again. Until then, search skips that summary and counts it as one it can’t compare.
+
+## Extracting memories
+
+In a memory build, each extraction call tells the model what it needs to read the text well:
+
+- **The day**: the prompt says “The text is dated YYYY-MM-DD; resolve relative dates from it.” For an entry, that is the entry’s date. For a chat, it is the day the chat started on this Mac’s clock, so a chat begun at 11 pm is not dated the next day. An event with no date of its own gets that day too.
+- **What the user said**: an entry is read whole. A chat is read from its User messages only, so a fact that Sage repeated from memory is not saved again with the chat as its source.
+- **The shape of the answer**: Sage sends the JSON schema in the request’s `format`, and the prompt shows the same schema and two short examples, one of them empty.
+- **Steady settings**: temperature 0, a fixed seed, and a cap of 2,048 tokens on the reply.
+
+Summaries and titles keep Ollama’s own settings.
 
 ## What counts as changed
 
@@ -53,7 +77,7 @@ Dream’s prompts are four constants in `src/ollama.zig`: the entry summary, the
 - `chat-title.md`: the chat title prompt
 - `extract.md`: the memory extraction prompt
 
-Each file replaces the matching prompt, and a missing file keeps the built-in one. Sage reads the folder once, at startup, so the prompts hold for the whole run.
+Each file replaces the matching prompt, and a missing file keeps the built-in one. `extract.md` replaces the prompt text only. The JSON schema in `format` stays fixed, and Sage still adds the line that names the day the text is dated, so a file cannot leave either out. Sage reads the folder once, at startup, so the prompts hold for the whole run.
 
 Sage cuts any spaces and newlines off the end of a file and adds one blank line, as the built-in prompts end. A file with or without a final newline gives the same prompt.
 

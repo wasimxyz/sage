@@ -6,6 +6,9 @@ const ollama = @import("ollama.zig");
 const status_timeout_ms = 10_000;
 const generate_timeout_ms = 120_000;
 const summarize_timeout_ms = 300_000;
+/// An entry's chunks go to Ollama this many at a time, so a long entry's many
+/// chunks do not race one time limit.
+const embed_chunks_per_call = 32;
 
 const SpawnResult = enum { spawned, skipped, failed };
 
@@ -96,6 +99,9 @@ pub const Job = struct {
     source_id: i64 = 0,
     source_date: []u8 = &.{},
     text: []u8 = &.{},
+    /// A chat's User messages alone, which memory extraction reads. Empty for
+    /// an entry, whose extraction reads `text`.
+    user_text: []u8 = &.{},
     recent_text: []u8 = &.{},
     need_embed: bool = false,
     need_summary: bool = false,
@@ -202,6 +208,17 @@ fn runStatusJob(
     services.wake() catch {};
 }
 
+/// The text memory extraction reads. An entry is read whole. A chat is read for
+/// what the user said, not for what Sage said back: Sage repeats what it
+/// recalled, and extracting that would save the same fact again with the chat as
+/// its source.
+fn extractionInput(job: *const Job) []const u8 {
+    return switch (job.source) {
+        .entry => job.text,
+        .conversation => job.user_text,
+    };
+}
+
 fn itemNeedsSummaryModel(job: *const Job) bool {
     return job.need_summary or job.need_title or job.extract_memory;
 }
@@ -249,17 +266,13 @@ fn runItemPhases(io: std.Io, allocator: std.mem.Allocator, job: *Job) !void {
                 const chunks = try ollama.chunkText(allocator, job.text);
                 job.chunks = chunks;
                 if (chunks.len > 0) {
-                    var embed_abort: ollama.Abort = .{ .io = io };
-                    const embed_watchdog = ollama.startWatchdog(&embed_abort, generate_timeout_ms);
-                    const vectors = ollama.embed(io, allocator, chunks, job.model_name, &embed_abort);
-                    ollama.finishWatchdog(&embed_abort, embed_watchdog);
-                    job.vectors = try vectors;
+                    job.vectors = try ollama.embedInBatches(io, allocator, chunks, job.model_name, .document, embed_chunks_per_call, generate_timeout_ms);
                 }
             },
             .conversation => {
                 const texts = try job.chat_batch.texts(allocator);
                 defer allocator.free(texts);
-                job.vectors = try ollama.embedInBatches(io, allocator, texts, job.model_name, journal.chat_index_batch_messages, generate_timeout_ms);
+                job.vectors = try ollama.embedInBatches(io, allocator, texts, job.model_name, .document, journal.chat_index_batch_messages, generate_timeout_ms);
             },
         }
     }
@@ -276,7 +289,7 @@ fn runItemPhases(io: std.Io, allocator: std.mem.Allocator, job: *Job) !void {
         const chunks = [_][]const u8{job.summary};
         var embed_abort: ollama.Abort = .{ .io = io };
         const embed_watchdog = ollama.startWatchdog(&embed_abort, generate_timeout_ms);
-        const vectors = ollama.embed(io, allocator, &chunks, job.model_name, &embed_abort);
+        const vectors = ollama.embed(io, allocator, &chunks, job.model_name, .document, &embed_abort);
         ollama.finishWatchdog(&embed_abort, embed_watchdog);
         const owned = try vectors;
         if (owned.len == 0) {
@@ -290,7 +303,7 @@ fn runItemPhases(io: std.Io, allocator: std.mem.Allocator, job: *Job) !void {
     if (job.extract_memory) {
         var extract_abort: ollama.Abort = .{ .io = io };
         const extract_watchdog = ollama.startWatchdog(&extract_abort, summarize_timeout_ms);
-        const extraction = ollama.extract(io, allocator, job.text, job.summary_model_name, &extract_abort);
+        const extraction = ollama.extract(io, allocator, extractionInput(job), job.source_date, job.summary_model_name, &extract_abort);
         ollama.finishWatchdog(&extract_abort, extract_watchdog);
         job.extraction = try extraction;
     }
@@ -319,7 +332,9 @@ fn runItemPhases(io: std.Io, allocator: std.mem.Allocator, job: *Job) !void {
 
     var embed_abort: ollama.Abort = .{ .io = io };
     const embed_watchdog = ollama.startWatchdog(&embed_abort, generate_timeout_ms);
-    const vectors = ollama.embed(io, allocator, embed_texts.items, job.model_name, &embed_abort);
+    // Fact and event vectors carry no task prefix, and neither do their search
+    // queries, so the two stay comparable until both are retired.
+    const vectors = ollama.embed(io, allocator, embed_texts.items, job.model_name, null, &embed_abort);
     ollama.finishWatchdog(&embed_abort, embed_watchdog);
     const owned = try vectors;
     if (owned.len != embed_texts.items.len) {
@@ -452,6 +467,7 @@ fn spawnItem(host: Host, item: journal.DreamItem) SpawnResult {
     const services = host.services orelse return .failed;
     const allocator = host.allocator();
     var text: []u8 = &.{};
+    var user_text: []u8 = &.{};
     var date: []u8 = &.{};
     var recent: []u8 = &.{};
     var need_embed = false;
@@ -491,15 +507,16 @@ fn spawnItem(host: Host, item: journal.DreamItem) SpawnResult {
                 else => return .failed,
             };
             text = loaded.text;
+            user_text = loaded.user_text;
             date = loaded.date;
             recent = loaded.recent;
             need_title = item.needs_memory_extraction and !loaded.title_locked;
             need_embed = host.store.chatIndexDue(item.id) catch {
-                freeLoaded(allocator, text, date, recent);
+                freeLoaded(allocator, text, user_text, date, recent);
                 return .failed;
             };
             need_summary = host.store.chatSummaryStale(item.id) catch {
-                freeLoaded(allocator, text, date, recent);
+                freeLoaded(allocator, text, user_text, date, recent);
                 return .failed;
             };
         },
@@ -507,7 +524,7 @@ fn spawnItem(host: Host, item: journal.DreamItem) SpawnResult {
 
     const trimmed = std.mem.trim(u8, text, " \t\r\n");
     if (trimmed.len == 0) {
-        freeLoaded(allocator, text, date, recent);
+        freeLoaded(allocator, text, user_text, date, recent);
         if (item.source == .conversation) {
             host.store.markChatIndexSkipped(item.id) catch return .failed;
         }
@@ -524,14 +541,14 @@ fn spawnItem(host: Host, item: journal.DreamItem) SpawnResult {
     var chat_batch: journal.ChatIndexBatch = .{};
     if (item.source == .conversation and need_embed) {
         chat_batch = host.store.chatMessagesToIndex(item.id, journal.chat_index_dream_messages) catch {
-            freeLoaded(allocator, text, date, recent);
+            freeLoaded(allocator, text, user_text, date, recent);
             return .failed;
         };
         // Every message already has a row, so only the index state is behind.
         if (chat_batch.messages.len == 0) {
             defer chat_batch.deinit(allocator);
             _ = host.store.addChatMessageEmbeddings(item.id, chat_batch, &.{}, "") catch {
-                freeLoaded(allocator, text, date, recent);
+                freeLoaded(allocator, text, user_text, date, recent);
                 return .failed;
             };
             need_embed = false;
@@ -539,14 +556,14 @@ fn spawnItem(host: Host, item: journal.DreamItem) SpawnResult {
     }
 
     if (!extract_memory and !need_embed and !need_summary and !need_title) {
-        freeLoaded(allocator, text, date, recent);
+        freeLoaded(allocator, text, user_text, date, recent);
         host.store.markDreamed(item.source, item.id) catch return .failed;
         return .skipped;
     }
 
     const job = allocator.create(Job) catch {
         chat_batch.deinit(allocator);
-        freeLoaded(allocator, text, date, recent);
+        freeLoaded(allocator, text, user_text, date, recent);
         return .failed;
     };
     job.* = .{
@@ -556,6 +573,7 @@ fn spawnItem(host: Host, item: journal.DreamItem) SpawnResult {
         .source_id = item.id,
         .source_date = date,
         .text = text,
+        .user_text = user_text,
         .recent_text = recent,
         .chat_batch = chat_batch,
         .need_embed = need_embed,
@@ -574,8 +592,9 @@ fn spawnItem(host: Host, item: journal.DreamItem) SpawnResult {
     return .spawned;
 }
 
-fn freeLoaded(allocator: std.mem.Allocator, text: []u8, date: []u8, recent: []u8) void {
+fn freeLoaded(allocator: std.mem.Allocator, text: []u8, user_text: []u8, date: []u8, recent: []u8) void {
     if (text.len > 0) allocator.free(text);
+    if (user_text.len > 0) allocator.free(user_text);
     if (date.len > 0) allocator.free(date);
     if (recent.len > 0) allocator.free(recent);
 }
@@ -739,6 +758,7 @@ fn freeStatusNames(allocator: std.mem.Allocator, status: ollama.SummaryStatus) v
 fn destroyJob(allocator: std.mem.Allocator, job: *Job) void {
     if (job.source_date.len > 0) allocator.free(job.source_date);
     if (job.text.len > 0) allocator.free(job.text);
+    if (job.user_text.len > 0) allocator.free(job.user_text);
     if (job.recent_text.len > 0) allocator.free(job.recent_text);
     for (job.chunks) |chunk| allocator.free(chunk);
     if (job.chunks.len > 0) allocator.free(job.chunks);
@@ -754,6 +774,31 @@ fn destroyJob(allocator: std.mem.Allocator, job: *Job) void {
     if (job.model_name.len > 0) allocator.free(job.model_name);
     if (job.summary_model_name.len > 0) allocator.free(job.summary_model_name);
     allocator.destroy(job);
+}
+
+test "memory extraction reads an entry whole and a chat's User messages alone" {
+    const chat = Job{
+        .kind = .item,
+        .source = .conversation,
+        .text = @constCast("User: I moved to Austin.\n\nSage: You moved to Austin, and your sister lives in Boston."),
+        .user_text = @constCast("User: I moved to Austin."),
+    };
+    try std.testing.expectEqualStrings("User: I moved to Austin.", extractionInput(&chat));
+
+    const entry = Job{
+        .kind = .item,
+        .source = .entry,
+        .text = @constCast("I moved to Austin."),
+    };
+    try std.testing.expectEqualStrings("I moved to Austin.", extractionInput(&entry));
+
+    // A chat with no User messages gives the extraction nothing to read.
+    const greeting = Job{
+        .kind = .item,
+        .source = .conversation,
+        .text = @constCast("Sage: Hello."),
+    };
+    try std.testing.expectEqual(@as(usize, 0), extractionInput(&greeting).len);
 }
 
 test "Dream index and memory work require the right models" {

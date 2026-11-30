@@ -26,17 +26,37 @@ const chat_search_hits_per_conversation: usize = 3;
 const chat_title_recent_messages: usize = 4;
 const chat_search_max_hits: usize = 25;
 const memory_search_max_hits: usize = 25;
-/// Summaries scoring below this cosine similarity are left out of a search.
-/// Measured with `nomic-embed-text` on the eval fixtures: the right entry for
-/// a query scored 0.49 to 0.82, and nine in ten other entries scored under
-/// 0.49. Another embedding model needs its own value.
-pub const min_summary_score: f32 = 0.45;
+// Search cutoffs, one per kind of vector. A vector scoring below its kind's
+// cutoff against the query does not count as a match. The values were
+// measured with `nomic-embed-text` and its task prefixes on the dev seed
+// (scripts/seed: 25 entries, 55 queries with known right entries, and the
+// seeded chat messages), using a local Ollama and no eval runner. Each keeps
+// about 95% of right matches and drops nearly every match for an unrelated
+// query. Other entries still overlap the right ones, so a cutoff only removes
+// the bulk of them; ranking does the rest. Another embedding model needs its
+// own values.
+
+/// An entry's summary vector. 0.50 kept 97% of right matches and dropped 99%
+/// of matches for unrelated queries.
+pub const min_summary_score: f32 = 0.50;
+/// A passage of an entry (a chunk of at most `ollama.max_chunk_bytes`). 0.52
+/// kept 99% of right matches and dropped 99% of matches for unrelated queries.
+pub const min_chunk_score: f32 = 0.52;
+/// A chat message. 0.52 kept every right match in a small sample and dropped
+/// over half of the other messages.
+pub const min_chat_score: f32 = 0.52;
+/// A fact or an event. Their vectors carry no prefix, and neither do their
+/// queries. Measured on single summary sentences, 0.52 kept 97% of right
+/// matches and dropped two thirds of the others.
+pub const min_memory_score: f32 = 0.52;
+/// The recipe that made a summary vector. A summary stored with a lower
+/// `embed_version` has the right text and a vector that does not fit queries
+/// made now, so a search does not read it until it is embedded again. Raise
+/// this when the way summaries are embedded changes.
+pub const summary_embed_version: i64 = 1;
 /// A date-only listing shows this much of a summary, or of the body when an
 /// entry has no summary. Summaries run about 300 bytes.
 const list_snippet_window: usize = 480;
-/// Chat messages scoring below this cosine similarity are left out of a
-/// chat search. It starts at the summary cutoff, also for `nomic-embed-text`.
-pub const min_chat_score: f32 = 0.45;
 /// A chat search shows at most this many messages from one chat, so a long
 /// chat about one topic does not crowd out the rest.
 const chat_hits_per_conversation: usize = 2;
@@ -77,6 +97,10 @@ const chat_index_due_sql =
 /// fail the whole call, entries included. Chats past the cap stay due, and a
 /// later pass or Dream picks them up.
 pub const pending_chat_limit: usize = 4096;
+/// `embeddings.pending` lists at most this many entries, and this many
+/// summaries, in one answer, for the same reason. The caller asks for the next
+/// page with the last id it was given.
+pub const pending_page_limit: usize = 4096;
 
 /// One Dream lists at most this many sources at a time. The store refuses a
 /// result of more than 8,192 rows, and every chat with no summary counts as
@@ -230,6 +254,75 @@ fn isIsoInstant(value: []const u8) bool {
     return hour < 24 and minute < 60 and second < 60;
 }
 
+const Tm = extern struct {
+    tm_sec: c_int,
+    tm_min: c_int,
+    tm_hour: c_int,
+    tm_mday: c_int,
+    tm_mon: c_int,
+    tm_year: c_int,
+    tm_wday: c_int,
+    tm_yday: c_int,
+    tm_isdst: c_int,
+    tm_gmtoff: c_long,
+    tm_zone: ?[*:0]const u8,
+};
+
+extern "c" fn localtime_r(timer: *const std.c.time_t, result: *Tm) ?*Tm;
+
+/// The day, as `YYYY-MM-DD`, that an ISO instant falls on by this Mac's clock,
+/// so a chat started at 11 pm in a time zone behind UTC reads as that evening
+/// and not the next day. An instant that is not in the shape SQLite writes
+/// falls back to its first ten characters, which is its UTC day.
+pub fn localDayOfInstant(instant: []const u8, buf: *[10]u8) []const u8 {
+    if (isIsoInstant(instant)) {
+        const secs = epochSecondsOfInstant(instant);
+        if (secs >= 0) {
+            var timer: std.c.time_t = @intCast(secs);
+            var tm: Tm = undefined;
+            if (localtime_r(&timer, &tm) != null) return dayAtOffset(secs, tm.tm_gmtoff, buf);
+        }
+    }
+    const len = @min(instant.len, buf.len);
+    @memcpy(buf[0..len], instant[0..len]);
+    return buf[0..len];
+}
+
+/// The day, as `YYYY-MM-DD`, of `epoch_secs` in a zone `offset_secs` ahead of
+/// UTC.
+fn dayAtOffset(epoch_secs: i64, offset_secs: i64, buf: *[10]u8) []const u8 {
+    const local: u64 = @intCast(@max(epoch_secs + offset_secs, 0));
+    const year_day = (std.time.epoch.EpochSeconds{ .secs = local }).getEpochDay().calculateYearDay();
+    const month_day = year_day.calculateMonthDay();
+    return std.fmt.bufPrint(buf, "{d:0>4}-{d:0>2}-{d:0>2}", .{
+        year_day.year,
+        month_day.month.numeric(),
+        month_day.day_index + 1,
+    }) catch buf[0..0];
+}
+
+/// Seconds since 1970 for an instant `isIsoInstant` accepted.
+fn epochSecondsOfInstant(instant: []const u8) i64 {
+    const year = std.fmt.parseInt(i64, instant[0..4], 10) catch 1970;
+    const month = std.fmt.parseInt(i64, instant[5..7], 10) catch 1;
+    const day = std.fmt.parseInt(i64, instant[8..10], 10) catch 1;
+    const hour = std.fmt.parseInt(i64, instant[11..13], 10) catch 0;
+    const minute = std.fmt.parseInt(i64, instant[14..16], 10) catch 0;
+    const second = std.fmt.parseInt(i64, instant[17..19], 10) catch 0;
+    return daysFromCivil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second;
+}
+
+/// Days from 1970-01-01 to a date in the proleptic Gregorian calendar.
+fn daysFromCivil(year: i64, month: i64, day: i64) i64 {
+    const shifted = if (month <= 2) year - 1 else year;
+    const era = @divFloor(shifted, 400);
+    const year_of_era = shifted - era * 400;
+    const month_from_march = @mod(month + 9, 12);
+    const day_of_year = @divFloor(153 * month_from_march + 2, 5) + day - 1;
+    const day_of_era = year_of_era * 365 + @divFloor(year_of_era, 4) - @divFloor(year_of_era, 100) + day_of_year;
+    return era * 146_097 + day_of_era - 719_468;
+}
+
 /// One User or Sage message that has no index row yet.
 pub const ChatIndexMessage = struct {
     seq: i64,
@@ -356,6 +449,7 @@ pub const migrations = [_]native_sdk.relational_store.Migration{
     .{ .version = 24, .name = "eve_v27_events", .sql = @embedFile("schema/0024_eve_v27_events.sql") },
     .{ .version = 25, .name = "chat_event_convert", .sql = @embedFile("schema/0025_chat_event_convert.sql") },
     .{ .version = 26, .name = "chat_session_end", .sql = @embedFile("schema/0026_chat_session_end.sql") },
+    .{ .version = 27, .name = "embed_prefixes", .sql = @embedFile("schema/0027_embed_prefixes.sql") },
 };
 
 /// Shipped Chat system prompt. Settings shows this read-only. The build
@@ -416,8 +510,14 @@ pub const DreamItem = struct {
 };
 
 pub const ConversationText = struct {
+    /// The local day the chat was created, as `YYYY-MM-DD`.
     date: []u8,
+    /// The User and Sage messages, each labeled.
     text: []u8,
+    /// Only the User messages, labeled the same way. Memory extraction reads
+    /// this, so a fact Sage repeated from memory is not saved again with the
+    /// chat as its source.
+    user_text: []u8,
     recent: []u8,
     title_locked: bool = false,
 };
@@ -629,10 +729,26 @@ pub const Store = struct {
         return writer.buffered();
     }
 
-    /// Entries with no embeddings, or whose newest embedding is older than the
-    /// last save, as `ids`, and chats whose message index is due, as `chatIds`.
-    /// `chatIds` holds the first `pending_chat_limit` chats by id.
-    pub fn listPendingEmbeddings(self: *Store, output: []u8) ![]const u8 {
+    /// What needs embedding, as one page of each list:
+    ///
+    /// - `ids`: entries with no embeddings, or whose newest embedding is older
+    ///   than the last save
+    /// - `summaryIds`: entries whose summary vector was made by an older recipe
+    ///   (`summary_embed_version`). Their text stays, and only the vector is
+    ///   made again.
+    /// - `chatIds`: chats whose message index is due, the first
+    ///   `pending_chat_limit` by id
+    ///
+    /// The payload may carry `entryAfter` and `summaryAfter`, the last id of
+    /// the page before. Each list holds at most `pending_page_limit` ids, so
+    /// the answer never reaches the store's row limit, and `moreEntries` or
+    /// `moreSummaries` says another page follows.
+    pub fn listPendingEmbeddings(self: *Store, payload: []const u8, output: []u8) ![]const u8 {
+        const entry_after = jsonI64(payload, "entryAfter") orelse 0;
+        const summary_after = jsonI64(payload, "summaryAfter") orelse 0;
+        // One more than a page, to tell a full last page from a page with more behind it.
+        const probe: i64 = @intCast(pending_page_limit + 1);
+
         var rows = QueryRows.init(self.allocator);
         defer rows.deinit();
         const outcome = self.db.query(
@@ -643,16 +759,33 @@ pub const Store = struct {
             \\  FROM entry_embedding
             \\  GROUP BY entry_id
             \\) emb ON emb.entry_id = journal_entry.id
-            \\WHERE emb.embedded_at IS NULL
-            \\   OR emb.embedded_at < journal_entry.updated_at
-            \\ORDER BY journal_entry.id;
+            \\WHERE journal_entry.id > ?1
+            \\  AND (emb.embedded_at IS NULL OR emb.embedded_at < journal_entry.updated_at)
+            \\ORDER BY journal_entry.id
+            \\LIMIT ?2;
         ,
-            &.{},
+            &.{ .{ .integer = entry_after }, .{ .integer = probe } },
             &rows,
             QueryRows.collect,
         );
         if (outcome != .ok) return error.SqliteQueryFailed;
         if (rows.failed) return error.SqlitePageFailed;
+
+        var summary_rows = QueryRows.init(self.allocator);
+        defer summary_rows.deinit();
+        const summary_outcome = self.db.query(
+            \\SELECT entry_id AS id
+            \\FROM entry_summary
+            \\WHERE entry_id > ?1 AND embed_version < ?2
+            \\ORDER BY entry_id
+            \\LIMIT ?3;
+        ,
+            &.{ .{ .integer = summary_after }, .{ .integer = summary_embed_version }, .{ .integer = probe } },
+            &summary_rows,
+            QueryRows.collect,
+        );
+        if (summary_outcome != .ok) return error.SqliteQueryFailed;
+        if (summary_rows.failed) return error.SqlitePageFailed;
 
         var chat_rows = QueryRows.init(self.allocator);
         defer chat_rows.deinit();
@@ -668,9 +801,14 @@ pub const Store = struct {
         if (chat_outcome != .ok) return error.SqliteQueryFailed;
         if (chat_rows.failed) return error.SqlitePageFailed;
 
+        const more_entries = rows.rows.items.len > pending_page_limit;
+        const more_summaries = summary_rows.rows.items.len > pending_page_limit;
+        const entry_ids = rows.rows.items[0..@min(rows.rows.items.len, pending_page_limit)];
+        const summary_ids = summary_rows.rows.items[0..@min(summary_rows.rows.items.len, pending_page_limit)];
+
         var writer = std.Io.Writer.fixed(output);
         try writer.writeAll("{\"ids\":[");
-        for (rows.rows.items, 0..) |row, index| {
+        for (entry_ids, 0..) |row, index| {
             if (index > 0) try writer.writeAll(",");
             try writer.print("{d}", .{row.id});
         }
@@ -679,7 +817,12 @@ pub const Store = struct {
             if (index > 0) try writer.writeAll(",");
             try writer.print("{d}", .{row.id});
         }
-        try writer.writeAll("]}");
+        try writer.writeAll("],\"summaryIds\":[");
+        for (summary_ids, 0..) |row, index| {
+            if (index > 0) try writer.writeAll(",");
+            try writer.print("{d}", .{row.id});
+        }
+        try writer.print("],\"moreEntries\":{},\"moreSummaries\":{}}}", .{ more_entries, more_summaries });
         return writer.buffered();
     }
 
@@ -824,7 +967,7 @@ pub const Store = struct {
     /// The next User and Sage messages of chat `id` that have no index row,
     /// oldest first, at most `max`. Index rows are only ever removed from the
     /// end of a chat or all at once, so every message after the newest row is
-    /// new. Each text is cut to `ollama.max_chunk_bytes`. Caller frees the
+    /// new. Each text is cut to `ollama.max_message_bytes`. Caller frees the
     /// batch with `ChatIndexBatch.deinit` and the store allocator.
     pub fn chatMessagesToIndex(self: *Store, id: i64, max: usize) !ChatIndexBatch {
         var meta = ChatRows.init(self.allocator);
@@ -882,7 +1025,7 @@ pub const Store = struct {
                 defer self.allocator.free(plaintext);
                 const message = try chatEventMessage(self.allocator, plaintext) orelse continue;
                 defer self.allocator.free(message.text);
-                const end = utf8AlignEnd(message.text, 0, @min(message.text.len, ollama.max_chunk_bytes));
+                const end = utf8AlignEnd(message.text, 0, @min(message.text.len, ollama.max_message_bytes));
                 const text = try self.allocator.dupe(u8, message.text[0..end]);
                 messages.append(self.allocator, .{ .seq = row.seq, .text = text }) catch |err| {
                     self.allocator.free(text);
@@ -1717,38 +1860,113 @@ pub const Store = struct {
         try writer.writeAll("]}");
     }
 
-    /// Rank stored summary embeddings against `query_vector` by cosine
-    /// similarity and write the top matches as JSON. One result per entry;
-    /// the decrypted summary is the snippet. A summary scoring under
-    /// `min_summary_score` is left out.
+    /// Rank entries against `query_vector` by cosine similarity and write the
+    /// top matches as JSON. An entry scores as the better of its summary vector
+    /// and its chunk vectors, so one with no summary is found through its text,
+    /// and one whose summary misses a detail is found through the passage that
+    /// holds it. A summary needs `min_summary_score` and a chunk needs
+    /// `min_chunk_score`; an entry passes when either does. One result per
+    /// entry, and its snippet is the text that scored best, the summary or the
+    /// passage.
     ///
     /// The answer adds counts the caller can turn into a note: `matched`
-    /// (kept before `limit`), `belowCutoff`, and `unreadable` (a summary whose
-    /// vector cannot be compared with the query, such as one from another
-    /// embedding model).
+    /// (kept before `limit`), `belowCutoff` (entries compared and not close
+    /// enough), and `unreadable` (entries with nothing the query can be
+    /// compared with: a vector of another length, or one made by an older
+    /// recipe, which waits to be embedded again).
     ///
     /// With a `range`, only entries dated inside it are ranked, and the
     /// answer also gives `total` (every entry in the range), `unsummarized`
-    /// (no summary to search), and, when the range holds no entries, the dates
-    /// `nearest` to it.
-    pub fn semanticSearchSummaries(self: *Store, query_vector: []const f32, range: ?DateRange, limit: i64, writer: *std.Io.Writer) !void {
+    /// (no summary and no chunks, so nothing to search), and, when the range
+    /// holds no entries, the dates `nearest` to it.
+    pub fn semanticSearchEntries(self: *Store, query_vector: []const f32, range: ?DateRange, limit: i64, writer: *std.Io.Writer) !void {
+        return self.semanticSearchEntriesWith(.{}, query_vector, range, limit, writer);
+    }
+
+    /// `semanticSearchEntries` with its cutoffs given, so a test can hold the
+    /// two kinds of vector to different values.
+    fn semanticSearchEntriesWith(
+        self: *Store,
+        cutoffs: EntryCutoffs,
+        query_vector: []const f32,
+        range: ?DateRange,
+        limit: i64,
+        writer: *std.Io.Writer,
+    ) !void {
         const take: usize = @intCast(@max(@min(limit, 25), 1));
         var arena = std.heap.ArenaAllocator.init(self.allocator);
         defer arena.deinit();
         const a = arena.allocator();
         const span = range orelse DateRange.unbounded;
 
-        var hits = std.ArrayList(SemanticHit).empty;
+        var matches = std.AutoHashMap(i64, EntryMatch).init(a);
+        try self.scanSummaryVectors(query_vector, span, cutoffs.summary, &matches);
+        try self.scanChunkVectors(query_vector, span, cutoffs.chunk, &matches);
+
+        var hits = std.ArrayList(EntryHit).empty;
         var below_cutoff: i64 = 0;
         var unreadable: i64 = 0;
+        var found = matches.iterator();
+        while (found.next()) |item| {
+            const match = item.value_ptr.*;
+            if (match.score) |score| {
+                try hits.append(a, .{
+                    .id = item.key_ptr.*,
+                    .score = score,
+                    .from_summary = match.from_summary,
+                    .chunk_index = match.chunk_index,
+                });
+            } else if (match.compared) {
+                below_cutoff += 1;
+            } else {
+                unreadable += 1;
+            }
+        }
+        std.mem.sort(EntryHit, hits.items, {}, EntryHit.ranksBefore);
+
+        try writer.writeAll("{\"entries\":[");
+        const count = @min(hits.items.len, take);
+        for (hits.items[0..count], 0..) |hit, index| {
+            if (index > 0) try writer.writeAll(",");
+            const shown = try self.loadEntryHit(a, hit);
+            var snippet_buf: [240]u8 = undefined;
+            const snippet = excerptLead(shown.snippet, &snippet_buf);
+            try writer.writeAll("{\"id\":");
+            try writer.print("{d}", .{hit.id});
+            try writer.writeAll(",\"title\":");
+            try writeJsonStringStreaming(writer, shown.title);
+            try writer.writeAll(",\"date\":");
+            try writeJsonStringStreaming(writer, shown.date);
+            try writer.writeAll(",\"score\":");
+            try writer.print("{d:.4}", .{hit.score});
+            try writer.writeAll(",\"snippet\":");
+            try writeJsonStringStreaming(writer, snippet);
+            try writer.writeByte('}');
+        }
+        try writer.print("],\"matched\":{d},\"belowCutoff\":{d},\"unreadable\":{d}", .{ hits.items.len, below_cutoff, unreadable });
+        if (range) |bounded| {
+            const counts = try self.countEntriesInRange(bounded);
+            try writer.print(",\"total\":{d},\"unsummarized\":{d}", .{ counts.total, counts.unsummarized });
+            if (counts.total == 0) try self.writeNearestDates(a, bounded, writer);
+        }
+        try writer.writeAll("}");
+    }
+
+    /// Score each summary vector of the entries dated inside `span`.
+    fn scanSummaryVectors(
+        self: *Store,
+        query_vector: []const f32,
+        span: DateRange,
+        cutoff: f32,
+        matches: *std.AutoHashMap(i64, EntryMatch),
+    ) !void {
         var last_id: i64 = 0;
         var page_size: i64 = 32;
         while (true) {
             var rows = EmbeddingRows.init(self.allocator);
             defer rows.deinit();
             const outcome = self.db.query(
-                \\SELECT journal_entry.id, journal_entry.entry_date, journal_entry.title,
-                \\       entry_summary.summary AS chunk_text, entry_summary.embedding
+                \\SELECT entry_summary.entry_id AS id, entry_summary.embedding, entry_summary.embed_version
                 \\FROM entry_summary
                 \\INNER JOIN journal_entry ON journal_entry.id = entry_summary.entry_id
                 \\WHERE entry_summary.entry_id > ?1
@@ -1767,66 +1985,106 @@ pub const Store = struct {
             if (outcome != .ok) return error.SqliteQueryFailed;
             if (rows.failed) return error.SqlitePageFailed;
             if (rows.rows.items.len == 0) break;
-
             for (rows.rows.items) |row| {
                 last_id = row.entry_id;
-                const vec = decodeVectorAlloc(a, row.embedding) catch |err| switch (err) {
-                    error.InvalidEmbedding => {
-                        unreadable += 1;
-                        continue;
-                    },
-                    else => |e| return e,
-                };
-                if (vec.len != query_vector.len) {
-                    unreadable += 1;
-                    continue;
-                }
-                const score = cosineSimilarity(query_vector, vec);
-                if (score < min_summary_score) {
-                    below_cutoff += 1;
-                    continue;
-                }
-                const title = try self.decryptFromStorage(vault_mod.aad_entry_title, row.title);
-                defer self.allocator.free(title);
-                const summary = try self.decryptFromStorage(vault_mod.aad_entry_summary, row.chunk_text);
-                defer self.allocator.free(summary);
-                try hits.append(a, .{
-                    .id = row.entry_id,
-                    .date = try a.dupe(u8, row.date),
-                    .title = try a.dupe(u8, title),
-                    .snippet = try a.dupe(u8, summary),
-                    .score = score,
-                });
+                // A summary from an older recipe has a vector that does not fit
+                // a query made now. It waits to be embedded again.
+                const readable = row.embed_version >= summary_embed_version;
+                try noteEntryVector(self.allocator, matches, query_vector, row.entry_id, row.embedding, readable, .summary, cutoff);
             }
         }
+    }
 
-        std.mem.sort(SemanticHit, hits.items, {}, SemanticHit.higherScore);
+    /// Score each chunk vector of the entries dated inside `span`.
+    fn scanChunkVectors(
+        self: *Store,
+        query_vector: []const f32,
+        span: DateRange,
+        cutoff: f32,
+        matches: *std.AutoHashMap(i64, EntryMatch),
+    ) !void {
+        var last_entry: i64 = 0;
+        var last_chunk: i64 = -1;
+        var page_size: i64 = 32;
+        while (true) {
+            var rows = EmbeddingRows.init(self.allocator);
+            defer rows.deinit();
+            const outcome = self.db.query(
+                \\SELECT entry_embedding.entry_id AS id, entry_embedding.chunk_index, entry_embedding.embedding
+                \\FROM entry_embedding
+                \\INNER JOIN journal_entry ON journal_entry.id = entry_embedding.entry_id
+                \\WHERE (entry_embedding.entry_id > ?1
+                \\       OR (entry_embedding.entry_id = ?1 AND entry_embedding.chunk_index > ?2))
+                \\  AND journal_entry.entry_date BETWEEN ?4 AND ?5
+                \\ORDER BY entry_embedding.entry_id, entry_embedding.chunk_index
+                \\LIMIT ?3;
+            ,
+                &.{
+                    .{ .integer = last_entry },
+                    .{ .integer = last_chunk },
+                    .{ .integer = page_size },
+                    .{ .text = &span.from },
+                    .{ .text = &span.to },
+                },
+                &rows,
+                EmbeddingRows.collect,
+            );
+            if (outcome == .rejected and page_size > 1) {
+                page_size = @max(1, @divTrunc(page_size, 2));
+                continue;
+            }
+            if (outcome != .ok) return error.SqliteQueryFailed;
+            if (rows.failed) return error.SqlitePageFailed;
+            if (rows.rows.items.len == 0) break;
+            for (rows.rows.items) |row| {
+                last_entry = row.entry_id;
+                last_chunk = row.chunk_index;
+                try noteEntryVector(self.allocator, matches, query_vector, row.entry_id, row.embedding, true, .{ .chunk = row.chunk_index }, cutoff);
+            }
+        }
+    }
 
-        try writer.writeAll("{\"entries\":[");
-        const count = @min(hits.items.len, take);
-        for (hits.items[0..count], 0..) |hit, index| {
-            if (index > 0) try writer.writeAll(",");
-            var snippet_buf: [240]u8 = undefined;
-            const snippet = excerptLead(hit.snippet, &snippet_buf);
-            try writer.writeAll("{\"id\":");
-            try writer.print("{d}", .{hit.id});
-            try writer.writeAll(",\"title\":");
-            try writeJsonStringStreaming(writer, hit.title);
-            try writer.writeAll(",\"date\":");
-            try writeJsonStringStreaming(writer, hit.date);
-            try writer.writeAll(",\"score\":");
-            try writer.print("{d:.4}", .{hit.score});
-            try writer.writeAll(",\"snippet\":");
-            try writeJsonStringStreaming(writer, snippet);
-            try writer.writeByte('}');
-        }
-        try writer.print("],\"matched\":{d},\"belowCutoff\":{d},\"unreadable\":{d}", .{ hits.items.len, below_cutoff, unreadable });
-        if (range) |bounded| {
-            const counts = try self.countEntriesInRange(bounded);
-            try writer.print(",\"total\":{d},\"unsummarized\":{d}", .{ counts.total, counts.unsummarized });
-            if (counts.total == 0) try self.writeNearestDates(a, bounded, writer);
-        }
-        try writer.writeAll("}");
+    const ShownEntry = struct { date: []const u8, snippet: []const u8, title: []const u8 };
+
+    /// The title, date, and matching text of a hit, decrypted into `a`.
+    fn loadEntryHit(self: *Store, a: std.mem.Allocator, hit: EntryHit) !ShownEntry {
+        var rows = EmbeddingRows.init(self.allocator);
+        defer rows.deinit();
+        const outcome = if (hit.from_summary) self.db.query(
+            \\SELECT journal_entry.id, journal_entry.entry_date, journal_entry.title,
+            \\       entry_summary.summary AS chunk_text
+            \\FROM journal_entry
+            \\INNER JOIN entry_summary ON entry_summary.entry_id = journal_entry.id
+            \\WHERE journal_entry.id = ?1;
+        ,
+            &.{.{ .integer = hit.id }},
+            &rows,
+            EmbeddingRows.collect,
+        ) else self.db.query(
+            \\SELECT journal_entry.id, journal_entry.entry_date, journal_entry.title,
+            \\       entry_embedding.chunk_text
+            \\FROM journal_entry
+            \\INNER JOIN entry_embedding ON entry_embedding.entry_id = journal_entry.id
+            \\WHERE journal_entry.id = ?1 AND entry_embedding.chunk_index = ?2;
+        ,
+            &.{ .{ .integer = hit.id }, .{ .integer = hit.chunk_index } },
+            &rows,
+            EmbeddingRows.collect,
+        );
+        if (outcome != .ok) return error.SqliteQueryFailed;
+        if (rows.failed) return error.SqlitePageFailed;
+        if (rows.rows.items.len == 0) return error.NotFound;
+        const row = rows.rows.items[0];
+        const title = try self.decryptFromStorage(vault_mod.aad_entry_title, row.title);
+        defer self.allocator.free(title);
+        const text_aad = if (hit.from_summary) vault_mod.aad_entry_summary else vault_mod.aad_chunk_text;
+        const text = try self.decryptFromStorage(text_aad, row.chunk_text);
+        defer self.allocator.free(text);
+        return .{
+            .date = try a.dupe(u8, row.date),
+            .snippet = try a.dupe(u8, text),
+            .title = try a.dupe(u8, title),
+        };
     }
 
     /// List the entries dated inside `range` without ranking them, for a
@@ -1956,12 +2214,15 @@ pub const Store = struct {
     const RangeCounts = struct { total: i64, unsummarized: i64 };
 
     /// How many entries are dated inside `range`, and how many of those have
-    /// no summary.
+    /// neither a summary nor a chunk, so a search by meaning has nothing to
+    /// read.
     fn countEntriesInRange(self: *Store, range: DateRange) !RangeCounts {
         var counts = CountRows{};
         const outcome = self.db.query(
             \\SELECT COUNT(*) AS n,
-            \\       COALESCE(SUM(entry_summary.entry_id IS NULL), 0) AS unsummarized
+            \\       COALESCE(SUM(entry_summary.entry_id IS NULL AND NOT EXISTS (
+            \\         SELECT 1 FROM entry_embedding WHERE entry_embedding.entry_id = journal_entry.id
+            \\       )), 0) AS unsummarized
             \\FROM journal_entry
             \\LEFT JOIN entry_summary ON entry_summary.entry_id = journal_entry.id
             \\WHERE journal_entry.entry_date BETWEEN ?1 AND ?2;
@@ -3178,7 +3439,7 @@ pub const Store = struct {
         return found != 0;
     }
 
-    fn countDataRows(self: *Store, sql: []const u8) !i64 {
+    pub fn countDataRows(self: *Store, sql: []const u8) !i64 {
         var rows = CountRows{};
         const outcome = self.db.query(sql, &.{}, &rows, CountRows.collect);
         if (outcome != .ok or rows.failed or !rows.found) return error.SqliteQueryFailed;
@@ -3412,11 +3673,13 @@ pub const Store = struct {
         self.allocator.free(items);
     }
 
-    /// Replace all embeddings for an entry. The delete and every insert run in
-    /// one `exec` call, which the store wraps in a single transaction — the
-    /// entry keeps its old embeddings unless all new ones commit.
-    /// `vectors[i]` must be `f32` slices; they are serialized as little-endian
-    /// bytes into BLOBs.
+    /// Replace all embeddings for an entry. The delete and the first inserts run
+    /// in one `exec` call, which the store wraps in a single transaction, so the
+    /// entry keeps its old embeddings unless the new ones commit. An entry with
+    /// more chunks than one call holds writes the rest in further calls, and a
+    /// failure in one of those removes the chunks written, so the entry reads as
+    /// not embedded and is tried again. `vectors[i]` must be `f32` slices; they
+    /// are serialized as little-endian bytes into BLOBs.
     pub fn replaceEmbeddings(
         self: *Store,
         entry_id: i64,
@@ -3426,9 +3689,6 @@ pub const Store = struct {
     ) !void {
         if (chunks.len != vectors.len) return error.EmbeddingCountMismatch;
         const relational = native_sdk.relational_store;
-        // One DELETE plus one INSERT per chunk, capped by the store's per-call
-        // statement limit (64 chunks ≈ 500 KB of entry text).
-        if (chunks.len + 1 > relational.max_exec_statements) return error.TooManyChunks;
 
         // Statements, params, and blobs must all outlive the exec call; an
         // arena frees them together afterwards.
@@ -3436,38 +3696,54 @@ pub const Store = struct {
         defer arena.deinit();
         const a = arena.allocator();
 
-        const statements = try a.alloc(relational.Statement, chunks.len + 1);
-        const delete_params = try a.alloc(relational.Value, 1);
-        delete_params[0] = .{ .integer = entry_id };
-        statements[0] = .{
-            .sql = "DELETE FROM entry_embedding WHERE entry_id = ?1;",
-            .params = delete_params,
-        };
-
-        for (chunks, vectors, 0..) |chunk_text, vec, index| {
-            const blob = try a.alloc(u8, vec.len * @sizeOf(f32));
-            for (vec, 0..) |val, vi| {
-                const bits: u32 = @bitCast(val);
-                std.mem.writeInt(u32, blob[vi * 4 ..][0..4], bits, .little);
+        // A call stays under the store's statement limit. The first one also
+        // deletes, so it holds one chunk fewer.
+        const per_call = relational.max_exec_statements - 1;
+        var start: usize = 0;
+        var first = true;
+        while (first or start < chunks.len) {
+            const room = if (first) per_call - 1 else per_call;
+            const end = @min(chunks.len, start + room);
+            var statements = std.ArrayList(relational.Statement).empty;
+            if (first) {
+                const delete_params = try a.alloc(relational.Value, 1);
+                delete_params[0] = .{ .integer = entry_id };
+                try statements.append(a, .{
+                    .sql = "DELETE FROM entry_embedding WHERE entry_id = ?1;",
+                    .params = delete_params,
+                });
             }
-            const stored_text = if (self.vault) |v|
-                try v.encryptField(a, vault_mod.aad_chunk_text, chunk_text)
-            else
-                chunk_text;
-            const params = try a.alloc(relational.Value, 5);
-            params[0] = .{ .integer = entry_id };
-            params[1] = .{ .integer = @as(i64, @intCast(index)) };
-            params[2] = .{ .text = stored_text };
-            params[3] = .{ .blob = blob };
-            params[4] = .{ .text = model_name };
-            statements[index + 1] = .{
-                .sql = "INSERT INTO entry_embedding (entry_id, chunk_index, chunk_text, embedding, model) VALUES (?1, ?2, ?3, ?4, ?5);",
-                .params = params,
-            };
+            for (chunks[start..end], vectors[start..end], start..) |chunk_text, vec, index| {
+                const stored_text = if (self.vault) |v|
+                    try v.encryptField(a, vault_mod.aad_chunk_text, chunk_text)
+                else
+                    chunk_text;
+                const params = try a.alloc(relational.Value, 5);
+                params[0] = .{ .integer = entry_id };
+                params[1] = .{ .integer = @as(i64, @intCast(index)) };
+                params[2] = .{ .text = stored_text };
+                params[3] = .{ .blob = try encodeVector(a, vec) };
+                params[4] = .{ .text = model_name };
+                try statements.append(a, .{
+                    .sql = "INSERT INTO entry_embedding (entry_id, chunk_index, chunk_text, embedding, model) VALUES (?1, ?2, ?3, ?4, ?5);",
+                    .params = params,
+                });
+            }
+            if (self.db.exec(statements.items) != .ok) {
+                if (!first) self.dropEntryEmbeddings(entry_id);
+                return error.SqliteWriteFailed;
+            }
+            first = false;
+            start = end;
         }
+    }
 
-        const outcome = self.db.exec(statements);
-        if (outcome != .ok) return error.SqliteWriteFailed;
+    /// Remove an entry's chunk rows after a write that stopped partway.
+    fn dropEntryEmbeddings(self: *Store, entry_id: i64) void {
+        _ = self.db.exec(&.{.{
+            .sql = "DELETE FROM entry_embedding WHERE entry_id = ?1;",
+            .params = &.{.{ .integer = entry_id }},
+        }});
     }
 
     /// Replace the summary row for an entry. The delete and insert run in
@@ -3500,12 +3776,14 @@ pub const Store = struct {
 
         const delete_params = try a.alloc(relational.Value, 1);
         delete_params[0] = .{ .integer = entry_id };
-        const insert_params = try a.alloc(relational.Value, 5);
+        const insert_params = try a.alloc(relational.Value, 6);
         insert_params[0] = .{ .integer = entry_id };
         insert_params[1] = .{ .text = stored_summary };
         insert_params[2] = .{ .blob = blob };
         insert_params[3] = .{ .text = model_name };
         insert_params[4] = .{ .text = embed_model };
+        // A new summary is embedded the way a query is now, so it is current.
+        insert_params[5] = .{ .integer = summary_embed_version };
 
         const outcome = self.db.exec(&.{
             .{
@@ -3513,11 +3791,95 @@ pub const Store = struct {
                 .params = delete_params,
             },
             .{
-                .sql = "INSERT INTO entry_summary (entry_id, summary, embedding, model, embed_model) VALUES (?1, ?2, ?3, ?4, ?5);",
+                .sql = "INSERT INTO entry_summary (entry_id, summary, embedding, model, embed_model, embed_version) VALUES (?1, ?2, ?3, ?4, ?5, ?6);",
                 .params = insert_params,
             },
         });
         if (outcome != .ok) return error.SqliteWriteFailed;
+    }
+
+    /// A stored entry summary whose vector is from an older recipe.
+    pub const SummaryReembed = struct {
+        /// The decrypted summary, which is what gets embedded again.
+        text: []u8,
+        /// When the summary was written. The write checks it is still this.
+        summarized_at: []u8,
+
+        pub fn deinit(self: SummaryReembed, allocator: std.mem.Allocator) void {
+            allocator.free(self.text);
+            allocator.free(self.summarized_at);
+        }
+    };
+
+    /// The summary of entry `entry_id` when its vector was made by an older
+    /// recipe, so it needs embedding again. Null when the vector is current.
+    /// `error.NotFound` when the entry has no summary. Caller frees the result.
+    pub fn summaryToReembed(self: *Store, entry_id: i64) !?SummaryReembed {
+        var rows = EmbeddingRows.init(self.allocator);
+        defer rows.deinit();
+        const outcome = self.db.query(
+            \\SELECT entry_id AS id, summary AS chunk_text, summarized_at, embed_version
+            \\FROM entry_summary
+            \\WHERE entry_id = ?1;
+        ,
+            &.{.{ .integer = entry_id }},
+            &rows,
+            EmbeddingRows.collect,
+        );
+        if (outcome != .ok) return error.SqliteQueryFailed;
+        if (rows.failed) return error.SqlitePageFailed;
+        if (rows.rows.items.len == 0) return error.NotFound;
+        const row = rows.rows.items[0];
+        if (row.embed_version >= summary_embed_version) return null;
+        const text = try self.decryptFromStorage(vault_mod.aad_entry_summary, row.chunk_text);
+        errdefer self.allocator.free(text);
+        return .{ .text = text, .summarized_at = try self.allocator.dupe(u8, row.summarized_at) };
+    }
+
+    /// Give entry `entry_id`'s summary a new vector and the current
+    /// `summary_embed_version`. Nothing else about the row changes, and it is
+    /// written only when the summary is still the one read at `summarized_at`.
+    /// A Dream that wrote a newer summary in between has already given it a
+    /// current vector, so this returns false and leaves it alone.
+    pub fn updateSummaryEmbedding(
+        self: *Store,
+        entry_id: i64,
+        summarized_at: []const u8,
+        vector: []const f32,
+        embed_model: []const u8,
+    ) !bool {
+        if (vector.len == 0) return error.InvalidEmbedding;
+        var rows = EmbeddingRows.init(self.allocator);
+        defer rows.deinit();
+        const outcome = self.db.query(
+            "SELECT entry_id AS id, summarized_at, embed_version FROM entry_summary WHERE entry_id = ?1;",
+            &.{.{ .integer = entry_id }},
+            &rows,
+            EmbeddingRows.collect,
+        );
+        if (outcome != .ok) return error.SqliteQueryFailed;
+        if (rows.failed) return error.SqlitePageFailed;
+        if (rows.rows.items.len == 0) return false;
+        if (!std.mem.eql(u8, rows.rows.items[0].summarized_at, summarized_at)) return false;
+
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        // The loop thread is the only writer, so nothing changes between the
+        // check above and this write. The same test in the statement keeps it
+        // true if that ever stops being so.
+        const written = self.db.exec(&.{.{
+            .sql = "UPDATE entry_summary SET embedding = ?1, embed_model = ?2, embed_version = ?3 WHERE entry_id = ?4 AND summarized_at = ?5;",
+            .params = &.{
+                .{ .blob = try encodeVector(a, vector) },
+                .{ .text = embed_model },
+                .{ .integer = summary_embed_version },
+                .{ .integer = entry_id },
+                .{ .text = summarized_at },
+            },
+        }});
+        if (written != .ok) return error.SqliteWriteFailed;
+        return true;
     }
 
     pub fn replaceChatSummary(
@@ -3914,7 +4276,7 @@ pub const Store = struct {
     }
 
     /// Decrypt chat events and keep user/assistant text. Caller frees
-    /// `date`, `text`, and `recent` via the store allocator.
+    /// `date`, `text`, `user_text`, and `recent` via the store allocator.
     pub fn loadConversationText(self: *Store, id: i64) !ConversationText {
         var meta = ChatRows.init(self.allocator);
         defer meta.deinit();
@@ -3929,11 +4291,14 @@ pub const Store = struct {
         if (meta.rows.items.len == 0) return error.NotFound;
         const created = meta.rows.items[0].created_at;
         const title_locked = meta.rows.items[0].title_locked != 0;
-        const date = try self.allocator.dupe(u8, if (created.len >= 10) created[0..10] else created);
+        var day_buf: [10]u8 = undefined;
+        const date = try self.allocator.dupe(u8, localDayOfInstant(created, &day_buf));
         errdefer self.allocator.free(date);
 
         var out = std.ArrayList(u8).empty;
         errdefer out.deinit(self.allocator);
+        var user_out = std.ArrayList(u8).empty;
+        errdefer user_out.deinit(self.allocator);
         var recent_ring = RecentMessages.init(self.allocator);
         defer recent_ring.deinit();
 
@@ -3956,17 +4321,20 @@ pub const Store = struct {
                 const aad = chatEventAad(&aad_buf, id, event_row.seq);
                 const plaintext = try self.decryptFromStorage(aad, event_row.event);
                 defer self.allocator.free(plaintext);
-                try appendTranscriptEvent(&out, &recent_ring, self.allocator, plaintext);
+                try appendTranscriptEvent(&out, &user_out, &recent_ring, self.allocator, plaintext);
             }
         }
 
         const recent = try recent_ring.format();
         errdefer self.allocator.free(recent);
+        const text = try out.toOwnedSlice(self.allocator);
+        errdefer self.allocator.free(text);
         return .{
             .date = date,
             .recent = recent,
-            .text = try out.toOwnedSlice(self.allocator),
+            .text = text,
             .title_locked = title_locked,
+            .user_text = try user_out.toOwnedSlice(self.allocator),
         };
     }
 
@@ -4011,6 +4379,7 @@ pub const Store = struct {
         const a = arena.allocator();
 
         var hits = std.ArrayList(MemoryHit).empty;
+        var below_cutoff: i64 = 0;
         var last_id: i64 = 0;
         var page_size: i64 = 32;
         while (true) {
@@ -4043,6 +4412,10 @@ pub const Store = struct {
                 };
                 if (vec.len != query_vector.len) continue;
                 const score = cosineSimilarity(query_vector, vec);
+                if (score < min_memory_score) {
+                    below_cutoff += 1;
+                    continue;
+                }
                 var subject_aad: [80]u8 = undefined;
                 var fact_aad: [80]u8 = undefined;
                 const subject = try self.decryptFromStorage(vault_mod.aadSemanticSubject(&subject_aad, row.id), row.subject);
@@ -4077,7 +4450,7 @@ pub const Store = struct {
             try writeMemorySource(writer, hit.source_type, hit.source_id);
             try writer.writeByte('}');
         }
-        try writer.writeAll("]}");
+        try writer.print("],\"belowCutoff\":{d}}}", .{below_cutoff});
     }
 
     pub fn semanticSearchEvents(self: *Store, query_vector: []const f32, limit: i64, writer: *std.Io.Writer) !void {
@@ -4087,6 +4460,7 @@ pub const Store = struct {
         const a = arena.allocator();
 
         var hits = std.ArrayList(MemoryHit).empty;
+        var below_cutoff: i64 = 0;
         var last_id: i64 = 0;
         var page_size: i64 = 32;
         while (true) {
@@ -4118,6 +4492,10 @@ pub const Store = struct {
                 };
                 if (vec.len != query_vector.len) continue;
                 const score = cosineSimilarity(query_vector, vec);
+                if (score < min_memory_score) {
+                    below_cutoff += 1;
+                    continue;
+                }
                 var aad_buf: [80]u8 = undefined;
                 const event_text = try self.decryptFromStorage(vault_mod.aadEpisodicEvent(&aad_buf, row.id), row.fact);
                 defer self.allocator.free(event_text);
@@ -4149,7 +4527,7 @@ pub const Store = struct {
             try writeMemorySource(writer, hit.source_type, hit.source_id);
             try writer.writeByte('}');
         }
-        try writer.writeAll("]}");
+        try writer.print("],\"belowCutoff\":{d}}}", .{below_cutoff});
     }
 
     pub fn listMemories(self: *Store, output: []u8) ![]const u8 {
@@ -5234,6 +5612,79 @@ const SemanticHit = struct {
     }
 };
 
+/// The score an entry's summary vector and its chunk vectors each need to count
+/// as a match.
+const EntryCutoffs = struct {
+    summary: f32 = min_summary_score,
+    chunk: f32 = min_chunk_score,
+};
+
+/// Where an entry stands in a search so far.
+const EntryMatch = struct {
+    /// The best score among the vectors that reached their kind's cutoff.
+    score: ?f32 = null,
+    /// Whether that vector is the summary's. Otherwise it is the chunk at
+    /// `chunk_index`.
+    from_summary: bool = false,
+    chunk_index: i64 = 0,
+    /// Some vector of the entry could be compared with the query.
+    compared: bool = false,
+};
+
+const EntryVector = union(enum) { summary, chunk: i64 };
+
+const EntryHit = struct {
+    id: i64,
+    score: f32,
+    from_summary: bool,
+    chunk_index: i64,
+
+    fn ranksBefore(_: void, first: EntryHit, second: EntryHit) bool {
+        if (first.score != second.score) return first.score > second.score;
+        return first.id < second.id;
+    }
+};
+
+/// Compare one stored vector with the query and record the result on its
+/// entry. A vector is compared only when `readable` is true, it decodes, and
+/// it is as long as the query. It becomes the entry's best when it scores at
+/// least `cutoff` and beats the best so far.
+fn noteEntryVector(
+    allocator: std.mem.Allocator,
+    matches: *std.AutoHashMap(i64, EntryMatch),
+    query_vector: []const f32,
+    entry_id: i64,
+    blob: []const u8,
+    readable: bool,
+    kind: EntryVector,
+    cutoff: f32,
+) !void {
+    const slot = try matches.getOrPut(entry_id);
+    if (!slot.found_existing) slot.value_ptr.* = .{};
+    if (!readable) return;
+    const vec = decodeVectorAlloc(allocator, blob) catch |err| switch (err) {
+        error.InvalidEmbedding => return,
+        else => |e| return e,
+    };
+    defer allocator.free(vec);
+    if (vec.len != query_vector.len) return;
+    const match = slot.value_ptr;
+    match.compared = true;
+    const score = cosineSimilarity(query_vector, vec);
+    if (score < cutoff) return;
+    if (match.score) |best| {
+        if (score <= best) return;
+    }
+    match.score = score;
+    switch (kind) {
+        .summary => match.from_summary = true,
+        .chunk => |index| {
+            match.from_summary = false;
+            match.chunk_index = index;
+        },
+    }
+}
+
 const ChatHit = struct {
     conversation_id: i64,
     saved_at: ?[]const u8,
@@ -5533,8 +5984,11 @@ fn appendLabeledMessage(
     try out.appendSlice(allocator, text);
 }
 
+/// Adds a User or Sage message event to the transcript in `out`, and a User
+/// message to `user_out` as well. Any other event adds nothing.
 fn appendTranscriptEvent(
     out: *std.ArrayList(u8),
+    user_out: *std.ArrayList(u8),
     recent: *RecentMessages,
     allocator: std.mem.Allocator,
     raw: []const u8,
@@ -5543,6 +5997,7 @@ fn appendTranscriptEvent(
     defer parsed.deinit();
     const extracted = readChatEventText(parsed.value) orelse return;
     try appendLabeledMessage(out, allocator, extracted.role, extracted.text);
+    if (extracted.role == .user) try appendLabeledMessage(user_out, allocator, .user, extracted.text);
     try recent.push(extracted.role, extracted.text);
 }
 
@@ -6153,6 +6608,8 @@ const EmbeddingRows = struct {
         title: []u8 = &.{},
         chunk_text: []u8 = &.{},
         embedding: []u8 = &.{},
+        summarized_at: []u8 = &.{},
+        embed_version: i64 = 0,
     };
 
     fn init(allocator: std.mem.Allocator) EmbeddingRows {
@@ -6165,6 +6622,7 @@ const EmbeddingRows = struct {
             if (row.title.len > 0) self.allocator.free(row.title);
             if (row.chunk_text.len > 0) self.allocator.free(row.chunk_text);
             if (row.embedding.len > 0) self.allocator.free(row.embedding);
+            if (row.summarized_at.len > 0) self.allocator.free(row.summarized_at);
         }
         self.rows.deinit(self.allocator);
     }
@@ -6192,12 +6650,17 @@ const EmbeddingRows = struct {
                 if (row.title.len > 0) self.allocator.free(row.title);
                 if (row.chunk_text.len > 0) self.allocator.free(row.chunk_text);
                 if (row.embedding.len > 0) self.allocator.free(row.embedding);
+                if (row.summarized_at.len > 0) self.allocator.free(row.summarized_at);
             }
             for (0..column_count) |index| {
                 const cell = try readCell(bytes, &at);
                 const name = names[index];
                 if (std.mem.eql(u8, name, "id")) {
                     row.entry_id = cellInteger(cell);
+                } else if (std.mem.eql(u8, name, "embed_version")) {
+                    row.embed_version = cellInteger(cell);
+                } else if (std.mem.eql(u8, name, "summarized_at")) {
+                    row.summarized_at = try dupeCell(self.allocator, cell);
                 } else if (std.mem.eql(u8, name, "chunk_index")) {
                     row.chunk_index = cellInteger(cell);
                 } else if (std.mem.eql(u8, name, "entry_date")) {
@@ -8247,8 +8710,8 @@ test "pending embeddings include entries that were never embedded" {
     var store = try testStore();
     defer store.deinit();
     var output: [256]u8 = undefined;
-    const json = try store.listPendingEmbeddings(&output);
-    try std.testing.expectEqualStrings("{\"ids\":[1,2,3],\"chatIds\":[]}", json);
+    const json = try store.listPendingEmbeddings("{}", &output);
+    try std.testing.expectEqualStrings("{\"ids\":[1,2,3],\"chatIds\":[],\"summaryIds\":[],\"moreEntries\":false,\"moreSummaries\":false}", json);
 }
 
 test "pending embeddings skip an entry whose embedding is current" {
@@ -8260,8 +8723,8 @@ test "pending embeddings skip an entry whose embedding is current" {
     try store.replaceEmbeddings(1, &chunks, &vectors, "nomic-embed-text:v1.5");
 
     var output: [256]u8 = undefined;
-    const json = try store.listPendingEmbeddings(&output);
-    try std.testing.expectEqualStrings("{\"ids\":[2,3],\"chatIds\":[]}", json);
+    const json = try store.listPendingEmbeddings("{}", &output);
+    try std.testing.expectEqualStrings("{\"ids\":[2,3],\"chatIds\":[],\"summaryIds\":[],\"moreEntries\":false,\"moreSummaries\":false}", json);
 }
 
 test "pending embeddings include an entry edited after it was embedded" {
@@ -8281,8 +8744,8 @@ test "pending embeddings include an entry edited after it was embedded" {
     );
 
     var output: [256]u8 = undefined;
-    const json = try store.listPendingEmbeddings(&output);
-    try std.testing.expectEqualStrings("{\"ids\":[1,2,3],\"chatIds\":[]}", json);
+    const json = try store.listPendingEmbeddings("{}", &output);
+    try std.testing.expectEqualStrings("{\"ids\":[1,2,3],\"chatIds\":[],\"summaryIds\":[],\"moreEntries\":false,\"moreSummaries\":false}", json);
 }
 
 // --- encrypted store ---
@@ -8908,7 +9371,7 @@ test "pending summaries include an entry edited after it was summarized" {
     try std.testing.expectEqualStrings("{\"ids\":[1,2,3]}", json);
 }
 
-test "semanticSearchSummaries ranks the entries that pass the cutoff" {
+test "semanticSearchEntries ranks the entries that pass the cutoff" {
     var store = try testStore();
     defer store.deinit();
 
@@ -8924,7 +9387,7 @@ test "semanticSearchSummaries ranks the entries that pass the cutoff" {
     var output: [8192]u8 = undefined;
     var writer = std.Io.Writer.fixed(&output);
     const query = [_]f32{ 1.0, 0.0, 0.0 };
-    try store.semanticSearchSummaries(&query, null, 5, &writer);
+    try store.semanticSearchEntries(&query, null, 5, &writer);
     const json = writer.buffered();
     const first = std.mem.indexOf(u8, json, "\"id\":1") orelse return error.TestUnexpectedResult;
     const second = std.mem.indexOf(u8, json, "\"id\":2") orelse return error.TestUnexpectedResult;
@@ -8936,17 +9399,17 @@ test "semanticSearchSummaries ranks the entries that pass the cutoff" {
     try std.testing.expect(std.mem.indexOf(u8, json, "\"total\"") == null);
 }
 
-test "semanticSearchSummaries returns no rows when nothing is summarized" {
+test "semanticSearchEntries returns no rows when nothing is summarized" {
     var store = try testStore();
     defer store.deinit();
     var output: [256]u8 = undefined;
     var writer = std.Io.Writer.fixed(&output);
     const query = [_]f32{ 1.0, 0.0 };
-    try store.semanticSearchSummaries(&query, null, 5, &writer);
+    try store.semanticSearchEntries(&query, null, 5, &writer);
     try std.testing.expectEqualStrings("{\"entries\":[],\"matched\":0,\"belowCutoff\":0,\"unreadable\":0}", writer.buffered());
 }
 
-test "semanticSearchSummaries keeps to entries dated inside the range" {
+test "semanticSearchEntries keeps to entries dated inside the range" {
     var store = try testStore();
     defer store.deinit();
     const vec = [_]f32{ 1.0, 0.0, 0.0 };
@@ -8957,7 +9420,7 @@ test "semanticSearchSummaries keeps to entries dated inside the range" {
     var output: [8192]u8 = undefined;
     var writer = std.Io.Writer.fixed(&output);
     const range = DateRange.parse("2026-08-29", "2026-08-31").?;
-    try store.semanticSearchSummaries(&vec, range, 5, &writer);
+    try store.semanticSearchEntries(&vec, range, 5, &writer);
     const json = writer.buffered();
     try std.testing.expect(std.mem.indexOf(u8, json, "\"id\":1,") == null);
     try std.testing.expect(std.mem.indexOf(u8, json, "\"id\":2,") != null);
@@ -8965,7 +9428,7 @@ test "semanticSearchSummaries keeps to entries dated inside the range" {
     try std.testing.expect(std.mem.indexOf(u8, json, "],\"matched\":2,\"belowCutoff\":0,\"unreadable\":0,\"total\":2,\"unsummarized\":0}") != null);
 }
 
-test "semanticSearchSummaries counts what the cutoff dropped and what has no summary" {
+test "semanticSearchEntries counts what the cutoff dropped and what has no summary" {
     var store = try testStore();
     defer store.deinit();
     const near = [_]f32{ 1.0, 0.0, 0.0 };
@@ -8977,19 +9440,19 @@ test "semanticSearchSummaries counts what the cutoff dropped and what has no sum
     var output: [8192]u8 = undefined;
     var writer = std.Io.Writer.fixed(&output);
     const range = DateRange.parse("2026-08-01", "2026-08-31").?;
-    try store.semanticSearchSummaries(&near, range, 5, &writer);
+    try store.semanticSearchEntries(&near, range, 5, &writer);
     const json = writer.buffered();
     try std.testing.expect(std.mem.indexOf(u8, json, "],\"matched\":1,\"belowCutoff\":1,\"unreadable\":0,\"total\":3,\"unsummarized\":1}") != null);
 }
 
-test "semanticSearchSummaries names the nearest dates when the range holds no entries" {
+test "semanticSearchEntries names the nearest dates when the range holds no entries" {
     var store = try testStore();
     defer store.deinit();
     const vec = [_]f32{ 1.0, 0.0, 0.0 };
 
     var after_all: [512]u8 = undefined;
     var writer = std.Io.Writer.fixed(&after_all);
-    try store.semanticSearchSummaries(&vec, DateRange.parse("2026-09-01", "2026-09-30").?, 5, &writer);
+    try store.semanticSearchEntries(&vec, DateRange.parse("2026-09-01", "2026-09-30").?, 5, &writer);
     try std.testing.expectEqualStrings(
         "{\"entries\":[],\"matched\":0,\"belowCutoff\":0,\"unreadable\":0,\"total\":0,\"unsummarized\":0,\"nearest\":{\"before\":\"2026-08-31\",\"after\":null}}",
         writer.buffered(),
@@ -8997,12 +9460,12 @@ test "semanticSearchSummaries names the nearest dates when the range holds no en
 
     var between: [512]u8 = undefined;
     writer = std.Io.Writer.fixed(&between);
-    try store.semanticSearchSummaries(&vec, DateRange.parse("2026-08-30", "2026-08-30").?, 5, &writer);
+    try store.semanticSearchEntries(&vec, DateRange.parse("2026-08-30", "2026-08-30").?, 5, &writer);
     try std.testing.expect(std.mem.indexOf(u8, writer.buffered(), "\"nearest\":{\"before\":\"2026-08-29\",\"after\":\"2026-08-31\"}") != null);
 
     var before_all: [512]u8 = undefined;
     writer = std.Io.Writer.fixed(&before_all);
-    try store.semanticSearchSummaries(&vec, DateRange.parse("2026-01-01", "2026-01-31").?, 5, &writer);
+    try store.semanticSearchEntries(&vec, DateRange.parse("2026-01-01", "2026-01-31").?, 5, &writer);
     try std.testing.expect(std.mem.indexOf(u8, writer.buffered(), "\"nearest\":{\"before\":null,\"after\":\"2026-08-28\"}") != null);
 }
 
@@ -9143,7 +9606,7 @@ test "DateRange.parse rejects dates that are not on the calendar" {
     try std.testing.expect(DateRange.parse("2026-01-31", "2026-12-31") != null);
 }
 
-test "semanticSearchSummaries counts summaries it cannot compare" {
+test "semanticSearchEntries counts summaries it cannot compare" {
     var store = try testStore();
     defer store.deinit();
     const near = [_]f32{ 1.0, 0.0, 0.0 };
@@ -9160,16 +9623,16 @@ test "semanticSearchSummaries counts summaries it cannot compare" {
     var ranged: [8192]u8 = undefined;
     var writer = std.Io.Writer.fixed(&ranged);
     const range = DateRange.parse("2026-08-01", "2026-08-31").?;
-    try store.semanticSearchSummaries(&near, range, 5, &writer);
+    try store.semanticSearchEntries(&near, range, 5, &writer);
     try std.testing.expect(std.mem.indexOf(u8, writer.buffered(), "],\"matched\":1,\"belowCutoff\":0,\"unreadable\":2,\"total\":3,\"unsummarized\":0}") != null);
 
     var unranged: [8192]u8 = undefined;
     writer = std.Io.Writer.fixed(&unranged);
-    try store.semanticSearchSummaries(&near, null, 5, &writer);
+    try store.semanticSearchEntries(&near, null, 5, &writer);
     try std.testing.expect(std.mem.endsWith(u8, writer.buffered(), "],\"matched\":1,\"belowCutoff\":0,\"unreadable\":2}"));
 }
 
-test "semanticSearchSummaries without a range says when the cutoff dropped everything" {
+test "semanticSearchEntries without a range says when the cutoff dropped everything" {
     var store = try testStore();
     defer store.deinit();
     const far = [_]f32{ 0.0, 1.0, 0.0 };
@@ -9178,7 +9641,7 @@ test "semanticSearchSummaries without a range says when the cutoff dropped every
     var output: [8192]u8 = undefined;
     var writer = std.Io.Writer.fixed(&output);
     const query = [_]f32{ 1.0, 0.0, 0.0 };
-    try store.semanticSearchSummaries(&query, null, 5, &writer);
+    try store.semanticSearchEntries(&query, null, 5, &writer);
     try std.testing.expectEqualStrings("{\"entries\":[],\"matched\":0,\"belowCutoff\":1,\"unreadable\":0}", writer.buffered());
 }
 
@@ -9205,7 +9668,7 @@ test "encrypted replaceSummary stores ciphertext" {
 
     var output: [8192]u8 = undefined;
     var writer = std.Io.Writer.fixed(&output);
-    try rig.store.semanticSearchSummaries(&vec, null, 5, &writer);
+    try rig.store.semanticSearchEntries(&vec, null, 5, &writer);
     try std.testing.expect(std.mem.indexOf(u8, writer.buffered(), "A walk in the fog.") != null);
 }
 
@@ -9379,9 +9842,10 @@ test "commitDreamMemory ranks facts and lists profile rows" {
     var writer = std.Io.Writer.fixed(&output);
     try store.semanticSearchFacts(&near, 5, &writer);
     const ranked = writer.buffered();
-    const maya = std.mem.indexOf(u8, ranked, "Lives nearby").?;
-    const builds = std.mem.indexOf(u8, ranked, "Builds software").?;
-    try std.testing.expect(maya < builds);
+    try std.testing.expect(std.mem.indexOf(u8, ranked, "Lives nearby") != null);
+    // A fact scoring under the floor is left out and counted.
+    try std.testing.expect(std.mem.indexOf(u8, ranked, "Builds software") == null);
+    try std.testing.expect(std.mem.endsWith(u8, ranked, "],\"belowCutoff\":1}"));
     try std.testing.expect(std.mem.indexOf(u8, ranked, "Prefers quiet walks") == null);
     try std.testing.expect(std.mem.indexOf(u8, ranked, "\"sourceType\":\"entry\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, ranked, "\"sourceId\":1") != null);
@@ -9412,9 +9876,9 @@ test "commitDreamMemory ranks events" {
     var writer = std.Io.Writer.fixed(&output);
     try store.semanticSearchEvents(&near, 5, &writer);
     const ranked = writer.buffered();
-    const walk = std.mem.indexOf(u8, ranked, "Walked the creek trail").?;
-    const write = std.mem.indexOf(u8, ranked, "Sat down to write").?;
-    try std.testing.expect(walk < write);
+    try std.testing.expect(std.mem.indexOf(u8, ranked, "Walked the creek trail") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ranked, "Sat down to write") == null);
+    try std.testing.expect(std.mem.endsWith(u8, ranked, "],\"belowCutoff\":1}"));
     try std.testing.expect(std.mem.indexOf(u8, ranked, "2026-08-28") != null);
     try std.testing.expect(std.mem.indexOf(u8, ranked, "\"sourceType\":\"entry\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, ranked, "\"sourceId\":1") != null);
@@ -9862,6 +10326,7 @@ test "loadConversationText keeps user and assistant text" {
     defer {
         store.allocator.free(loaded.date);
         store.allocator.free(loaded.text);
+        store.allocator.free(loaded.user_text);
         store.allocator.free(loaded.recent);
     }
     try std.testing.expect(std.mem.indexOf(u8, loaded.text, "User: Hello Sage") != null);
@@ -9870,6 +10335,51 @@ test "loadConversationText keeps user and assistant text" {
     try std.testing.expect(std.mem.indexOf(u8, loaded.text, "completed") == null);
     try std.testing.expectEqualStrings(loaded.text, loaded.recent);
     try std.testing.expect(!loaded.title_locked);
+    // Memory extraction reads what the user said and leaves out Sage's reply.
+    try std.testing.expectEqualStrings("User: Hello Sage", loaded.user_text);
+    try std.testing.expect(std.mem.indexOf(u8, loaded.user_text, "Sage:") == null);
+    try std.testing.expect(std.mem.indexOf(u8, loaded.user_text, "fog") == null);
+}
+
+test "loadConversationText keeps each User message and no Sage message in user_text" {
+    var store = try testStore();
+    defer store.deinit();
+    const id = try saveChatEvents(&store, "Moving", two_turn_chat);
+    const loaded = try store.loadConversationText(id);
+    defer {
+        store.allocator.free(loaded.date);
+        store.allocator.free(loaded.text);
+        store.allocator.free(loaded.user_text);
+        store.allocator.free(loaded.recent);
+    }
+    // The whole transcript names both speakers, and the user's part only one.
+    try std.testing.expect(std.mem.indexOf(u8, loaded.text, "Sage: ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, loaded.user_text, "Sage: ") == null);
+    try std.testing.expect(std.mem.startsWith(u8, loaded.user_text, "User: "));
+    try std.testing.expectEqual(
+        std.mem.count(u8, loaded.text, "User: "),
+        std.mem.count(u8, loaded.user_text, "User: "),
+    );
+    // What Sage said back is not in it.
+    try std.testing.expect(std.mem.indexOf(u8, loaded.user_text, "Moving is a lot to carry.") == null);
+    try std.testing.expect(std.mem.indexOf(u8, loaded.text, "Moving is a lot to carry.") != null);
+}
+
+test "loadConversationText gives no user_text for a chat of Sage lines alone" {
+    var store = try testStore();
+    defer store.deinit();
+    const id = try saveChatEvents(&store, "Greeting",
+        \\[{"type":"message.completed","data":{"finishReason":"stop","message":"Hello. What is on your mind?"}}]
+    );
+    const loaded = try store.loadConversationText(id);
+    defer {
+        store.allocator.free(loaded.date);
+        store.allocator.free(loaded.text);
+        store.allocator.free(loaded.user_text);
+        store.allocator.free(loaded.recent);
+    }
+    try std.testing.expect(std.mem.indexOf(u8, loaded.text, "Sage: Hello.") != null);
+    try std.testing.expectEqual(@as(usize, 0), loaded.user_text.len);
 }
 
 test "loadConversationText recent keeps the last four messages" {
@@ -9918,6 +10428,7 @@ test "loadConversationText recent keeps the last four messages" {
     defer {
         store.allocator.free(loaded.date);
         store.allocator.free(loaded.text);
+        store.allocator.free(loaded.user_text);
         store.allocator.free(loaded.recent);
     }
     try std.testing.expect(std.mem.indexOf(u8, loaded.text, "User: Oldest") != null);
@@ -10126,16 +10637,14 @@ test "migration 21 starts the chat id counter at the highest id" {
     try std.testing.expectEqual(@as(i64, 1), try saveChatEvents(&empty, "One", two_turn_chat));
 }
 
-test "migration 22 drops the sender column and keeps the index rows" {
+test "migration 22 drops the sender column" {
+    // Migration 27 clears the index rows, so only the table's shape is left to check.
     var store = try upgradedStoreFrom(21, &.{
         "INSERT INTO chat_conversation (id, title, events) VALUES (1, 'One', '');",
         "INSERT INTO chat_embedding (conversation_id, chunk_index, chunk_text, embedding, model, role) VALUES (1, 0, 'hello', x'03', 'test-model', 'user');",
-        "INSERT INTO chat_embedding (conversation_id, chunk_index, chunk_text, embedding, model, role) VALUES (1, 2, 'hi there', x'04', 'test-model', 'assistant');",
     });
     defer store.deinit();
     try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM sqlite_master WHERE name = 'chat_embedding' AND sql LIKE '%role%';"));
-    try std.testing.expectEqual(@as(i64, 2), try store.countDataRows("SELECT count(*) AS n FROM chat_embedding WHERE model = 'test-model';"));
-    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM chat_embedding WHERE chunk_index = 2 AND chunk_text = 'hi there';"));
 }
 
 test "migration 23 starts the entry id counter at the highest id" {
@@ -10204,7 +10713,7 @@ test "chatMessagesToIndex returns new User and Sage messages until the index cat
     defer store.deinit();
     const id = try saveChatEvents(&store, "Sleep", two_turn_chat);
     var output: [256]u8 = undefined;
-    try std.testing.expectEqualStrings("{\"ids\":[1,2,3],\"chatIds\":[1]}", try store.listPendingEmbeddings(&output));
+    try std.testing.expectEqualStrings("{\"ids\":[1,2,3],\"chatIds\":[1],\"summaryIds\":[],\"moreEntries\":false,\"moreSummaries\":false}", try store.listPendingEmbeddings("{}", &output));
     try std.testing.expect(try store.chatIndexDue(id));
 
     var batch = try store.chatMessagesToIndex(id, chat_index_batch_messages);
@@ -10218,7 +10727,7 @@ test "chatMessagesToIndex returns new User and Sage messages until the index cat
     const vec = [_]f32{ 1, 0, 0 };
     try indexChatWith(&store, id, &vec);
     try std.testing.expect(!(try store.chatIndexDue(id)));
-    try std.testing.expectEqualStrings("{\"ids\":[1,2,3],\"chatIds\":[]}", try store.listPendingEmbeddings(&output));
+    try std.testing.expectEqualStrings("{\"ids\":[1,2,3],\"chatIds\":[],\"summaryIds\":[],\"moreEntries\":false,\"moreSummaries\":false}", try store.listPendingEmbeddings("{}", &output));
     try std.testing.expectEqual(@as(i64, 4), try store.countDataRows("SELECT count(*) AS n FROM chat_embedding;"));
 
     // strftime fractional seconds are milliseconds; wait so the save is later.
@@ -10243,7 +10752,7 @@ test "chatMessagesToIndex stops at max and cuts long messages" {
     defer first.deinit(store.allocator);
     try std.testing.expectEqual(@as(usize, 1), first.messages.len);
     try std.testing.expect(!first.last);
-    try std.testing.expect(first.messages[0].text.len <= ollama.max_chunk_bytes);
+    try std.testing.expect(first.messages[0].text.len <= ollama.max_message_bytes);
 
     const vec = [_]f32{ 1, 0, 0 };
     const vectors = [_][]const f32{&vec};
@@ -10438,12 +10947,15 @@ test "search, get_chat, and Dream read eve 1.0 events" {
     defer {
         store.allocator.free(loaded.date);
         store.allocator.free(loaded.text);
+        store.allocator.free(loaded.user_text);
         store.allocator.free(loaded.recent);
     }
     try std.testing.expect(std.mem.indexOf(u8, loaded.text, "User: I keep waking at 4am.") != null);
     try std.testing.expect(std.mem.indexOf(u8, loaded.text, "Sage: That sounds tiring.") != null);
     try std.testing.expect(std.mem.indexOf(u8, loaded.text, "User: Mostly the move to Lisbon.") != null);
     try std.testing.expect(std.mem.indexOf(u8, loaded.text, "Thinking it over") == null);
+    // Memory extraction reads the eve 1.0 User messages and none of Sage's.
+    try std.testing.expectEqualStrings("User: I keep waking at 4am.\n\nUser: Mostly the move to Lisbon.", loaded.user_text);
 }
 
 test "converting one chat keeps another chat's index batch" {
@@ -10944,9 +11456,10 @@ test "embeddings.pending lists a bounded number of due chats and still lists ent
     }) == .ok);
 
     var output: [64 * 1024]u8 = undefined;
-    const json = try store.listPendingEmbeddings(&output);
+    const json = try store.listPendingEmbeddings("{}", &output);
     try std.testing.expect(std.mem.startsWith(u8, json, "{\"ids\":[1,2,3],\"chatIds\":[1,2,3,4,"));
-    const chat_ids = json[std.mem.indexOf(u8, json, "\"chatIds\":[").? + "\"chatIds\":[".len ..];
+    const chat_start = std.mem.indexOf(u8, json, "\"chatIds\":[").? + "\"chatIds\":[".len;
+    const chat_ids = json[chat_start..std.mem.indexOf(u8, json, "],\"summaryIds\"").?];
     try std.testing.expectEqual(pending_chat_limit, std.mem.count(u8, chat_ids, ",") + 1);
     // The ones left over are still due.
     try std.testing.expect(try store.chatIndexDue(8200));
@@ -11972,4 +12485,398 @@ test "setRowsEncrypted rewrites a large journal body" {
     const after_on = try loadJournalBody(&rig.store, id);
     defer std.testing.allocator.free(after_on);
     try std.testing.expectEqualStrings(body, after_on);
+}
+
+// --- embedding prefixes, entry chunks, and entry search (Phase 1) ---
+
+const unit_x = [_]f32{ 1, 0, 0 };
+const unit_y = [_]f32{ 0, 1, 0 };
+/// Scores 0.8 against `unit_x`.
+const mostly_x = [_]f32{ 0.8, 0.6, 0 };
+/// Scores 0.6 against `unit_x`.
+const partly_x = [_]f32{ 0.6, 0.8, 0 };
+
+fn searchEntriesJson(store: *Store, buffer: []u8, query: []const f32, range: ?DateRange, cutoffs: EntryCutoffs) ![]const u8 {
+    var writer = std.Io.Writer.fixed(buffer);
+    try store.semanticSearchEntriesWith(cutoffs, query, range, 5, &writer);
+    return writer.buffered();
+}
+
+fn markSummaryOlderVersion(store: *Store, entry_id: i64) !void {
+    try std.testing.expect(store.db.exec(&.{.{
+        .sql = "UPDATE entry_summary SET embed_version = 0 WHERE entry_id = ?1;",
+        .params = &.{.{ .integer = entry_id }},
+    }}) == .ok);
+}
+
+fn idsIn(json: []const u8, key: []const u8) usize {
+    const start = std.mem.indexOf(u8, json, key) orelse return 0;
+    const list = json[start + key.len ..];
+    const end = std.mem.indexOfScalar(u8, list, ']') orelse return 0;
+    if (end == 0) return 0;
+    return std.mem.count(u8, list[0..end], ",") + 1;
+}
+
+test "migration 27 clears chunk and message vectors and leaves summaries to be embedded again" {
+    var store = try upgradedStoreFrom(26, &.{
+        "INSERT INTO journal_entry (id, entry_date, title, body, word_count) VALUES (1, '2026-09-01', 'One', 'One.', 1);",
+        "INSERT INTO journal_entry (id, entry_date, title, body, word_count) VALUES (2, '2026-09-02', 'Two', 'Two.', 1);",
+        "INSERT INTO entry_embedding (entry_id, chunk_index, chunk_text, embedding, model) VALUES (1, 0, 'One.', x'0000803f', 'nomic-embed-text:latest');",
+        "INSERT INTO entry_embedding (entry_id, chunk_index, chunk_text, embedding, model) VALUES (2, 0, 'Two.', x'0000803f', 'nomic-embed-text:latest');",
+        "INSERT INTO entry_summary (entry_id, summary, embedding, model, embed_model) VALUES (1, 'A summary.', x'0000803f', 'qwen3.5:9b', 'nomic-embed-text:latest');",
+        "INSERT INTO chat_conversation (id, title, events) VALUES (1, 'Chat', '');",
+        "INSERT INTO chat_event (conversation_id, seq, event) VALUES (1, 0, '{}');",
+        "INSERT INTO chat_embedding (conversation_id, chunk_index, chunk_text, embedding, model) VALUES (1, 0, 'hello', x'0000803f', 'nomic-embed-text:latest');",
+        "INSERT INTO chat_index_state (conversation_id, indexed_at) VALUES (1, '2099-01-01T00:00:00.000Z');",
+        "INSERT INTO chat_summary (conversation_id, summary, embedding, model, embed_model) VALUES (1, 'A chat.', x'0000803f', 'qwen3.5:9b', 'nomic-embed-text:latest');",
+    });
+    defer store.deinit();
+
+    // The vectors made without task prefixes are gone.
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM entry_embedding;"));
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM chat_embedding;"));
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM chat_index_state;"));
+    // The text is not, and neither is a summary or a chat's summary.
+    try std.testing.expectEqual(@as(i64, 2), try store.countDataRows("SELECT count(*) AS n FROM journal_entry;"));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM chat_conversation;"));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM chat_summary;"));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM entry_summary WHERE summary = 'A summary.' AND embed_version = 0;"));
+    // chat_summary has no version, because its vectors are never searched.
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM sqlite_master WHERE name = 'chat_summary' AND sql LIKE '%embed_version%';"));
+
+    // The next stale pass finds the work: every entry, the chat, and the summary.
+    var output: [512]u8 = undefined;
+    try std.testing.expectEqualStrings(
+        "{\"ids\":[1,2],\"chatIds\":[1],\"summaryIds\":[1],\"moreEntries\":false,\"moreSummaries\":false}",
+        try store.listPendingEmbeddings("{}", &output),
+    );
+}
+
+test "a new summary is stamped with the current embedding version" {
+    var store = try testStore();
+    defer store.deinit();
+    try store.replaceSummary(1, "Walked without headphones.", &unit_x, "qwen3:8b", "nomic-embed-text:v1.5");
+    var sql_buf: [128]u8 = undefined;
+    const sql = try std.fmt.bufPrint(&sql_buf, "SELECT count(*) AS n FROM entry_summary WHERE entry_id = 1 AND embed_version = {d};", .{summary_embed_version});
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows(sql));
+    var output: [512]u8 = undefined;
+    try std.testing.expect(std.mem.indexOf(u8, try store.listPendingEmbeddings("{}", &output), "\"summaryIds\":[]") != null);
+}
+
+test "embeddings.pending lists a summary from an older version and Dream does not summarize it again" {
+    var store = try testStore();
+    defer store.deinit();
+    try store.replaceEmbeddings(2, &.{"Sage should keep every page on this machine."}, &.{&unit_x}, "nomic-embed-text:v1.5");
+    try store.replaceSummary(2, "Building Sage on this machine.", &unit_x, "qwen3:8b", "nomic-embed-text:v1.5");
+    try markSummaryOlderVersion(&store, 2);
+    try store.markDreamed(.entry, 2);
+
+    var output: [512]u8 = undefined;
+    const json = try store.listPendingEmbeddings("{}", &output);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"summaryIds\":[2]") != null);
+    // The text is current, so neither a summary nor Dream is due for it.
+    try std.testing.expect(!(try store.entrySummaryStale(2)));
+    const pending = try store.listPendingDream();
+    defer store.allocator.free(pending);
+    for (pending) |item| try std.testing.expect(!(item.source == .entry and item.id == 2));
+    try std.testing.expectEqual(@as(usize, 2), pending.len);
+}
+
+test "embeddings.pending pages through entries and summaries without passing the store's row limit" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    const total = pending_page_limit + 104;
+    var sql_buf: [256]u8 = undefined;
+    const insert_entries = try std.fmt.bufPrint(
+        &sql_buf,
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {d}) INSERT INTO journal_entry (id, entry_date, title, body, word_count) SELECT i, '2026-09-01', 'Day', 'Text.', 1 FROM n;",
+        .{total},
+    );
+    try std.testing.expect(store.db.exec(&.{
+        .{ .sql = insert_entries },
+        .{ .sql = "INSERT INTO entry_summary (entry_id, summary, embedding, model, embed_model) SELECT id, 's', x'0000803f', 'm', 'e' FROM journal_entry;" },
+    }) == .ok);
+
+    var output: [128 * 1024]u8 = undefined;
+    const first = try store.listPendingEmbeddings("{}", &output);
+    try std.testing.expectEqual(pending_page_limit, idsIn(first, "\"ids\":["));
+    try std.testing.expectEqual(pending_page_limit, idsIn(first, "\"summaryIds\":["));
+    try std.testing.expect(std.mem.endsWith(u8, first, "\"moreEntries\":true,\"moreSummaries\":true}"));
+    try std.testing.expect(std.mem.startsWith(u8, first, "{\"ids\":[1,2,3,"));
+
+    // The next page starts after the last id of this one, and is the last.
+    var payload_buf: [96]u8 = undefined;
+    const payload = try std.fmt.bufPrint(&payload_buf, "{{\"entryAfter\":{d},\"summaryAfter\":{d}}}", .{ pending_page_limit, pending_page_limit });
+    const second = try store.listPendingEmbeddings(payload, &output);
+    try std.testing.expectEqual(total - pending_page_limit, idsIn(second, "\"ids\":["));
+    try std.testing.expectEqual(total - pending_page_limit, idsIn(second, "\"summaryIds\":["));
+    try std.testing.expect(std.mem.startsWith(u8, second, "{\"ids\":[4097,4098,"));
+    try std.testing.expect(std.mem.endsWith(u8, second, "\"moreEntries\":false,\"moreSummaries\":false}"));
+
+    // A page that ends exactly at the limit does not claim another.
+    const exact_payload = try std.fmt.bufPrint(&payload_buf, "{{\"entryAfter\":{d},\"summaryAfter\":{d}}}", .{ total - pending_page_limit, total - pending_page_limit });
+    const exact = try store.listPendingEmbeddings(exact_payload, &output);
+    try std.testing.expectEqual(pending_page_limit, idsIn(exact, "\"ids\":["));
+    try std.testing.expect(std.mem.endsWith(u8, exact, "\"moreEntries\":false,\"moreSummaries\":false}"));
+}
+
+test "a summary's new vector is written only when the summary is the one that was read" {
+    var store = try testStore();
+    defer store.deinit();
+    try store.replaceSummary(1, "First summary.", &unit_y, "qwen3:8b", "old-embed");
+    try markSummaryOlderVersion(&store, 1);
+
+    const stored = (try store.summaryToReembed(1)) orelse return error.TestUnexpectedResult;
+    defer stored.deinit(store.allocator);
+    try std.testing.expectEqualStrings("First summary.", stored.text);
+
+    // Dream writes a newer summary while the old one is being embedded.
+    std.Io.sleep(std.testing.io, .fromMilliseconds(20), .awake) catch {};
+    try store.replaceSummary(1, "Second summary.", &unit_x, "qwen3:8b", "nomic-embed-text:v1.5");
+    const lost = try store.updateSummaryEmbedding(1, stored.summarized_at, &partly_x, "nomic-embed-text:v1.5");
+    try std.testing.expect(!lost);
+
+    // The newer summary keeps its own vector, and the old text's vector never landed.
+    var output: [8192]u8 = undefined;
+    const json = try searchEntriesJson(&store, &output, &unit_x, null, .{});
+    try std.testing.expect(std.mem.indexOf(u8, json, "Second summary.") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"score\":1.0000") != null);
+    // It is current, so there is nothing left to embed again.
+    try std.testing.expect((try store.summaryToReembed(1)) == null);
+}
+
+test "a summary read from an older version gets a new vector and its version, and nothing else changes" {
+    var store = try testStore();
+    defer store.deinit();
+    try store.replaceSummary(1, "Walked without headphones.", &unit_y, "qwen3:8b", "old-embed");
+    try markSummaryOlderVersion(&store, 1);
+
+    const stored = (try store.summaryToReembed(1)) orelse return error.TestUnexpectedResult;
+    defer stored.deinit(store.allocator);
+    try std.testing.expect(try store.updateSummaryEmbedding(1, stored.summarized_at, &unit_x, "nomic-embed-text:latest"));
+
+    var sql_buf: [256]u8 = undefined;
+    const sql = try std.fmt.bufPrint(
+        &sql_buf,
+        "SELECT count(*) AS n FROM entry_summary WHERE entry_id = 1 AND summary = 'Walked without headphones.' AND model = 'qwen3:8b' AND embed_model = 'nomic-embed-text:latest' AND embed_version = {d} AND summarized_at = '{s}';",
+        .{ summary_embed_version, stored.summarized_at },
+    );
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows(sql));
+    var output: [8192]u8 = undefined;
+    const json = try searchEntriesJson(&store, &output, &unit_x, null, .{});
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"score\":1.0000") != null);
+
+    // A missing summary is not the same as a current one.
+    try std.testing.expectError(error.NotFound, store.summaryToReembed(3));
+    try std.testing.expect(!(try store.updateSummaryEmbedding(3, "2026-01-01T00:00:00.000Z", &unit_x, "e")));
+}
+
+test "an encrypted summary is read, embedded again, and still found" {
+    var rig: EncRig = undefined;
+    try rig.init("correct horse");
+    defer rig.deinit();
+    try rig.store.replaceSummary(1, "A walk in the fog.", &unit_y, "qwen3:8b", "old-embed");
+    try markSummaryOlderVersion(&rig.store, 1);
+
+    const stored = (try rig.store.summaryToReembed(1)) orelse return error.TestUnexpectedResult;
+    defer stored.deinit(rig.store.allocator);
+    try std.testing.expectEqualStrings("A walk in the fog.", stored.text);
+    try std.testing.expect(try rig.store.updateSummaryEmbedding(1, stored.summarized_at, &unit_x, "nomic-embed-text:latest"));
+
+    var output: [8192]u8 = undefined;
+    const json = try searchEntriesJson(&rig.store, &output, &unit_x, null, .{});
+    try std.testing.expect(std.mem.indexOf(u8, json, "A walk in the fog.") != null);
+}
+
+test "semanticSearchEntries finds an entry that has no summary through its chunks" {
+    var store = try testStore();
+    defer store.deinit();
+    try store.replaceEmbeddings(
+        3,
+        &.{ "The apartment was still after dinner.", "I sat with the window open and wrote until the streetlights came on." },
+        &.{ &unit_y, &mostly_x },
+        "nomic-embed-text:v1.5",
+    );
+
+    var output: [8192]u8 = undefined;
+    const range = DateRange.parse("2026-08-01", "2026-08-31").?;
+    const json = try searchEntriesJson(&store, &output, &unit_x, range, .{});
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"id\":3,\"title\":\"Quiet evening\"") != null);
+    // The snippet is the passage that matched, not the first chunk.
+    try std.testing.expect(std.mem.indexOf(u8, json, "I sat with the window open") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "The apartment was still") == null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"score\":0.8000") != null);
+    // Entries 1 and 2 have nothing to read. Entry 3 does, summary or not.
+    try std.testing.expect(std.mem.indexOf(u8, json, "],\"matched\":1,\"belowCutoff\":0,\"unreadable\":0,\"total\":3,\"unsummarized\":2}") != null);
+}
+
+test "semanticSearchEntries scores an entry by the better of its summary and its chunks" {
+    var store = try testStore();
+    defer store.deinit();
+    // Entry 1: the summary misses it and a passage holds it.
+    try store.replaceSummary(1, "A walk.", &unit_y, "qwen3:8b", "nomic-embed-text:v1.5");
+    try store.replaceEmbeddings(1, &.{"I counted the crows."}, &.{&mostly_x}, "nomic-embed-text:v1.5");
+    // Entry 2: the summary holds it and the passage does not.
+    try store.replaceSummary(2, "Building Sage.", &unit_x, "qwen3:8b", "nomic-embed-text:v1.5");
+    try store.replaceEmbeddings(2, &.{"The first version is a table."}, &.{&unit_y}, "nomic-embed-text:v1.5");
+
+    var output: [8192]u8 = undefined;
+    const json = try searchEntriesJson(&store, &output, &unit_x, null, .{});
+    const second = std.mem.indexOf(u8, json, "\"id\":2,") orelse return error.TestUnexpectedResult;
+    const first = std.mem.indexOf(u8, json, "\"id\":1,") orelse return error.TestUnexpectedResult;
+    try std.testing.expect(second < first);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"snippet\":\"Building Sage.\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"snippet\":\"I counted the crows.\"") != null);
+    // One result per entry, with no count for the vectors that missed.
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, json, "\"score\""));
+    try std.testing.expect(std.mem.endsWith(u8, json, "],\"matched\":2,\"belowCutoff\":0,\"unreadable\":0}"));
+}
+
+test "semanticSearchEntries holds each kind of vector to its own cutoff" {
+    var store = try testStore();
+    defer store.deinit();
+    // Entry 1 has only a summary and entry 2 only a passage, both scoring 0.6.
+    try store.replaceSummary(1, "A walk.", &partly_x, "qwen3:8b", "nomic-embed-text:v1.5");
+    try store.replaceEmbeddings(2, &.{"The first version is a table."}, &.{&partly_x}, "nomic-embed-text:v1.5");
+
+    var output: [8192]u8 = undefined;
+    const strict_summaries = try searchEntriesJson(&store, &output, &unit_x, null, .{ .summary = 0.7, .chunk = 0.5 });
+    try std.testing.expect(std.mem.indexOf(u8, strict_summaries, "\"id\":2,") != null);
+    try std.testing.expect(std.mem.indexOf(u8, strict_summaries, "\"id\":1,") == null);
+    try std.testing.expect(std.mem.endsWith(u8, strict_summaries, "],\"matched\":1,\"belowCutoff\":1,\"unreadable\":0}"));
+
+    var other: [8192]u8 = undefined;
+    const strict_chunks = try searchEntriesJson(&store, &other, &unit_x, null, .{ .summary = 0.5, .chunk = 0.7 });
+    try std.testing.expect(std.mem.indexOf(u8, strict_chunks, "\"id\":1,") != null);
+    try std.testing.expect(std.mem.indexOf(u8, strict_chunks, "\"id\":2,") == null);
+    try std.testing.expect(std.mem.endsWith(u8, strict_chunks, "],\"matched\":1,\"belowCutoff\":1,\"unreadable\":0}"));
+}
+
+test "semanticSearchEntries counts a summary from an older version as unreadable until it is embedded again" {
+    var store = try testStore();
+    defer store.deinit();
+    // Entry 1 has an old summary and nothing else. Entry 2 has an old summary
+    // and a passage that matches.
+    try store.replaceSummary(1, "A walk.", &unit_x, "qwen3:8b", "old-embed");
+    try markSummaryOlderVersion(&store, 1);
+    try store.replaceSummary(2, "Building Sage.", &unit_x, "qwen3:8b", "old-embed");
+    try markSummaryOlderVersion(&store, 2);
+    try store.replaceEmbeddings(2, &.{"The first version is a table."}, &.{&unit_x}, "nomic-embed-text:v1.5");
+
+    var output: [8192]u8 = undefined;
+    const range = DateRange.parse("2026-08-01", "2026-08-31").?;
+    const before = try searchEntriesJson(&store, &output, &unit_x, range, .{});
+    try std.testing.expect(std.mem.indexOf(u8, before, "\"id\":2,") != null);
+    try std.testing.expect(std.mem.indexOf(u8, before, "\"id\":1,") == null);
+    // Entry 3 has no summary and no chunks, and entry 1 has a summary the search cannot read yet.
+    try std.testing.expect(std.mem.endsWith(u8, before, "],\"matched\":1,\"belowCutoff\":0,\"unreadable\":1,\"total\":3,\"unsummarized\":1}"));
+
+    const stored = (try store.summaryToReembed(1)) orelse return error.TestUnexpectedResult;
+    defer stored.deinit(store.allocator);
+    try std.testing.expect(try store.updateSummaryEmbedding(1, stored.summarized_at, &unit_x, "nomic-embed-text:v1.5"));
+    var after_buf: [8192]u8 = undefined;
+    const after = try searchEntriesJson(&store, &after_buf, &unit_x, range, .{});
+    try std.testing.expect(std.mem.indexOf(u8, after, "\"id\":1,") != null);
+    try std.testing.expect(std.mem.indexOf(u8, after, "],\"matched\":2,\"belowCutoff\":0,\"unreadable\":0,") != null);
+}
+
+test "semanticSearchEntries reads encrypted passages" {
+    var rig: EncRig = undefined;
+    try rig.init("correct horse");
+    defer rig.deinit();
+    try rig.store.replaceEmbeddings(1, &.{"Counted the crows by the creek."}, &.{&unit_x}, "nomic-embed-text:v1.5");
+
+    var rows = ChunkTextRows.init(std.testing.allocator);
+    defer rows.deinit();
+    const outcome = rig.store.db.query(
+        "SELECT rowid, chunk_text FROM entry_embedding WHERE entry_id = 1;",
+        &.{},
+        &rows,
+        ChunkTextRows.collect,
+    );
+    try std.testing.expect(outcome == .ok);
+    try std.testing.expect(vault_mod.Vault.isEncryptedField(rows.rows.items[0].text));
+
+    var output: [8192]u8 = undefined;
+    const json = try searchEntriesJson(&rig.store, &output, &unit_x, null, .{});
+    try std.testing.expect(std.mem.indexOf(u8, json, "Counted the crows by the creek.") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"title\":\"Morning walk\"") != null);
+}
+
+test "replaceEmbeddings keeps every chunk of an entry with more chunks than one call holds" {
+    var store = try testStore();
+    defer store.deinit();
+    const count: usize = 150;
+    var chunks: [count][]const u8 = undefined;
+    var vectors: [count][]const f32 = undefined;
+    for (&chunks, &vectors) |*chunk, *vec| {
+        chunk.* = "A passage.";
+        vec.* = &unit_x;
+    }
+    try store.replaceEmbeddings(1, &chunks, &vectors, "nomic-embed-text:v1.5");
+    try std.testing.expectEqual(@as(i64, count), try store.countDataRows("SELECT count(*) AS n FROM entry_embedding WHERE entry_id = 1;"));
+    try std.testing.expectEqual(@as(i64, count - 1), try store.countDataRows("SELECT MAX(chunk_index) AS n FROM entry_embedding WHERE entry_id = 1;"));
+
+    // A shorter entry afterward leaves none of the old chunks.
+    try store.replaceEmbeddings(1, chunks[0..3], vectors[0..3], "nomic-embed-text:v1.5");
+    try std.testing.expectEqual(@as(i64, 3), try store.countDataRows("SELECT count(*) AS n FROM entry_embedding WHERE entry_id = 1;"));
+    var output: [512]u8 = undefined;
+    try std.testing.expect(std.mem.indexOf(u8, try store.listPendingEmbeddings("{}", &output), "\"ids\":[2,3]") != null);
+}
+
+test "a chat message is cut at the message limit, not the chunk size" {
+    var store = try testStore();
+    defer store.deinit();
+    const long = "word " ** 1000;
+    const id = try saveChatEvents(&store, "Long", "[{\"type\":\"message.received\",\"data\":{\"message\":\"" ++ long ++ "\"}}]");
+    var batch = try store.chatMessagesToIndex(id, chat_index_batch_messages);
+    defer batch.deinit(store.allocator);
+    // 5,000 bytes is more than a chunk and less than a message may be.
+    try std.testing.expectEqual(@as(usize, 1), batch.messages.len);
+    try std.testing.expectEqual(long.len - 1, batch.messages[0].text.len);
+    try std.testing.expect(batch.messages[0].text.len > ollama.max_chunk_bytes);
+}
+
+test "a chat day is read on this Mac's clock" {
+    try std.testing.expectEqual(@as(i64, 0), epochSecondsOfInstant("1970-01-01T00:00:00.000Z"));
+    try std.testing.expectEqual(@as(i64, 951_868_800), epochSecondsOfInstant("2000-03-01T00:00:00.000Z"));
+    try std.testing.expectEqual(@as(i64, 1_772_335_800), epochSecondsOfInstant("2026-03-01T03:30:00.000Z"));
+
+    var buf: [10]u8 = undefined;
+    const evening = 1_772_335_800;
+    // 03:30 UTC is still the evening before in California and already morning in India.
+    try std.testing.expectEqualStrings("2026-02-28", dayAtOffset(evening, -8 * 3600, &buf));
+    try std.testing.expectEqualStrings("2026-03-01", dayAtOffset(evening, 5 * 3600 + 1800, &buf));
+    try std.testing.expectEqualStrings("2026-03-01", dayAtOffset(evening, 0, &buf));
+    try std.testing.expectEqualStrings("2026-03-02", dayAtOffset(evening + 20 * 3600, 5 * 3600, &buf));
+
+    // Whatever zone the Mac is in, noon UTC is within a day of the UTC date.
+    const noon = localDayOfInstant("2026-06-15T12:00:00.000Z", &buf);
+    try std.testing.expect(std.mem.order(u8, noon, "2026-06-14") != .lt);
+    try std.testing.expect(std.mem.order(u8, noon, "2026-06-16") != .gt);
+
+    // A time that is not in SQLite's shape falls back to its first ten characters.
+    var other: [10]u8 = undefined;
+    try std.testing.expectEqualStrings("2026-03-01", localDayOfInstant("2026-03-01 10:00:00", &other));
+    try std.testing.expectEqualStrings("", localDayOfInstant("", &other));
+    try std.testing.expectEqualStrings("odd", localDayOfInstant("odd", &other));
+}
+
+test "loadConversationText names the day the chat was created" {
+    var store = try testStore();
+    defer store.deinit();
+    const id = try saveChatEvents(&store, "Moving", two_turn_chat);
+    try std.testing.expect(store.db.exec(&.{.{
+        .sql = "UPDATE chat_conversation SET created_at = '2026-06-15T12:00:00.000Z' WHERE id = ?1;",
+        .params = &.{.{ .integer = id }},
+    }}) == .ok);
+    const loaded = try store.loadConversationText(id);
+    defer {
+        store.allocator.free(loaded.date);
+        store.allocator.free(loaded.text);
+        store.allocator.free(loaded.user_text);
+        store.allocator.free(loaded.recent);
+    }
+    var expected: [10]u8 = undefined;
+    try std.testing.expectEqualStrings(localDayOfInstant("2026-06-15T12:00:00.000Z", &expected), loaded.date);
 }

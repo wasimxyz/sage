@@ -66,7 +66,58 @@ pub fn embedNotPulledMessage(buffer: []u8, prefix: []const u8) []const u8 {
         .{prefix},
     ) catch "The embedding model is not downloaded.";
 }
-pub const max_chunk_bytes: usize = 8000;
+
+/// What a text is embedded for. A model that was trained with task prefixes
+/// reads a stored passage and a search query differently.
+pub const EmbedTask = enum { query, document };
+
+const EmbedPrefixes = struct {
+    /// The model name without its registry path or tag.
+    family: []const u8,
+    query: []const u8,
+    document: []const u8,
+};
+
+/// The prefixes each embedding model expects, keyed by model name. Ollama adds
+/// none. A model that is not listed gets no prefix, because
+/// `SAGE_EMBED_MODEL` can name any model and a wrong prefix would hurt it.
+const embed_prefix_table = [_]EmbedPrefixes{
+    .{ .family = "nomic-embed-text", .query = "search_query: ", .document = "search_document: " },
+};
+
+/// The text to put in front of an input for `model_name` and `task`. Empty for
+/// a model that is not in the table, and for a null task, which is how fact and
+/// event vectors stay as they were until those are retired.
+pub fn embedPrefix(model_name: []const u8, task: ?EmbedTask) []const u8 {
+    const chosen = task orelse return "";
+    const family = modelFamily(model_name);
+    for (embed_prefix_table) |entry| {
+        if (std.mem.eql(u8, entry.family, family)) {
+            return switch (chosen) {
+                .query => entry.query,
+                .document => entry.document,
+            };
+        }
+    }
+    return "";
+}
+
+/// `nomic-embed-text` from `nomic-embed-text:latest` or
+/// `registry.example/library/nomic-embed-text:v1.5`.
+fn modelFamily(model_name: []const u8) []const u8 {
+    const tail = if (std.mem.lastIndexOfScalar(u8, model_name, '/')) |at| model_name[at + 1 ..] else model_name;
+    return if (std.mem.indexOfScalar(u8, tail, ':')) |at| tail[0..at] else tail;
+}
+
+/// An entry is cut into chunks of at most this many bytes, packed from whole
+/// paragraphs. About 300 tokens, so one vector stands for a passage rather
+/// than a whole page, and a search can name where in an entry a match is. On
+/// the dev seed, 1,200 bytes put the right entry first for 76% of queries,
+/// against 70% at 1,600 and 66% for whole entries.
+pub const max_chunk_bytes: usize = 1200;
+/// A chat message gets one index row, so it is cut here, not split. The
+/// embedding model reads about 2,000 tokens and drops the rest.
+pub const max_message_bytes: usize = 8000;
 pub const max_summary_input_bytes: usize = 24 * 1024;
 pub const max_extract_input_bytes: usize = 12 * 1024;
 pub const max_title_input_bytes: usize = 8 * 1024;
@@ -109,14 +160,41 @@ const tidy_prompt_prefix =
     "Output only the cleaned text, with a blank line between paragraphs. " ++
     "Do not use a heading, a label, or quotes.\n\n";
 
+/// The shape of an extraction. It is sent as the request's `format`, which
+/// makes Ollama produce JSON that fits it, and it is written into the prompt,
+/// so the model sees what the format asks for. An `extract.md` override
+/// replaces the prompt text and never this.
+const extract_schema =
+    "{\"type\":\"object\",\"properties\":{" ++
+    "\"profile\":{\"type\":\"array\",\"maxItems\":8,\"items\":{\"type\":\"string\"}}," ++
+    "\"facts\":{\"type\":\"array\",\"maxItems\":12,\"items\":{\"type\":\"object\",\"properties\":{\"subject\":{\"type\":\"string\"},\"fact\":{\"type\":\"string\"}},\"required\":[\"subject\",\"fact\"]}}," ++
+    "\"events\":{\"type\":\"array\",\"maxItems\":12,\"items\":{\"type\":\"object\",\"properties\":{\"event\":{\"type\":\"string\"},\"date\":{\"type\":\"string\"}},\"required\":[\"event\",\"date\"]}}" ++
+    "},\"required\":[\"profile\",\"facts\",\"events\"]}";
+
+/// Extraction is as repeatable as the model allows: no randomness, a fixed
+/// seed, and a cap on the reply. A full reply (8 profile lines, 12 facts, and
+/// 12 events) runs about 1,200 tokens.
+const extract_options: GenerateOptions = .{
+    .format = extract_schema,
+    .temperature = 0,
+    .seed = 42,
+    .num_predict = 2048,
+};
+
 const extract_prompt_prefix =
     "Extract lasting memories from the text below. Reply with JSON only: no markdown, no commentary, no code fences. " ++
-    "Use this shape: {\"profile\":[\"stable facts about the author\"],\"facts\":[{\"subject\":\"person name or user\",\"fact\":\"one durable fact\"}],\"events\":[{\"event\":\"what happened\",\"date\":\"YYYY-MM-DD or empty\"}]}. " ++
+    "The JSON must fit this schema: " ++ extract_schema ++ "\n" ++
     "profile holds identity, preferences, and lasting traits of the journal author. " ++
     "facts hold durable facts about other people or relationships. " ++
-    "events hold specific things that happened. " ++
+    "events hold specific things that happened, and date is the day each happened as YYYY-MM-DD, or empty when the text does not say. " ++
     "Do not invent. Skip fleeting feelings unless they are a lasting trait. " ++
-    "Use empty arrays when nothing qualifies. At most 8 profile items, 12 facts, and 12 events.\n\n";
+    "Use empty arrays when nothing qualifies. At most 8 profile items, 12 facts, and 12 events.\n\n" ++
+    "Example. The text is dated 2026-03-14.\n" ++
+    "Text: Lunch with Priya today. She is moving to Austin in June. I have been vegetarian since 2020.\n" ++
+    "JSON: {\"profile\":[\"Has been vegetarian since 2020.\"],\"facts\":[{\"subject\":\"Priya\",\"fact\":\"Is moving to Austin in June.\"}],\"events\":[{\"event\":\"Had lunch with Priya.\",\"date\":\"2026-03-14\"}]}\n\n" ++
+    "Example. The text is dated 2026-04-02.\n" ++
+    "Text: Tired today. Not much happened.\n" ++
+    "JSON: {\"profile\":[],\"facts\":[],\"events\":[]}\n\n";
 
 /// The four prompt prefixes Dream puts in front of its input. Each ends with
 /// `\n\n`, and so does every prefix an override file produces.
@@ -874,6 +952,7 @@ pub fn embedInBatches(
     allocator: std.mem.Allocator,
     texts: []const []const u8,
     model_name: []const u8,
+    task: ?EmbedTask,
     per_call: usize,
     timeout_ms: i64,
 ) ![][]f32 {
@@ -887,7 +966,7 @@ pub fn embedInBatches(
         const end = @min(texts.len, filled + per_call);
         var abort: Abort = .{ .io = io };
         const watchdog = startWatchdog(&abort, timeout_ms);
-        const result = embed(io, allocator, texts[filled..end], model_name, &abort);
+        const result = embed(io, allocator, texts[filled..end], model_name, task, &abort);
         finishWatchdog(&abort, watchdog);
         const owned = try result;
         defer allocator.free(owned);
@@ -905,11 +984,15 @@ pub fn embedInBatches(
 /// input chunk. Caller owns the returned slices (and the outer slice) via
 /// `allocator`. When `abort` is given, the socket is published to it and a
 /// fired watchdog fails the call with `error.OllamaTimeout`.
+///
+/// `task` says what the chunks are for, which sets the prefix the model
+/// expects (see `embedPrefix`). Null sends the chunks as they are.
 pub fn embed(
     io: std.Io,
     allocator: std.mem.Allocator,
     chunks: []const []const u8,
     model_name: []const u8,
+    task: ?EmbedTask,
     abort: ?*Abort,
 ) ![][]f32 {
     if (chunks.len == 0) return try allocator.alloc([]f32, 0);
@@ -919,15 +1002,7 @@ pub fn embed(
     const a = arena.allocator();
     defer unloadIfRequested(io, a, model_name);
 
-    var request_body = std.ArrayList(u8).empty;
-    try request_body.appendSlice(a, "{\"model\":");
-    try writeJsonString(&request_body, a, model_name);
-    try request_body.appendSlice(a, ",\"input\":[");
-    for (chunks, 0..) |chunk, index| {
-        if (index > 0) try request_body.appendSlice(a, ",");
-        try writeJsonString(&request_body, a, chunk);
-    }
-    try request_body.appendSlice(a, "]}");
+    const request_body = try buildEmbedRequestBody(a, model_name, chunks, task);
 
     const address = try std.Io.net.IpAddress.resolve(io, host, port);
     const stream = try std.Io.net.IpAddress.connect(&address, io, .{ .mode = .stream, .protocol = .tcp });
@@ -936,11 +1011,11 @@ pub fn embed(
     defer if (abort) |handle| handle.disarm();
 
     var header_buffer: [256]u8 = undefined;
-    const header = std.fmt.bufPrint(&header_buffer, "POST /api/embed HTTP/1.1\r\nHost: {s}\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{ host, request_body.items.len }) catch return error.RequestTooLarge;
+    const header = std.fmt.bufPrint(&header_buffer, "POST /api/embed HTTP/1.1\r\nHost: {s}\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{ host, request_body.len }) catch return error.RequestTooLarge;
     var write_buffer: [4096]u8 = undefined;
     var stream_writer = std.Io.net.Stream.writer(stream, io, &write_buffer);
     try stream_writer.interface.writeAll(header);
-    try stream_writer.interface.writeAll(request_body.items);
+    try stream_writer.interface.writeAll(request_body);
     try stream_writer.interface.flush();
 
     var response = std.ArrayList(u8).empty;
@@ -1041,7 +1116,7 @@ pub fn titleChat(
     try prompt.appendSlice(a, dream_prompts.chat_title);
     try prompt.appendSlice(a, input);
 
-    const cleaned = try generateText(io, a, prompt.items, model_name, abort);
+    const cleaned = try generateText(io, a, prompt.items, model_name, .{}, abort);
     return clipChatTitle(allocator, cleaned);
 }
 
@@ -1076,7 +1151,7 @@ pub fn tidy(
     try prompt.appendSlice(a, tidy_end_marker);
     try prompt.append(a, '\n');
 
-    const reply = try generateText(io, a, prompt.items, model_name, abort);
+    const reply = try generateText(io, a, prompt.items, model_name, .{}, abort);
     const checked = tidyOutputOk(a, trimmed, reply) orelse return error.TidyChangedWords;
     return try allocator.dupe(u8, checked);
 }
@@ -1332,7 +1407,7 @@ fn summarizeWithPrefix(
     try prompt.appendSlice(a, prefix);
     try prompt.appendSlice(a, input);
 
-    const cleaned = try generateText(io, a, prompt.items, model_name, abort);
+    const cleaned = try generateText(io, a, prompt.items, model_name, .{}, abort);
     if (cleaned.len == 0) return error.EmptySummary;
     return try allocator.dupe(u8, cleaned);
 }
@@ -1371,10 +1446,15 @@ pub const Extraction = struct {
 /// Ask the summary model for JSON memories. Caller owns the result via
 /// `allocator`. Malformed model output is salvaged when a JSON object can
 /// still be found; otherwise the extraction is empty, not an error.
+///
+/// `source_date` is the local day the text was written, as `YYYY-MM-DD`. The
+/// prompt names it, so the model can read "yesterday" or "last Tuesday" against
+/// it. Anything else leaves the line out.
 pub fn extract(
     io: std.Io,
     allocator: std.mem.Allocator,
     text: []const u8,
+    source_date: []const u8,
     model_name: []const u8,
     abort: ?*Abort,
 ) !Extraction {
@@ -1390,12 +1470,38 @@ pub fn extract(
     else
         trimmed[0..utf8SafeEnd(trimmed, 0, max_extract_input_bytes)];
 
-    var prompt = std.ArrayList(u8).empty;
-    try prompt.appendSlice(a, dream_prompts.extract);
-    try prompt.appendSlice(a, input);
-
-    const cleaned = try generateText(io, a, prompt.items, model_name, abort);
+    const prompt = try buildExtractPrompt(a, dream_prompts.extract, source_date, input);
+    const cleaned = try generateText(io, a, prompt, model_name, extract_options, abort);
     return parseExtraction(allocator, cleaned);
+}
+
+/// The text of an extraction call: the prompt, the line that dates the text,
+/// then the text. The date line is code, not part of the prompt, so a prompt
+/// file cannot leave it out.
+fn buildExtractPrompt(a: std.mem.Allocator, prefix: []const u8, source_date: []const u8, input: []const u8) ![]u8 {
+    var prompt = std.ArrayList(u8).empty;
+    errdefer prompt.deinit(a);
+    try prompt.appendSlice(a, prefix);
+    if (isCalendarDay(source_date)) {
+        try prompt.appendSlice(a, "The text is dated ");
+        try prompt.appendSlice(a, source_date);
+        try prompt.appendSlice(a, "; resolve relative dates from it.\n\n");
+    }
+    try prompt.appendSlice(a, input);
+    return try prompt.toOwnedSlice(a);
+}
+
+/// `YYYY-MM-DD` with a real month and day.
+fn isCalendarDay(value: []const u8) bool {
+    if (value.len != 10 or value[4] != '-' or value[7] != '-') return false;
+    for (value, 0..) |byte, index| {
+        if (index != 4 and index != 7 and !std.ascii.isDigit(byte)) return false;
+    }
+    const year = std.fmt.parseInt(std.time.epoch.Year, value[0..4], 10) catch return false;
+    const month = std.fmt.parseInt(u8, value[5..7], 10) catch return false;
+    const day = std.fmt.parseInt(u8, value[8..10], 10) catch return false;
+    if (month < 1 or month > 12 or year < 1) return false;
+    return day >= 1 and day <= std.time.epoch.getDaysInMonth(year, @enumFromInt(month));
 }
 
 /// Extract plain text from a journal entry body. `markdown` and `plain`
@@ -1879,18 +1985,71 @@ fn stripThink(text: []const u8) []const u8 {
     return std.mem.trim(u8, rest, " \t\r\n");
 }
 
-fn buildGenerateRequestBody(a: std.mem.Allocator, model_name: []const u8, prompt: []const u8) ![]u8 {
+/// What a `/api/generate` call asks of the model besides the prompt. Every
+/// field left null is left out of the request, so Ollama uses its own default.
+pub const GenerateOptions = struct {
+    /// A JSON schema, as JSON text. Ollama then produces JSON that fits it.
+    format: ?[]const u8 = null,
+    temperature: ?f32 = null,
+    seed: ?i64 = null,
+    /// The most tokens the reply may hold.
+    num_predict: ?u32 = null,
+};
+
+fn buildGenerateRequestBody(a: std.mem.Allocator, model_name: []const u8, prompt: []const u8, options: GenerateOptions) ![]u8 {
     var request_body = std.ArrayList(u8).empty;
     errdefer request_body.deinit(a);
     try request_body.appendSlice(a, "{\"model\":");
     try writeJsonString(&request_body, a, model_name);
     try request_body.appendSlice(a, ",\"prompt\":");
     try writeJsonString(&request_body, a, prompt);
-    try request_body.appendSlice(a, ",\"stream\":false,\"think\":false,\"options\":{\"num_ctx\":");
-    var context_buffer: [16]u8 = undefined;
-    const context = try std.fmt.bufPrint(&context_buffer, "{d}", .{generate_context_tokens});
-    try request_body.appendSlice(a, context);
+    try request_body.appendSlice(a, ",\"stream\":false,\"think\":false");
+    if (options.format) |schema| {
+        // The schema is JSON text already, so it goes in as an object.
+        try request_body.appendSlice(a, ",\"format\":");
+        try request_body.appendSlice(a, schema);
+    }
+    try request_body.appendSlice(a, ",\"options\":{\"num_ctx\":");
+    var number_buffer: [32]u8 = undefined;
+    try request_body.appendSlice(a, try std.fmt.bufPrint(&number_buffer, "{d}", .{generate_context_tokens}));
+    if (options.temperature) |temperature| {
+        try request_body.appendSlice(a, ",\"temperature\":");
+        try request_body.appendSlice(a, try std.fmt.bufPrint(&number_buffer, "{d}", .{temperature}));
+    }
+    if (options.seed) |seed| {
+        try request_body.appendSlice(a, ",\"seed\":");
+        try request_body.appendSlice(a, try std.fmt.bufPrint(&number_buffer, "{d}", .{seed}));
+    }
+    if (options.num_predict) |limit| {
+        try request_body.appendSlice(a, ",\"num_predict\":");
+        try request_body.appendSlice(a, try std.fmt.bufPrint(&number_buffer, "{d}", .{limit}));
+    }
     try request_body.appendSlice(a, "}}");
+    return try request_body.toOwnedSlice(a);
+}
+
+/// The body of an `/api/embed` call. Each input starts with the prefix the
+/// model expects for `task`.
+fn buildEmbedRequestBody(
+    a: std.mem.Allocator,
+    model_name: []const u8,
+    chunks: []const []const u8,
+    task: ?EmbedTask,
+) ![]u8 {
+    const prefix = embedPrefix(model_name, task);
+    var request_body = std.ArrayList(u8).empty;
+    errdefer request_body.deinit(a);
+    try request_body.appendSlice(a, "{\"model\":");
+    try writeJsonString(&request_body, a, model_name);
+    try request_body.appendSlice(a, ",\"input\":[");
+    for (chunks, 0..) |chunk, index| {
+        if (index > 0) try request_body.append(a, ',');
+        try request_body.append(a, '"');
+        try writeJsonEscaped(&request_body, a, prefix);
+        try writeJsonEscaped(&request_body, a, chunk);
+        try request_body.append(a, '"');
+    }
+    try request_body.appendSlice(a, "]}");
     return try request_body.toOwnedSlice(a);
 }
 
@@ -1901,10 +2060,11 @@ fn generateText(
     a: std.mem.Allocator,
     prompt: []const u8,
     model_name: []const u8,
+    options: GenerateOptions,
     abort: ?*Abort,
 ) ![]const u8 {
     defer unloadIfRequested(io, a, model_name);
-    const request_body = try buildGenerateRequestBody(a, model_name, prompt);
+    const request_body = try buildGenerateRequestBody(a, model_name, prompt, options);
 
     const address = try std.Io.net.IpAddress.resolve(io, host, port);
     const stream = try std.Io.net.IpAddress.connect(&address, io, .{ .mode = .stream, .protocol = .tcp });
@@ -2047,6 +2207,12 @@ fn salvageJsonObject(raw: []const u8) ?[]const u8 {
 
 fn writeJsonString(out: *std.ArrayList(u8), a: std.mem.Allocator, value: []const u8) !void {
     try out.append(a, '"');
+    try writeJsonEscaped(out, a, value);
+    try out.append(a, '"');
+}
+
+/// `value` escaped for the inside of a JSON string, with no quotes around it.
+fn writeJsonEscaped(out: *std.ArrayList(u8), a: std.mem.Allocator, value: []const u8) !void {
     for (value) |byte| {
         switch (byte) {
             '"' => try out.appendSlice(a, "\\\""),
@@ -2067,7 +2233,6 @@ fn writeJsonString(out: *std.ArrayList(u8), a: std.mem.Allocator, value: []const
             },
         }
     }
-    try out.append(a, '"');
 }
 
 /// Return the decoded body of a complete HTTP response. Bodies sent with
@@ -2132,7 +2297,7 @@ fn utf8SafeEnd(bytes: []const u8, start: usize, max_len: usize) usize {
 
 test "Dream generate request sets a 16K context window" {
     const allocator = std.testing.allocator;
-    const body = try buildGenerateRequestBody(allocator, "qwen3.5:9b", "prompt");
+    const body = try buildGenerateRequestBody(allocator, "qwen3.5:9b", "prompt", .{});
     defer allocator.free(body);
 
     var parsed = try std.json.parseFromSlice(std.json.Value, allocator, body, .{ .allocate = .alloc_always });
@@ -2143,6 +2308,175 @@ test "Dream generate request sets a 16K context window" {
     const num_ctx = options.object.get("num_ctx") orelse return error.TestUnexpectedResult;
     if (num_ctx != .integer) return error.TestUnexpectedResult;
     try std.testing.expectEqual(@as(i64, generate_context_tokens), num_ctx.integer);
+}
+
+test "a generate request with no options sends no format, temperature, seed, or cap" {
+    const allocator = std.testing.allocator;
+    const body = try buildGenerateRequestBody(allocator, "qwen3.5:9b", "prompt", .{});
+    defer allocator.free(body);
+
+    var parsed = try std.json.parseFromSlice(std.json.Value, allocator, body, .{ .allocate = .alloc_always });
+    defer parsed.deinit();
+    try std.testing.expect(parsed.value.object.get("format") == null);
+    const options = parsed.value.object.get("options").?.object;
+    try std.testing.expectEqual(@as(usize, 1), options.count());
+    try std.testing.expect(options.get("num_ctx") != null);
+}
+
+test "a generate request carries the format, temperature, seed, and cap it is given" {
+    const allocator = std.testing.allocator;
+    const body = try buildGenerateRequestBody(allocator, "qwen3.5:9b", "prompt", .{
+        .format = "{\"type\":\"object\"}",
+        .temperature = 0,
+        .seed = 42,
+        .num_predict = 2048,
+    });
+    defer allocator.free(body);
+
+    var parsed = try std.json.parseFromSlice(std.json.Value, allocator, body, .{ .allocate = .alloc_always });
+    defer parsed.deinit();
+    const root = parsed.value.object;
+    // The schema goes in as an object, not as a string of JSON.
+    try std.testing.expectEqualStrings("object", root.get("format").?.object.get("type").?.string);
+    try std.testing.expectEqual(false, root.get("think").?.bool);
+    const options = root.get("options").?.object;
+    try std.testing.expectEqual(@as(i64, generate_context_tokens), options.get("num_ctx").?.integer);
+    try std.testing.expectEqual(@as(f64, 0), jsonNumber(options.get("temperature").?));
+    try std.testing.expectEqual(@as(i64, 42), options.get("seed").?.integer);
+    try std.testing.expectEqual(@as(i64, 2048), options.get("num_predict").?.integer);
+}
+
+fn jsonNumber(value: std.json.Value) f64 {
+    return switch (value) {
+        .integer => |number| @floatFromInt(number),
+        .float => |number| number,
+        else => std.math.nan(f64),
+    };
+}
+
+test "extraction asks for its schema, no randomness, a fixed seed, and a capped reply" {
+    const allocator = std.testing.allocator;
+    const body = try buildGenerateRequestBody(allocator, "qwen3.5:9b", "prompt", extract_options);
+    defer allocator.free(body);
+
+    var parsed = try std.json.parseFromSlice(std.json.Value, allocator, body, .{ .allocate = .alloc_always });
+    defer parsed.deinit();
+    const root = parsed.value.object;
+    const schema = root.get("format").?.object;
+    const properties = schema.get("properties").?.object;
+    try std.testing.expectEqual(@as(i64, 8), properties.get("profile").?.object.get("maxItems").?.integer);
+    try std.testing.expectEqual(@as(i64, 12), properties.get("facts").?.object.get("maxItems").?.integer);
+    try std.testing.expectEqual(@as(i64, 12), properties.get("events").?.object.get("maxItems").?.integer);
+    try std.testing.expectEqual(@as(usize, 3), schema.get("required").?.array.items.len);
+    const options = root.get("options").?.object;
+    try std.testing.expectEqual(@as(f64, 0), jsonNumber(options.get("temperature").?));
+    try std.testing.expectEqual(@as(i64, 42), options.get("seed").?.integer);
+    try std.testing.expectEqual(@as(i64, 2048), options.get("num_predict").?.integer);
+}
+
+test "the built-in extraction prompt shows the schema it sends and an empty example" {
+    try std.testing.expect(std.mem.indexOf(u8, extract_prompt_prefix, extract_schema) != null);
+    try std.testing.expect(std.mem.indexOf(u8, extract_prompt_prefix, "{\"profile\":[],\"facts\":[],\"events\":[]}") != null);
+    try std.testing.expect(std.mem.endsWith(u8, extract_prompt_prefix, "\n\n"));
+    // The prompt's own examples are valid for the shape `parseExtraction` reads.
+    const extraction = try parseExtraction(std.testing.allocator, "{\"profile\":[\"Has been vegetarian since 2020.\"],\"facts\":[{\"subject\":\"Priya\",\"fact\":\"Is moving to Austin in June.\"}],\"events\":[{\"event\":\"Had lunch with Priya.\",\"date\":\"2026-03-14\"}]}");
+    defer extraction.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 1), extraction.events.len);
+}
+
+test "an extraction prompt names the day the text is dated, even with a prompt file" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const built_in = try buildExtractPrompt(a, extract_prompt_prefix, "2026-03-14", "Lunch with Priya.");
+    try std.testing.expect(std.mem.startsWith(u8, built_in, extract_prompt_prefix));
+    try std.testing.expect(std.mem.endsWith(u8, built_in, "The text is dated 2026-03-14; resolve relative dates from it.\n\nLunch with Priya."));
+
+    const overridden = try buildExtractPrompt(a, "Custom prompt.\n\n", "2026-03-14", "Lunch with Priya.");
+    try std.testing.expectEqualStrings(
+        "Custom prompt.\n\nThe text is dated 2026-03-14; resolve relative dates from it.\n\nLunch with Priya.",
+        overridden,
+    );
+
+    // A date that is not a day leaves the line out.
+    for ([_][]const u8{ "", "unknown", "2026-02-30", "2026-3-4", "+026-03-14" }) |bad| {
+        const without = try buildExtractPrompt(a, "P\n\n", bad, "Text.");
+        try std.testing.expectEqualStrings("P\n\nText.", without);
+    }
+}
+
+test "a nomic embedding model gets its task prefixes and no other model does" {
+    for ([_][]const u8{ "nomic-embed-text", "nomic-embed-text:latest", "nomic-embed-text:v1.5", "registry.example:5000/library/nomic-embed-text:v1.5" }) |name| {
+        try std.testing.expectEqualStrings("search_query: ", embedPrefix(name, .query));
+        try std.testing.expectEqualStrings("search_document: ", embedPrefix(name, .document));
+        try std.testing.expectEqualStrings("", embedPrefix(name, null));
+    }
+    for ([_][]const u8{ "mxbai-embed-large", "mxbai-embed-large:latest", "nomic-embed-text-v2-moe", "all-minilm", "" }) |name| {
+        try std.testing.expectEqualStrings("", embedPrefix(name, .query));
+        try std.testing.expectEqualStrings("", embedPrefix(name, .document));
+    }
+}
+
+test "an embed request puts the prefix for its task in front of every input" {
+    const allocator = std.testing.allocator;
+    const chunks = [_][]const u8{ "First \"quoted\" text.", "Second\ntext." };
+
+    const query_body = try buildEmbedRequestBody(allocator, "nomic-embed-text:latest", &chunks, .query);
+    defer allocator.free(query_body);
+    var parsed = try std.json.parseFromSlice(std.json.Value, allocator, query_body, .{ .allocate = .alloc_always });
+    defer parsed.deinit();
+    const inputs = parsed.value.object.get("input").?.array.items;
+    try std.testing.expectEqual(@as(usize, 2), inputs.len);
+    try std.testing.expectEqualStrings("search_query: First \"quoted\" text.", inputs[0].string);
+    try std.testing.expectEqualStrings("search_query: Second\ntext.", inputs[1].string);
+
+    const document_body = try buildEmbedRequestBody(allocator, "nomic-embed-text:latest", &chunks, .document);
+    defer allocator.free(document_body);
+    var documents = try std.json.parseFromSlice(std.json.Value, allocator, document_body, .{ .allocate = .alloc_always });
+    defer documents.deinit();
+    try std.testing.expectEqualStrings("search_document: First \"quoted\" text.", documents.value.object.get("input").?.array.items[0].string);
+}
+
+test "an embed request for another model, or with no task, sends the text as it is" {
+    const allocator = std.testing.allocator;
+    const chunks = [_][]const u8{"Plain text."};
+    const cases = [_]struct { model: []const u8, task: ?EmbedTask }{
+        .{ .model = "mxbai-embed-large", .task = .query },
+        .{ .model = "mxbai-embed-large", .task = .document },
+        .{ .model = "nomic-embed-text:latest", .task = null },
+    };
+    for (cases) |case| {
+        const body = try buildEmbedRequestBody(allocator, case.model, &chunks, case.task);
+        defer allocator.free(body);
+        var parsed = try std.json.parseFromSlice(std.json.Value, allocator, body, .{ .allocate = .alloc_always });
+        defer parsed.deinit();
+        try std.testing.expectEqualStrings(case.model, parsed.value.object.get("model").?.string);
+        try std.testing.expectEqualStrings("Plain text.", parsed.value.object.get("input").?.array.items[0].string);
+    }
+}
+
+test "an entry is cut into chunks of about 1,200 bytes, packed from whole paragraphs" {
+    const allocator = std.testing.allocator;
+    try std.testing.expectEqual(@as(usize, 1200), max_chunk_bytes);
+    var text = std.ArrayList(u8).empty;
+    defer text.deinit(allocator);
+    // Ten paragraphs of 500 bytes: two fit in a chunk, three do not.
+    for (0..10) |index| {
+        if (index > 0) try text.appendSlice(allocator, "\n\n");
+        try text.appendNTimes(allocator, 'a' + @as(u8, @intCast(index)), 500);
+    }
+    const chunks = try chunkText(allocator, text.items);
+    defer {
+        for (chunks) |chunk| allocator.free(chunk);
+        allocator.free(chunks);
+    }
+    try std.testing.expectEqual(@as(usize, 5), chunks.len);
+    for (chunks) |chunk| {
+        try std.testing.expect(chunk.len <= max_chunk_bytes);
+        // No paragraph is split.
+        try std.testing.expectEqual(@as(usize, 1002), chunk.len);
+    }
 }
 
 test "chunkText returns single chunk for short text" {

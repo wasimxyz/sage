@@ -5,7 +5,7 @@ import { z } from "zod";
 
 import { sourceLabel } from "../lib/ids";
 import { memoryFeatureEnabled } from "../lib/memory-feature";
-import { lastUserText } from "../lib/memory-text";
+import { recallText } from "../lib/memory-text";
 import { readSageJson, sageFetch } from "../lib/sage";
 
 const defaultSearchLimit = 5;
@@ -17,7 +17,7 @@ const provider = defineMemoryProvider({
         return null;
       }
       try {
-        const query = lastUserText(ctx.turn.input);
+        const query = recallText(ctx);
         if (query.length === 0) {
           return null;
         }

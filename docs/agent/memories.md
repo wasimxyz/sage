@@ -35,8 +35,8 @@ Profile and topic facts live in `semantic_fact`, and events live in `episodic_ev
 
 In a memory build, [Dream](../dream.md) extracts memories from each changed entry or chat:
 
-1. It asks the summary model for up to 8 profile sentences, 12 facts, and 12 events.
-2. It embeds each new fact and event.
+1. It asks the summary model for up to 8 profile sentences, 12 facts, and 12 events. The model reads an entry whole, or only the User messages of a chat, and is told the day the text was written. [Dream](../dream.md#extracting-memories) lists the request’s settings.
+2. It embeds each new fact and event, with no task prefix.
 3. It saves the rows, skipping any that match a row you pinned or hid.
 
 [How your edits stay after Dream](#how-your-edits-stay-after-dream) covers that last step.
@@ -46,7 +46,7 @@ In a memory build, [Dream](../dream.md) extracts memories from each changed entr
 A memory build reads memories in three ways, and leaves out hidden rows:
 
 - When a session starts, Chat adds up to 50 profile sentences to the system prompt, newest first.
-- When you send a message, Chat searches facts and events by meaning and adds the top five of each to the turn.
+- When you send a message, Chat searches facts and events by meaning and adds the top five of each to the turn. A message of fewer than 6 words is searched together with your message before it. A fact or event that scores under 0.52 is left out.
 - The agent can call `facts__search_memories` to search facts and events together. Each hit names its source as `entry-12`, `chat-12`, or `you`. The agent can read an entry source with `get_journal_entry` and a chat source with `get_chat`.
 
 ## The Memories screen
@@ -79,7 +79,7 @@ Rows you add or edit are treated differently from rows Dream wrote:
 - Deleting a Dream row hides it instead of removing it, so the same extraction does not come back.
 - Deleting a row you added removes it.
 
-Facts and events are embedded when you save them, so the Ollama server must be running. Otherwise the save fails with “Local AI is not running.” Profile sentences save without Ollama.
+Facts and events are embedded when you save them, with no task prefix, so the Ollama server must be running. Otherwise the save fails with “Local AI is not running.” Profile sentences save without Ollama.
 
 ## How your edits stay after Dream
 
