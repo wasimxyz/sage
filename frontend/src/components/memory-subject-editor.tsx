@@ -16,7 +16,7 @@ import { toast } from "sonner";
 
 import type { SaveMemoryInput } from "@/bridge";
 import { Hint } from "@/components/hint";
-import { useMemories } from "@/components/memories-provider";
+import { useMemories } from "@/components/legacy-memories-provider";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";

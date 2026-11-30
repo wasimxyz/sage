@@ -88,7 +88,7 @@ Every Ollama call follows the same rules:
 - Sage skips any model Ollama marks as cloud-hosted (`remote_host` or `remote_model` in `/api/tags`), so every model runs on this Mac.
 - Each call runs on a worker thread with a watchdog that closes the socket if the call runs past its timeout.
 
-The client is `src/ollama.zig`, the server process is `src/ollama_server.zig`, and Dream is in `src/dream.zig`, with its names step in `src/topics.zig`. [Dream](dream.md) covers what each Dream step sends.
+The client is `src/ollama.zig`, the server process is `src/ollama_server.zig`, and Dream is in `src/dream.zig`, with its names, lines, and About you steps in `src/topics.zig`. [Dream](dream.md) covers what each Dream step sends.
 
 ### The bundled server
 

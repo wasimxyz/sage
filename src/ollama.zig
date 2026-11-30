@@ -247,7 +247,74 @@ const names_prompt_prefix =
     "Text: Tired today. Not much happened. I think I will rest.\n" ++
     "JSON: {\"names\":[]}\n\n";
 
-/// The five prompt prefixes Dream puts in front of its input. Each ends with
+/// The most lines one call may list. The schema holds it, and `topics.zig`
+/// holds the same cap on what it keeps.
+pub const lines_per_call: usize = 6;
+
+/// The shape of a lines reply, for a topic's lines and for About you. It is sent
+/// as the request's `format` and written into the prompt, as `names_schema` is.
+/// A `lines.md` or `about.md` override replaces the prompt text and never this.
+const lines_schema =
+    "{\"type\":\"object\",\"properties\":{\"lines\":{\"type\":\"array\",\"maxItems\":" ++
+    std.fmt.comptimePrint("{d}", .{lines_per_call}) ++
+    ",\"items\":{\"type\":\"object\",\"properties\":{" ++
+    "\"text\":{\"type\":\"string\"}," ++
+    "\"quote\":{\"type\":\"string\"}" ++
+    "},\"required\":[\"text\",\"quote\"]}}},\"required\":[\"lines\"]}";
+
+/// Listing lines is as repeatable as the model allows, like naming. A full
+/// reply of 6 lines with their quotes runs about 600 tokens.
+const lines_options: GenerateOptions = .{
+    .format = lines_schema,
+    .temperature = 0,
+    .seed = 42,
+    .num_predict = 1024,
+};
+
+const lines_prompt_prefix =
+    "List what the text below says about the topic. The text is what one person wrote. " ++
+    "Reply with JSON only: no markdown, no commentary, no code fences. " ++
+    "The JSON must fit this schema: " ++ lines_schema ++ "\n" ++
+    "text is one short sentence about the topic, in the third person. Start it with the topic's name or a verb. " ++
+    "quote is the words from the text that say it. Copy the quote exactly, letter for letter. " ++
+    "Keep the text's own time words, such as last summer or next week, and never write a date. " ++
+    "Write only what the quote says, and keep a not, never, maybe, might, or if. " ++
+    "Write only about the topic, not about anyone else. " ++
+    "Do not invent. An empty list is a fine answer. At most " ++
+    std.fmt.comptimePrint("{d}", .{lines_per_call}) ++ " lines.\n\n" ++
+    "Example. The text is dated 2026-03-14.\n" ++
+    "Topic: Priya\n" ++
+    "Text: Lunch with Priya today. She is moving to Austin in June. I might visit her in the fall.\n" ++
+    "JSON: {\"lines\":[{\"text\":\"Priya is moving to Austin in June.\",\"quote\":\"She is moving to Austin in June.\"},{\"text\":\"Priya might get a visit in the fall.\",\"quote\":\"I might visit her in the fall.\"}]}\n\n" ++
+    "Example. The text is dated 2026-04-02.\n" ++
+    "Topic: Biscuit\n" ++
+    "Text: Biscuit needs a vet visit next week. Not sure Biscuit likes the new food.\n" ++
+    "JSON: {\"lines\":[{\"text\":\"Biscuit needs a vet visit next week.\",\"quote\":\"Biscuit needs a vet visit next week.\"}]}\n\n" ++
+    "Example. The text is dated 2026-05-09.\n" ++
+    "Topic: Priya\n" ++
+    "Text: Priya called. We talked.\n" ++
+    "JSON: {\"lines\":[]}\n\n";
+
+const about_prompt_prefix =
+    "List what the text below says about the person who wrote it: who they are, what they like and dislike, what they do, and what they plan. " ++
+    "Reply with JSON only: no markdown, no commentary, no code fences. " ++
+    "The JSON must fit this schema: " ++ lines_schema ++ "\n" ++
+    "text is one short sentence about the writer, with no subject, such as Has been vegetarian since 2020. " ++
+    "quote is the words from the text that say it. Copy the quote exactly, letter for letter. " ++
+    "Keep the text's own time words, such as last summer or next week, and never write a date. " ++
+    "Write only what the quote says, and keep a not, never, maybe, might, or if. " ++
+    "Skip passing moods and one-day events. " ++
+    "A line may start with a label such as User:, which is not part of what they wrote. " ++
+    "Do not invent. An empty list is a fine answer. At most " ++
+    std.fmt.comptimePrint("{d}", .{lines_per_call}) ++ " lines.\n\n" ++
+    "Example. The text is dated 2026-03-14.\n" ++
+    "Text: Lunch with Priya today. I have been vegetarian since 2020, so I ordered the salad. I might move to Austin someday.\n" ++
+    "JSON: {\"lines\":[{\"text\":\"Has been vegetarian since 2020.\",\"quote\":\"I have been vegetarian since 2020\"},{\"text\":\"Might move to Austin someday.\",\"quote\":\"I might move to Austin someday.\"}]}\n\n" ++
+    "Example. The text is dated 2026-04-02.\n" ++
+    "Text: Tired today. Not much happened.\n" ++
+    "JSON: {\"lines\":[]}\n\n";
+
+/// The seven prompt prefixes Dream puts in front of its input. Each ends with
 /// `\n\n`, and so does every prefix an override file produces.
 pub const DreamPrompts = struct {
     summary: []const u8 = summary_prompt_prefix,
@@ -255,6 +322,8 @@ pub const DreamPrompts = struct {
     chat_title: []const u8 = chat_title_prompt_prefix,
     extract: []const u8 = extract_prompt_prefix,
     names: []const u8 = names_prompt_prefix,
+    lines: []const u8 = lines_prompt_prefix,
+    about: []const u8 = about_prompt_prefix,
 };
 
 /// The prefixes every Dream call uses. `main` sets it once with
@@ -275,6 +344,8 @@ const dream_prompt_files = [_]struct { file: []const u8, field: []const u8 }{
     .{ .file = "chat-title.md", .field = "chat_title" },
     .{ .file = "extract.md", .field = "extract" },
     .{ .file = "names.md", .field = "names" },
+    .{ .file = "lines.md", .field = "lines" },
+    .{ .file = "about.md", .field = "about" },
 };
 
 const prompt_log = std.log.scoped(.dream_prompts);
@@ -287,8 +358,8 @@ const prompt_log = std.log.scoped(.dream_prompts);
 /// and the variable's name is not in the binary. The same flag keeps
 /// `zero://inline` out of those builds.
 ///
-/// Each of `summary.md`, `chat-summary.md`, `chat-title.md`, `extract.md`, and
-/// `names.md` that exists in the folder replaces the matching built-in prefix. A missing
+/// Each of `summary.md`, `chat-summary.md`, `chat-title.md`, `extract.md`,
+/// `names.md`, `lines.md`, and `about.md` that exists in the folder replaces the matching built-in prefix. A missing
 /// file keeps the built-in. A folder or file that cannot be read, is empty, or
 /// is larger than 64 KiB logs one line and keeps the built-in. Nothing here
 /// fails the start. The replacement text lives in `allocator` for as long as
@@ -1554,6 +1625,80 @@ pub fn listNames(
     return try allocator.dupe(u8, reply);
 }
 
+/// Ask the summary model what `input` says about one topic. `topic` names it:
+/// its name, and its other names in brackets. `source_date` is the local day the
+/// text was written, as `YYYY-MM-DD`, which the prompt names so the model reads
+/// "last summer" against it. Returns the model's reply, which `topics.parseLines`
+/// reads. Caller owns the result via `allocator`. An empty input has no reply.
+pub fn listTopicLines(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    topic: []const u8,
+    source_date: []const u8,
+    input: []const u8,
+    model_name: []const u8,
+    abort: ?*Abort,
+) ![]u8 {
+    const trimmed = std.mem.trim(u8, input, " \t\r\n");
+    if (trimmed.len == 0) return try allocator.dupe(u8, "");
+
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const prompt = try buildLinesPrompt(a, dream_prompts.lines, topic, source_date, trimmed);
+    const reply = try generateText(io, a, prompt, model_name, lines_options, abort);
+    return try allocator.dupe(u8, reply);
+}
+
+/// Ask the summary model what `window` says about the person who wrote it. The
+/// reply is read by `topics.parseLines`, as a topic's is. Caller owns the result
+/// via `allocator`.
+pub fn listAboutLines(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    source_date: []const u8,
+    window: []const u8,
+    model_name: []const u8,
+    abort: ?*Abort,
+) ![]u8 {
+    const trimmed = std.mem.trim(u8, window, " \t\r\n");
+    if (trimmed.len == 0) return try allocator.dupe(u8, "");
+
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const prompt = try buildLinesPrompt(a, dream_prompts.about, "", source_date, trimmed);
+    const reply = try generateText(io, a, prompt, model_name, lines_options, abort);
+    return try allocator.dupe(u8, reply);
+}
+
+/// The text of a lines call: the prompt, then the topic, the day the text is
+/// dated, and the text, under the labels the prompt's examples use, then the cue
+/// for the reply. The labels and the date are code, not part of the prompt, so a
+/// prompt file cannot leave them out. `topic` is empty for About you, which has
+/// no topic line.
+fn buildLinesPrompt(a: std.mem.Allocator, prefix: []const u8, topic: []const u8, source_date: []const u8, input: []const u8) ![]u8 {
+    var prompt = std.ArrayList(u8).empty;
+    errdefer prompt.deinit(a);
+    try prompt.appendSlice(a, prefix);
+    if (isCalendarDay(source_date)) {
+        try prompt.appendSlice(a, "The text is dated ");
+        try prompt.appendSlice(a, source_date);
+        try prompt.appendSlice(a, ".\n");
+    }
+    if (topic.len > 0) {
+        try prompt.appendSlice(a, "Topic: ");
+        try prompt.appendSlice(a, topic);
+        try prompt.append(a, '\n');
+    }
+    try prompt.appendSlice(a, "Text: ");
+    try prompt.appendSlice(a, input);
+    try prompt.appendSlice(a, "\nJSON: ");
+    return try prompt.toOwnedSlice(a);
+}
+
 /// The text of a names call: the prompt, then the text under the same label the
 /// prompt's examples use, then the cue for the reply. The labels are code, not
 /// part of the prompt, so a prompt file cannot leave them out.
@@ -2542,6 +2687,58 @@ test "a names prompt labels the text and cues the reply, even with a prompt file
     try std.testing.expectEqualStrings("Custom prompt.\n\nText: Lunch with Priya.\nJSON: ", overridden);
 }
 
+test "listing lines asks for its schema, no randomness, a fixed seed, and a capped reply" {
+    const allocator = std.testing.allocator;
+    const body = try buildGenerateRequestBody(allocator, "qwen3.5:9b", "prompt", lines_options);
+    defer allocator.free(body);
+
+    var parsed = try std.json.parseFromSlice(std.json.Value, allocator, body, .{ .allocate = .alloc_always });
+    defer parsed.deinit();
+    const root = parsed.value.object;
+    const schema = root.get("format").?.object;
+    try std.testing.expectEqualStrings("object", schema.get("type").?.string);
+    const lines = schema.get("properties").?.object.get("lines").?.object;
+    try std.testing.expectEqual(@as(i64, lines_per_call), lines.get("maxItems").?.integer);
+    const item = lines.get("items").?.object;
+    const fields = item.get("properties").?.object;
+    try std.testing.expect(fields.get("text") != null);
+    try std.testing.expect(fields.get("quote") != null);
+    try std.testing.expectEqual(@as(usize, 2), item.get("required").?.array.items.len);
+    try std.testing.expectEqual(false, root.get("think").?.bool);
+    const options = root.get("options").?.object;
+    try std.testing.expectEqual(@as(f64, 0), jsonNumber(options.get("temperature").?));
+    try std.testing.expectEqual(@as(i64, 42), options.get("seed").?.integer);
+    try std.testing.expectEqual(@as(i64, 1024), options.get("num_predict").?.integer);
+}
+
+test "the built-in lines and About you prompts show the schema, an empty example, and the rules" {
+    for ([_][]const u8{ lines_prompt_prefix, about_prompt_prefix }) |prefix| {
+        try std.testing.expect(std.mem.indexOf(u8, prefix, lines_schema) != null);
+        try std.testing.expect(std.mem.indexOf(u8, prefix, "JSON: {\"lines\":[]}") != null);
+        try std.testing.expect(std.mem.indexOf(u8, prefix, "Copy the quote exactly") != null);
+        try std.testing.expect(std.mem.indexOf(u8, prefix, "time words") != null);
+        try std.testing.expect(std.mem.indexOf(u8, prefix, "An empty list is a fine answer") != null);
+        try std.testing.expect(std.mem.endsWith(u8, prefix, "\n\n"));
+    }
+}
+
+test "a lines prompt names the day and the topic, labels the text, and cues the reply, even with a prompt file" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const built_in = try buildLinesPrompt(a, lines_prompt_prefix, "Priya (also Pri)", "2026-03-14", "Lunch with Priya.");
+    try std.testing.expect(std.mem.startsWith(u8, built_in, lines_prompt_prefix));
+    try std.testing.expect(std.mem.endsWith(u8, built_in, "The text is dated 2026-03-14.\nTopic: Priya (also Pri)\nText: Lunch with Priya.\nJSON: "));
+
+    const overridden = try buildLinesPrompt(a, "Custom prompt.\n\n", "Mom", "2026-03-14", "Called Mom.");
+    try std.testing.expectEqualStrings("Custom prompt.\n\nThe text is dated 2026-03-14.\nTopic: Mom\nText: Called Mom.\nJSON: ", overridden);
+
+    // About you has no topic line, and a date that is not a day is left out.
+    const about = try buildLinesPrompt(a, "About.\n\n", "", "unknown", "I like tea.");
+    try std.testing.expectEqualStrings("About.\n\nText: I like tea.\nJSON: ", about);
+}
+
 test "a nomic embedding model gets its task prefixes and no other model does" {
     for ([_][]const u8{ "nomic-embed-text", "nomic-embed-text:latest", "nomic-embed-text:v1.5", "registry.example:5000/library/nomic-embed-text:v1.5" }) |name| {
         try std.testing.expectEqualStrings("search_query: ", embedPrefix(name, .query));
@@ -3084,12 +3281,16 @@ fn expectDreamPrompts(
     chat_title: []const u8,
     extract_prompt: []const u8,
     names_prompt: []const u8,
+    lines_prompt: []const u8,
+    about_prompt: []const u8,
 ) !void {
     try std.testing.expectEqualStrings(summary, actual.summary);
     try std.testing.expectEqualStrings(chat_summary, actual.chat_summary);
     try std.testing.expectEqualStrings(chat_title, actual.chat_title);
     try std.testing.expectEqualStrings(extract_prompt, actual.extract);
     try std.testing.expectEqualStrings(names_prompt, actual.names);
+    try std.testing.expectEqualStrings(lines_prompt, actual.lines);
+    try std.testing.expectEqualStrings(about_prompt, actual.about);
 }
 
 fn expectBuiltInDreamPrompts(actual: DreamPrompts) !void {
@@ -3100,6 +3301,8 @@ fn expectBuiltInDreamPrompts(actual: DreamPrompts) !void {
         chat_title_prompt_prefix,
         extract_prompt_prefix,
         names_prompt_prefix,
+        lines_prompt_prefix,
+        about_prompt_prefix,
     );
 }
 
@@ -3142,6 +3345,8 @@ test "the built-in prefixes are already in the form a prompt file is normalized 
         chat_title_prompt_prefix,
         extract_prompt_prefix,
         names_prompt_prefix,
+        lines_prompt_prefix,
+        about_prompt_prefix,
     };
     for (builtins) |builtin_prompt| {
         const text = (try normalizeDreamPrompt(allocator, builtin_prompt)).?;
@@ -3171,7 +3376,7 @@ test "resolveDreamPrompts ignores the variable when the build has no automation"
 
     // The same folder does replace the prompts when the build has automation.
     const on = resolveDreamPrompts(true, std.testing.io, arena.allocator(), &env);
-    try expectDreamPrompts(on, "Replaced.\n\n", "Replaced.\n\n", "Replaced.\n\n", "Replaced.\n\n", "Replaced.\n\n");
+    try expectDreamPrompts(on, "Replaced.\n\n", "Replaced.\n\n", "Replaced.\n\n", "Replaced.\n\n", "Replaced.\n\n", "Replaced.\n\n", "Replaced.\n\n");
 }
 
 test "resolveDreamPrompts keeps the built-ins when the variable is unset or empty" {
@@ -3207,6 +3412,8 @@ test "a folder with only summary.md replaces only the summary prompt" {
         chat_title_prompt_prefix,
         extract_prompt_prefix,
         names_prompt_prefix,
+        lines_prompt_prefix,
+        about_prompt_prefix,
     );
 }
 
@@ -3218,6 +3425,8 @@ test "each prompt file replaces its own prompt" {
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "chat-title.md", .data = "C\n\n\n" });
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "extract.md", .data = "D\r\n" });
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "names.md", .data = "E\n" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "lines.md", .data = "F\n" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "about.md", .data = "G" });
     var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const folder = try dreamPromptsTmpPath(&tmp, &path_buf);
 
@@ -3228,7 +3437,7 @@ test "each prompt file replaces its own prompt" {
     defer arena.deinit();
 
     const prompts = resolveDreamPrompts(true, std.testing.io, arena.allocator(), &env);
-    try expectDreamPrompts(prompts, "A\n\n", "B\n\n", "C\n\n", "D\n\n", "E\n\n");
+    try expectDreamPrompts(prompts, "A\n\n", "B\n\n", "C\n\n", "D\n\n", "E\n\n", "F\n\n", "G\n\n");
 }
 
 test "a file that holds a built-in prompt gives back that built-in" {
@@ -3313,6 +3522,8 @@ test "a prompt file that cannot be used keeps its built-in and leaves the others
         chat_title_prompt_prefix,
         "Extract less.\n\n",
         names_prompt_prefix,
+        lines_prompt_prefix,
+        about_prompt_prefix,
     );
 }
 

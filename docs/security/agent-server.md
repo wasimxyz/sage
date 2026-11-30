@@ -21,7 +21,7 @@ How the agent gets the token depends on how it started:
 
 ## Routes
 
-In a build with memory off, the memory routes return `404`.
+In a build with memory off, the memory routes return `404`, including `GET /memory/about` and `POST /memory/topics/search`.
 
 - `GET /health`: confirms the server is up. It still needs the token.
 - `GET /features`: reports whether this build has memory on
@@ -45,6 +45,13 @@ In a build with memory off, the memory routes return `404`.
 - `GET /memory/profile`: the newest profile facts, up to 50. Each fact includes `sourceType` and `sourceId`.
 - `POST /memory/facts/search`: ranked search over facts, with the same body as journal search. Each result includes `sourceType` and `sourceId`. Facts that score under 0.52 are left out and counted in `belowCutoff`, and the query carries no prefix. Facts are found by meaning only, so this route answers `503` when Ollama cannot embed the query.
 - `POST /memory/events/search`: ranked search over dated events, with the same body as journal search. Each result includes `sourceType` and `sourceId`. Events that score under 0.52 are left out and counted in `belowCutoff`, and the query carries no prefix.
+
+- `GET /memory/about`: the About you page, as `{ "text" }`. The text is built in code from the lines that 2 or more sources say, the lines you wrote or pinned, and your note, as [Memories](../agent/memories.md#the-text-of-a-page) explains. It is an empty string when the page has nothing.
+- `POST /memory/topics/search`: the pages of the topics a query names or is close to. The body is `{ "query", "limit" }`, with the same optional `embedding` as journal search, which must carry the query prefix. The answer is `{ "results": [{ "topicId", "name", "kind", "pageText", "score" }], "belowCutoff", "keywordOnly" }`, best first.
+  - A topic matches when its name or one of its other names is in the query as a whole word. A name that starts with a capital must match the capitals, so Will is not the verb in “I will”. Its `score` is 1.
+  - A topic also matches by meaning. Its best line is compared with the query, and a line that scores under 0.52 is left out and counted in `belowCutoff`. The `score` is that cosine. The floor is a starting value, and it has not been measured on lines.
+  - A hidden topic and a hidden line never match.
+  - When Ollama cannot embed the query, the route still answers 200 with the topics found by name, and adds `"keywordOnly":true`.
 
 While Sage is locked, the search, fetch, chat, memory, and instruction routes return `409` with `{ "error": "locked" }`. The agent then asks you to unlock Sage.
 

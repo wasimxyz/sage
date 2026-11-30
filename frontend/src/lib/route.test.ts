@@ -17,33 +17,76 @@ import {
 
 const newChat = { chat: "new", section: "chat" } as const;
 
-test("parseHash maps memories hashes onto Facts and Events", () => {
-  assert.deepEqual(parseHash("#/memories"), {
+const aboutRoute = {
+  section: "memories",
+  tab: "about",
+  topicId: null,
+} as const;
+const topicsRoute = {
+  section: "memories",
+  tab: "topics",
+  topicId: null,
+} as const;
+
+test("parseHash maps memories hashes onto About you and Topics", () => {
+  assert.deepEqual(parseHash("#/memories"), aboutRoute);
+  assert.deepEqual(parseHash("#/memories/about"), aboutRoute);
+  assert.deepEqual(parseHash("#/memories/topics"), topicsRoute);
+});
+
+test("the old Facts, Profile, and Events hashes land on the tab that replaced them", () => {
+  assert.deepEqual(parseHash("#/memories/facts"), aboutRoute);
+  assert.deepEqual(parseHash("#/memories/profile"), aboutRoute);
+  assert.deepEqual(parseHash("#/memories/events"), topicsRoute);
+});
+
+test("parseHash opens a topic's pane for /memories/topics/:id", () => {
+  assert.deepEqual(parseHash("#/memories/topics/7"), {
     section: "memories",
-    tab: "facts",
+    tab: "topics",
+    topicId: 7,
   });
-  assert.deepEqual(parseHash("#/memories/facts"), {
+  assert.deepEqual(parseHash("#/memories/topics/7/"), {
     section: "memories",
-    tab: "facts",
+    tab: "topics",
+    topicId: 7,
   });
-  assert.deepEqual(parseHash("#/memories/profile"), {
+  assert.deepEqual(parseHash("/memories/topics/12"), {
     section: "memories",
-    tab: "facts",
-  });
-  assert.deepEqual(parseHash("#/memories/events"), {
-    section: "memories",
-    tab: "events",
+    tab: "topics",
+    topicId: 12,
   });
 });
 
+test("a topic id must be a whole number above zero, and only Topics goes three deep", () => {
+  for (const hash of [
+    "#/memories/topics/0",
+    "#/memories/topics/-3",
+    "#/memories/topics/abc",
+    "#/memories/topics/07",
+    "#/memories/topics/1.5",
+    "#/memories/topics/7/extra",
+    "#/memories/about/7",
+    "#/memories/facts/7",
+    "#/memories/events/7",
+    "#/memories/7/topics",
+    "#/journal/7/extra",
+    "#/chat/7/extra",
+    "#/settings/data/extra",
+  ]) {
+    assert.deepEqual(parseHash(hash), newChat, hash);
+  }
+});
+
 test("routeForMemoryFeature sends memory routes to a new chat only when disabled", () => {
+  assert.deepEqual(routeForMemoryFeature(topicsRoute, false), newChat);
+  assert.deepEqual(routeForMemoryFeature(topicsRoute, true), topicsRoute);
   assert.deepEqual(
-    routeForMemoryFeature({ section: "memories", tab: "events" }, false),
+    routeForMemoryFeature(
+      { section: "memories", tab: "topics", topicId: 4 },
+      false
+    ),
     newChat
-  );
-  assert.deepEqual(
-    routeForMemoryFeature({ section: "memories", tab: "events" }, true),
-    { section: "memories", tab: "events" }
   );
   assert.deepEqual(
     routeForMemoryFeature({ entryId: null, section: "journal" }, false),
@@ -80,7 +123,7 @@ test("Sage opens on a new chat, and bad hashes land there too", () => {
     "#",
     "#/",
     "#/nowhere",
-    "#/memories/topics",
+    "#/memories/nowhere",
     "#/memories/facts/extra",
   ]) {
     assert.deepEqual(parseHash(hash), newChat, hash);
@@ -104,27 +147,77 @@ test("parseHash opens a new entry for /journal and an entry for /journal/:id", (
   assert.deepEqual(parseHash("#/journal/0"), newChat);
 });
 
-test("toHash writes Facts as /memories and Events with a suffix", () => {
-  assert.equal(toHash({ section: "memories", tab: "facts" }), "/memories");
+test("toHash writes About you as /memories, Topics with a suffix, and a topic's pane with its id", () => {
+  assert.equal(toHash(aboutRoute), "/memories");
+  assert.equal(toHash(topicsRoute), "/memories/topics");
   assert.equal(
-    toHash({ section: "memories", tab: "events" }),
-    "/memories/events"
+    toHash({ section: "memories", tab: "topics", topicId: 9 }),
+    "/memories/topics/9"
   );
-  assert.equal(toHash(parseHash("#/memories/profile")), "/memories");
-  assert.equal(toHash(parseHash("#/memories/facts")), "/memories");
 });
 
-test("routeFromState keeps the Memories tab", () => {
+test("toHash and parseHash round-trip every Memories route", () => {
+  for (const route of [
+    aboutRoute,
+    topicsRoute,
+    { section: "memories", tab: "topics", topicId: 3 },
+    { section: "memories", tab: "topics", topicId: 4821 },
+  ] as const) {
+    assert.deepEqual(parseHash(`#${toHash(route)}`), route, toHash(route));
+  }
+});
+
+test("old Memories hashes rewrite to the new address", () => {
+  assert.equal(toHash(parseHash("#/memories/profile")), "/memories");
+  assert.equal(toHash(parseHash("#/memories/facts")), "/memories");
+  assert.equal(toHash(parseHash("#/memories/about")), "/memories");
+  assert.equal(toHash(parseHash("#/memories/events")), "/memories/topics");
+});
+
+test("routesEqual tells one open topic from another", () => {
+  assert.equal(
+    routesEqual(
+      { section: "memories", tab: "topics", topicId: 3 },
+      { section: "memories", tab: "topics", topicId: 3 }
+    ),
+    true
+  );
+  assert.equal(
+    routesEqual(
+      { section: "memories", tab: "topics", topicId: 3 },
+      { section: "memories", tab: "topics", topicId: 4 }
+    ),
+    false
+  );
+  assert.equal(
+    routesEqual(
+      { section: "memories", tab: "topics", topicId: 3 },
+      topicsRoute
+    ),
+    false
+  );
+});
+
+test("routeFromState keeps the Memories tab and the open topic", () => {
+  const base = {
+    chatId: null,
+    entryId: null,
+    section: "memories",
+    settingsOpen: false,
+    settingsTab: "agent",
+  } as const;
   assert.deepEqual(
-    routeFromState({
-      chatId: null,
-      entryId: null,
-      memoriesTab: "facts",
-      section: "memories",
-      settingsOpen: false,
-      settingsTab: "agent",
-    }),
-    { section: "memories", tab: "facts" }
+    routeFromState({ ...base, memoriesTab: "about", memoriesTopicId: null }),
+    aboutRoute
+  );
+  assert.deepEqual(
+    routeFromState({ ...base, memoriesTab: "topics", memoriesTopicId: 5 }),
+    { section: "memories", tab: "topics", topicId: 5 }
+  );
+  // About you has no pane, so a stale topic id never reaches its address.
+  assert.deepEqual(
+    routeFromState({ ...base, memoriesTab: "about", memoriesTopicId: 5 }),
+    aboutRoute
   );
 });
 
@@ -165,7 +258,8 @@ test("routeFromState is Settings while its dialog is open over a screen", () => 
   const open = {
     chatId: 4,
     entryId: 9,
-    memoriesTab: "facts",
+    memoriesTab: "topics",
+    memoriesTopicId: 2,
     settingsTab: "data",
   } as const;
   for (const section of ["chat", "journal", "memories"] as const) {
@@ -189,7 +283,7 @@ test("isSettingsTab accepts only the four settings tabs", () => {
   assert.equal(isSettingsTab(null), false);
 });
 
-test("routesEqual treats Facts hashes as the same place", () => {
+test("routesEqual treats the old Memories hashes as the same place", () => {
   assert.equal(
     routesEqual(parseHash("#/memories"), parseHash("#/memories/facts")),
     true
@@ -199,16 +293,25 @@ test("routesEqual treats Facts hashes as the same place", () => {
     true
   );
   assert.equal(
+    routesEqual(parseHash("#/memories/about"), parseHash("#/memories")),
+    true
+  );
+  assert.equal(
+    routesEqual(parseHash("#/memories/topics"), parseHash("#/memories/events")),
+    true
+  );
+  assert.equal(
     routesEqual(parseHash("#/memories"), parseHash("#/memories/events")),
     false
   );
 });
 
-test("isMemoriesTab accepts only Facts and Events", () => {
-  assert.equal(isMemoriesTab("facts"), true);
-  assert.equal(isMemoriesTab("events"), true);
+test("isMemoriesTab accepts only About you and Topics", () => {
+  assert.equal(isMemoriesTab("about"), true);
+  assert.equal(isMemoriesTab("topics"), true);
+  assert.equal(isMemoriesTab("facts"), false);
+  assert.equal(isMemoriesTab("events"), false);
   assert.equal(isMemoriesTab("profile"), false);
-  assert.equal(isMemoriesTab("topics"), false);
   assert.equal(isMemoriesTab(null), false);
 });
 
@@ -235,7 +338,8 @@ test("toHash writes each chat view and parses back to the same place", () => {
 
 test("routeFromState shows the chat or entry each tab has open", () => {
   const base = {
-    memoriesTab: "facts",
+    memoriesTab: "about",
+    memoriesTopicId: null,
     settingsOpen: false,
     settingsTab: "agent",
   } as const;

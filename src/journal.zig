@@ -503,6 +503,7 @@ pub const migrations = [_]native_sdk.relational_store.Migration{
     .{ .version = 26, .name = "chat_session_end", .sql = @embedFile("schema/0026_chat_session_end.sql") },
     .{ .version = 27, .name = "embed_prefixes", .sql = @embedFile("schema/0027_embed_prefixes.sql") },
     .{ .version = 28, .name = "topics", .sql = @embedFile("schema/0028_topics.sql") },
+    .{ .version = 29, .name = "topic_lines", .sql = @embedFile("schema/0029_topic_lines.sql") },
 };
 
 /// Shipped Chat system prompt. Settings shows this read-only. The build
@@ -565,6 +566,10 @@ pub const DreamItem = struct {
     /// read it, and `topics.names_version` has moved since. A source with this
     /// and not `needs_memory_extraction` gets the names step alone.
     needs_names: bool = false,
+    /// A memory build only. True when the source's About you lines are due, as
+    /// `needs_names` says for names: its text changed, or no Dream has read it
+    /// with the current `topics.about_version`.
+    needs_about: bool = false,
 };
 
 pub const ConversationText = struct {
@@ -580,6 +585,10 @@ pub const ConversationText = struct {
     /// this, so a fact Sage repeated from memory is not saved again with the
     /// chat as its source.
     user_text: []u8,
+    /// The local day of each User message, as spans of `user_text`: each ends where
+    /// its message does. A message with no time takes `mentioned_on`. Caller frees
+    /// the slice via the store allocator.
+    user_days: []topics_mod.DaySpan = &.{},
     recent: []u8,
     title_locked: bool = false,
 };
@@ -976,7 +985,8 @@ pub const Store = struct {
         return rows.toOwnedSlice();
     }
 
-    /// How many sources `listPendingDream` would return, without building the list.
+    /// How many sources `listPendingDream` would return, without building the list,
+    /// and how many mentions `listPendingLines` would return after them.
     pub fn countPendingDream(self: *Store, memory: bool) !usize {
         var counts = CountRows{};
         const outcome = self.db.query(
@@ -986,7 +996,10 @@ pub const Store = struct {
             CountRows.collect,
         );
         if (outcome != .ok or counts.failed or !counts.found) return error.SqliteQueryFailed;
-        return @intCast(counts.value);
+        // The mentions whose lines are due count too, so the sidebar dot and the
+        // progress match a run, which does that work after the sources.
+        const lines = try self.countPendingLines(memory);
+        return @as(usize, @intCast(counts.value)) + lines;
     }
 
     pub fn entryEmbeddingsStale(self: *Store, id: i64) !bool {
@@ -3050,10 +3063,16 @@ pub const Store = struct {
                 .params = &.{ .{ .text = DreamSource.conversation.sqlName() }, .{ .integer = id } },
             },
             .{
+                .sql = delete_source_support_sql,
+                .params = &.{ .{ .text = DreamSource.conversation.sqlName() }, .{ .integer = id } },
+            },
+            .{ .sql = delete_unsupported_lines_sql },
+            .{
                 .sql = delete_source_mentions_sql,
                 .params = &.{ .{ .text = DreamSource.conversation.sqlName() }, .{ .integer = id } },
             },
             .{ .sql = delete_empty_topics_sql },
+            .{ .sql = delete_orphan_notes_sql },
             .{
                 .sql = "INSERT OR IGNORE INTO chat_session_end (session_id) SELECT ?1 WHERE ?2 = 1 AND length(?1) > 0;",
                 .params = &.{ .{ .text = session_id orelse "" }, .{ .integer = @intFromBool(end_session) } },
@@ -3607,10 +3626,16 @@ pub const Store = struct {
                 .params = &.{ .{ .text = DreamSource.entry.sqlName() }, .{ .integer = id } },
             },
             .{
+                .sql = delete_source_support_sql,
+                .params = &.{ .{ .text = DreamSource.entry.sqlName() }, .{ .integer = id } },
+            },
+            .{ .sql = delete_unsupported_lines_sql },
+            .{
                 .sql = delete_source_mentions_sql,
                 .params = &.{ .{ .text = DreamSource.entry.sqlName() }, .{ .integer = id } },
             },
             .{ .sql = delete_empty_topics_sql },
+            .{ .sql = delete_orphan_notes_sql },
         });
         if (outcome != .ok) return error.SqliteWriteFailed;
         self.clearTopicNames();
@@ -3637,6 +3662,9 @@ pub const Store = struct {
             .{ .sql = "DELETE FROM chat_session_end;", .params = &.{} },
             .{ .sql = "DELETE FROM semantic_fact;", .params = &.{} },
             .{ .sql = "DELETE FROM episodic_event;", .params = &.{} },
+            .{ .sql = "DELETE FROM topic_line_source;", .params = &.{} },
+            .{ .sql = "DELETE FROM topic_line;", .params = &.{} },
+            .{ .sql = "DELETE FROM topic_note;", .params = &.{} },
             .{ .sql = "DELETE FROM topic_mention;", .params = &.{} },
             .{ .sql = "DELETE FROM topic_alias;", .params = &.{} },
             .{ .sql = "DELETE FROM topic;", .params = &.{} },
@@ -3669,7 +3697,9 @@ pub const Store = struct {
             \\    (SELECT count(*) FROM chat_summary) AS embeddings,
             \\  (SELECT count(*) FROM semantic_fact WHERE hidden = 0) +
             \\    (SELECT count(*) FROM episodic_event WHERE hidden = 0) +
-            \\    (SELECT count(*) FROM topic WHERE hidden = 0) AS memories;
+            \\    (SELECT count(*) FROM topic WHERE hidden = 0) +
+            \\    (SELECT count(*) FROM topic_line WHERE hidden = 0) +
+            \\    (SELECT count(*) FROM topic_note) AS memories;
         ,
             &.{},
             &rows,
@@ -3715,8 +3745,11 @@ pub const Store = struct {
             .{ .sql = "DELETE FROM journal_entry;", .params = &.{} },
             .{ .sql = "DELETE FROM semantic_fact WHERE source_type = 'entry';", .params = &.{} },
             .{ .sql = "DELETE FROM episodic_event WHERE source_type = 'entry';", .params = &.{} },
+            .{ .sql = "DELETE FROM topic_line_source WHERE source_type = 'entry';", .params = &.{} },
+            .{ .sql = delete_unsupported_lines_sql },
             .{ .sql = "DELETE FROM topic_mention WHERE source_type = 'entry';", .params = &.{} },
             .{ .sql = delete_empty_topics_sql },
+            .{ .sql = delete_orphan_notes_sql },
             .{ .sql = "DELETE FROM dream_state WHERE source_type = 'entry';", .params = &.{} },
         });
         if (outcome != .ok) return error.SqliteWriteFailed;
@@ -3736,8 +3769,11 @@ pub const Store = struct {
             .{ .sql = "DELETE FROM chat_session_end;", .params = &.{} },
             .{ .sql = "DELETE FROM semantic_fact WHERE source_type = 'conversation';", .params = &.{} },
             .{ .sql = "DELETE FROM episodic_event WHERE source_type = 'conversation';", .params = &.{} },
+            .{ .sql = "DELETE FROM topic_line_source WHERE source_type = 'conversation';", .params = &.{} },
+            .{ .sql = delete_unsupported_lines_sql },
             .{ .sql = "DELETE FROM topic_mention WHERE source_type = 'conversation';", .params = &.{} },
             .{ .sql = delete_empty_topics_sql },
+            .{ .sql = delete_orphan_notes_sql },
             .{ .sql = "DELETE FROM dream_state WHERE source_type = 'conversation';", .params = &.{} },
         });
         if (outcome != .ok) return error.SqliteWriteFailed;
@@ -3762,6 +3798,9 @@ pub const Store = struct {
         const outcome = self.db.exec(&.{
             .{ .sql = "DELETE FROM semantic_fact;", .params = &.{} },
             .{ .sql = "DELETE FROM episodic_event;", .params = &.{} },
+            .{ .sql = "DELETE FROM topic_line_source;", .params = &.{} },
+            .{ .sql = "DELETE FROM topic_line;", .params = &.{} },
+            .{ .sql = "DELETE FROM topic_note;", .params = &.{} },
             .{ .sql = "DELETE FROM topic_mention;", .params = &.{} },
             .{ .sql = "DELETE FROM topic_alias;", .params = &.{} },
             .{ .sql = "DELETE FROM topic;", .params = &.{} },
@@ -3801,6 +3840,9 @@ pub const Store = struct {
             .{ .sql = "DELETE FROM journal_entry;", .params = &.{} },
             .{ .sql = "DELETE FROM semantic_fact;", .params = &.{} },
             .{ .sql = "DELETE FROM episodic_event;", .params = &.{} },
+            .{ .sql = "DELETE FROM topic_line_source;", .params = &.{} },
+            .{ .sql = "DELETE FROM topic_line;", .params = &.{} },
+            .{ .sql = "DELETE FROM topic_note;", .params = &.{} },
             .{ .sql = "DELETE FROM topic_mention;", .params = &.{} },
             .{ .sql = "DELETE FROM topic_alias;", .params = &.{} },
             .{ .sql = "DELETE FROM topic;", .params = &.{} },
@@ -4583,6 +4625,14 @@ pub const Store = struct {
         const source_name = source.sqlName();
 
         var statements = std.ArrayList(relational.Statement).empty;
+        // What this source says on a topic's page is read again, so its support
+        // goes first, and a line nothing else supports goes with it. What it says
+        // about you is the About you step's to read again, not this one's.
+        try statements.append(a, .{
+            .sql = delete_source_topic_support_sql,
+            .params = try a.dupe(relational.Value, &.{ .{ .text = source_name }, .{ .integer = source_id } }),
+        });
+        try statements.append(a, .{ .sql = delete_unsupported_lines_sql });
         try statements.append(a, .{
             .sql = delete_source_mentions_sql,
             .params = try a.dupe(relational.Value, &.{ .{ .text = source_name }, .{ .integer = source_id } }),
@@ -4688,6 +4738,7 @@ pub const Store = struct {
             .params = try a.dupe(relational.Value, &.{ .{ .text = source_name }, .{ .integer = source_id }, .{ .integer = topics_mod.names_version } }),
         });
         try statements.append(a, .{ .sql = delete_empty_topics_sql });
+        try statements.append(a, .{ .sql = delete_orphan_notes_sql });
 
         if (statements.items.len > relational.max_exec_statements) return error.TooManyChunks;
         const outcome = self.db.exec(statements.items);
@@ -4738,8 +4789,1198 @@ pub const Store = struct {
     }
 
     /// The highest topic id Sage has given out, which no topic is given again.
-    fn topicLastId(self: *Store) !i64 {
+    pub fn topicLastId(self: *Store) !i64 {
         return self.countDataRows("SELECT last_id AS n FROM topic_id_counter WHERE slot = 1;");
+    }
+
+    // --- Lines on topic pages and on About you ---
+
+    fn sealIn(self: *Store, a: std.mem.Allocator, aad: []const u8, plaintext: []const u8) ![]const u8 {
+        if (self.vault) |v| return v.encryptField(a, aad, plaintext);
+        return a.dupe(u8, plaintext);
+    }
+
+    fn openIn(self: *Store, a: std.mem.Allocator, aad: []const u8, stored: []const u8) ![]const u8 {
+        if (self.vault) |v| return v.decryptField(a, aad, stored);
+        return a.dupe(u8, stored);
+    }
+
+    fn queryGrid(self: *Store, sql: []const u8, params: []const native_sdk.relational_store.Value) !Grid {
+        var grid = Grid.init(self.allocator);
+        errdefer grid.deinit();
+        const outcome = self.db.query(sql, params, &grid, Grid.collect);
+        if (outcome != .ok) return error.SqliteQueryFailed;
+        if (grid.failed) return error.SqlitePageFailed;
+        return grid;
+    }
+
+    /// Every line of a topic, or of About you when `topic_id` is null, hidden ones
+    /// too, with its text opened and its vector decoded, a page at a time. Lives in
+    /// `a`.
+    fn loadExistingLines(self: *Store, a: std.mem.Allocator, topic_id: ?i64) ![]topics_mod.ExistingLine {
+        var out = std.ArrayList(topics_mod.ExistingLine).empty;
+        var last_id: i64 = 0;
+        while (true) {
+            var grid = try self.queryGrid(
+                "SELECT id, text, origin, pinned, origin_text, embedding, hidden FROM topic_line WHERE topic_id IS ?1 AND id > ?2 ORDER BY id LIMIT 32;",
+                &.{ topicParam(topic_id), .{ .integer = last_id } },
+            );
+            defer grid.deinit();
+            if (grid.len() == 0) break;
+            for (0..grid.len()) |row| {
+                const id = grid.int(row, "id");
+                last_id = id;
+                var aad: [96]u8 = undefined;
+                const text = try self.openIn(a, vault_mod.aadTopicLineText(&aad, id), grid.text(row, "text"));
+                var origin: []const u8 = "";
+                const stored_origin = grid.text(row, "origin_text");
+                if (stored_origin.len > 0) {
+                    var origin_aad: [96]u8 = undefined;
+                    origin = try self.openIn(a, vault_mod.aadTopicLineOrigin(&origin_aad, id), stored_origin);
+                }
+                const blob = grid.text(row, "embedding");
+                const vector: ?[]const f32 = if (blob.len >= 4) (decodeVectorAlloc(a, blob) catch null) else null;
+                try out.append(a, .{
+                    .id = id,
+                    .hidden = grid.int(row, "hidden") != 0,
+                    .text = text,
+                    .origin_text = origin,
+                    .vector = vector,
+                    .plain = std.mem.eql(u8, grid.text(row, "origin"), "dream") and grid.int(row, "pinned") == 0,
+                });
+            }
+        }
+        return out.toOwnedSlice(a);
+    }
+
+    /// Replace what one source says on a topic's page, or on About you, with
+    /// `candidates`, which have passed `topics.parseLines` and carry their vectors.
+    /// In one write, this:
+    ///
+    /// - deletes the source's support for the scope's lines,
+    /// - adds the source, its day, and its quote as support to each existing line
+    ///   a candidate matches under `topics.planMerge`, and inserts the rest as new
+    ///   lines with this source as their only support,
+    /// - drops a candidate that repeats a hidden line,
+    /// - deletes each Dream line left with no support, unless it is pinned or
+    ///   hidden, and
+    /// - marks the mention, or the source's About you step, as read.
+    ///
+    /// Nothing is written, and the answer is `.stale`, when the source was saved or
+    /// deleted since `expected_updated_at`, or the topic was edited (its `version`
+    /// moved), hidden, deleted, or no longer mentioned by the source. Only the loop
+    /// thread calls this.
+    pub fn replaceLines(
+        self: *Store,
+        scope: LineScope,
+        source: DreamSource,
+        source_id: i64,
+        expected_updated_at: []const u8,
+        candidates: []const LineCandidate,
+    ) !LineWrite {
+        const current = self.sourceUpdatedAt(source, source_id) catch |err| switch (err) {
+            error.NotFound => return .{ .outcome = .stale },
+            else => return err,
+        };
+        defer self.allocator.free(current);
+        if (!std.mem.eql(u8, current, expected_updated_at)) return .{ .outcome = .stale };
+
+        const source_name = source.sqlName();
+        if (scope == .topic) {
+            var topic = try self.queryGrid(
+                "SELECT version, hidden FROM topic WHERE id = ?1;",
+                &.{.{ .integer = scope.topic.id }},
+            );
+            defer topic.deinit();
+            if (topic.len() == 0 or topic.int(0, "hidden") != 0 or topic.int(0, "version") != scope.topic.version) {
+                return .{ .outcome = .stale };
+            }
+            var mention = try self.queryGrid(
+                "SELECT 1 AS n FROM topic_mention WHERE topic_id = ?1 AND source_type = ?2 AND source_id = ?3;",
+                &.{ .{ .integer = scope.topic.id }, .{ .text = source_name }, .{ .integer = source_id } },
+            );
+            defer mention.deinit();
+            if (mention.len() == 0) return .{ .outcome = .stale };
+        }
+
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const relational = native_sdk.relational_store;
+        const topic_id: ?i64 = switch (scope) {
+            .about => null,
+            .topic => |topic| topic.id,
+        };
+
+        const existing = try self.loadExistingLines(a, topic_id);
+        const fresh = try a.alloc(topics_mod.NewLine, candidates.len);
+        for (candidates, fresh) |candidate, *slot| slot.* = .{ .text = candidate.text, .vector = candidate.vector };
+        const actions = try topics_mod.planMerge(a, existing, fresh);
+
+        var statements = std.ArrayList(relational.Statement).empty;
+        try statements.append(a, .{
+            .sql = "DELETE FROM topic_line_source WHERE source_type = ?1 AND source_id = ?2 AND line_id IN " ++
+                "(SELECT id FROM topic_line WHERE topic_id IS ?3);",
+            .params = try a.dupe(relational.Value, &.{ .{ .text = source_name }, .{ .integer = source_id }, topicParam(topic_id) }),
+        });
+
+        var next_id = try self.maxTableId("topic_line") + 1;
+        var written: LineWrite = .{ .outcome = .written };
+        for (candidates, actions) |candidate, action| {
+            var line_id: i64 = 0;
+            switch (action) {
+                .drop => continue,
+                .support => |existing_id| {
+                    line_id = existing_id;
+                    written.supported += 1;
+                },
+                .insert => {
+                    line_id = next_id;
+                    next_id += 1;
+                    var aad: [96]u8 = undefined;
+                    try statements.append(a, .{
+                        .sql = "INSERT INTO topic_line (id, topic_id, text, embedding, origin) VALUES (?1, ?2, ?3, ?4, 'dream');",
+                        .params = try a.dupe(relational.Value, &.{
+                            .{ .integer = line_id },
+                            topicParam(topic_id),
+                            .{ .text = try self.sealIn(a, vault_mod.aadTopicLineText(&aad, line_id), candidate.text) },
+                            .{ .blob = try encodeVector(a, candidate.vector) },
+                        }),
+                    });
+                    written.inserted += 1;
+                },
+            }
+            var quote_aad: [160]u8 = undefined;
+            try statements.append(a, .{
+                .sql = "INSERT OR IGNORE INTO topic_line_source (line_id, source_type, source_id, said_on, quote) VALUES (?1, ?2, ?3, ?4, ?5);",
+                .params = try a.dupe(relational.Value, &.{
+                    .{ .integer = line_id },
+                    .{ .text = source_name },
+                    .{ .integer = source_id },
+                    .{ .text = candidate.said_on },
+                    .{ .text = try self.sealIn(a, vault_mod.aadTopicLineQuote(&quote_aad, line_id, source_name, source_id), candidate.quote) },
+                }),
+            });
+        }
+        try statements.append(a, .{ .sql = delete_unsupported_lines_sql });
+        switch (scope) {
+            .topic => |topic| try statements.append(a, .{
+                .sql = "UPDATE topic_mention SET lines_at = " ++ now_sql ++ " WHERE topic_id = ?1 AND source_type = ?2 AND source_id = ?3;",
+                .params = try a.dupe(relational.Value, &.{ .{ .integer = topic.id }, .{ .text = source_name }, .{ .integer = source_id } }),
+            }),
+            .about => try statements.append(a, .{
+                .sql = "UPDATE dream_state SET about_version = ?3 WHERE source_type = ?1 AND source_id = ?2;",
+                .params = try a.dupe(relational.Value, &.{ .{ .text = source_name }, .{ .integer = source_id }, .{ .integer = topics_mod.about_version } }),
+            }),
+        }
+
+        if (statements.items.len > relational.max_exec_statements) return error.TooManyChunks;
+        if (self.db.exec(statements.items) != .ok) return error.SqliteWriteFailed;
+        return written;
+    }
+
+    /// Put a source back to unread by the About you step, so it is pending for the
+    /// next Dream. The source's other Dream state stays.
+    pub fn resetAbout(self: *Store, source: DreamSource, source_id: i64) !void {
+        const outcome = self.db.exec(&.{.{
+            .sql = "UPDATE dream_state SET about_version = 0 WHERE source_type = ?1 AND source_id = ?2;",
+            .params = &.{ .{ .text = source.sqlName() }, .{ .integer = source_id } },
+        }});
+        if (outcome != .ok) return error.SqliteWriteFailed;
+    }
+
+    /// Put a mention back to unread by the lines step, so it is pending for the
+    /// next Dream.
+    pub fn resetLines(self: *Store, item: LineItem) !void {
+        const outcome = self.db.exec(&.{.{
+            .sql = "UPDATE topic_mention SET lines_at = NULL WHERE topic_id = ?1 AND source_type = ?2 AND source_id = ?3;",
+            .params = &.{ .{ .integer = item.topic_id }, .{ .text = item.source.sqlName() }, .{ .integer = item.id } },
+        }});
+        if (outcome != .ok) return error.SqliteWriteFailed;
+    }
+
+    /// The mentions whose lines are due, `dream_pending_limit` at a time, ordered
+    /// by topic, then entries before chats. A mention is due when its topic has a
+    /// page, which is a topic that is not hidden and is mentioned by
+    /// `topics.page_min_sources` sources or is pinned, and its excerpt has not been
+    /// turned into lines since the source was saved. A mention whose source still
+    /// waits on the names step is not due, because that step replaces it. It is
+    /// always empty when `memory` is false. Caller frees the slice via the store
+    /// allocator.
+    pub fn listPendingLines(self: *Store, memory: bool) ![]LineItem {
+        return self.listPendingLinesAfter(null, memory);
+    }
+
+    pub fn listPendingLinesAfter(self: *Store, after: ?LineItem, memory: bool) ![]LineItem {
+        const after_topic: i64 = if (after) |item| item.topic_id else 0;
+        const after_rank: i64 = if (after) |item| dreamSourceRank(item.source) else -1;
+        const after_id: i64 = if (after) |item| item.id else 0;
+        var grid = try self.queryGrid(line_pending_batch_sql, &.{
+            .{ .integer = @intFromBool(memory) },
+            .{ .integer = after_topic },
+            .{ .integer = after_rank },
+            .{ .integer = after_id },
+        });
+        defer grid.deinit();
+        var items = try self.allocator.alloc(LineItem, grid.len());
+        var count: usize = 0;
+        errdefer self.allocator.free(items);
+        for (0..grid.len()) |row| {
+            const source = DreamSource.parse(grid.text(row, "source_type")) orelse continue;
+            items[count] = .{ .topic_id = grid.int(row, "topic_id"), .source = source, .id = grid.int(row, "source_id") };
+            count += 1;
+        }
+        return self.allocator.realloc(items, count);
+    }
+
+    /// How many mentions `listPendingLines` would return in all.
+    pub fn countPendingLines(self: *Store, memory: bool) !usize {
+        var counts = CountRows{};
+        const outcome = self.db.query(
+            "SELECT COUNT(*) AS n FROM (" ++ line_pending_select ++ ");",
+            &.{.{ .integer = @intFromBool(memory) }},
+            &counts,
+            CountRows.collect,
+        );
+        if (outcome != .ok or counts.failed or !counts.found) return error.SqliteQueryFailed;
+        return @intCast(counts.value);
+    }
+
+    /// What a lines job needs to know about its topic and mention, read on the loop
+    /// thread: the topic's name and other names, opened, its `version`, and the day
+    /// the mention is dated. Null when the topic is gone or hidden, or the mention
+    /// is. Lives in `a`.
+    pub fn lineHead(self: *Store, a: std.mem.Allocator, item: LineItem) !?LineHead {
+        var head = try self.queryGrid(
+            "SELECT topic.name AS name, topic.version AS version, topic.hidden AS hidden, topic_mention.mentioned_on AS mentioned_on " ++
+                "FROM topic JOIN topic_mention ON topic_mention.topic_id = topic.id " ++
+                "WHERE topic.id = ?1 AND topic_mention.source_type = ?2 AND topic_mention.source_id = ?3;",
+            &.{ .{ .integer = item.topic_id }, .{ .text = item.source.sqlName() }, .{ .integer = item.id } },
+        );
+        defer head.deinit();
+        if (head.len() == 0 or head.int(0, "hidden") != 0) return null;
+        var aad: [96]u8 = undefined;
+        const name = try self.openIn(a, vault_mod.aadTopicName(&aad, item.topic_id), head.text(0, "name"));
+        const mentioned_on = try a.dupe(u8, head.text(0, "mentioned_on"));
+        const version = head.int(0, "version");
+
+        var others = std.ArrayList([]const u8).empty;
+        var aliases = try self.queryGrid(
+            "SELECT id, alias FROM topic_alias WHERE topic_id = ?1 ORDER BY id LIMIT 64;",
+            &.{.{ .integer = item.topic_id }},
+        );
+        defer aliases.deinit();
+        for (0..aliases.len()) |row| {
+            var alias_aad: [96]u8 = undefined;
+            try others.append(a, try self.openIn(a, vault_mod.aadTopicAlias(&alias_aad, aliases.int(row, "id")), aliases.text(row, "alias")));
+        }
+        return .{ .version = version, .name = name, .others = try others.toOwnedSlice(a), .mentioned_on = mentioned_on };
+    }
+
+    // --- Pages ---
+
+    /// The text of a topic's page, or of About you when `topic_id` is null, built
+    /// in code from its lines and the person's note, with no model. Hidden lines
+    /// never show. See `topics.pageText` for the shape. Lives in `a`.
+    pub fn topicPageText(self: *Store, a: std.mem.Allocator, topic_id: ?i64) ![]const u8 {
+        var lines = std.ArrayList(topics_mod.PageLine).empty;
+        var last_id: i64 = 0;
+        while (true) {
+            var grid = try self.queryGrid(
+                "SELECT l.id AS id, l.text AS text, l.origin AS origin, l.pinned AS pinned, l.updated_at AS updated_at, " ++
+                    "(SELECT count(*) FROM topic_line_source s WHERE s.line_id = l.id) AS sources, " ++
+                    "(SELECT max(s.said_on) FROM topic_line_source s WHERE s.line_id = l.id) AS newest " ++
+                    "FROM topic_line l WHERE l.topic_id IS ?1 AND l.hidden = 0 AND l.id > ?2 ORDER BY l.id LIMIT 64;",
+                &.{ topicParam(topic_id), .{ .integer = last_id } },
+            );
+            defer grid.deinit();
+            if (grid.len() == 0) break;
+            for (0..grid.len()) |row| {
+                const id = grid.int(row, "id");
+                last_id = id;
+                var aad: [96]u8 = undefined;
+                const text = try self.openIn(a, vault_mod.aadTopicLineText(&aad, id), grid.text(row, "text"));
+                const sources: usize = @intCast(grid.int(row, "sources"));
+                const newest = grid.text(row, "newest");
+                const updated = grid.text(row, "updated_at");
+                const written = if (newest.len > 0) newest else updated[0..@min(updated.len, 10)];
+                try lines.append(a, .{
+                    .id = id,
+                    .text = text,
+                    .written = try a.dupe(u8, written),
+                    .sources = sources,
+                    .by_you = std.mem.eql(u8, grid.text(row, "origin"), "user") or grid.int(row, "pinned") != 0,
+                });
+            }
+        }
+        const note = try self.topicNote(a, topic_id orelse 0);
+        return topics_mod.pageText(a, lines.items, note, topic_id == null);
+    }
+
+    /// A topic's note, or About you's for id 0. Empty when there is none. Lives in
+    /// `a`.
+    fn topicNote(self: *Store, a: std.mem.Allocator, topic_id: i64) ![]const u8 {
+        var grid = try self.queryGrid("SELECT note FROM topic_note WHERE topic_id = ?1;", &.{.{ .integer = topic_id }});
+        defer grid.deinit();
+        if (grid.len() == 0) return "";
+        var aad: [96]u8 = undefined;
+        return self.openIn(a, vault_mod.aadTopicNote(&aad, topic_id), grid.text(0, "note"));
+    }
+
+    /// `GET /memory/about`: `{"text":"..."}`, the About you page. Empty when it has
+    /// no lines and no note.
+    pub fn writeAboutJson(self: *Store, writer: *std.Io.Writer) !void {
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        const text = try self.topicPageText(arena.allocator(), null);
+        try writer.writeAll("{\"text\":");
+        try writeJsonStringStreaming(writer, text);
+        try writer.writeByte('}');
+    }
+
+    /// `POST /memory/topics/search`: the topics whose name or other name the query
+    /// holds, then the topics whose lines are closest in meaning to `vector`, best
+    /// first. A line must reach `min_topic_line_score`. Without a vector only names
+    /// are matched, and the answer says `keywordOnly`. A hidden topic and a hidden
+    /// line never match. Each result carries the page text, built as
+    /// `topicPageText` builds it. Names are found by the rules of the names step,
+    /// so `Will` is not the verb in "I will".
+    pub fn searchTopics(self: *Store, text: []const u8, vector: ?[]const f32, limit: i64, writer: *std.Io.Writer) !void {
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const take: usize = @intCast(@max(@min(limit, 25), 1));
+
+        const Hit = struct { id: i64, name: []const u8, kind: []const u8, score: f32 };
+        var hits = std.ArrayList(Hit).empty;
+
+        // Names: every topic that is not hidden, with its other names.
+        var named = std.AutoHashMapUnmanaged(i64, void).empty;
+        {
+            var aliases_by_topic = std.AutoHashMapUnmanaged(i64, std.ArrayList([]const u8)).empty;
+            var last_alias: i64 = 0;
+            while (true) {
+                var grid = try self.queryGrid(
+                    "SELECT topic_alias.id AS id, topic_alias.topic_id AS topic_id, topic_alias.alias AS alias FROM topic_alias " ++
+                        "JOIN topic ON topic.id = topic_alias.topic_id WHERE topic.hidden = 0 AND topic_alias.id > ?1 ORDER BY topic_alias.id LIMIT 256;",
+                    &.{.{ .integer = last_alias }},
+                );
+                defer grid.deinit();
+                if (grid.len() == 0) break;
+                for (0..grid.len()) |row| {
+                    last_alias = grid.int(row, "id");
+                    var aad: [96]u8 = undefined;
+                    const alias = try self.openIn(a, vault_mod.aadTopicAlias(&aad, last_alias), grid.text(row, "alias"));
+                    const entry = try aliases_by_topic.getOrPut(a, grid.int(row, "topic_id"));
+                    if (!entry.found_existing) entry.value_ptr.* = .empty;
+                    try entry.value_ptr.append(a, alias);
+                }
+            }
+            var last_topic: i64 = 0;
+            while (true) {
+                var grid = try self.queryGrid(
+                    "SELECT id, kind, name FROM topic WHERE hidden = 0 AND id > ?1 ORDER BY id LIMIT 256;",
+                    &.{.{ .integer = last_topic }},
+                );
+                defer grid.deinit();
+                if (grid.len() == 0) break;
+                for (0..grid.len()) |row| {
+                    const id = grid.int(row, "id");
+                    last_topic = id;
+                    var aad: [96]u8 = undefined;
+                    const name = try self.openIn(a, vault_mod.aadTopicName(&aad, id), grid.text(row, "name"));
+                    var matched = topics_mod.appearsInText(text, name);
+                    if (!matched) {
+                        if (aliases_by_topic.get(id)) |others| {
+                            for (others.items) |other| {
+                                if (topics_mod.appearsInText(text, other)) matched = true;
+                            }
+                        }
+                    }
+                    if (!matched) continue;
+                    try named.put(a, id, {});
+                    try hits.append(a, .{ .id = id, .name = name, .kind = try a.dupe(u8, grid.text(row, "kind")), .score = 1.0 });
+                }
+            }
+        }
+
+        // Meaning: the best line of each topic.
+        var below_cutoff: i64 = 0;
+        if (vector) |query_vector| {
+            var best = std.AutoHashMapUnmanaged(i64, f32).empty;
+            var last_id: i64 = 0;
+            while (true) {
+                var grid = try self.queryGrid(
+                    "SELECT l.id AS id, l.topic_id AS topic_id, l.embedding AS embedding FROM topic_line l JOIN topic ON topic.id = l.topic_id " ++
+                        "WHERE l.hidden = 0 AND topic.hidden = 0 AND l.embedding IS NOT NULL AND l.id > ?1 ORDER BY l.id LIMIT 32;",
+                    &.{.{ .integer = last_id }},
+                );
+                defer grid.deinit();
+                if (grid.len() == 0) break;
+                for (0..grid.len()) |row| {
+                    last_id = grid.int(row, "id");
+                    const score = cosineSimilarityStored(query_vector, grid.text(row, "embedding")) orelse continue;
+                    if (score < min_topic_line_score) {
+                        below_cutoff += 1;
+                        continue;
+                    }
+                    const entry = try best.getOrPut(a, grid.int(row, "topic_id"));
+                    if (!entry.found_existing or entry.value_ptr.* < score) entry.value_ptr.* = score;
+                }
+            }
+            var found = best.iterator();
+            while (found.next()) |entry| {
+                const id = entry.key_ptr.*;
+                if (named.contains(id)) {
+                    // A name hit is in the list already, with a score of 1.
+                    continue;
+                }
+                var grid = try self.queryGrid("SELECT kind, name FROM topic WHERE id = ?1;", &.{.{ .integer = id }});
+                defer grid.deinit();
+                if (grid.len() == 0) continue;
+                var aad: [96]u8 = undefined;
+                const name = try self.openIn(a, vault_mod.aadTopicName(&aad, id), grid.text(0, "name"));
+                try hits.append(a, .{ .id = id, .name = name, .kind = try a.dupe(u8, grid.text(0, "kind")), .score = entry.value_ptr.* });
+            }
+        }
+
+        std.mem.sort(Hit, hits.items, {}, struct {
+            fn better(_: void, left: Hit, right: Hit) bool {
+                if (left.score != right.score) return left.score > right.score;
+                return left.id < right.id;
+            }
+        }.better);
+
+        try writer.writeAll("{\"results\":[");
+        for (hits.items[0..@min(hits.items.len, take)], 0..) |hit, index| {
+            if (index > 0) try writer.writeByte(',');
+            const page = try self.topicPageText(a, hit.id);
+            try writer.print("{{\"topicId\":{d},\"name\":", .{hit.id});
+            try writeJsonStringStreaming(writer, hit.name);
+            try writer.writeAll(",\"kind\":");
+            try writeJsonStringStreaming(writer, hit.kind);
+            try writer.writeAll(",\"pageText\":");
+            try writeJsonStringStreaming(writer, page);
+            try writer.print(",\"score\":{d:.4}}}", .{hit.score});
+        }
+        try writer.print("],\"belowCutoff\":{d},\"keywordOnly\":{}}}", .{ below_cutoff, vector == null });
+    }
+
+    // --- What the Memories screen reads and writes ---
+
+    /// `memory.topics`: every topic, hidden ones too, newest mention first. It
+    /// stops before the answer would not fit, and says `truncated`.
+    pub fn topicsList(self: *Store, output: []u8) ![]const u8 {
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+
+        var aliases = std.AutoHashMapUnmanaged(i64, std.ArrayList([]const u8)).empty;
+        var last_alias: i64 = 0;
+        while (true) {
+            var grid = try self.queryGrid(
+                "SELECT id, topic_id, alias FROM topic_alias WHERE id > ?1 ORDER BY id LIMIT 256;",
+                &.{.{ .integer = last_alias }},
+            );
+            defer grid.deinit();
+            if (grid.len() == 0) break;
+            for (0..grid.len()) |row| {
+                last_alias = grid.int(row, "id");
+                var aad: [96]u8 = undefined;
+                const alias = try self.openIn(a, vault_mod.aadTopicAlias(&aad, last_alias), grid.text(row, "alias"));
+                const entry = try aliases.getOrPut(a, grid.int(row, "topic_id"));
+                if (!entry.found_existing) entry.value_ptr.* = .empty;
+                try entry.value_ptr.append(a, alias);
+            }
+        }
+
+        var grid = try self.queryGrid(topics_list_sql, &.{});
+        defer grid.deinit();
+        var writer = std.Io.Writer.fixed(output);
+        try writer.writeAll("{\"topics\":[");
+        var truncated = false;
+        var written: usize = 0;
+        for (0..grid.len()) |row| {
+            const id = grid.int(row, "id");
+            var entry = std.Io.Writer.Allocating.init(a);
+            const w = &entry.writer;
+            var aad: [96]u8 = undefined;
+            const name = try self.openIn(a, vault_mod.aadTopicName(&aad, id), grid.text(row, "name"));
+            const pinned = grid.int(row, "pinned") != 0;
+            const hidden = grid.int(row, "hidden") != 0;
+            const source_count = grid.int(row, "source_count");
+            try w.print("{{\"id\":{d},\"kind\":", .{id});
+            try writeJsonStringStreaming(w, grid.text(row, "kind"));
+            try w.writeAll(",\"name\":");
+            try writeJsonStringStreaming(w, name);
+            try w.writeAll(",\"otherNames\":[");
+            if (aliases.get(id)) |others| {
+                for (others.items, 0..) |other, index| {
+                    if (index > 0) try w.writeByte(',');
+                    try writeJsonStringStreaming(w, other);
+                }
+            }
+            try w.print("],\"pinned\":{},\"hidden\":{},\"origin\":", .{ pinned, hidden });
+            try writeJsonStringStreaming(w, grid.text(row, "origin"));
+            try w.print(",\"sourceCount\":{d},\"lastMentionedOn\":", .{source_count});
+            if (grid.isNull(row, "last_mentioned_on")) {
+                try w.writeAll("null");
+            } else {
+                try writeJsonStringStreaming(w, grid.text(row, "last_mentioned_on"));
+            }
+            try w.print(",\"hasPage\":{},\"firstLine\":", .{!hidden and (pinned or source_count >= topics_mod.page_min_sources)});
+            if (grid.isNull(row, "first_line_id")) {
+                try w.writeAll("null");
+            } else {
+                var line_aad: [96]u8 = undefined;
+                const line = try self.openIn(a, vault_mod.aadTopicLineText(&line_aad, grid.int(row, "first_line_id")), grid.text(row, "first_line"));
+                try writeJsonStringStreaming(w, line);
+            }
+            try w.writeByte('}');
+
+            const piece = entry.written();
+            // Room for the comma, this topic, and the closing text.
+            if (writer.buffered().len + piece.len + 48 > output.len) {
+                truncated = true;
+                break;
+            }
+            if (written > 0) try writer.writeByte(',');
+            try writer.writeAll(piece);
+            written += 1;
+        }
+        try writer.print("],\"truncated\":{}}}", .{truncated});
+        return writer.buffered();
+    }
+
+    /// `memory.topic`: one topic with its lines, hidden ones too, each with the
+    /// sources that say it, plus its note and the page text. Id 0 is About you.
+    /// A topic's lines stop at 300, and a line's sources at 20, newest first. The
+    /// lines also stop before the answer would not fit, and it then says
+    /// `truncated`. Null when there is no such topic.
+    pub fn topicDetail(self: *Store, payload: []const u8, output: []u8) ![]const u8 {
+        const id = jsonI64(payload, "id") orelse return error.InvalidRequest;
+        if (id < 0) return error.InvalidRequest;
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+
+        var writer = std.Io.Writer.fixed(output);
+        const topic_scope: ?i64 = if (id == 0) null else id;
+        try writer.print("{{\"id\":{d},\"kind\":", .{id});
+        if (id == 0) {
+            try writer.writeAll("null,\"name\":\"About you\",\"otherNames\":[],\"pinned\":false,\"hidden\":false,\"origin\":null");
+        } else {
+            var head = try self.queryGrid("SELECT kind, name, origin, pinned, hidden FROM topic WHERE id = ?1;", &.{.{ .integer = id }});
+            defer head.deinit();
+            if (head.len() == 0) return error.NotFound;
+            var aad: [96]u8 = undefined;
+            const name = try self.openIn(a, vault_mod.aadTopicName(&aad, id), head.text(0, "name"));
+            try writeJsonStringStreaming(&writer, head.text(0, "kind"));
+            try writer.writeAll(",\"name\":");
+            try writeJsonStringStreaming(&writer, name);
+            try writer.writeAll(",\"otherNames\":[");
+            var aliases = try self.queryGrid("SELECT id, alias FROM topic_alias WHERE topic_id = ?1 ORDER BY id LIMIT 256;", &.{.{ .integer = id }});
+            defer aliases.deinit();
+            for (0..aliases.len()) |row| {
+                if (row > 0) try writer.writeByte(',');
+                var alias_aad: [96]u8 = undefined;
+                const alias = try self.openIn(a, vault_mod.aadTopicAlias(&alias_aad, aliases.int(row, "id")), aliases.text(row, "alias"));
+                try writeJsonStringStreaming(&writer, alias);
+            }
+            try writer.print("],\"pinned\":{},\"hidden\":{},\"origin\":", .{ head.int(0, "pinned") != 0, head.int(0, "hidden") != 0 });
+            try writeJsonStringStreaming(&writer, head.text(0, "origin"));
+        }
+
+        const note = try self.topicNote(a, id);
+        try writer.writeAll(",\"note\":");
+        try writeJsonStringStreaming(&writer, note);
+
+        // The page text goes last, so its room is kept while the lines go in.
+        var page_json = std.Io.Writer.Allocating.init(a);
+        try writeJsonStringStreaming(&page_json.writer, try self.topicPageText(a, topic_scope));
+        const closing_room = page_json.written().len + 64;
+
+        try writer.writeAll(",\"lines\":[");
+        var truncated = false;
+        var piece = std.Io.Writer.Allocating.init(a);
+        var lines = try self.queryGrid(
+            "SELECT l.id AS id, l.text AS text, l.pinned AS pinned, l.hidden AS hidden, l.origin AS origin, " ++
+                "(SELECT count(*) FROM topic_line_source s WHERE s.line_id = l.id) AS source_count " ++
+                "FROM topic_line l WHERE l.topic_id IS ?1 " ++
+                "ORDER BY COALESCE((SELECT max(s.said_on) FROM topic_line_source s WHERE s.line_id = l.id), substr(l.updated_at, 1, 10)) DESC, l.id DESC LIMIT 300;",
+            &.{topicParam(topic_scope)},
+        );
+        defer lines.deinit();
+        for (0..lines.len()) |row| {
+            piece.clearRetainingCapacity();
+            const w = &piece.writer;
+            const line_id = lines.int(row, "id");
+            var aad: [96]u8 = undefined;
+            const text = try self.openIn(a, vault_mod.aadTopicLineText(&aad, line_id), lines.text(row, "text"));
+            try w.print("{{\"id\":{d},\"text\":", .{line_id});
+            try writeJsonStringStreaming(w, text);
+            try w.print(",\"pinned\":{},\"hidden\":{},\"origin\":", .{ lines.int(row, "pinned") != 0, lines.int(row, "hidden") != 0 });
+            try writeJsonStringStreaming(w, lines.text(row, "origin"));
+            try w.print(",\"sourceCount\":{d},\"sources\":[", .{lines.int(row, "source_count")});
+
+            var sources = try self.queryGrid(
+                "SELECT s.source_type AS source_type, s.source_id AS source_id, s.said_on AS said_on, s.quote AS quote, " ++
+                    "e.title AS entry_title, c.title AS chat_title FROM topic_line_source s " ++
+                    "LEFT JOIN journal_entry e ON s.source_type = 'entry' AND e.id = s.source_id " ++
+                    "LEFT JOIN chat_conversation c ON s.source_type = 'conversation' AND c.id = s.source_id " ++
+                    "WHERE s.line_id = ?1 ORDER BY s.said_on DESC, s.source_type, s.source_id LIMIT 20;",
+                &.{.{ .integer = line_id }},
+            );
+            defer sources.deinit();
+            for (0..sources.len()) |index| {
+                if (index > 0) try w.writeByte(',');
+                const source_type = sources.text(index, "source_type");
+                const source_id = sources.int(index, "source_id");
+                var quote_aad: [160]u8 = undefined;
+                const quote = try self.openIn(a, vault_mod.aadTopicLineQuote(&quote_aad, line_id, source_type, source_id), sources.text(index, "quote"));
+                const is_entry = std.mem.eql(u8, source_type, "entry");
+                const stored_title = if (is_entry) sources.text(index, "entry_title") else sources.text(index, "chat_title");
+                const title = if (stored_title.len == 0) "" else try self.openIn(a, if (is_entry) vault_mod.aad_entry_title else vault_mod.aad_chat_title, stored_title);
+                try w.print("{{\"type\":\"{s}\",\"id\":{d},\"saidOn\":", .{ if (is_entry) "entry" else "chat", source_id });
+                try writeJsonStringStreaming(w, sources.text(index, "said_on"));
+                try w.writeAll(",\"quote\":");
+                try writeJsonStringStreaming(w, quote);
+                try w.writeAll(",\"title\":");
+                try writeJsonStringStreaming(w, title);
+                try w.writeByte('}');
+            }
+            try w.writeAll("]}");
+
+            // Room for the comma, this line, and the closing text.
+            if (writer.buffered().len + 1 + piece.written().len + closing_room > output.len) {
+                truncated = true;
+                break;
+            }
+            if (row > 0) try writer.writeByte(',');
+            try writer.writeAll(piece.written());
+        }
+        try writer.print("],\"truncated\":{},\"pageText\":", .{truncated});
+        try writer.writeAll(page_json.written());
+        try writer.writeByte('}');
+        return writer.buffered();
+    }
+
+    /// `memory.topicSave`: apply every change in the payload in one write, then
+    /// bump the topic's `version`, which drops the lines a Dream job is working
+    /// on for it. With no `id`, it makes a topic from `name` and `kind`, which
+    /// is yours and pinned. Id 0 is About you, which takes a note and lines only.
+    ///
+    /// - `name`, `kind`, `otherNames` (the whole list), `pinned`, `hidden`
+    /// - `note`: the whole note, and empty text deletes it
+    /// - `lineEdits` `[{id, text}]`: the line takes the text and is pinned, and a
+    ///   Dream line keeps Dream's wording in `origin_text`
+    /// - `hideLines` `[id]` and `showLines` `[id]`: a Dream line is hidden or
+    ///   shown, and a line you wrote is deleted by `hideLines`
+    /// - `addLines` `[text]`: new lines, yours and pinned
+    ///
+    /// A name or other name that another topic has is refused with
+    /// `error.NameTaken`. It answers `{"ok":true,"id":N}`.
+    pub fn topicSave(self: *Store, payload: []const u8, output: []u8) ![]const u8 {
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const relational = native_sdk.relational_store;
+
+        const parsed = std.json.parseFromSlice(std.json.Value, a, payload, .{ .allocate = .alloc_always }) catch return error.InvalidRequest;
+        if (parsed.value != .object) return error.InvalidRequest;
+        const root = parsed.value.object;
+
+        var creating = false;
+        var id: i64 = 0;
+        if (root.get("id")) |value| {
+            id = switch (value) {
+                .integer => |number| number,
+                else => return error.InvalidRequest,
+            };
+            if (id < 0) return error.InvalidRequest;
+        } else {
+            creating = true;
+            id = try self.topicLastId() + 1;
+        }
+        const about = !creating and id == 0;
+        const topic_scope: ?i64 = if (about) null else id;
+
+        var statements = std.ArrayList(relational.Statement).empty;
+
+        // The topic's own fields.
+        var name_key: ?[]const u8 = null;
+        if (!about) {
+            var head: ?Grid = null;
+            defer if (head) |*grid| grid.deinit();
+            if (!creating) {
+                head = try self.queryGrid("SELECT 1 AS n FROM topic WHERE id = ?1;", &.{.{ .integer = id }});
+                if (head.?.len() == 0) return error.NotFound;
+            }
+            const cache = try self.topicNames();
+
+            if (root.get("name")) |value| {
+                if (value != .string) return error.InvalidRequest;
+                const clean = try topics_mod.cleanName(a, value.string);
+                if (clean.len == 0 or clean.len > topics_mod.max_name_bytes) return error.InvalidRequest;
+                const key = try topics_mod.normalizeName(a, clean);
+                if (cache.find(key)) |known| {
+                    if (known.id != id) return error.NameTaken;
+                }
+                name_key = key;
+                var aad: [96]u8 = undefined;
+                const stored = try self.sealIn(a, vault_mod.aadTopicName(&aad, id), clean);
+                if (creating) {
+                    const kind_value = root.get("kind") orelse return error.InvalidRequest;
+                    if (kind_value != .string) return error.InvalidRequest;
+                    const kind = topics_mod.Kind.parse(std.mem.trim(u8, kind_value.string, " \t\r\n")) orelse return error.InvalidRequest;
+                    try statements.append(a, .{
+                        .sql = "INSERT INTO topic (id, kind, name, origin, pinned, changed_at, created_at) VALUES (?1, ?2, ?3, 'user', 1, " ++ now_sql ++ ", " ++ now_sql ++ ");",
+                        .params = try a.dupe(relational.Value, &.{ .{ .integer = id }, .{ .text = kind.sqlName() }, .{ .text = stored } }),
+                    });
+                } else {
+                    try statements.append(a, .{
+                        .sql = "UPDATE topic SET name = ?2 WHERE id = ?1;",
+                        .params = try a.dupe(relational.Value, &.{ .{ .integer = id }, .{ .text = stored } }),
+                    });
+                }
+            } else if (creating) {
+                return error.InvalidRequest;
+            }
+            if (!creating) {
+                if (root.get("kind")) |value| {
+                    if (value != .string) return error.InvalidRequest;
+                    const kind = topics_mod.Kind.parse(std.mem.trim(u8, value.string, " \t\r\n")) orelse return error.InvalidRequest;
+                    try statements.append(a, .{
+                        .sql = "UPDATE topic SET kind = ?2 WHERE id = ?1;",
+                        .params = try a.dupe(relational.Value, &.{ .{ .integer = id }, .{ .text = kind.sqlName() } }),
+                    });
+                }
+            }
+            if (!creating) {
+                for ([_][]const u8{ "pinned", "hidden" }) |flag| {
+                    const value = root.get(flag) orelse continue;
+                    if (value != .bool) return error.InvalidRequest;
+                    try statements.append(a, .{
+                        .sql = if (std.mem.eql(u8, flag, "pinned"))
+                            "UPDATE topic SET pinned = ?2 WHERE id = ?1;"
+                        else
+                            "UPDATE topic SET hidden = ?2 WHERE id = ?1;",
+                        .params = try a.dupe(relational.Value, &.{ .{ .integer = id }, .{ .integer = @intFromBool(value.bool) } }),
+                    });
+                }
+            }
+
+            if (root.get("otherNames")) |value| {
+                if (value != .array) return error.InvalidRequest;
+                if (value.array.items.len > max_other_names_per_save) return error.TooManyChunks;
+                if (!creating) {
+                    try statements.append(a, .{
+                        .sql = "DELETE FROM topic_alias WHERE topic_id = ?1;",
+                        .params = try a.dupe(relational.Value, &.{.{ .integer = id }}),
+                    });
+                }
+                var next_alias = try self.maxTableId("topic_alias") + 1;
+                var seen = std.ArrayList([]const u8).empty;
+                if (name_key) |key| try seen.append(a, key);
+                for (value.array.items) |item| {
+                    if (item != .string) return error.InvalidRequest;
+                    const clean = try topics_mod.cleanName(a, item.string);
+                    if (clean.len == 0 or clean.len > topics_mod.max_name_bytes) continue;
+                    const key = try topics_mod.normalizeName(a, clean);
+                    var repeated = false;
+                    for (seen.items) |earlier| {
+                        if (std.mem.eql(u8, earlier, key)) repeated = true;
+                    }
+                    if (repeated) continue;
+                    if (cache.find(key)) |known| {
+                        if (known.id != id) return error.NameTaken;
+                    }
+                    try seen.append(a, key);
+                    var aad: [96]u8 = undefined;
+                    try statements.append(a, .{
+                        .sql = "INSERT INTO topic_alias (id, topic_id, alias, origin) VALUES (?1, ?2, ?3, 'user');",
+                        .params = try a.dupe(relational.Value, &.{
+                            .{ .integer = next_alias },
+                            .{ .integer = id },
+                            .{ .text = try self.sealIn(a, vault_mod.aadTopicAlias(&aad, next_alias), clean) },
+                        }),
+                    });
+                    next_alias += 1;
+                }
+            }
+        }
+
+        // The note.
+        if (root.get("note")) |value| {
+            if (value != .string) return error.InvalidRequest;
+            const note = std.mem.trim(u8, value.string, " \t\r\n");
+            if (note.len > max_note_bytes) return error.TooLarge;
+            if (note.len == 0) {
+                try statements.append(a, .{
+                    .sql = "DELETE FROM topic_note WHERE topic_id = ?1;",
+                    .params = try a.dupe(relational.Value, &.{.{ .integer = id }}),
+                });
+            } else {
+                var aad: [96]u8 = undefined;
+                try statements.append(a, .{
+                    .sql = "INSERT INTO topic_note (topic_id, note, updated_at) VALUES (?1, ?2, " ++ now_sql ++ ") " ++
+                        "ON CONFLICT(topic_id) DO UPDATE SET note = excluded.note, updated_at = excluded.updated_at;",
+                    .params = try a.dupe(relational.Value, &.{ .{ .integer = id }, .{ .text = try self.sealIn(a, vault_mod.aadTopicNote(&aad, id), note) } }),
+                });
+            }
+        }
+
+        // The lines.
+        if (root.get("lineEdits")) |value| {
+            if (value != .array) return error.InvalidRequest;
+            for (value.array.items) |item| {
+                if (item != .object) return error.InvalidRequest;
+                const line_id = switch (item.object.get("id") orelse return error.InvalidRequest) {
+                    .integer => |number| number,
+                    else => return error.InvalidRequest,
+                };
+                const raw = switch (item.object.get("text") orelse return error.InvalidRequest) {
+                    .string => |text| text,
+                    else => return error.InvalidRequest,
+                };
+                const text = try collapseLineText(a, raw);
+                if (text.len == 0 or text.len > max_edited_line_bytes) return error.InvalidRequest;
+
+                var old = try self.queryGrid(
+                    "SELECT text, origin, origin_text FROM topic_line WHERE id = ?1 AND topic_id IS ?2;",
+                    &.{ .{ .integer = line_id }, topicParam(topic_scope) },
+                );
+                defer old.deinit();
+                if (old.len() == 0) return error.NotFound;
+                var aad: [96]u8 = undefined;
+                var origin_param: native_sdk.relational_store.Value = .null_value;
+                if (std.mem.eql(u8, old.text(0, "origin"), "dream") and old.text(0, "origin_text").len == 0) {
+                    const old_text = try self.openIn(a, vault_mod.aadTopicLineText(&aad, line_id), old.text(0, "text"));
+                    var origin_aad: [96]u8 = undefined;
+                    origin_param = .{ .text = try self.sealIn(a, vault_mod.aadTopicLineOrigin(&origin_aad, line_id), old_text) };
+                }
+                var text_aad: [96]u8 = undefined;
+                try statements.append(a, .{
+                    .sql = "UPDATE topic_line SET text = ?2, origin_text = COALESCE(?3, origin_text), pinned = 1, updated_at = " ++ now_sql ++ " WHERE id = ?1;",
+                    .params = try a.dupe(relational.Value, &.{
+                        .{ .integer = line_id },
+                        .{ .text = try self.sealIn(a, vault_mod.aadTopicLineText(&text_aad, line_id), text) },
+                        origin_param,
+                    }),
+                });
+            }
+        }
+        for ([_][]const u8{ "hideLines", "showLines" }) |key| {
+            const value = root.get(key) orelse continue;
+            if (value != .array) return error.InvalidRequest;
+            for (value.array.items) |item| {
+                const line_id = switch (item) {
+                    .integer => |number| number,
+                    else => return error.InvalidRequest,
+                };
+                const hiding = std.mem.eql(u8, key, "hideLines");
+                try statements.append(a, .{
+                    .sql = if (hiding)
+                        "UPDATE topic_line SET hidden = 1, updated_at = " ++ now_sql ++ " WHERE id = ?1 AND topic_id IS ?2 AND origin = 'dream';"
+                    else
+                        "UPDATE topic_line SET hidden = 0, updated_at = " ++ now_sql ++ " WHERE id = ?1 AND topic_id IS ?2 AND origin = 'dream';",
+                    .params = try a.dupe(relational.Value, &.{ .{ .integer = line_id }, topicParam(topic_scope) }),
+                });
+                // A line you wrote has nothing to keep it from, so hiding deletes it.
+                if (hiding) try statements.append(a, .{
+                    .sql = "DELETE FROM topic_line WHERE id = ?1 AND topic_id IS ?2 AND origin = 'user';",
+                    .params = try a.dupe(relational.Value, &.{ .{ .integer = line_id }, topicParam(topic_scope) }),
+                });
+            }
+        }
+        if (root.get("addLines")) |value| {
+            if (value != .array) return error.InvalidRequest;
+            var next_line = try self.maxTableId("topic_line") + 1;
+            for (value.array.items) |item| {
+                if (item != .string) return error.InvalidRequest;
+                const text = try collapseLineText(a, item.string);
+                if (text.len == 0 or text.len > max_edited_line_bytes) return error.InvalidRequest;
+                var aad: [96]u8 = undefined;
+                try statements.append(a, .{
+                    .sql = "INSERT INTO topic_line (id, topic_id, text, origin, pinned) VALUES (?1, ?2, ?3, 'user', 1);",
+                    .params = try a.dupe(relational.Value, &.{
+                        .{ .integer = next_line },
+                        topicParam(topic_scope),
+                        .{ .text = try self.sealIn(a, vault_mod.aadTopicLineText(&aad, next_line), text) },
+                    }),
+                });
+                next_line += 1;
+            }
+        }
+
+        if (!about) {
+            try statements.append(a, .{
+                .sql = "UPDATE topic SET version = version + 1, changed_at = " ++ now_sql ++ " WHERE id = ?1;",
+                .params = try a.dupe(relational.Value, &.{.{ .integer = id }}),
+            });
+        }
+        if (statements.items.len == 0) return error.InvalidRequest;
+        if (statements.items.len > relational.max_exec_statements) return error.TooManyChunks;
+        const outcome = self.db.exec(statements.items);
+        self.clearTopicNames();
+        if (outcome != .ok) return error.SqliteWriteFailed;
+
+        var writer = std.Io.Writer.fixed(output);
+        try writer.print("{{\"ok\":true,\"id\":{d}}}", .{id});
+        return writer.buffered();
+    }
+
+    /// `memory.topicMerge`: fold topic `from` into `into`, then delete `from`. In
+    /// one write, `into` takes:
+    ///
+    /// - `from`'s mentions. A source that names both keeps one mention, which is
+    ///   read for lines again when either was not yet,
+    /// - `from`'s other names, and `from`'s name as one more, unless `into` already
+    ///   goes by it,
+    /// - `from`'s lines with their support. A plain Dream line that says what a
+    ///   line of `into` says gives its support to that line and is deleted, and
+    ///   the rest move as they are, pinned and hidden ones included, and
+    /// - `from`'s note, after its own.
+    ///
+    /// `into`'s `version` goes up, and `from`'s id is never given out again.
+    pub fn topicMerge(self: *Store, payload: []const u8, output: []u8) ![]const u8 {
+        const into = jsonI64(payload, "into") orelse return error.InvalidRequest;
+        const from = jsonI64(payload, "from") orelse return error.InvalidRequest;
+        if (into < 1 or from < 1 or into == from) return error.InvalidRequest;
+
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const relational = native_sdk.relational_store;
+
+        var into_row = try self.queryGrid("SELECT name, pinned FROM topic WHERE id = ?1;", &.{.{ .integer = into }});
+        defer into_row.deinit();
+        var from_row = try self.queryGrid("SELECT name, pinned FROM topic WHERE id = ?1;", &.{.{ .integer = from }});
+        defer from_row.deinit();
+        if (into_row.len() == 0 or from_row.len() == 0) return error.NotFound;
+
+        var statements = std.ArrayList(relational.Statement).empty;
+        const ids = try a.dupe(relational.Value, &.{ .{ .integer = into }, .{ .integer = from } });
+
+        // The mentions.
+        try statements.append(a, .{
+            .sql = "UPDATE topic_mention SET lines_at = min(lines_at, (SELECT f.lines_at FROM topic_mention f WHERE f.topic_id = ?2 " ++
+                "AND f.source_type = topic_mention.source_type AND f.source_id = topic_mention.source_id)) " ++
+                "WHERE topic_id = ?1 AND EXISTS (SELECT 1 FROM topic_mention f WHERE f.topic_id = ?2 " ++
+                "AND f.source_type = topic_mention.source_type AND f.source_id = topic_mention.source_id);",
+            .params = ids,
+        });
+        try statements.append(a, .{
+            .sql = "INSERT OR IGNORE INTO topic_mention (topic_id, source_type, source_id, mentioned_on, lines_at) " ++
+                "SELECT ?1, source_type, source_id, mentioned_on, lines_at FROM topic_mention WHERE topic_id = ?2;",
+            .params = ids,
+        });
+
+        // The lines. A plain Dream line of `from` that says what a line of `into`
+        // says gives its support to that line and goes. A quote's label names
+        // its line, so each quote that moves is sealed again for its new line.
+        const into_lines = try self.loadExistingLines(a, into);
+        const from_lines = try self.loadExistingLines(a, from);
+        var folded = std.ArrayList(i64).empty;
+        // Five values for each support row that moves.
+        var moved = std.ArrayList(relational.Value).empty;
+        for (from_lines) |line| {
+            if (folded.items.len >= max_merged_lines) break;
+            if (!line.plain) continue;
+            var keep: ?i64 = null;
+            for (into_lines) |other| {
+                if (other.hidden != line.hidden) continue;
+                // An edited line's vector is of Dream's first wording.
+                const wording = if (other.origin_text.len > 0) other.origin_text else other.text;
+                const similar = if (other.vector != null and line.vector != null)
+                    (try topics_mod.vectorSimilarity(a, wording, other.vector.?, line.text, line.vector.?)) != null
+                else
+                    false;
+                if (similar or try topics_mod.sameIdea(a, other.text, line.text)) {
+                    keep = other.id;
+                    break;
+                }
+            }
+            const kept = keep orelse continue;
+            var support = try self.queryGrid(
+                "SELECT source_type, source_id, said_on, quote FROM topic_line_source WHERE line_id = ?1 " ++
+                    "ORDER BY source_type, source_id LIMIT ?2;",
+                &.{ .{ .integer = line.id }, .{ .integer = @intCast(max_merged_support + 1) } },
+            );
+            defer support.deinit();
+            // A line with more support than the write has room for moves as it is.
+            if (moved.items.len / 5 + support.len() > max_merged_support) continue;
+            for (0..support.len()) |row| {
+                const source_type = try a.dupe(u8, support.text(row, "source_type"));
+                const source_id = support.int(row, "source_id");
+                var old_aad: [160]u8 = undefined;
+                const quote = try self.openIn(a, vault_mod.aadTopicLineQuote(&old_aad, line.id, source_type, source_id), support.text(row, "quote"));
+                var new_aad: [160]u8 = undefined;
+                try moved.appendSlice(a, &.{
+                    .{ .integer = kept },
+                    .{ .text = source_type },
+                    .{ .integer = source_id },
+                    .{ .text = try a.dupe(u8, support.text(row, "said_on")) },
+                    .{ .text = try self.sealIn(a, vault_mod.aadTopicLineQuote(&new_aad, kept, source_type, source_id), quote) },
+                });
+            }
+            try folded.append(a, line.id);
+        }
+        var at: usize = 0;
+        const moved_rows = moved.items.len / 5;
+        while (at < moved_rows) {
+            const count = @min(support_rows_per_statement, moved_rows - at);
+            try statements.append(a, .{
+                .sql = try valuesInsertSql(
+                    a,
+                    "INSERT OR IGNORE INTO topic_line_source (line_id, source_type, source_id, said_on, quote) " ++
+                        "SELECT column1, column2, column3, column4, column5 FROM (VALUES ",
+                    count,
+                    5,
+                    1,
+                ),
+                .params = moved.items[at * 5 .. (at + count) * 5],
+            });
+            at += count;
+        }
+        for (folded.items) |line_id| {
+            try statements.append(a, .{
+                .sql = "DELETE FROM topic_line WHERE id = ?1;",
+                .params = try a.dupe(relational.Value, &.{.{ .integer = line_id }}),
+            });
+        }
+        try statements.append(a, .{ .sql = "UPDATE topic_line SET topic_id = ?1 WHERE topic_id = ?2;", .params = ids });
+
+        // The names.
+        var into_keys = std.ArrayList([]const u8).empty;
+        {
+            var aad: [96]u8 = undefined;
+            const into_name = try self.openIn(a, vault_mod.aadTopicName(&aad, into), into_row.text(0, "name"));
+            try into_keys.append(a, try topics_mod.normalizeName(a, into_name));
+            var aliases = try self.queryGrid("SELECT id, alias FROM topic_alias WHERE topic_id = ?1 ORDER BY id LIMIT 256;", &.{.{ .integer = into }});
+            defer aliases.deinit();
+            for (0..aliases.len()) |row| {
+                var alias_aad: [96]u8 = undefined;
+                const alias = try self.openIn(a, vault_mod.aadTopicAlias(&alias_aad, aliases.int(row, "id")), aliases.text(row, "alias"));
+                try into_keys.append(a, try topics_mod.normalizeName(a, alias));
+            }
+        }
+        var duplicate_aliases: usize = 0;
+        {
+            var aliases = try self.queryGrid("SELECT id, alias FROM topic_alias WHERE topic_id = ?1 ORDER BY id LIMIT 256;", &.{.{ .integer = from }});
+            defer aliases.deinit();
+            for (0..aliases.len()) |row| {
+                const alias_id = aliases.int(row, "id");
+                var alias_aad: [96]u8 = undefined;
+                const alias = try self.openIn(a, vault_mod.aadTopicAlias(&alias_aad, alias_id), aliases.text(row, "alias"));
+                const key = try topics_mod.normalizeName(a, alias);
+                var repeated = false;
+                for (into_keys.items) |earlier| {
+                    if (std.mem.eql(u8, earlier, key)) repeated = true;
+                }
+                if (repeated and duplicate_aliases < max_merged_aliases) {
+                    try statements.append(a, .{
+                        .sql = "DELETE FROM topic_alias WHERE id = ?1;",
+                        .params = try a.dupe(relational.Value, &.{.{ .integer = alias_id }}),
+                    });
+                    duplicate_aliases += 1;
+                } else if (!repeated) {
+                    try into_keys.append(a, key);
+                }
+            }
+        }
+        try statements.append(a, .{ .sql = "UPDATE topic_alias SET topic_id = ?1 WHERE topic_id = ?2;", .params = ids });
+        {
+            var aad: [96]u8 = undefined;
+            const from_name = try self.openIn(a, vault_mod.aadTopicName(&aad, from), from_row.text(0, "name"));
+            const key = try topics_mod.normalizeName(a, from_name);
+            var repeated = false;
+            for (into_keys.items) |earlier| {
+                if (std.mem.eql(u8, earlier, key)) repeated = true;
+            }
+            if (!repeated) {
+                const alias_id = try self.maxTableId("topic_alias") + 1;
+                var alias_aad: [96]u8 = undefined;
+                try statements.append(a, .{
+                    .sql = "INSERT INTO topic_alias (id, topic_id, alias, origin) VALUES (?1, ?2, ?3, 'user');",
+                    .params = try a.dupe(relational.Value, &.{
+                        .{ .integer = alias_id },
+                        .{ .integer = into },
+                        .{ .text = try self.sealIn(a, vault_mod.aadTopicAlias(&alias_aad, alias_id), from_name) },
+                    }),
+                });
+            }
+        }
+
+        // The notes: `from`'s after `into`'s.
+        const from_note = try self.topicNote(a, from);
+        if (from_note.len > 0) {
+            const into_note = try self.topicNote(a, into);
+            const combined = if (into_note.len > 0)
+                try std.fmt.allocPrint(a, "{s}\n\n{s}", .{ into_note, from_note })
+            else
+                from_note;
+            var aad: [96]u8 = undefined;
+            try statements.append(a, .{
+                .sql = "INSERT INTO topic_note (topic_id, note, updated_at) VALUES (?1, ?2, " ++ now_sql ++ ") " ++
+                    "ON CONFLICT(topic_id) DO UPDATE SET note = excluded.note, updated_at = excluded.updated_at;",
+                .params = try a.dupe(relational.Value, &.{ .{ .integer = into }, .{ .text = try self.sealIn(a, vault_mod.aadTopicNote(&aad, into), combined) } }),
+            });
+        }
+        try statements.append(a, .{
+            .sql = "DELETE FROM topic_note WHERE topic_id = ?1;",
+            .params = try a.dupe(relational.Value, &.{.{ .integer = from }}),
+        });
+
+        try statements.append(a, .{
+            .sql = "UPDATE topic SET pinned = max(pinned, ?3), version = version + 1, changed_at = " ++ now_sql ++ " WHERE id = ?1;",
+            .params = try a.dupe(relational.Value, &.{ .{ .integer = into }, .{ .integer = from }, .{ .integer = from_row.int(0, "pinned") } }),
+        });
+        try statements.append(a, .{
+            .sql = "DELETE FROM topic WHERE id = ?1;",
+            .params = try a.dupe(relational.Value, &.{.{ .integer = from }}),
+        });
+
+        if (statements.items.len > relational.max_exec_statements) return error.TooManyChunks;
+        const outcome = self.db.exec(statements.items);
+        self.clearTopicNames();
+        if (outcome != .ok) return error.SqliteWriteFailed;
+
+        var writer = std.Io.Writer.fixed(output);
+        try writer.print("{{\"ok\":true,\"id\":{d}}}", .{into});
+        return writer.buffered();
+    }
+
+    /// `memory.topicDelete`: delete a topic you made, with its lines, support, and
+    /// note. A topic Dream made is hidden instead, so the next Dream does not make
+    /// it again, and it keeps its lines and note. The answer says which:
+    /// `{"ok":true,"deleted":true}` or `{"ok":true,"deleted":false}`.
+    pub fn topicDelete(self: *Store, payload: []const u8, output: []u8) ![]const u8 {
+        const id = jsonI64(payload, "id") orelse return error.InvalidRequest;
+        if (id < 1) return error.InvalidRequest;
+        var head = try self.queryGrid("SELECT origin FROM topic WHERE id = ?1;", &.{.{ .integer = id }});
+        defer head.deinit();
+        if (head.len() == 0) return error.NotFound;
+        const yours = std.mem.eql(u8, head.text(0, "origin"), "user");
+
+        var outcome: native_sdk.relational_store.Outcome = undefined;
+        if (yours) {
+            outcome = self.db.exec(&.{
+                .{ .sql = "DELETE FROM topic WHERE id = ?1;", .params = &.{.{ .integer = id }} },
+                .{ .sql = delete_orphan_notes_sql },
+            });
+        } else {
+            outcome = self.db.exec(&.{.{
+                .sql = "UPDATE topic SET hidden = 1, version = version + 1, changed_at = " ++ now_sql ++ " WHERE id = ?1;",
+                .params = &.{.{ .integer = id }},
+            }});
+        }
+        self.clearTopicNames();
+        if (outcome != .ok) return error.SqliteWriteFailed;
+
+        var writer = std.Io.Writer.fixed(output);
+        try writer.print("{{\"ok\":true,\"deleted\":{}}}", .{yours});
+        return writer.buffered();
     }
 
     /// Newest `dreamed_at` across every source, or null when nothing has
@@ -4806,6 +6047,11 @@ pub const Store = struct {
         // The time of the newest User message that has one.
         var newest_user_at: [24]u8 = undefined;
         var newest_user_len: usize = 0;
+        // The day of each User message, and whether its time said so.
+        var spans = std.ArrayList(topics_mod.DaySpan).empty;
+        errdefer spans.deinit(self.allocator);
+        var span_known = std.ArrayList(bool).empty;
+        defer span_known.deinit(self.allocator);
 
         var last_seq: i64 = -1;
         while (true) {
@@ -4831,6 +6077,20 @@ pub const Store = struct {
                     @memcpy(&newest_user_at, event_row.saved_at);
                     newest_user_len = newest_user_at.len;
                 }
+                if (from_user) {
+                    var span: topics_mod.DaySpan = .{ .end = user_out.items.len, .day = "0000-00-00".* };
+                    var known = false;
+                    if (event_row.saved_at.len == newest_user_at.len) {
+                        var message_day: [10]u8 = undefined;
+                        const day = localDayOfInstant(event_row.saved_at, &message_day);
+                        if (day.len == span.day.len) {
+                            @memcpy(&span.day, day);
+                            known = true;
+                        }
+                    }
+                    try spans.append(self.allocator, span);
+                    try span_known.append(self.allocator, known);
+                }
             }
         }
 
@@ -4839,6 +6099,10 @@ pub const Store = struct {
         else
             date);
         errdefer self.allocator.free(mentioned_on);
+        // A message with no time was written on the day the mention is dated.
+        for (spans.items, span_known.items) |*span, known| {
+            if (!known and mentioned_on.len == span.day.len) @memcpy(&span.day, mentioned_on);
+        }
 
         const recent = try recent_ring.format();
         errdefer self.allocator.free(recent);
@@ -4851,6 +6115,7 @@ pub const Store = struct {
             .text = text,
             .title_locked = title_locked,
             .user_text = try user_out.toOwnedSlice(self.allocator),
+            .user_days = try spans.toOwnedSlice(self.allocator),
         };
     }
 
@@ -5670,6 +6935,16 @@ pub const Store = struct {
             \\  SELECT 1 FROM topic_alias
             \\  WHERE length(alias) > 0 AND substr(alias, 1, length(?1)) <> ?1
             \\  UNION ALL
+            \\  SELECT 1 FROM topic_line
+            \\  WHERE (length(text) > 0 AND substr(text, 1, length(?1)) <> ?1)
+            \\     OR (length(origin_text) > 0 AND substr(origin_text, 1, length(?1)) <> ?1)
+            \\  UNION ALL
+            \\  SELECT 1 FROM topic_line_source
+            \\  WHERE length(quote) > 0 AND substr(quote, 1, length(?1)) <> ?1
+            \\  UNION ALL
+            \\  SELECT 1 FROM topic_note
+            \\  WHERE length(note) > 0 AND substr(note, 1, length(?1)) <> ?1
+            \\  UNION ALL
             \\  SELECT 1 FROM agent_instruction
             \\  WHERE key = 'user' AND length(value) > 0
             \\    AND substr(value, 1, length(?1)) <> ?1
@@ -5964,6 +7239,9 @@ pub const Store = struct {
 
         try self.rewriteTopicNames(v, encrypting, false);
         try self.rewriteTopicNames(v, encrypting, true);
+        try self.rewriteTopicLines(v, encrypting);
+        try self.rewriteLineQuotes(v, encrypting);
+        try self.rewriteTopicNotes(v, encrypting);
 
         {
             var rows = KvRows.init(self.allocator);
@@ -6020,6 +7298,111 @@ pub const Store = struct {
                 const write_outcome = self.db.exec(&.{.{
                     .sql = update_sql,
                     .params = &.{ .{ .text = new_text }, .{ .integer = row.id } },
+                }});
+                if (write_outcome != .ok) return error.SqliteWriteFailed;
+            }
+        }
+    }
+
+    /// The encryption walk for the lines of topic pages and About you: each line's
+    /// text and the wording Dream wrote before an edit, 32 rows at a time. Each
+    /// label names its line, so a ciphertext moved to another line does not open.
+    fn rewriteTopicLines(self: *Store, v: *vault_mod.Vault, encrypting: bool) !void {
+        var last_id: i64 = 0;
+        while (true) {
+            var grid = try self.queryGrid(
+                "SELECT id, text, origin_text FROM topic_line WHERE id > ?1 ORDER BY id LIMIT 32;",
+                &.{.{ .integer = last_id }},
+            );
+            defer grid.deinit();
+            if (grid.len() == 0) break;
+            for (0..grid.len()) |row| {
+                const id = grid.int(row, "id");
+                last_id = id;
+                var aad: [96]u8 = undefined;
+                const text = grid.text(row, "text");
+                const origin = grid.text(row, "origin_text");
+                const new_text = try rewriteField(self.allocator, v, encrypting, vault_mod.aadTopicLineText(&aad, id), text);
+                defer self.allocator.free(new_text);
+                var origin_aad: [96]u8 = undefined;
+                const new_origin = if (origin.len == 0)
+                    origin
+                else
+                    try rewriteField(self.allocator, v, encrypting, vault_mod.aadTopicLineOrigin(&origin_aad, id), origin);
+                defer if (origin.len > 0) self.allocator.free(new_origin);
+                if (std.mem.eql(u8, new_text, text) and std.mem.eql(u8, new_origin, origin)) continue;
+                const write_outcome = self.db.exec(&.{.{
+                    .sql = "UPDATE topic_line SET text = ?1, origin_text = ?2 WHERE id = ?3;",
+                    .params = &.{
+                        .{ .text = new_text },
+                        if (origin.len == 0) .null_value else .{ .text = new_origin },
+                        .{ .integer = id },
+                    },
+                }});
+                if (write_outcome != .ok) return error.SqliteWriteFailed;
+            }
+        }
+    }
+
+    /// The encryption walk for the quotes that support a line, 32 rows at a time.
+    /// A quote's label names its line and its source.
+    fn rewriteLineQuotes(self: *Store, v: *vault_mod.Vault, encrypting: bool) !void {
+        var last_line: i64 = 0;
+        var last_type: []u8 = try self.allocator.dupe(u8, "");
+        defer self.allocator.free(last_type);
+        var last_source: i64 = 0;
+        while (true) {
+            var grid = try self.queryGrid(
+                "SELECT line_id, source_type, source_id, quote FROM topic_line_source " ++
+                    "WHERE (line_id, source_type, source_id) > (?1, ?2, ?3) ORDER BY line_id, source_type, source_id LIMIT 32;",
+                &.{ .{ .integer = last_line }, .{ .text = last_type }, .{ .integer = last_source } },
+            );
+            defer grid.deinit();
+            if (grid.len() == 0) break;
+            for (0..grid.len()) |row| {
+                const line_id = grid.int(row, "line_id");
+                const source_type = grid.text(row, "source_type");
+                const source_id = grid.int(row, "source_id");
+                const next_type = try self.allocator.dupe(u8, source_type);
+                self.allocator.free(last_type);
+                last_type = next_type;
+                last_line = line_id;
+                last_source = source_id;
+                var aad: [160]u8 = undefined;
+                const quote = grid.text(row, "quote");
+                const new_quote = try rewriteField(self.allocator, v, encrypting, vault_mod.aadTopicLineQuote(&aad, line_id, source_type, source_id), quote);
+                defer self.allocator.free(new_quote);
+                if (std.mem.eql(u8, new_quote, quote)) continue;
+                const write_outcome = self.db.exec(&.{.{
+                    .sql = "UPDATE topic_line_source SET quote = ?1 WHERE line_id = ?2 AND source_type = ?3 AND source_id = ?4;",
+                    .params = &.{ .{ .text = new_quote }, .{ .integer = line_id }, .{ .text = source_type }, .{ .integer = source_id } },
+                }});
+                if (write_outcome != .ok) return error.SqliteWriteFailed;
+            }
+        }
+    }
+
+    /// The encryption walk for notes, 32 rows at a time. Id 0 is About you.
+    fn rewriteTopicNotes(self: *Store, v: *vault_mod.Vault, encrypting: bool) !void {
+        var last_id: i64 = -1;
+        while (true) {
+            var grid = try self.queryGrid(
+                "SELECT topic_id, note FROM topic_note WHERE topic_id > ?1 ORDER BY topic_id LIMIT 32;",
+                &.{.{ .integer = last_id }},
+            );
+            defer grid.deinit();
+            if (grid.len() == 0) break;
+            for (0..grid.len()) |row| {
+                const id = grid.int(row, "topic_id");
+                last_id = id;
+                var aad: [96]u8 = undefined;
+                const note = grid.text(row, "note");
+                const new_note = try rewriteField(self.allocator, v, encrypting, vault_mod.aadTopicNote(&aad, id), note);
+                defer self.allocator.free(new_note);
+                if (std.mem.eql(u8, new_note, note)) continue;
+                const write_outcome = self.db.exec(&.{.{
+                    .sql = "UPDATE topic_note SET note = ?1 WHERE topic_id = ?2;",
+                    .params = &.{ .{ .text = new_note }, .{ .integer = id } },
                 }});
                 if (write_outcome != .ok) return error.SqliteWriteFailed;
             }
@@ -7081,6 +8464,9 @@ const ChatEmbedRewriteRows = struct {
 /// pending for extraction already, so the NULL this gives it does not matter.
 const names_pending_sql = std.fmt.comptimePrint("dream_state.scan_version < {d}", .{topics_mod.names_version});
 
+/// The same for the About you step and `dream_state.about_version`.
+const about_pending_sql = std.fmt.comptimePrint("dream_state.about_version < {d}", .{topics_mod.about_version});
+
 /// What Dream would work through. `?1` is 1 in a memory build, where a source
 /// whose `scan_version` is below `topics.names_version` is pending too. The
 /// list and the count read the same rows, so the sidebar dot matches a run.
@@ -7090,7 +8476,7 @@ const names_pending_sql = std.fmt.comptimePrint("dream_state.scan_version < {d}"
 /// 0 whenever `?1` is 0. A source that is pending only for `scan_version` has
 /// `needs_memory_extraction` 0, so the step runs alone and the source's
 /// memories stay as they are.
-const dream_pending_select = std.fmt.comptimePrint(dream_pending_template, .{names_pending_sql});
+const dream_pending_select = std.fmt.comptimePrint(dream_pending_template, .{ names_pending_sql, about_pending_sql });
 
 const dream_pending_template =
     \\SELECT 'entry' AS source_type, journal_entry.id AS source_id,
@@ -7099,7 +8485,11 @@ const dream_pending_template =
     \\  CASE WHEN ?1 = 1 AND (dream_state.dreamed_at IS NULL
     \\    OR dream_state.dreamed_at < journal_entry.updated_at
     \\    OR {0s})
-    \\    THEN 1 ELSE 0 END AS needs_names
+    \\    THEN 1 ELSE 0 END AS needs_names,
+    \\  CASE WHEN ?1 = 1 AND (dream_state.dreamed_at IS NULL
+    \\    OR dream_state.dreamed_at < journal_entry.updated_at
+    \\    OR {1s})
+    \\    THEN 1 ELSE 0 END AS needs_about
     \\FROM journal_entry
     \\LEFT JOIN dream_state
     \\  ON dream_state.source_type = 'entry'
@@ -7113,7 +8503,7 @@ const dream_pending_template =
     \\) emb ON emb.entry_id = journal_entry.id
     \\WHERE dream_state.dreamed_at IS NULL
     \\   OR dream_state.dreamed_at < journal_entry.updated_at
-    \\   OR (?1 = 1 AND {0s})
+    \\   OR (?1 = 1 AND ({0s} OR {1s}))
     \\   OR (journal_entry.word_count > 0 AND (
     \\     entry_summary.summarized_at IS NULL
     \\     OR entry_summary.summarized_at < journal_entry.updated_at
@@ -7127,7 +8517,11 @@ const dream_pending_template =
     \\  CASE WHEN ?1 = 1 AND (dream_state.dreamed_at IS NULL
     \\    OR dream_state.dreamed_at < chat_conversation.updated_at
     \\    OR {0s})
-    \\    THEN 1 ELSE 0 END AS needs_names
+    \\    THEN 1 ELSE 0 END AS needs_names,
+    \\  CASE WHEN ?1 = 1 AND (dream_state.dreamed_at IS NULL
+    \\    OR dream_state.dreamed_at < chat_conversation.updated_at
+    \\    OR {1s})
+    \\    THEN 1 ELSE 0 END AS needs_about
     \\FROM chat_conversation
     \\LEFT JOIN dream_state
     \\  ON dream_state.source_type = 'conversation'
@@ -7138,7 +8532,7 @@ const dream_pending_template =
     \\  ON chat_index_state.conversation_id = chat_conversation.id
     \\WHERE dream_state.dreamed_at IS NULL
     \\   OR dream_state.dreamed_at < chat_conversation.updated_at
-    \\   OR (?1 = 1 AND {0s})
+    \\   OR (?1 = 1 AND ({0s} OR {1s}))
     \\   OR (EXISTS (
     \\     SELECT 1 FROM chat_event
     \\     WHERE chat_event.conversation_id = chat_conversation.id
@@ -7168,13 +8562,271 @@ const dream_source_rank_sql = "CASE source_type WHEN 'entry' THEN 0 ELSE 1 END";
 /// a memory build, ?2 the rank of the last source read (-1 for none), and ?3
 /// its id.
 const dream_pending_batch_sql = std.fmt.comptimePrint(
-    "SELECT source_type, source_id, needs_memory_extraction, needs_names FROM (\n{s}\n)\n" ++
+    "SELECT source_type, source_id, needs_memory_extraction, needs_names, needs_about FROM (\n{s}\n)\n" ++
         "WHERE ({s}, source_id) > (?2, ?3)\nORDER BY {s}, source_id LIMIT {d};",
     .{ dream_pending_select, dream_source_rank_sql, dream_source_rank_sql, dream_pending_limit },
 );
 
 /// Whether `Store.replaceMentions` wrote or dropped the names.
 pub const MentionWrite = enum { written, stale };
+
+/// Where `Store.replaceLines` writes: a topic's page, or About you.
+pub const LineScope = union(enum) {
+    about,
+    /// `version` is the topic's `version` from when the job started. A write is
+    /// dropped when it has moved.
+    topic: struct { id: i64, version: i64 },
+};
+
+/// A line that passed `topics.parseLines`, with its vector.
+pub const LineCandidate = struct {
+    text: []const u8,
+    quote: []const u8,
+    /// The local day the source said it, set by code.
+    said_on: []const u8,
+    vector: []const f32,
+};
+
+/// What `Store.replaceLines` did. `inserted` counts new lines, and `supported`
+/// counts lines that gained this source as support.
+pub const LineWrite = struct {
+    outcome: enum { written, stale },
+    inserted: usize = 0,
+    supported: usize = 0,
+};
+
+/// A mention whose lines are due: one topic and one source.
+pub const LineItem = struct {
+    topic_id: i64,
+    source: DreamSource,
+    id: i64,
+};
+
+/// What a lines job knows about its topic and mention. Lives in the arena it
+/// was read into.
+pub const LineHead = struct {
+    version: i64,
+    name: []const u8,
+    others: []const []const u8,
+    /// The day the mention is dated, `YYYY-MM-DD`.
+    mentioned_on: []const u8,
+};
+
+/// A line must score at least this against a query to count as a match for
+/// `POST /memory/topics/search`. Lines are stored with the document prefix and
+/// queries are embedded with the query prefix, as for entries. It starts at the
+/// entry chunk cutoff, because a line is a short passage of the same kind. It
+/// has not been measured on lines yet.
+pub const min_topic_line_score: f32 = 0.52;
+
+/// What one `memory.topicSave` may hold, so its write stays inside the store's
+/// 64 statements.
+const max_other_names_per_save: usize = 12;
+const max_note_bytes: usize = 16 * 1024;
+const max_edited_line_bytes: usize = 600;
+/// A merge moves at most this many plain Dream lines into lines of the other
+/// topic, with at most `max_merged_support` sources among them, and deletes at
+/// most this many other names it already has. Each moved source is one row of a
+/// multi-row insert, 12 rows of 5 values to a statement, so the merge stays
+/// inside the store's 64 statements.
+const max_merged_lines: usize = 12;
+const max_merged_support: usize = 240;
+const support_rows_per_statement: usize = 12;
+const max_merged_aliases: usize = 10;
+
+const now_sql = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
+
+/// The support one source gives to every line is deleted with the source.
+const delete_source_support_sql = "DELETE FROM topic_line_source WHERE source_type = ?1 AND source_id = ?2;";
+/// The same for the lines of topics' pages alone, and not About you.
+const delete_source_topic_support_sql =
+    "DELETE FROM topic_line_source WHERE source_type = ?1 AND source_id = ?2 AND line_id IN " ++
+    "(SELECT id FROM topic_line WHERE topic_id IS NOT NULL);";
+/// A Dream line that no source supports is deleted, unless a person pinned it or
+/// hid it. A line a person wrote stays too.
+const delete_unsupported_lines_sql =
+    "DELETE FROM topic_line WHERE origin = 'dream' AND pinned = 0 AND hidden = 0 " ++
+    "AND NOT EXISTS (SELECT 1 FROM topic_line_source WHERE topic_line_source.line_id = topic_line.id);";
+/// A note has no foreign key, so it goes when its topic does. Id 0 is About you.
+const delete_orphan_notes_sql =
+    "DELETE FROM topic_note WHERE topic_id <> 0 AND topic_id NOT IN (SELECT id FROM topic);";
+
+/// The mentions whose lines are due. `?1` is 1 in a memory build. A mention is
+/// due when its topic has a page, its source has been read by the names step and
+/// not saved since, and it has not been turned into lines since the source was
+/// saved. The list and the count read the same rows, so the sidebar dot matches a
+/// run.
+const line_pending_select = std.fmt.comptimePrint(
+    \\SELECT topic_mention.topic_id AS topic_id, topic_mention.source_type AS source_type,
+    \\  topic_mention.source_id AS source_id
+    \\FROM topic_mention
+    \\JOIN dream_state
+    \\  ON dream_state.source_type = topic_mention.source_type
+    \\ AND dream_state.source_id = topic_mention.source_id
+    \\LEFT JOIN journal_entry
+    \\  ON topic_mention.source_type = 'entry' AND journal_entry.id = topic_mention.source_id
+    \\LEFT JOIN chat_conversation
+    \\  ON topic_mention.source_type = 'conversation' AND chat_conversation.id = topic_mention.source_id
+    \\WHERE ?1 = 1
+    \\  AND dream_state.scan_version >= {d}
+    \\  AND dream_state.dreamed_at >= COALESCE(journal_entry.updated_at, chat_conversation.updated_at)
+    \\  AND (topic_mention.lines_at IS NULL
+    \\    OR topic_mention.lines_at < COALESCE(journal_entry.updated_at, chat_conversation.updated_at))
+    \\  AND topic_mention.topic_id IN (
+    \\    SELECT topic.id FROM topic
+    \\    WHERE topic.hidden = 0 AND (topic.pinned = 1
+    \\      OR (SELECT count(*) FROM topic_mention counted WHERE counted.topic_id = topic.id) >= {d}))
+, .{ topics_mod.names_version, topics_mod.page_min_sources });
+
+/// One batch of `line_pending_select` after a mention. Parameters: ?1 is 1 in a
+/// memory build, ?2 the topic of the last mention read (0 for none), ?3 the rank
+/// of its source (-1 for none), and ?4 its id.
+const line_pending_batch_sql = std.fmt.comptimePrint(
+    "SELECT topic_id, source_type, source_id FROM (\n{s}\n)\n" ++
+        "WHERE (topic_id, {s}, source_id) > (?2, ?3, ?4)\nORDER BY topic_id, {s}, source_id LIMIT {d};",
+    .{ line_pending_select, dream_source_rank_sql, dream_source_rank_sql, dream_pending_limit },
+);
+
+/// Every topic with what the Memories screen lists, newest mention first. The
+/// first line is the newest one that is not hidden, by the day a source said it.
+const topics_list_sql =
+    "SELECT topic.id AS id, topic.kind AS kind, topic.name AS name, topic.origin AS origin, " ++
+    "topic.pinned AS pinned, topic.hidden AS hidden, " ++
+    "(SELECT count(*) FROM topic_mention WHERE topic_mention.topic_id = topic.id) AS source_count, " ++
+    "(SELECT max(mentioned_on) FROM topic_mention WHERE topic_mention.topic_id = topic.id) AS last_mentioned_on, " ++
+    "first_line.id AS first_line_id, first_line.text AS first_line " ++
+    "FROM topic LEFT JOIN topic_line first_line ON first_line.id = (" ++
+    "SELECT l.id FROM topic_line l WHERE l.topic_id = topic.id AND l.hidden = 0 " ++
+    "ORDER BY COALESCE((SELECT max(s.said_on) FROM topic_line_source s WHERE s.line_id = l.id), substr(l.updated_at, 1, 10)) DESC, l.id DESC LIMIT 1) " ++
+    "ORDER BY last_mentioned_on IS NULL, last_mentioned_on DESC, topic.id DESC LIMIT 4000;";
+
+fn topicParam(id: ?i64) native_sdk.relational_store.Value {
+    return if (id) |value| .{ .integer = value } else .null_value;
+}
+
+/// Text with white space collapsed to single spaces and trimmed, for a line a
+/// person wrote or edited.
+fn collapseLineText(a: std.mem.Allocator, raw: []const u8) ![]u8 {
+    var out = std.ArrayList(u8).empty;
+    var in_space = false;
+    for (raw) |byte| {
+        if (byte == ' ' or byte == '\t' or byte == '\r' or byte == '\n') {
+            in_space = true;
+            continue;
+        }
+        if (in_space and out.items.len > 0) try out.append(a, ' ');
+        in_space = false;
+        try out.append(a, byte);
+    }
+    return out.toOwnedSlice(a);
+}
+
+/// A result of any shape, read a page at a time into owned cells, for queries
+/// that do not have a row type of their own. Look a cell up by column name. A
+/// null reads as 0 or empty text.
+const Grid = struct {
+    allocator: std.mem.Allocator,
+    names: std.ArrayList([]u8) = .empty,
+    rows: std.ArrayList([]Held) = .empty,
+    failed: bool = false,
+
+    const Held = union(enum) {
+        null_value,
+        integer: i64,
+        bytes: []u8,
+    };
+
+    fn init(allocator: std.mem.Allocator) Grid {
+        return .{ .allocator = allocator };
+    }
+
+    fn deinit(self: *Grid) void {
+        for (self.names.items) |name| self.allocator.free(name);
+        self.names.deinit(self.allocator);
+        for (self.rows.items) |row| {
+            for (row) |cell| switch (cell) {
+                .bytes => |bytes| self.allocator.free(bytes),
+                else => {},
+            };
+            self.allocator.free(row);
+        }
+        self.rows.deinit(self.allocator);
+    }
+
+    fn collect(context: *anyopaque, bytes: []const u8) void {
+        const self: *Grid = @ptrCast(@alignCast(context));
+        self.appendPage(bytes) catch {
+            self.failed = true;
+        };
+    }
+
+    fn appendPage(self: *Grid, bytes: []const u8) !void {
+        var at: usize = 0;
+        const column_count = try readU32(bytes, &at);
+        const row_count = try readU32(bytes, &at);
+        const first_page = self.names.items.len == 0;
+        for (0..column_count) |_| {
+            const name = try readBytes(bytes, &at);
+            if (first_page) {
+                const owned = try self.allocator.dupe(u8, name);
+                errdefer self.allocator.free(owned);
+                try self.names.append(self.allocator, owned);
+            }
+        }
+        for (0..row_count) |_| {
+            const cells = try self.allocator.alloc(Held, column_count);
+            var filled: usize = 0;
+            errdefer {
+                for (cells[0..filled]) |cell| switch (cell) {
+                    .bytes => |owned| self.allocator.free(owned),
+                    else => {},
+                };
+                self.allocator.free(cells);
+            }
+            for (0..column_count) |index| {
+                const cell = try readCell(bytes, &at);
+                cells[index] = switch (cell) {
+                    .null => .null_value,
+                    .integer => |value| .{ .integer = value },
+                    .real => |value| .{ .integer = @intFromFloat(value) },
+                    .text, .blob => |cell_bytes| .{ .bytes = try self.allocator.dupe(u8, cell_bytes) },
+                };
+                filled += 1;
+            }
+            try self.rows.append(self.allocator, cells);
+        }
+    }
+
+    fn len(self: *const Grid) usize {
+        return self.rows.items.len;
+    }
+
+    fn column(self: *const Grid, name: []const u8) usize {
+        for (self.names.items, 0..) |candidate, index| {
+            if (std.mem.eql(u8, candidate, name)) return index;
+        }
+        std.debug.panic("a query has no column named {s}", .{name});
+    }
+
+    fn int(self: *const Grid, row: usize, name: []const u8) i64 {
+        return switch (self.rows.items[row][self.column(name)]) {
+            .integer => |value| value,
+            .bytes => |bytes| std.fmt.parseInt(i64, bytes, 10) catch 0,
+            .null_value => 0,
+        };
+    }
+
+    fn text(self: *const Grid, row: usize, name: []const u8) []const u8 {
+        return switch (self.rows.items[row][self.column(name)]) {
+            .bytes => |bytes| bytes,
+            else => "",
+        };
+    }
+
+    fn isNull(self: *const Grid, row: usize, name: []const u8) bool {
+        return self.rows.items[row][self.column(name)] == .null_value;
+    }
+};
 
 /// The most new topics, or other names, one statement inserts. Each takes three
 /// values, and a statement binds at most 64.
@@ -7185,10 +8837,15 @@ const topic_name_page_rows: i64 = 256;
 
 const delete_source_mentions_sql = "DELETE FROM topic_mention WHERE source_type = ?1 AND source_id = ?2;";
 /// A Dream topic that no source mentions any more is deleted, with its other
-/// names. A topic that is pinned or hidden, or that a person made, stays.
+/// names, lines, and support. A topic that is pinned or hidden, or that a person
+/// made, stays, and so does one with a note or a line a person pinned, wrote, or
+/// hid. Run `delete_orphan_notes_sql` after it.
 const delete_empty_topics_sql =
     "DELETE FROM topic WHERE origin = 'dream' AND pinned = 0 AND hidden = 0 " ++
-    "AND NOT EXISTS (SELECT 1 FROM topic_mention WHERE topic_mention.topic_id = topic.id);";
+    "AND NOT EXISTS (SELECT 1 FROM topic_mention WHERE topic_mention.topic_id = topic.id) " ++
+    "AND NOT EXISTS (SELECT 1 FROM topic_line WHERE topic_line.topic_id = topic.id " ++
+    "AND (topic_line.pinned = 1 OR topic_line.hidden = 1 OR topic_line.origin = 'user')) " ++
+    "AND NOT EXISTS (SELECT 1 FROM topic_note WHERE topic_note.topic_id = topic.id);";
 
 /// `prefix`, then `rows` rows of `columns` numbered parameters starting at
 /// `first`, then the closing parenthesis and semicolon. `prefix` ends with
@@ -7314,6 +8971,7 @@ const DreamPendingRows = struct {
             var id: i64 = 0;
             var needs_memory_extraction = false;
             var needs_names = false;
+            var needs_about = false;
             for (0..column_count) |index| {
                 const cell = try readCell(bytes, &at);
                 const name = names[index];
@@ -7329,6 +8987,8 @@ const DreamPendingRows = struct {
                     needs_memory_extraction = cellInteger(cell) != 0;
                 } else if (std.mem.eql(u8, name, "needs_names")) {
                     needs_names = cellInteger(cell) != 0;
+                } else if (std.mem.eql(u8, name, "needs_about")) {
+                    needs_about = cellInteger(cell) != 0;
                 }
             }
             if (source) |kind| {
@@ -7337,6 +8997,7 @@ const DreamPendingRows = struct {
                     .id = id,
                     .needs_memory_extraction = needs_memory_extraction,
                     .needs_names = needs_names,
+                    .needs_about = needs_about,
                 });
             }
         }
@@ -11317,6 +12978,7 @@ test "loadConversationText keeps user and assistant text" {
     defer {
         store.allocator.free(loaded.date);
         store.allocator.free(loaded.mentioned_on);
+        store.allocator.free(loaded.user_days);
         store.allocator.free(loaded.text);
         store.allocator.free(loaded.user_text);
         store.allocator.free(loaded.recent);
@@ -11341,6 +13003,7 @@ test "loadConversationText keeps each User message and no Sage message in user_t
     defer {
         store.allocator.free(loaded.date);
         store.allocator.free(loaded.mentioned_on);
+        store.allocator.free(loaded.user_days);
         store.allocator.free(loaded.text);
         store.allocator.free(loaded.user_text);
         store.allocator.free(loaded.recent);
@@ -11368,6 +13031,7 @@ test "loadConversationText gives no user_text for a chat of Sage lines alone" {
     defer {
         store.allocator.free(loaded.date);
         store.allocator.free(loaded.mentioned_on);
+        store.allocator.free(loaded.user_days);
         store.allocator.free(loaded.text);
         store.allocator.free(loaded.user_text);
         store.allocator.free(loaded.recent);
@@ -11422,6 +13086,7 @@ test "loadConversationText recent keeps the last four messages" {
     defer {
         store.allocator.free(loaded.date);
         store.allocator.free(loaded.mentioned_on);
+        store.allocator.free(loaded.user_days);
         store.allocator.free(loaded.text);
         store.allocator.free(loaded.user_text);
         store.allocator.free(loaded.recent);
@@ -11942,6 +13607,7 @@ test "search, get_chat, and Dream read eve 1.0 events" {
     defer {
         store.allocator.free(loaded.date);
         store.allocator.free(loaded.mentioned_on);
+        store.allocator.free(loaded.user_days);
         store.allocator.free(loaded.text);
         store.allocator.free(loaded.user_text);
         store.allocator.free(loaded.recent);
@@ -13870,6 +15536,7 @@ test "loadConversationText names the day the chat was created" {
     defer {
         store.allocator.free(loaded.date);
         store.allocator.free(loaded.mentioned_on);
+        store.allocator.free(loaded.user_days);
         store.allocator.free(loaded.text);
         store.allocator.free(loaded.user_text);
         store.allocator.free(loaded.recent);
@@ -14634,6 +16301,16 @@ fn countMentions(store: *Store, source: []const u8, id: i64) !i64 {
     return countSourceRows(store, "SELECT count(*) AS n FROM topic_mention WHERE source_type = ?1 AND source_id = ?2;", source, id);
 }
 
+/// Mark a source read by the About you step with nothing found, so a test about
+/// another step sees no About you work.
+fn markAboutRead(store: *Store, source: []const u8, id: i64) !void {
+    const outcome = store.db.exec(&.{.{
+        .sql = "UPDATE dream_state SET about_version = ?3 WHERE source_type = ?1 AND source_id = ?2;",
+        .params = &.{ .{ .text = source }, .{ .integer = id }, .{ .integer = topics_mod.about_version } },
+    }});
+    if (outcome != .ok) return error.SqliteWriteFailed;
+}
+
 fn scanVersionOf(store: *Store, source: []const u8, id: i64) !i64 {
     return countSourceRows(store, "SELECT COALESCE(MAX(scan_version), -1) AS n FROM dream_state WHERE source_type = ?1 AND source_id = ?2;", source, id);
 }
@@ -14684,6 +16361,8 @@ test "in a memory build a source the names step has not read is pending for name
     try insertBareChat(&store, 1);
     try store.markDreamed(.entry, 1);
     try store.markDreamed(.conversation, 1);
+    try markAboutRead(&store, "entry", 1);
+    try markAboutRead(&store, "conversation", 1);
 
     // A build with memory off has no names to read, so nothing is pending and
     // the sidebar dot is clear.
@@ -14720,6 +16399,7 @@ test "a source that an edit changed gets its names read again along with its ext
     try insertWordlessEntry(&store, 1, "Lunch with Priya.");
     try store.markDreamed(.entry, 1);
     try std.testing.expectEqual(MentionWrite.written, try writeNamesFor(&store, .entry, 1, "2026-09-01", &.{}));
+    try markAboutRead(&store, "entry", 1);
     try std.testing.expectEqual(@as(usize, 0), try store.countPendingDream(true));
 
     // An edit moves updated_at past the Dream time.
@@ -14729,6 +16409,7 @@ test "a source that an edit changed gets its names read again along with its ext
     try std.testing.expectEqual(@as(usize, 1), on.len);
     try std.testing.expect(on[0].needs_memory_extraction);
     try std.testing.expect(on[0].needs_names);
+    try std.testing.expect(on[0].needs_about);
 
     // Without memory the edit is pending as before, and no names are due.
     const off = try store.listPendingDream(false);
@@ -15202,6 +16883,7 @@ test "a chat's mentions are dated by its newest User message, or by the day it b
         defer {
             store.allocator.free(loaded.date);
             store.allocator.free(loaded.mentioned_on);
+            store.allocator.free(loaded.user_days);
             store.allocator.free(loaded.text);
             store.allocator.free(loaded.user_text);
             store.allocator.free(loaded.recent);
@@ -15220,10 +16902,1239 @@ test "a chat's mentions are dated by its newest User message, or by the day it b
         defer {
             store.allocator.free(loaded.date);
             store.allocator.free(loaded.mentioned_on);
+            store.allocator.free(loaded.user_days);
             store.allocator.free(loaded.text);
             store.allocator.free(loaded.user_text);
             store.allocator.free(loaded.recent);
         }
         try std.testing.expectEqualStrings(loaded.date, loaded.mentioned_on);
     }
+}
+
+// --- Lines on topic pages and About you ---
+
+/// Two unit vectors whose cosine similarity is `similarity`.
+fn unitPair(similarity: f32) struct { base: [4]f32, other: [4]f32 } {
+    return .{ .base = .{ 1, 0, 0, 0 }, .other = .{ similarity, @sqrt(1 - similarity * similarity), 0, 0 } };
+}
+
+const axes = [4][4]f32{ .{ 1, 0, 0, 0 }, .{ 0, 1, 0, 0 }, .{ 0, 0, 1, 0 }, .{ 0, 0, 0, 1 } };
+
+/// A unit vector along one axis. Two of them have no similarity at all, and none
+/// is close to `unitPair`'s vectors but the first axis.
+fn axis(n: usize) []const f32 {
+    return &axes[n];
+}
+
+fn topicVersionOf(store: *Store, id: i64) !i64 {
+    var sql_buf: [96]u8 = undefined;
+    const sql = try std.fmt.bufPrint(&sql_buf, "SELECT version AS n FROM topic WHERE id = {d};", .{id});
+    return store.countDataRows(sql);
+}
+
+/// What a lines job does: read the source's time and the topic's version, then
+/// write.
+fn writeLinesFor(store: *Store, topic_id: i64, source: DreamSource, id: i64, candidates: []const LineCandidate) !LineWrite {
+    const stamp = try store.sourceUpdatedAt(source, id);
+    defer store.allocator.free(stamp);
+    const version = try topicVersionOf(store, topic_id);
+    return store.replaceLines(.{ .topic = .{ .id = topic_id, .version = version } }, source, id, stamp, candidates);
+}
+
+fn writeAboutFor(store: *Store, source: DreamSource, id: i64, candidates: []const LineCandidate) !LineWrite {
+    const stamp = try store.sourceUpdatedAt(source, id);
+    defer store.allocator.free(stamp);
+    return store.replaceLines(.about, source, id, stamp, candidates);
+}
+
+fn lineCandidate(text: []const u8, quote: []const u8, day: []const u8, vector: []const f32) LineCandidate {
+    return .{ .text = text, .quote = quote, .said_on = day, .vector = vector };
+}
+
+fn rowsOf(store: *Store, sql: []const u8) !i64 {
+    return store.countDataRows(sql);
+}
+
+/// Priya (topic 1) is named by three entries, so she has a page. Each entry has
+/// been read by the names step.
+fn insertPriyaPage(store: *Store) !void {
+    for ([_]i64{ 1, 2, 3 }) |id| {
+        try insertWordlessEntry(store, id, "Lunch with Priya.");
+        try store.markDreamed(.entry, id);
+    }
+    _ = try writeNamesFor(store, .entry, 1, "2026-09-01", &.{namedTopic("Priya", .person, &.{})});
+    _ = try writeNamesFor(store, .entry, 2, "2026-09-02", &.{namedTopic("Priya", .person, &.{})});
+    _ = try writeNamesFor(store, .entry, 3, "2026-09-03", &.{namedTopic("Priya", .person, &.{})});
+}
+
+test "migration 29 adds the line tables, a lines mark on each mention, and an About you version" {
+    var store = try upgradedStoreFrom(28, &.{
+        "INSERT INTO topic (id, kind, name, origin) VALUES (1, 'person', 'Priya', 'dream');",
+        "INSERT INTO topic_mention (topic_id, source_type, source_id, mentioned_on) VALUES (1, 'entry', 1, '2026-09-01');",
+        "INSERT INTO dream_state (source_type, source_id, dreamed_at, scan_version) VALUES ('entry', 1, '2026-09-01T00:00:00.000Z', 1);",
+    });
+    defer store.deinit();
+
+    for ([_][]const u8{ "topic_line", "topic_line_source", "topic_note" }) |table| {
+        var sql_buf: [128]u8 = undefined;
+        const sql = try std.fmt.bufPrint(&sql_buf, "SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = '{s}';", .{table});
+        try std.testing.expectEqual(@as(i64, 1), try store.countDataRows(sql));
+    }
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM sqlite_master WHERE type = 'index' AND name = 'topic_line_source_source';"));
+    // What a journal already has is waiting: its mentions have made no lines, and
+    // its sources are unread by the About you step.
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_mention WHERE lines_at IS NULL;"));
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM dream_state WHERE about_version = 0 AND scan_version = 1;"));
+
+    // A topic takes its lines, and their support, with it. Its note has no key to
+    // follow, so Sage deletes that in code.
+    try std.testing.expect(store.db.exec(&.{
+        .{ .sql = "INSERT INTO topic_line (id, topic_id, text, origin) VALUES (1, 1, 'Priya is moving.', 'dream');" },
+        .{ .sql = "INSERT INTO topic_line (id, topic_id, text, origin) VALUES (2, NULL, 'Likes tea.', 'dream');" },
+        .{ .sql = "INSERT INTO topic_line_source (line_id, source_type, source_id, said_on, quote) VALUES (1, 'entry', 1, '2026-09-01', 'She is moving.');" },
+        .{ .sql = "INSERT INTO topic_note (topic_id, note) VALUES (1, 'A note.');" },
+    }) == .ok);
+    try std.testing.expectEqual(@as(i64, 2), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE pinned = 0 AND hidden = 0 AND created_at IS NOT NULL AND updated_at IS NOT NULL AND embedding IS NULL AND origin_text IS NULL;"));
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "DELETE FROM topic WHERE id = 1;" }}) == .ok);
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line;"));
+    try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line_source;"));
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_note;"));
+}
+
+test "a topic has a page at three sources, or when pinned, and not when hidden" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    for ([_]i64{ 1, 2, 3, 4 }) |id| {
+        try insertWordlessEntry(&store, id, "Words.");
+        try store.markDreamed(.entry, id);
+        try markAboutRead(&store, "entry", id);
+    }
+    // Priya: three sources. Sam: two. Lee: one, and pinned. Kim: three, hidden.
+    _ = try writeNamesFor(&store, .entry, 1, "2026-09-01", &.{ namedTopic("Priya", .person, &.{}), namedTopic("Sam", .person, &.{}), namedTopic("Lee", .person, &.{}), namedTopic("Kim", .person, &.{}) });
+    _ = try writeNamesFor(&store, .entry, 2, "2026-09-02", &.{ namedTopic("Priya", .person, &.{}), namedTopic("Sam", .person, &.{}), namedTopic("Kim", .person, &.{}) });
+    _ = try writeNamesFor(&store, .entry, 3, "2026-09-03", &.{ namedTopic("Priya", .person, &.{}), namedTopic("Kim", .person, &.{}) });
+    for ([_]i64{ 1, 2, 3 }) |id| try markAboutRead(&store, "entry", id);
+    // Topic ids follow the first source's order: Priya 1, Sam 2, Lee 3, Kim 4.
+    try std.testing.expect(store.db.exec(&.{
+        .{ .sql = "UPDATE topic SET pinned = 1 WHERE id = 3;" },
+        .{ .sql = "UPDATE topic SET hidden = 1 WHERE id = 4;" },
+    }) == .ok);
+
+    const due = try store.listPendingLines(true);
+    defer store.allocator.free(due);
+    // Priya's three mentions, and Lee's one.
+    try std.testing.expectEqual(@as(usize, 4), due.len);
+    try std.testing.expectEqual(@as(i64, 1), due[0].topic_id);
+    try std.testing.expectEqual(@as(i64, 1), due[0].id);
+    try std.testing.expectEqual(@as(i64, 3), due[3].topic_id);
+    try std.testing.expectEqual(@as(usize, 4), try store.countPendingLines(true));
+
+    // A topic that falls to two sources loses its page, and a pinned topic that is
+    // hidden has none either.
+    try std.testing.expect(store.db.exec(&.{
+        .{ .sql = "DELETE FROM topic_mention WHERE topic_id = 1 AND source_id = 3;" },
+        .{ .sql = "UPDATE topic SET hidden = 1 WHERE id = 3;" },
+    }) == .ok);
+    try std.testing.expectEqual(@as(usize, 0), try store.countPendingLines(true));
+
+    // A build with memory off has no lines to make.
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE topic SET hidden = 0 WHERE id = 3;" }}) == .ok);
+    try std.testing.expectEqual(@as(usize, 1), try store.countPendingLines(true));
+    try std.testing.expectEqual(@as(usize, 0), try store.countPendingLines(false));
+    const off = try store.listPendingLines(false);
+    defer store.allocator.free(off);
+    try std.testing.expectEqual(@as(usize, 0), off.len);
+}
+
+test "a mention waits for its source's names, and is read once its lines are written" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertPriyaPage(&store);
+    for ([_]i64{ 1, 2, 3 }) |id| try markAboutRead(&store, "entry", id);
+    try std.testing.expectEqual(@as(usize, 3), try store.countPendingLines(true));
+    // The sidebar count holds the lines too.
+    try std.testing.expectEqual(@as(usize, 3), try store.countPendingDream(true));
+    try std.testing.expectEqual(@as(usize, 0), try store.countPendingDream(false));
+
+    // An empty write marks a mention read, so it is not pending for ever.
+    try std.testing.expectEqual(LineWrite{ .outcome = .written }, try writeLinesFor(&store, 1, .entry, 1, &.{}));
+    try std.testing.expectEqual(@as(usize, 2), try store.countPendingLines(true));
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_mention WHERE topic_id = 1 AND source_id = 1 AND lines_at IS NOT NULL;"));
+
+    // A save moves the source past its Dream time, so its mention waits for the
+    // names step, which replaces it.
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE journal_entry SET updated_at = '2999-01-01T00:00:00.000Z' WHERE id = 2;" }}) == .ok);
+    const waiting = try store.listPendingLines(true);
+    defer store.allocator.free(waiting);
+    try std.testing.expectEqual(@as(usize, 1), waiting.len);
+    try std.testing.expectEqual(@as(i64, 3), waiting[0].id);
+    // The source itself is pending, so the run still has work.
+    try std.testing.expectEqual(@as(usize, 2), try store.countPendingDream(true));
+
+    // A mention read before the save is older than it, and waits too.
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE journal_entry SET updated_at = '2999-01-01T00:00:00.000Z' WHERE id = 1;" }}) == .ok);
+    try std.testing.expectEqual(@as(usize, 1), try store.countPendingLines(true));
+}
+
+test "listing the next batch of mentions continues after the last one" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertPriyaPage(&store);
+    const first = try store.listPendingLines(true);
+    defer store.allocator.free(first);
+    try std.testing.expectEqual(@as(usize, 3), first.len);
+    const after = try store.listPendingLinesAfter(first[1], true);
+    defer store.allocator.free(after);
+    try std.testing.expectEqual(@as(usize, 1), after.len);
+    try std.testing.expectEqual(@as(i64, 3), after[0].id);
+    const none = try store.listPendingLinesAfter(first[2], true);
+    defer store.allocator.free(none);
+    try std.testing.expectEqual(@as(usize, 0), none.len);
+}
+
+test "a source nothing has read for About you is pending for it, and its write marks it read" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertWordlessEntry(&store, 1, "I like tea.");
+    try store.markDreamed(.entry, 1);
+    _ = try writeNamesFor(&store, .entry, 1, "2026-09-01", &.{});
+
+    const on = try store.listPendingDream(true);
+    defer store.allocator.free(on);
+    try std.testing.expectEqual(@as(usize, 1), on.len);
+    try std.testing.expect(on[0].needs_about);
+    try std.testing.expect(!on[0].needs_names);
+    try std.testing.expect(!on[0].needs_memory_extraction);
+    try std.testing.expectEqual(@as(usize, 1), try store.countPendingDream(true));
+    // No memory, no About you.
+    try std.testing.expectEqual(@as(usize, 0), try store.countPendingDream(false));
+
+    const written = try writeAboutFor(&store, .entry, 1, &.{});
+    try std.testing.expectEqual(@as(usize, 0), written.inserted);
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT about_version AS n FROM dream_state WHERE source_id = 1;"));
+    try std.testing.expectEqual(@as(usize, 0), try store.countPendingDream(true));
+
+    // An edit makes the source pending again, for names and About you both.
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE journal_entry SET updated_at = '2999-01-01T00:00:00.000Z' WHERE id = 1;" }}) == .ok);
+    const edited = try store.listPendingDream(true);
+    defer store.allocator.free(edited);
+    try std.testing.expect(edited[0].needs_about and edited[0].needs_names);
+}
+
+test "a new line is written with its source, its day, and its quote, and a close one adds a source" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertPriyaPage(&store);
+    const near = unitPair(topics_mod.merge_similarity + 0.01);
+    const far = unitPair(topics_mod.merge_similarity - 0.02);
+
+    const first = try writeLinesFor(&store, 1, .entry, 1, &.{lineCandidate("Priya is moving to Austin in June.", "She is moving to Austin in June.", "2026-09-01", &near.base)});
+    try std.testing.expectEqual(@as(usize, 1), first.inserted);
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE topic_id = 1 AND origin = 'dream' AND pinned = 0 AND hidden = 0 AND embedding IS NOT NULL;"));
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line_source WHERE line_id = 1 AND source_type = 'entry' AND source_id = 1 AND said_on = '2026-09-01' AND quote = 'She is moving to Austin in June.';"));
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_mention WHERE topic_id = 1 AND source_id = 1 AND lines_at IS NOT NULL;"));
+
+    // The second source says it in other words, at the merge value: one line, two
+    // sources, each with its own day and quote.
+    const second = try writeLinesFor(&store, 1, .entry, 2, &.{lineCandidate("Priya will live in Austin from June.", "She'll be in Austin from June.", "2026-09-02", &near.other)});
+    try std.testing.expectEqual(@as(usize, 0), second.inserted);
+    try std.testing.expectEqual(@as(usize, 1), second.supported);
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line;"));
+    try std.testing.expectEqual(@as(i64, 2), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line_source WHERE line_id = 1;"));
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line_source WHERE line_id = 1 AND source_id = 2 AND said_on = '2026-09-02';"));
+
+    // The third is under the value, so it is a line of its own.
+    const third = try writeLinesFor(&store, 1, .entry, 3, &.{lineCandidate("Priya moved last year.", "Priya moved last year.", "2026-09-03", &far.other)});
+    try std.testing.expectEqual(@as(usize, 1), third.inserted);
+    try std.testing.expectEqual(@as(i64, 2), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line;"));
+}
+
+test "a line that repeats a hidden line or an edited line's first wording is not written" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertPriyaPage(&store);
+    const pair = unitPair(0.95);
+    _ = try writeLinesFor(&store, 1, .entry, 1, &.{
+        lineCandidate("Priya hates cilantro.", "I hate cilantro, says Priya.", "2026-09-01", &pair.base),
+        lineCandidate("Priya runs a bakery.", "Priya runs a bakery.", "2026-09-01", axis(2)),
+    });
+    // The person hides the first line, and edits the second.
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE topic_line SET hidden = 1 WHERE id = 1;" }}) == .ok);
+    var output: [512]u8 = undefined;
+    _ = try store.topicSave("{\"id\":1,\"lineEdits\":[{\"id\":2,\"text\":\"Priya owns the corner bakery.\"}]}", &output);
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE id = 2 AND pinned = 1 AND origin = 'dream' AND origin_text IS NOT NULL;"));
+
+    // Another source says the first again, in other words, and the second in
+    // Dream's own first words.
+    const written = try writeLinesFor(&store, 1, .entry, 2, &.{
+        lineCandidate("Priya dislikes cilantro.", "Priya dislikes cilantro.", "2026-09-02", &pair.other),
+        lineCandidate("Priya runs a bakery.", "Priya runs a bakery.", "2026-09-02", axis(2)),
+    });
+    try std.testing.expectEqual(@as(usize, 0), written.inserted);
+    // The edited line takes the second source as support. The hidden one gets none.
+    try std.testing.expectEqual(@as(usize, 1), written.supported);
+    try std.testing.expectEqual(@as(i64, 2), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line;"));
+    try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line_source WHERE line_id = 1 AND source_id = 2;"));
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line_source WHERE line_id = 2 AND source_id = 2;"));
+}
+
+test "writing a source's lines again replaces its support and deletes the lines nothing supports" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertPriyaPage(&store);
+    _ = try writeLinesFor(&store, 1, .entry, 1, &.{
+        lineCandidate("Priya runs a bakery.", "Priya runs a bakery.", "2026-09-01", axis(2)),
+        lineCandidate("Priya lives in Austin.", "Priya lives in Austin.", "2026-09-01", axis(1)),
+    });
+    // Reading the source again says only one of them.
+    const second = try writeLinesFor(&store, 1, .entry, 1, &.{lineCandidate("Priya lives in Austin.", "Priya lives in Austin.", "2026-09-01", axis(1))});
+    try std.testing.expectEqual(@as(usize, 0), second.inserted);
+    try std.testing.expectEqual(@as(usize, 1), second.supported);
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line;"));
+    // The line it still says is the same line, not a copy.
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE id = 2;"));
+}
+
+test "reading a source's names again removes only its support, and keeps pinned, yours, and hidden lines" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertPriyaPage(&store);
+    try std.testing.expect(store.db.exec(&.{
+        // L1 is said by entries 1 and 2, L2 by entry 1 alone, L3 is pinned and
+        // said by entry 1 alone, L4 is hidden, L5 is yours, and L6 is About you.
+        .{ .sql = "INSERT INTO topic_line (id, topic_id, text, origin, pinned, hidden) VALUES (1, 1, 'One.', 'dream', 0, 0), (2, 1, 'Two.', 'dream', 0, 0), (3, 1, 'Three.', 'dream', 1, 0), (4, 1, 'Four.', 'dream', 0, 1), (5, 1, 'Five.', 'user', 1, 0), (6, NULL, 'Six.', 'dream', 0, 0);" },
+        .{ .sql = "INSERT INTO topic_line_source (line_id, source_type, source_id, said_on, quote) VALUES (1, 'entry', 1, '2026-09-01', 'q'), (1, 'entry', 2, '2026-09-02', 'q'), (2, 'entry', 1, '2026-09-01', 'q'), (3, 'entry', 1, '2026-09-01', 'q'), (4, 'entry', 1, '2026-09-01', 'q'), (6, 'entry', 1, '2026-09-01', 'q'), (6, 'entry', 2, '2026-09-02', 'q');" },
+    }) == .ok);
+
+    _ = try writeNamesFor(&store, .entry, 1, "2026-09-01", &.{namedTopic("Priya", .person, &.{})});
+    // Entry 1's support is gone from every topic's page. L2 had nobody else and goes.
+    try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line_source WHERE source_id = 1 AND line_id <> 6;"));
+    try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE id = 2;"));
+    for ([_]i64{ 1, 3, 4, 5, 6 }) |id| {
+        var sql_buf: [96]u8 = undefined;
+        const sql = try std.fmt.bufPrint(&sql_buf, "SELECT count(*) AS n FROM topic_line WHERE id = {d};", .{id});
+        try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, sql));
+    }
+    // Entry 2's support stays, and the mention is read for lines again.
+    try std.testing.expectEqual(@as(i64, 2), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line_source WHERE source_id = 2;"));
+    // What entry 1 says about you is the About you step's, and stays.
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line_source WHERE source_id = 1 AND line_id = 6;"));
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_mention WHERE topic_id = 1 AND source_id = 1 AND lines_at IS NULL;"));
+}
+
+test "a lines write is dropped when the source, the topic, or the mention changed since the job began" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertPriyaPage(&store);
+    const candidates = [_]LineCandidate{lineCandidate("Priya runs a bakery.", "Priya runs a bakery.", "2026-09-01", axis(2))};
+
+    const stamp = try store.sourceUpdatedAt(.entry, 1);
+    defer store.allocator.free(stamp);
+    const version = try topicVersionOf(&store, 1);
+
+    // The source was saved while the model read.
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE journal_entry SET updated_at = '2999-01-01T00:00:00.000Z' WHERE id = 1;" }}) == .ok);
+    try std.testing.expectEqual(LineWrite{ .outcome = .stale }, try store.replaceLines(.{ .topic = .{ .id = 1, .version = version } }, .entry, 1, stamp, &candidates));
+    try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line;"));
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_mention WHERE topic_id = 1 AND source_id = 1 AND lines_at IS NULL;"));
+
+    // The topic was edited, which bumps its version.
+    var output: [256]u8 = undefined;
+    _ = try store.topicSave("{\"id\":1,\"note\":\"A note.\"}", &output);
+    try std.testing.expect(try topicVersionOf(&store, 1) > version);
+    const stamp2 = try store.sourceUpdatedAt(.entry, 2);
+    defer store.allocator.free(stamp2);
+    try std.testing.expectEqual(LineWrite{ .outcome = .stale }, try store.replaceLines(.{ .topic = .{ .id = 1, .version = version } }, .entry, 2, stamp2, &candidates));
+    try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line;"));
+
+    // With the version it has now, the write goes through.
+    const current = try topicVersionOf(&store, 1);
+    try std.testing.expectEqual(@as(usize, 1), (try store.replaceLines(.{ .topic = .{ .id = 1, .version = current } }, .entry, 2, stamp2, &candidates)).inserted);
+
+    // A hidden topic, or a mention that is gone, drops it too.
+    const stamp3 = try store.sourceUpdatedAt(.entry, 3);
+    defer store.allocator.free(stamp3);
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "DELETE FROM topic_mention WHERE topic_id = 1 AND source_id = 3;" }}) == .ok);
+    try std.testing.expectEqual(LineWrite{ .outcome = .stale }, try store.replaceLines(.{ .topic = .{ .id = 1, .version = current } }, .entry, 3, stamp3, &candidates));
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE topic SET hidden = 1 WHERE id = 1;" }}) == .ok);
+    try std.testing.expectEqual(LineWrite{ .outcome = .stale }, try store.replaceLines(.{ .topic = .{ .id = 1, .version = current } }, .entry, 2, stamp2, &candidates));
+    // A source that is gone drops it as well, for About you too.
+    try std.testing.expectEqual(LineWrite{ .outcome = .stale }, try store.replaceLines(.about, .entry, 99, stamp2, &candidates));
+    try std.testing.expectEqual(LineWrite{ .outcome = .stale }, try store.replaceLines(.about, .entry, 1, stamp, &candidates));
+}
+
+test "About you lines are written under no topic, with their support, and show on the page at two sources" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    for ([_]i64{ 1, 2 }) |id| {
+        try insertWordlessEntry(&store, id, "I like tea.");
+        try store.markDreamed(.entry, id);
+    }
+    const pair = unitPair(0.97);
+    const first = try writeAboutFor(&store, .entry, 1, &.{
+        lineCandidate("Likes tea.", "I like tea.", "2026-09-01", &pair.base),
+        lineCandidate("Runs in the morning.", "I run every morning.", "2026-09-01", axis(2)),
+    });
+    try std.testing.expectEqual(@as(usize, 2), first.inserted);
+    try std.testing.expectEqual(@as(i64, 2), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE topic_id IS NULL;"));
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT about_version AS n FROM dream_state WHERE source_id = 1;"));
+
+    // One source is not enough for the page.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqual(@as(usize, 0), (try store.topicPageText(arena.allocator(), null)).len);
+
+    // A second source says the first line again, and it shows.
+    const second = try writeAboutFor(&store, .entry, 2, &.{lineCandidate("Enjoys tea.", "I like tea.", "2026-09-05", &pair.other)});
+    try std.testing.expectEqual(@as(usize, 0), second.inserted);
+    const page = try store.topicPageText(arena.allocator(), null);
+    try std.testing.expectEqualStrings("written 2026-09-05, from 2 sources: Likes tea.", page);
+
+    var output: [4096]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&output);
+    try store.writeAboutJson(&writer);
+    try std.testing.expectEqualStrings("{\"text\":\"written 2026-09-05, from 2 sources: Likes tea.\"}", writer.buffered());
+}
+
+test "a topic's page text is built from its lines, newest first, and ends with your note" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertPriyaPage(&store);
+    _ = try writeLinesFor(&store, 1, .entry, 1, &.{lineCandidate("Priya runs a bakery.", "Priya runs a bakery.", "2026-09-01", axis(2))});
+    _ = try writeLinesFor(&store, 1, .entry, 3, &.{lineCandidate("Priya moved to Austin last summer.", "Priya moved to Austin last summer.", "2026-09-03", axis(3))});
+    var output: [1024]u8 = undefined;
+    _ = try store.topicSave("{\"id\":1,\"note\":\"Ask about the bakery.\",\"addLines\":[\"Her birthday is in May.\"]}", &output);
+    // A hidden line never shows.
+    _ = try writeLinesFor(&store, 1, .entry, 2, &.{lineCandidate("Priya hates cilantro.", "Priya hates cilantro.", "2026-09-02", axis(1))});
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE topic_line SET hidden = 1 WHERE text = 'Priya hates cilantro.';" }}) == .ok);
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const page = try store.topicPageText(arena.allocator(), 1);
+    // The line you wrote is dated by the day it was saved, which is today, so it
+    // is first. The text only needs its own wording.
+    try std.testing.expect(std.mem.indexOf(u8, page, ", by you: Her birthday is in May.") != null);
+    const austin = std.mem.indexOf(u8, page, "written 2026-09-03, from 1 source: Priya moved to Austin last summer.").?;
+    const bakery = std.mem.indexOf(u8, page, "written 2026-09-01, from 1 source: Priya runs a bakery.").?;
+    try std.testing.expect(austin < bakery);
+    try std.testing.expect(std.mem.indexOf(u8, page, "cilantro") == null);
+    try std.testing.expect(std.mem.endsWith(u8, page, "\n\nYour notes:\nAsk about the bakery."));
+}
+
+/// Three entries and a chat that name Priya, and lines, support, and notes on her
+/// page and on About you.
+fn insertLineFixture(store: *Store) !void {
+    for ([_]i64{ 1, 2, 3 }) |id| {
+        try insertWordlessEntry(store, id, "Lunch with Priya.");
+        try store.markDreamed(.entry, id);
+    }
+    try insertBareChat(store, 1);
+    try store.markDreamed(.conversation, 1);
+    const priya = [_]topics_mod.FoundName{namedTopic("Priya", .person, &.{})};
+    _ = try writeNamesFor(store, .entry, 1, "2026-09-01", &.{ namedTopic("Priya", .person, &.{}), namedTopic("Sam", .person, &.{}), namedTopic("Lee", .person, &.{}), namedTopic("Kim", .person, &.{}) });
+    _ = try writeNamesFor(store, .entry, 2, "2026-09-02", &priya);
+    _ = try writeNamesFor(store, .entry, 3, "2026-09-03", &priya);
+    _ = try writeNamesFor(store, .conversation, 1, "2026-09-04", &priya);
+    // Priya is topic 1, Sam 2, Lee 3, and Kim 4. Lee has a line you wrote, and Kim
+    // has a note.
+    try std.testing.expect(store.db.exec(&.{
+        .{ .sql = "INSERT INTO topic_line (id, topic_id, text, origin, pinned, hidden) VALUES " ++
+            "(1, 1, 'Said by an entry and a chat.', 'dream', 0, 0), (2, 1, 'Said by entry 2.', 'dream', 0, 0), " ++
+            "(3, NULL, 'About you, said by entry 1.', 'dream', 0, 0), (4, 1, 'Pinned, said by entry 1.', 'dream', 1, 0), " ++
+            "(5, 2, 'Sam, said by entry 1.', 'dream', 0, 0), (6, 3, 'Written by you.', 'user', 1, 0);" },
+        .{ .sql = "INSERT INTO topic_line_source (line_id, source_type, source_id, said_on, quote) VALUES " ++
+            "(1, 'entry', 1, '2026-09-01', 'q'), (1, 'conversation', 1, '2026-09-04', 'q'), (2, 'entry', 2, '2026-09-02', 'q'), " ++
+            "(3, 'entry', 1, '2026-09-01', 'q'), (4, 'entry', 1, '2026-09-01', 'q'), (5, 'entry', 1, '2026-09-01', 'q');" },
+        .{ .sql = "INSERT INTO topic_note (topic_id, note) VALUES (0, 'About me.'), (1, 'About Priya.'), (4, 'About Kim.');" },
+    }) == .ok);
+}
+
+fn countLineTables(store: *Store) ![4]i64 {
+    return .{
+        try rowsOf(store, "SELECT count(*) AS n FROM topic_line;"),
+        try rowsOf(store, "SELECT count(*) AS n FROM topic_line_source;"),
+        try rowsOf(store, "SELECT count(*) AS n FROM topic_note;"),
+        try rowsOf(store, "SELECT count(*) AS n FROM topic;"),
+    };
+}
+
+fn expectLineExists(store: *Store, id: i64, exists: bool) !void {
+    var sql_buf: [96]u8 = undefined;
+    const sql = try std.fmt.bufPrint(&sql_buf, "SELECT count(*) AS n FROM topic_line WHERE id = {d};", .{id});
+    try std.testing.expectEqual(@as(i64, @intFromBool(exists)), try rowsOf(store, sql));
+}
+
+test "deleting an entry deletes the lines only it supports, and a topic left with nothing" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertLineFixture(&store);
+    var output: [256]u8 = undefined;
+    _ = try store.delete("{\"id\":1}", &output);
+
+    try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line_source WHERE source_type = 'entry' AND source_id = 1;"));
+    // Said by a chat as well, said by another entry, and pinned, so they stay.
+    try expectLineExists(&store, 1, true);
+    try expectLineExists(&store, 2, true);
+    try expectLineExists(&store, 4, true);
+    // Only entry 1 said these.
+    try expectLineExists(&store, 3, false);
+    try expectLineExists(&store, 5, false);
+    // Sam was named by entry 1 alone, so he goes with his line. Lee has a line of
+    // yours and Kim has a note, so they stay. Priya has three more sources.
+    try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM topic WHERE id = 2;"));
+    try expectLineExists(&store, 6, true);
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic WHERE id = 3;"));
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic WHERE id = 4;"));
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_note WHERE topic_id = 4;"));
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic WHERE id = 1;"));
+    // About you's note has no topic, and stays.
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_note WHERE topic_id = 0;"));
+}
+
+test "deleting a chat deletes its support" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertLineFixture(&store);
+    var output: [256]u8 = undefined;
+    var session_buf: [64]u8 = undefined;
+    _ = try store.chatDelete("{\"id\":1}", &output, &session_buf, false);
+    try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line_source WHERE source_type = 'conversation';"));
+    // Line 1 keeps entry 1.
+    try expectLineExists(&store, 1, true);
+    try std.testing.expectEqual(@as(i64, 5), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line_source;"));
+}
+
+test "deleting every entry, or every chat, deletes the support they gave" {
+    {
+        var store = try testEmptyStore();
+        defer store.deinit();
+        try insertLineFixture(&store);
+        var output: [256]u8 = undefined;
+        _ = try store.deleteEntries(&output);
+        try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line_source WHERE source_type = 'entry';"));
+        // The chat's support stays, with its line. The lines only entries said go,
+        // and the pinned and yours stay.
+        try expectLineExists(&store, 1, true);
+        try expectLineExists(&store, 2, false);
+        try expectLineExists(&store, 3, false);
+        try expectLineExists(&store, 4, true);
+        try expectLineExists(&store, 5, false);
+        try expectLineExists(&store, 6, true);
+        // Priya is still named by the chat.
+        try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic WHERE id = 1;"));
+        try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_note WHERE topic_id = 1;"));
+    }
+    {
+        var store = try testEmptyStore();
+        defer store.deinit();
+        try insertLineFixture(&store);
+        var output: [256]u8 = undefined;
+        _ = try store.deleteConversations(&output);
+        try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line_source WHERE source_type = 'conversation';"));
+        try expectLineExists(&store, 1, true);
+        try std.testing.expectEqual(@as(i64, 5), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line_source;"));
+    }
+}
+
+test "deleting every memory, every piece of data, or turning memory off clears every line table" {
+    const Wipe = enum { memories, all, memory_off };
+    for ([_]Wipe{ .memories, .all, .memory_off }) |wipe| {
+        var store = try testEmptyStore();
+        defer store.deinit();
+        try insertLineFixture(&store);
+        var output: [256]u8 = undefined;
+        switch (wipe) {
+            .memories => _ = try store.deleteMemories(&output),
+            .all => _ = try store.deleteAllData(&output),
+            .memory_off => try store.disableMemoriesAndChats(),
+        }
+        const left = try countLineTables(&store);
+        try std.testing.expectEqual([4]i64{ 0, 0, 0, 0 }, left);
+        try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM topic_mention;"));
+    }
+}
+
+test "a chat's User messages are dated for the lines they hold" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    const events =
+        \\[{"type":"message.received","data":{"message":"Priya got a dog."}},{"type":"message.completed","data":{"message":"A reply."}},{"type":"message.received","data":{"message":"Priya moved."}},{"type":"message.received","data":{"message":"Priya is fine."}}]
+    ;
+    const id = try saveChatEvents(&store, "Dated", events);
+    try std.testing.expect(store.db.exec(&.{
+        .{ .sql = "UPDATE chat_conversation SET created_at = '2026-06-15T12:00:00.000Z' WHERE id = 1;" },
+        .{ .sql = "UPDATE chat_event SET saved_at = '2026-06-15T12:00:00.000Z' WHERE seq = 0;" },
+        .{ .sql = "UPDATE chat_event SET saved_at = '2026-09-02T12:00:00.000Z' WHERE seq = 2;" },
+        // The third message has no time of its own.
+        .{ .sql = "UPDATE chat_event SET saved_at = '' WHERE seq = 3;" },
+    }) == .ok);
+    const loaded = try store.loadConversationText(id);
+    defer {
+        store.allocator.free(loaded.date);
+        store.allocator.free(loaded.mentioned_on);
+        store.allocator.free(loaded.user_days);
+        store.allocator.free(loaded.text);
+        store.allocator.free(loaded.user_text);
+        store.allocator.free(loaded.recent);
+    }
+    try std.testing.expectEqual(@as(usize, 3), loaded.user_days.len);
+    var buf: [10]u8 = undefined;
+    try std.testing.expectEqualStrings(localDayOfInstant("2026-06-15T12:00:00.000Z", &buf), &loaded.user_days[0].day);
+    var buf2: [10]u8 = undefined;
+    try std.testing.expectEqualStrings(localDayOfInstant("2026-09-02T12:00:00.000Z", &buf2), &loaded.user_days[1].day);
+    // A message with no time takes the day the mention is dated.
+    try std.testing.expectEqualStrings(loaded.mentioned_on, &loaded.user_days[2].day);
+    // Each span ends where its message does, and the last ends the text.
+    try std.testing.expectEqual(loaded.user_text.len, loaded.user_days[2].end);
+    try std.testing.expect(loaded.user_days[0].end < loaded.user_days[1].end);
+    try std.testing.expect(std.mem.startsWith(u8, loaded.user_text[loaded.user_days[0].end..], "\n\nUser: Priya moved."));
+}
+
+// --- What the Memories screen reads and writes ---
+
+fn parseJson(bytes: []const u8) !std.json.Parsed(std.json.Value) {
+    return std.json.parseFromSlice(std.json.Value, std.testing.allocator, bytes, .{});
+}
+
+fn jsonGet(value: std.json.Value, key: []const u8) std.json.Value {
+    return value.object.get(key).?;
+}
+
+fn topicRow(root: std.json.Value, id: i64) ?std.json.Value {
+    for (jsonGet(root, "topics").array.items) |item| {
+        if (jsonGet(item, "id").integer == id) return item;
+    }
+    return null;
+}
+
+test "memory.topics lists every topic, hidden ones too, with what the screen needs" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertPriyaPage(&store);
+    _ = try writeLinesFor(&store, 1, .entry, 1, &.{lineCandidate("Priya runs a bakery.", "Priya runs a bakery.", "2026-09-01", axis(1))});
+    try std.testing.expect(store.db.exec(&.{
+        .{ .sql = "INSERT INTO topic (id, kind, name, origin, hidden) VALUES (7, 'place', 'Austin', 'dream', 1);" },
+        .{ .sql = "INSERT INTO topic_alias (id, topic_id, alias, origin) VALUES (1, 1, 'Pri', 'dream');" },
+    }) == .ok);
+
+    var output: [8192]u8 = undefined;
+    const json = try store.topicsList(&output);
+    var parsed = try parseJson(json);
+    defer parsed.deinit();
+    try std.testing.expectEqual(@as(usize, 2), jsonGet(parsed.value, "topics").array.items.len);
+    try std.testing.expectEqual(false, jsonGet(parsed.value, "truncated").bool);
+
+    const priya = topicRow(parsed.value, 1).?;
+    try std.testing.expectEqualStrings("person", jsonGet(priya, "kind").string);
+    try std.testing.expectEqualStrings("Priya", jsonGet(priya, "name").string);
+    try std.testing.expectEqualStrings("Pri", jsonGet(priya, "otherNames").array.items[0].string);
+    try std.testing.expectEqual(false, jsonGet(priya, "pinned").bool);
+    try std.testing.expectEqual(false, jsonGet(priya, "hidden").bool);
+    try std.testing.expectEqualStrings("dream", jsonGet(priya, "origin").string);
+    try std.testing.expectEqual(@as(i64, 3), jsonGet(priya, "sourceCount").integer);
+    try std.testing.expectEqualStrings("2026-09-03", jsonGet(priya, "lastMentionedOn").string);
+    try std.testing.expectEqual(true, jsonGet(priya, "hasPage").bool);
+    try std.testing.expectEqualStrings("Priya runs a bakery.", jsonGet(priya, "firstLine").string);
+
+    const austin = topicRow(parsed.value, 7).?;
+    try std.testing.expectEqual(true, jsonGet(austin, "hidden").bool);
+    try std.testing.expectEqual(false, jsonGet(austin, "hasPage").bool);
+    try std.testing.expectEqual(@as(i64, 0), jsonGet(austin, "sourceCount").integer);
+    try std.testing.expect(jsonGet(austin, "lastMentionedOn") == .null);
+    try std.testing.expect(jsonGet(austin, "firstLine") == .null);
+    // The topic with a mention comes first.
+    try std.testing.expectEqual(@as(i64, 1), jsonGet(jsonGet(parsed.value, "topics").array.items[0], "id").integer);
+
+    // The newest line is the first line, by the day a source said it.
+    _ = try writeLinesFor(&store, 1, .entry, 3, &.{lineCandidate("Priya moved to Austin.", "Priya moved to Austin.", "2026-09-03", axis(2))});
+    const again = try store.topicsList(&output);
+    var parsed_again = try parseJson(again);
+    defer parsed_again.deinit();
+    try std.testing.expectEqualStrings("Priya moved to Austin.", jsonGet(topicRow(parsed_again.value, 1).?, "firstLine").string);
+
+    // A list too long for the answer stops, and says so.
+    var tiny: [200]u8 = undefined;
+    const cut = try store.topicsList(&tiny);
+    var parsed_cut = try parseJson(cut);
+    defer parsed_cut.deinit();
+    try std.testing.expectEqual(true, jsonGet(parsed_cut.value, "truncated").bool);
+}
+
+test "memory.topic gives a topic's lines with the sources that say them, its note, and its page" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertPriyaPage(&store);
+    _ = try writeLinesFor(&store, 1, .entry, 1, &.{lineCandidate("Priya runs a bakery.", "Priya runs a bakery.", "2026-09-01", axis(1))});
+    _ = try writeLinesFor(&store, 1, .entry, 2, &.{lineCandidate("Priya owns a bakery.", "Priya owns a bakery.", "2026-09-02", axis(1))});
+    var output: [8192]u8 = undefined;
+    _ = try store.topicSave("{\"id\":1,\"note\":\"Ask about it.\",\"pinned\":true}", &output);
+
+    const json = try store.topicDetail("{\"id\":1}", &output);
+    var parsed = try parseJson(json);
+    defer parsed.deinit();
+    const root = parsed.value;
+    try std.testing.expectEqual(@as(i64, 1), jsonGet(root, "id").integer);
+    try std.testing.expectEqualStrings("person", jsonGet(root, "kind").string);
+    try std.testing.expectEqualStrings("Priya", jsonGet(root, "name").string);
+    try std.testing.expectEqual(true, jsonGet(root, "pinned").bool);
+    try std.testing.expectEqualStrings("Ask about it.", jsonGet(root, "note").string);
+    try std.testing.expectEqual(@as(usize, 1), jsonGet(root, "lines").array.items.len);
+    const line = jsonGet(root, "lines").array.items[0];
+    try std.testing.expectEqualStrings("Priya runs a bakery.", jsonGet(line, "text").string);
+    try std.testing.expectEqual(false, jsonGet(line, "pinned").bool);
+    try std.testing.expectEqual(false, jsonGet(line, "hidden").bool);
+    try std.testing.expectEqualStrings("dream", jsonGet(line, "origin").string);
+    try std.testing.expectEqual(@as(i64, 2), jsonGet(line, "sourceCount").integer);
+    const sources = jsonGet(line, "sources").array.items;
+    try std.testing.expectEqual(@as(usize, 2), sources.len);
+    // Newest first.
+    try std.testing.expectEqualStrings("entry", jsonGet(sources[0], "type").string);
+    try std.testing.expectEqual(@as(i64, 2), jsonGet(sources[0], "id").integer);
+    try std.testing.expectEqualStrings("2026-09-02", jsonGet(sources[0], "saidOn").string);
+    try std.testing.expectEqualStrings("Priya owns a bakery.", jsonGet(sources[0], "quote").string);
+    try std.testing.expectEqualStrings("Entry", jsonGet(sources[0], "title").string);
+    try std.testing.expect(std.mem.indexOf(u8, jsonGet(root, "pageText").string, "written 2026-09-02, from 2 sources: Priya runs a bakery.") != null);
+    try std.testing.expect(std.mem.endsWith(u8, jsonGet(root, "pageText").string, "Your notes:\nAsk about it."));
+
+    // A chat source says `chat`, with the chat's title.
+    try std.testing.expect(store.db.exec(&.{
+        .{ .sql = "INSERT INTO chat_conversation (id, title, events) VALUES (4, 'A chat title', '');" },
+        .{ .sql = "INSERT INTO topic_line_source (line_id, source_type, source_id, said_on, quote) VALUES (1, 'conversation', 4, '2026-09-09', 'In a chat.');" },
+    }) == .ok);
+    const with_chat = try store.topicDetail("{\"id\":1}", &output);
+    var parsed_chat = try parseJson(with_chat);
+    defer parsed_chat.deinit();
+    const chat_source = jsonGet(jsonGet(parsed_chat.value, "lines").array.items[0], "sources").array.items[0];
+    try std.testing.expectEqualStrings("chat", jsonGet(chat_source, "type").string);
+    try std.testing.expectEqualStrings("A chat title", jsonGet(chat_source, "title").string);
+
+    try std.testing.expectError(error.NotFound, store.topicDetail("{\"id\":99}", &output));
+    try std.testing.expectError(error.InvalidRequest, store.topicDetail("{}", &output));
+}
+
+test "memory.topic with id 0 is About you, with no kind" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertWordlessEntry(&store, 1, "I like tea.");
+    _ = try writeAboutFor(&store, .entry, 1, &.{lineCandidate("Likes tea.", "I like tea.", "2026-09-01", axis(1))});
+    var output: [4096]u8 = undefined;
+    _ = try store.topicSave("{\"id\":0,\"note\":\"Mine.\",\"addLines\":[\"Plays the cello.\"],\"name\":\"ignored\"}", &output);
+    const json = try store.topicDetail("{\"id\":0}", &output);
+    var parsed = try parseJson(json);
+    defer parsed.deinit();
+    const root = parsed.value;
+    try std.testing.expectEqual(@as(i64, 0), jsonGet(root, "id").integer);
+    try std.testing.expect(jsonGet(root, "kind") == .null);
+    try std.testing.expectEqualStrings("About you", jsonGet(root, "name").string);
+    try std.testing.expectEqualStrings("Mine.", jsonGet(root, "note").string);
+    try std.testing.expectEqual(@as(usize, 2), jsonGet(root, "lines").array.items.len);
+    // Only the line you wrote shows in the page text, since one source is not
+    // enough for the other.
+    const page = jsonGet(root, "pageText").string;
+    try std.testing.expect(std.mem.indexOf(u8, page, "Plays the cello.") != null);
+    try std.testing.expect(std.mem.indexOf(u8, page, "Likes tea.") == null);
+    try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM topic;"));
+}
+
+test "memory.topic stops before a page with many long quotes would not fit in one answer" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    // 300 lines, each with 20 sources and a quote of 300 bytes: about 2 MB of
+    // quotes, which a bridge answer of 1 MiB cannot hold.
+    try std.testing.expect(store.db.exec(&.{
+        .{ .sql = "INSERT INTO topic (id, kind, name, origin, pinned) VALUES (1, 'person', 'Priya', 'user', 1);" },
+        .{ .sql = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300) " ++
+            "INSERT INTO topic_line (id, topic_id, text, origin) SELECT i, 1, 'Priya said a thing ' || i || '.', 'dream' FROM n;" },
+        .{ .sql = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300), " ++
+            "m(j) AS (SELECT 1 UNION ALL SELECT j + 1 FROM m WHERE j < 20) " ++
+            "INSERT INTO topic_line_source (line_id, source_type, source_id, said_on, quote) " ++
+            "SELECT i, 'entry', j, '2026-09-' || printf('%02d', 1 + (i % 28)), replace(hex(zeroblob(150)), '00', 'ab') FROM n, m;" },
+    }) == .ok);
+    const output = try std.testing.allocator.alloc(u8, 1024 * 1024);
+    defer std.testing.allocator.free(output);
+    const json = try store.topicDetail("{\"id\":1}", output);
+    var parsed = try parseJson(json);
+    defer parsed.deinit();
+    const root = parsed.value;
+    try std.testing.expectEqual(true, jsonGet(root, "truncated").bool);
+    const shown = jsonGet(root, "lines").array.items.len;
+    try std.testing.expect(shown > 0 and shown < 300);
+    try std.testing.expect(jsonGet(root, "pageText").string.len > 0);
+
+    // A page that fits says so.
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "DELETE FROM topic_line WHERE id > 1;" }}) == .ok);
+    var whole = try parseJson(try store.topicDetail("{\"id\":1}", output));
+    defer whole.deinit();
+    try std.testing.expectEqual(false, jsonGet(whole.value, "truncated").bool);
+    try std.testing.expectEqual(@as(usize, 1), jsonGet(whole.value, "lines").array.items.len);
+}
+
+test "memory.topicSave makes a topic of yours, and refuses a name another topic has" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    var output: [256]u8 = undefined;
+    const made = try store.topicSave("{\"name\":\"  Mom's \",\"kind\":\"Person\",\"otherNames\":[\"Mother\",\"mother\",\"Mama\"],\"note\":\"Call on Sundays.\"}", &output);
+    try std.testing.expectEqualStrings("{\"ok\":true,\"id\":1}", made);
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic WHERE id = 1 AND name = 'Mom' AND kind = 'person' AND origin = 'user' AND pinned = 1 AND hidden = 0 AND version = 1;"));
+    try std.testing.expectEqual(@as(i64, 2), try rowsOf(&store, "SELECT count(*) AS n FROM topic_alias WHERE topic_id = 1 AND origin = 'user';"));
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_note WHERE topic_id = 1;"));
+
+    // The name is taken, by its name or by another name, in any case.
+    try std.testing.expectError(error.NameTaken, store.topicSave("{\"name\":\"mom\",\"kind\":\"person\"}", &output));
+    try std.testing.expectError(error.NameTaken, store.topicSave("{\"name\":\"MAMA\",\"kind\":\"pet\"}", &output));
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic;"));
+    // A topic needs a name and a kind, and an id that exists.
+    try std.testing.expectError(error.InvalidRequest, store.topicSave("{\"name\":\"Sam\"}", &output));
+    try std.testing.expectError(error.InvalidRequest, store.topicSave("{\"name\":\"Sam\",\"kind\":\"company\"}", &output));
+    try std.testing.expectError(error.InvalidRequest, store.topicSave("{\"kind\":\"person\"}", &output));
+    try std.testing.expectError(error.InvalidRequest, store.topicSave("[]", &output));
+    try std.testing.expectError(error.NotFound, store.topicSave("{\"id\":9,\"pinned\":true}", &output));
+
+    // The next topic is the next id, and a topic that is deleted leaves its id behind.
+    const second = try store.topicSave("{\"name\":\"Sam\",\"kind\":\"pet\"}", &output);
+    try std.testing.expectEqualStrings("{\"ok\":true,\"id\":2}", second);
+    _ = try store.topicDelete("{\"id\":2}", &output);
+    const third = try store.topicSave("{\"name\":\"Lee\",\"kind\":\"person\"}", &output);
+    try std.testing.expectEqualStrings("{\"ok\":true,\"id\":3}", third);
+}
+
+test "memory.topicSave changes a topic's fields, other names, and note in one call and bumps its version" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertPriyaPage(&store);
+    var output: [256]u8 = undefined;
+    const version = try topicVersionOf(&store, 1);
+
+    _ = try store.topicSave("{\"id\":1,\"name\":\"Priya Raman\",\"kind\":\"pet\",\"pinned\":true,\"hidden\":false,\"otherNames\":[\"Pri\"],\"note\":\"A note.\"}", &output);
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic WHERE id = 1 AND name = 'Priya Raman' AND kind = 'pet' AND pinned = 1;"));
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_alias WHERE topic_id = 1 AND alias = 'Pri';"));
+    try std.testing.expectEqual(version + 1, try topicVersionOf(&store, 1));
+    // Dream finds the topic by its new name, and by its old one no more.
+    try std.testing.expect(store.topic_names == null);
+    const cache = try store.topicNames();
+    try std.testing.expectEqual(@as(i64, 1), cache.find("priya raman").?.id);
+    try std.testing.expect(cache.find("priya") == null);
+
+    // The whole list of other names is replaced, and an empty note deletes the note.
+    _ = try store.topicSave("{\"id\":1,\"otherNames\":[],\"note\":\"  \"}", &output);
+    try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM topic_alias;"));
+    try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM topic_note;"));
+    try std.testing.expectEqual(version + 2, try topicVersionOf(&store, 1));
+
+    // Hiding and unhiding are saves too.
+    _ = try store.topicSave("{\"id\":1,\"hidden\":true}", &output);
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic WHERE id = 1 AND hidden = 1;"));
+    try std.testing.expectError(error.InvalidRequest, store.topicSave("{\"id\":1,\"pinned\":\"yes\"}", &output));
+}
+
+test "memory.topicSave edits, hides, shows, and adds lines" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertPriyaPage(&store);
+    _ = try writeLinesFor(&store, 1, .entry, 1, &.{
+        lineCandidate("Priya runs a bakery.", "Priya runs a bakery.", "2026-09-01", axis(1)),
+        lineCandidate("Priya hates cilantro.", "Priya hates cilantro.", "2026-09-01", axis(2)),
+    });
+    var output: [256]u8 = undefined;
+
+    // Editing a Dream line pins it, and keeps Dream's first wording once.
+    _ = try store.topicSave("{\"id\":1,\"lineEdits\":[{\"id\":1,\"text\":\"Priya owns the corner bakery.\"}]}", &output);
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE id = 1 AND text = 'Priya owns the corner bakery.' AND pinned = 1 AND origin = 'dream' AND origin_text = 'Priya runs a bakery.';"));
+    _ = try store.topicSave("{\"id\":1,\"lineEdits\":[{\"id\":1,\"text\":\"  Priya owns   the  bakery. \"}]}", &output);
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE id = 1 AND text = 'Priya owns the bakery.' AND origin_text = 'Priya runs a bakery.';"));
+    // An edit of a line that is not on this topic fails and writes nothing.
+    try std.testing.expectError(error.NotFound, store.topicSave("{\"id\":1,\"lineEdits\":[{\"id\":99,\"text\":\"x\"}],\"note\":\"never\"}", &output));
+    try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM topic_note;"));
+    try std.testing.expectError(error.InvalidRequest, store.topicSave("{\"id\":1,\"lineEdits\":[{\"id\":1,\"text\":\"  \"}]}", &output));
+
+    // A line you add is yours and pinned. Hiding it deletes it, since there is
+    // nothing to keep it from. Hiding a Dream line keeps it, hidden.
+    _ = try store.topicSave("{\"id\":1,\"addLines\":[\"Her birthday is in May.\"]}", &output);
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE id = 3 AND origin = 'user' AND pinned = 1 AND embedding IS NULL;"));
+    _ = try store.topicSave("{\"id\":1,\"hideLines\":[2,3]}", &output);
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE id = 2 AND hidden = 1;"));
+    try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE id = 3;"));
+    _ = try store.topicSave("{\"id\":1,\"showLines\":[2]}", &output);
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE id = 2 AND hidden = 0;"));
+
+    // A line of another topic is not this topic's to change.
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "INSERT INTO topic (id, kind, name, origin) VALUES (5, 'place', 'Austin', 'dream');" }}) == .ok);
+    _ = try store.topicSave("{\"id\":5,\"hideLines\":[2]}", &output);
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE id = 2 AND hidden = 0;"));
+}
+
+test "memory.topicMerge folds one topic into another and deletes it" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    for ([_]i64{ 1, 2, 3, 4 }) |id| try insertWordlessEntry(&store, id, "Words.");
+    const unit = "x'0000803F000000000000000000000000'";
+    try std.testing.expect(store.db.exec(&.{
+        .{ .sql = "INSERT INTO topic (id, kind, name, origin, pinned) VALUES (1, 'person', 'Mom', 'dream', 0), (2, 'person', 'Mama', 'dream', 1);" },
+        .{ .sql = "INSERT INTO topic_alias (id, topic_id, alias, origin) VALUES (1, 1, 'Mother', 'dream'), (2, 2, 'Mom', 'dream'), (3, 2, 'Mummy', 'dream');" },
+        .{ .sql = "INSERT INTO topic_mention (topic_id, source_type, source_id, mentioned_on, lines_at) VALUES " ++
+            "(1, 'entry', 1, '2026-09-01', '2026-09-10T00:00:00.000Z'), (1, 'entry', 2, '2026-09-02', '2026-09-10T00:00:00.000Z'), (1, 'entry', 3, '2026-09-03', '2026-09-10T00:00:00.000Z'), " ++
+            "(2, 'entry', 3, '2026-09-03', NULL), (2, 'entry', 4, '2026-09-04', '2026-09-10T00:00:00.000Z');" },
+        // Line 1 and line 2 say the same thing. Line 3 was edited, and line 4 is hidden.
+        .{ .sql = "INSERT INTO topic_line (id, topic_id, text, embedding, origin, pinned, hidden) VALUES " ++
+            "(1, 1, 'Mom is moving to Austin.', " ++ unit ++ ", 'dream', 0, 0), " ++
+            "(2, 2, 'Mama is moving to Austin.', " ++ unit ++ ", 'dream', 0, 0), " ++
+            "(3, 2, 'Mama knits.', NULL, 'dream', 1, 0), (4, 2, 'Mama sings.', NULL, 'dream', 0, 1);" },
+        .{ .sql = "INSERT INTO topic_line_source (line_id, source_type, source_id, said_on, quote) VALUES " ++
+            "(1, 'entry', 1, '2026-09-01', 'q1'), (2, 'entry', 3, '2026-09-03', 'q3'), (2, 'entry', 4, '2026-09-04', 'q4'), (3, 'entry', 4, '2026-09-04', 'q5');" },
+        .{ .sql = "INSERT INTO topic_note (topic_id, note) VALUES (1, 'One.'), (2, 'Two.');" },
+    }) == .ok);
+    const version = try topicVersionOf(&store, 1);
+
+    var output: [256]u8 = undefined;
+    try std.testing.expectEqualStrings("{\"ok\":true,\"id\":1}", try store.topicMerge("{\"into\":1,\"from\":2}", &output));
+
+    try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM topic WHERE id = 2;"));
+    try std.testing.expectEqual(version + 1, try topicVersionOf(&store, 1));
+    // The pin comes along.
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic WHERE id = 1 AND pinned = 1;"));
+    // Four sources, and the one both named is read for lines again.
+    try std.testing.expectEqual(@as(i64, 4), try rowsOf(&store, "SELECT count(*) AS n FROM topic_mention WHERE topic_id = 1;"));
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_mention WHERE topic_id = 1 AND source_id = 3 AND lines_at IS NULL;"));
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_mention WHERE topic_id = 1 AND source_id = 4 AND lines_at IS NOT NULL;"));
+    try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM topic_mention WHERE topic_id = 2;"));
+    // Mother stays. Mom was `into`'s own name, so it is dropped. Mummy and the old
+    // name Mama are other names now.
+    try std.testing.expectEqual(@as(i64, 3), try rowsOf(&store, "SELECT count(*) AS n FROM topic_alias WHERE topic_id = 1;"));
+    try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM topic_alias WHERE topic_id <> 1;"));
+    const cache = try store.topicNames();
+    try std.testing.expectEqual(@as(i64, 1), cache.find("mama").?.id);
+    try std.testing.expectEqual(@as(i64, 1), cache.find("mummy").?.id);
+    // The line that said the same thing gave its support and went. The edited line
+    // and the hidden one moved with their flags.
+    try std.testing.expectEqual(@as(i64, 3), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE topic_id = 1;"));
+    try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE id = 2;"));
+    try std.testing.expectEqual(@as(i64, 3), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line_source WHERE line_id = 1;"));
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE id = 3 AND pinned = 1;"));
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE id = 4 AND hidden = 1;"));
+    // The notes join, `into`'s first.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("One.\n\nTwo.", try store.topicNote(arena.allocator(), 1));
+    try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM topic_note WHERE topic_id = 2;"));
+    // An id is not given again.
+    try std.testing.expectEqual(@as(i64, 2), try store.topicLastId());
+
+    try std.testing.expectError(error.NotFound, store.topicMerge("{\"into\":1,\"from\":2}", &output));
+    try std.testing.expectError(error.InvalidRequest, store.topicMerge("{\"into\":1,\"from\":1}", &output));
+    try std.testing.expectError(error.InvalidRequest, store.topicMerge("{\"into\":0,\"from\":1}", &output));
+    try std.testing.expectError(error.InvalidRequest, store.topicMerge("{\"into\":1}", &output));
+}
+
+test "memory.topicDelete deletes a topic you made and hides one Dream made" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertPriyaPage(&store);
+    var output: [256]u8 = undefined;
+    _ = try store.topicSave("{\"name\":\"Mom\",\"kind\":\"person\",\"note\":\"A note.\",\"addLines\":[\"A line.\"]}", &output);
+    try std.testing.expectEqual(@as(i64, 2), try rowsOf(&store, "SELECT count(*) AS n FROM topic;"));
+
+    try std.testing.expectEqualStrings("{\"ok\":true,\"deleted\":true}", try store.topicDelete("{\"id\":2}", &output));
+    try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM topic WHERE id = 2;"));
+    try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line;"));
+    try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM topic_note;"));
+
+    // A topic Dream made is hidden, so the next Dream does not make it again.
+    const version = try topicVersionOf(&store, 1);
+    try std.testing.expectEqualStrings("{\"ok\":true,\"deleted\":false}", try store.topicDelete("{\"id\":1}", &output));
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic WHERE id = 1 AND hidden = 1;"));
+    try std.testing.expectEqual(version + 1, try topicVersionOf(&store, 1));
+    _ = try writeNamesFor(&store, .entry, 1, "2026-09-01", &.{namedTopic("Priya", .person, &.{})});
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic;"));
+    try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM topic_mention WHERE source_id = 1;"));
+
+    try std.testing.expectError(error.NotFound, store.topicDelete("{\"id\":9}", &output));
+    try std.testing.expectError(error.InvalidRequest, store.topicDelete("{\"id\":0}", &output));
+    try std.testing.expectError(error.InvalidRequest, store.topicDelete("{}", &output));
+}
+
+test "memory.topicSave is dropped from a job that began before it, by the version it bumps" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertPriyaPage(&store);
+    const began = try topicVersionOf(&store, 1);
+    var output: [256]u8 = undefined;
+    _ = try store.topicSave("{\"id\":1,\"addLines\":[\"A line.\"]}", &output);
+    _ = try store.topicSave("{\"id\":1,\"lineEdits\":[{\"id\":1,\"text\":\"Edited.\"}]}", &output);
+    try std.testing.expect(try topicVersionOf(&store, 1) >= began + 2);
+    const stamp = try store.sourceUpdatedAt(.entry, 1);
+    defer store.allocator.free(stamp);
+    try std.testing.expectEqual(LineWrite{ .outcome = .stale }, try store.replaceLines(.{ .topic = .{ .id = 1, .version = began } }, .entry, 1, stamp, &.{}));
+}
+
+test "searching topics finds a name in the query, and the closest lines by meaning" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertPriyaPage(&store);
+    try std.testing.expect(store.db.exec(&.{
+        .{ .sql = "INSERT INTO topic (id, kind, name, origin) VALUES (5, 'pet', 'Biscuit', 'dream'), (6, 'place', 'Austin', 'dream');" },
+        .{ .sql = "INSERT INTO topic_alias (id, topic_id, alias, origin) VALUES (1, 5, 'Bisc', 'dream');" },
+    }) == .ok);
+    _ = try writeLinesFor(&store, 1, .entry, 1, &.{lineCandidate("Priya runs a bakery.", "Priya runs a bakery.", "2026-09-01", axis(1))});
+    // Biscuit and Austin have lines of their own, which no source said, so they
+    // are written by hand here with their vectors.
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "INSERT INTO topic_line (id, topic_id, text, embedding, origin) VALUES " ++
+        "(10, 5, 'Biscuit needs a vet visit.', x'00000000" ++ "0000803F" ++ "0000000000000000', 'dream'), " ++
+        "(11, 6, 'Austin is hot in June.', x'00000000" ++ "00000000" ++ "0000803F00000000', 'dream');" }}) == .ok);
+
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    // The name of a topic in the query finds it with no vector.
+    try store.searchTopics("How is Priya doing, and Bisc?", null, 5, &out.writer);
+    var parsed = try parseJson(out.written());
+    defer parsed.deinit();
+    const results = jsonGet(parsed.value, "results").array.items;
+    try std.testing.expectEqual(@as(usize, 2), results.len);
+    try std.testing.expectEqual(true, jsonGet(parsed.value, "keywordOnly").bool);
+    var found_priya = false;
+    var found_biscuit = false;
+    for (results) |item| {
+        if (jsonGet(item, "topicId").integer == 1) {
+            found_priya = true;
+            try std.testing.expectEqualStrings("Priya", jsonGet(item, "name").string);
+            try std.testing.expectEqualStrings("person", jsonGet(item, "kind").string);
+            try std.testing.expect(std.mem.indexOf(u8, jsonGet(item, "pageText").string, "Priya runs a bakery.") != null);
+            try std.testing.expectEqual(@as(f64, 1.0), jsonGet(item, "score").float);
+        }
+        if (jsonGet(item, "topicId").integer == 5) found_biscuit = true;
+    }
+    try std.testing.expect(found_priya and found_biscuit);
+
+    // A capitalized name keeps its capitals, and a hidden topic is never found.
+    var verb: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer verb.deinit();
+    try store.searchTopics("priya says austin is fine", null, 5, &verb.writer);
+    var parsed_verb = try parseJson(verb.written());
+    defer parsed_verb.deinit();
+    try std.testing.expectEqual(@as(usize, 0), jsonGet(parsed_verb.value, "results").array.items.len);
+
+    // By meaning: the query vector is closest to Biscuit's line, then to nothing
+    // else above the floor.
+    var meaning: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer meaning.deinit();
+    const query = [_]f32{ 0, 0.95, 0.1, 0 };
+    try store.searchTopics("what about the dog's health", &query, 5, &meaning.writer);
+    var parsed_meaning = try parseJson(meaning.written());
+    defer parsed_meaning.deinit();
+    const by_meaning = jsonGet(parsed_meaning.value, "results").array.items;
+    // Priya's line is along the same axis as Biscuit's here, so it is found too.
+    try std.testing.expect(by_meaning.len >= 1);
+    try std.testing.expectEqual(false, jsonGet(parsed_meaning.value, "keywordOnly").bool);
+    try std.testing.expect(jsonGet(by_meaning[0], "score").float > 0.9);
+    var hidden_found = false;
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE topic SET hidden = 1 WHERE id = 5;" }}) == .ok);
+    var after_hide: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer after_hide.deinit();
+    try store.searchTopics("Bisc is here", &query, 5, &after_hide.writer);
+    var parsed_hide = try parseJson(after_hide.written());
+    defer parsed_hide.deinit();
+    for (jsonGet(parsed_hide.value, "results").array.items) |item| {
+        if (jsonGet(item, "topicId").integer == 5) hidden_found = true;
+    }
+    try std.testing.expect(!hidden_found);
+    // A line far from the query is under the floor, and counted.
+    const far = [_]f32{ 0, 0, 0, 1 };
+    var floor: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer floor.deinit();
+    try store.searchTopics("nothing here", &far, 5, &floor.writer);
+    var parsed_floor = try parseJson(floor.written());
+    defer parsed_floor.deinit();
+    try std.testing.expectEqual(@as(usize, 0), jsonGet(parsed_floor.value, "results").array.items.len);
+    try std.testing.expect(jsonGet(parsed_floor.value, "belowCutoff").integer >= 1);
+}
+
+fn rawText(store: *Store, sql: []const u8, column: []const u8) ![]u8 {
+    var grid = try store.queryGrid(sql, &.{});
+    defer grid.deinit();
+    if (grid.len() == 0) return error.TestUnexpectedResult;
+    return std.testing.allocator.dupe(u8, grid.text(0, column));
+}
+
+test "line text, first wording, quotes, and notes are ciphertext on disk, and read back as text" {
+    var rig: EncRig = undefined;
+    try rig.init("correct horse");
+    defer rig.deinit();
+    const store = &rig.store;
+    for ([_]i64{ 1, 2, 3 }) |id| {
+        var buf: [32]u8 = undefined;
+        const day = try std.fmt.bufPrint(&buf, "2026-09-0{d}", .{id});
+        _ = try writeNamesFor(store, .entry, id, day, &.{namedTopic("Fog", .place, &.{})});
+    }
+    _ = try writeLinesFor(store, 1, .entry, 1, &.{lineCandidate("Fog sits low on the trail.", "The fog sat low over the trail.", "2026-08-28", axis(1))});
+    var output: [4096]u8 = undefined;
+    _ = try store.topicSave("{\"id\":1,\"lineEdits\":[{\"id\":1,\"text\":\"Fog is thick.\"}],\"note\":\"Ask the ranger.\"}", &output);
+    _ = try store.topicSave("{\"id\":0,\"note\":\"About me.\"}", &output);
+    // The entries the rig starts with are plaintext until a walk encrypts them.
+    try store.setRowsEncrypted(true);
+
+    for ([_][2][]const u8{
+        .{ "SELECT text FROM topic_line WHERE id = 1;", "text" },
+        .{ "SELECT origin_text FROM topic_line WHERE id = 1;", "origin_text" },
+        .{ "SELECT quote FROM topic_line_source WHERE line_id = 1;", "quote" },
+        .{ "SELECT note FROM topic_note WHERE topic_id = 1;", "note" },
+        .{ "SELECT note FROM topic_note WHERE topic_id = 0;", "note" },
+    }) |query| {
+        const raw = try rawText(store, query[0], query[1]);
+        defer std.testing.allocator.free(raw);
+        try std.testing.expect(vault_mod.Vault.isEncryptedField(raw));
+    }
+    try std.testing.expect(!(try store.hasPlaintextProtectedFields()));
+
+    // Through the store they read as text.
+    const json = try store.topicDetail("{\"id\":1}", &output);
+    try std.testing.expect(std.mem.indexOf(u8, json, "Fog is thick.") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "The fog sat low over the trail.") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "Ask the ranger.") != null);
+
+    // Turning encryption off and on again walks each column, and a plaintext row
+    // among them is found.
+    try store.setRowsEncrypted(false);
+    const plain = try rawText(store, "SELECT text FROM topic_line WHERE id = 1;", "text");
+    defer std.testing.allocator.free(plain);
+    try std.testing.expectEqualStrings("Fog is thick.", plain);
+    const plain_quote = try rawText(store, "SELECT quote FROM topic_line_source WHERE line_id = 1;", "quote");
+    defer std.testing.allocator.free(plain_quote);
+    try std.testing.expectEqualStrings("The fog sat low over the trail.", plain_quote);
+    try std.testing.expect(try store.hasPlaintextProtectedFields());
+    try store.setRowsEncrypted(true);
+    try std.testing.expect(!(try store.hasPlaintextProtectedFields()));
+
+    // Each column on its own: a plaintext value in it is a plaintext field.
+    for ([_][]const u8{
+        "UPDATE topic_line SET text = 'plain' WHERE id = 1;",
+        "UPDATE topic_line SET origin_text = 'plain' WHERE id = 1;",
+        "UPDATE topic_line_source SET quote = 'plain' WHERE line_id = 1;",
+        "UPDATE topic_note SET note = 'plain' WHERE topic_id = 0;",
+    }) |update| {
+        try std.testing.expect(store.db.exec(&.{.{ .sql = update }}) == .ok);
+        try std.testing.expect(try store.hasPlaintextProtectedFields());
+        try store.setRowsEncrypted(true);
+        try std.testing.expect(!(try store.hasPlaintextProtectedFields()));
+    }
+    const walked = try rawText(store, "SELECT note FROM topic_note WHERE topic_id = 0;", "note");
+    defer std.testing.allocator.free(walked);
+    try std.testing.expect(vault_mod.Vault.isEncryptedField(walked));
+}
+
+test "a ciphertext moved to another line does not open" {
+    var rig: EncRig = undefined;
+    try rig.init("correct horse");
+    defer rig.deinit();
+    const store = &rig.store;
+    for ([_]i64{ 1, 2, 3 }) |id| {
+        var buf: [32]u8 = undefined;
+        const day = try std.fmt.bufPrint(&buf, "2026-09-0{d}", .{id});
+        _ = try writeNamesFor(store, .entry, id, day, &.{namedTopic("Fog", .place, &.{})});
+    }
+    _ = try writeLinesFor(store, 1, .entry, 1, &.{
+        lineCandidate("Fog sits low.", "The fog sat low.", "2026-08-28", axis(1)),
+        lineCandidate("The creek is glass.", "The water looked like glass.", "2026-08-28", axis(2)),
+    });
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE topic_line SET text = (SELECT text FROM topic_line WHERE id = 1) WHERE id = 2;" }}) == .ok);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.CorruptField, store.topicPageText(arena.allocator(), 1));
+}
+
+test "a merge that moves a quote to another line keeps it readable in an encrypted journal" {
+    var rig: EncRig = undefined;
+    try rig.init("correct horse");
+    defer rig.deinit();
+    const store = &rig.store;
+    // Every entry names both Fog (topic 1) and Mist (topic 2).
+    for ([_]i64{ 1, 2, 3 }) |id| {
+        var buf: [32]u8 = undefined;
+        const day = try std.fmt.bufPrint(&buf, "2026-09-0{d}", .{id});
+        _ = try writeNamesFor(store, .entry, id, day, &.{ namedTopic("Fog", .place, &.{}), namedTopic("Mist", .place, &.{}) });
+    }
+    // One line on each page says the same thing, from a different entry.
+    _ = try writeLinesFor(store, 1, .entry, 1, &.{lineCandidate("Fog sits low on the trail.", "The fog sat low over the trail.", "2026-08-28", axis(0))});
+    _ = try writeLinesFor(store, 2, .entry, 2, &.{lineCandidate("Mist sits low on the trail.", "Sage should keep every page.", "2026-08-29", axis(0))});
+
+    var output: [8192]u8 = undefined;
+    _ = try store.topicMerge("{\"into\":1,\"from\":2}", &output);
+    // Mist's line gave its support to Fog's line, which now has both quotes.
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(store, "SELECT count(*) AS n FROM topic_line;"));
+    try std.testing.expectEqual(@as(i64, 2), try rowsOf(store, "SELECT count(*) AS n FROM topic_line_source WHERE line_id = 1;"));
+    const quote = try rawText(store, "SELECT quote FROM topic_line_source WHERE line_id = 1 AND source_id = 2;", "quote");
+    defer std.testing.allocator.free(quote);
+    try std.testing.expect(vault_mod.Vault.isEncryptedField(quote));
+
+    const json = try store.topicDetail("{\"id\":1}", &output);
+    try std.testing.expect(std.mem.indexOf(u8, json, "The fog sat low over the trail.") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "Sage should keep every page.") != null);
+    // The walk that turns encryption off opens every quote too.
+    try store.setRowsEncrypted(false);
+    const plain = try rawText(store, "SELECT quote FROM topic_line_source WHERE line_id = 1 AND source_id = 2;", "quote");
+    defer std.testing.allocator.free(plain);
+    try std.testing.expectEqualStrings("Sage should keep every page.", plain);
+}
+
+test "a topic that first reaches three sources makes all its mentions pending, the old ones too" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    for ([_]i64{ 1, 2, 3 }) |id| {
+        try insertWordlessEntry(&store, id, "Words.");
+        try store.markDreamed(.entry, id);
+        try markAboutRead(&store, "entry", id);
+    }
+    _ = try writeNamesFor(&store, .entry, 1, "2026-09-01", &.{namedTopic("Priya", .person, &.{})});
+    _ = try writeNamesFor(&store, .entry, 2, "2026-09-02", &.{namedTopic("Priya", .person, &.{})});
+    // Two sources are not enough for a page, so nothing waits.
+    try std.testing.expectEqual(@as(usize, 0), try store.countPendingLines(true));
+    _ = try writeNamesFor(&store, .entry, 3, "2026-09-03", &.{namedTopic("Priya", .person, &.{})});
+    try std.testing.expectEqual(@as(usize, 3), try store.countPendingLines(true));
+    const due = try store.listPendingLines(true);
+    defer store.allocator.free(due);
+    try std.testing.expectEqual(@as(i64, 1), due[0].id);
+
+    // Pinning a topic with one source gives it a page too.
+    _ = try writeNamesFor(&store, .entry, 1, "2026-09-01", &.{ namedTopic("Priya", .person, &.{}), namedTopic("Sam", .person, &.{}) });
+    try std.testing.expectEqual(@as(usize, 3), try store.countPendingLines(true));
+    var output: [256]u8 = undefined;
+    _ = try store.topicSave("{\"id\":2,\"pinned\":true}", &output);
+    try std.testing.expectEqual(@as(usize, 4), try store.countPendingLines(true));
+}
+
+test "the most lines one source can write fit in one write, and so does a full topic edit" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertWordlessEntry(&store, 1, "I like many things.");
+    try store.markDreamed(.entry, 1);
+
+    const lines = topics_mod.max_lines_per_source;
+    var vectors: [topics_mod.max_lines_per_source][topics_mod.max_lines_per_source]f32 = undefined;
+    var texts: [topics_mod.max_lines_per_source][32]u8 = undefined;
+    var candidates: [topics_mod.max_lines_per_source]LineCandidate = undefined;
+    for (0..lines) |index| {
+        @memset(&vectors[index], 0);
+        vectors[index][index] = 1;
+        const text = try std.fmt.bufPrint(&texts[index], "Likes thing number {d}.", .{index});
+        candidates[index] = lineCandidate(text, "I like many things.", "2026-09-01", &vectors[index]);
+    }
+    const written = try writeAboutFor(&store, .entry, 1, &candidates);
+    try std.testing.expectEqual(lines, written.inserted);
+    try std.testing.expectEqual(@as(i64, @intCast(lines)), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line_source WHERE source_id = 1;"));
+    // Reading it again with the same lines changes no line and adds no copy.
+    const again = try writeAboutFor(&store, .entry, 1, &candidates);
+    try std.testing.expectEqual(@as(usize, 0), again.inserted);
+    try std.testing.expectEqual(lines, again.supported);
+    try std.testing.expectEqual(@as(i64, @intCast(lines)), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line;"));
+
+    // A save with more changes than one write holds is refused whole.
+    var edits = std.ArrayList(u8).empty;
+    defer edits.deinit(std.testing.allocator);
+    try edits.appendSlice(std.testing.allocator, "{\"id\":0,\"addLines\":[");
+    for (0..70) |index| {
+        if (index > 0) try edits.append(std.testing.allocator, ',');
+        try edits.print(std.testing.allocator, "\"Line {d}.\"", .{index});
+    }
+    try edits.appendSlice(std.testing.allocator, "]}");
+    var output: [256]u8 = undefined;
+    try std.testing.expectError(error.TooManyChunks, store.topicSave(edits.items, &output));
+    try std.testing.expectEqual(@as(i64, @intCast(lines)), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line;"));
 }

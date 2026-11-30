@@ -74,6 +74,11 @@ const command_names = [_][]const u8{
     "memory.search",
     "memory.save",
     "memory.delete",
+    "memory.topics",
+    "memory.topic",
+    "memory.topicSave",
+    "memory.topicMerge",
+    "memory.topicDelete",
     "features.get",
     "window.drag",
     "window.alignTitlebar",
@@ -674,6 +679,11 @@ const App = struct {
             .{ .name = "memory.list", .context = self, .invoke_fn = handleMemoryList },
             .{ .name = "memory.search", .context = self, .invoke_fn = handleMemorySearch },
             .{ .name = "memory.delete", .context = self, .invoke_fn = handleMemoryDelete },
+            .{ .name = "memory.topics", .context = self, .invoke_fn = handleMemoryTopics },
+            .{ .name = "memory.topic", .context = self, .invoke_fn = handleMemoryTopic },
+            .{ .name = "memory.topicSave", .context = self, .invoke_fn = handleMemoryTopicSave },
+            .{ .name = "memory.topicMerge", .context = self, .invoke_fn = handleMemoryTopicMerge },
+            .{ .name = "memory.topicDelete", .context = self, .invoke_fn = handleMemoryTopicDelete },
             .{ .name = "features.get", .context = self, .invoke_fn = handleFeaturesGet },
             .{ .name = "window.drag", .context = self, .invoke_fn = handleWindowDrag },
             .{ .name = "window.alignTitlebar", .context = self, .invoke_fn = handleAlignTitlebar },
@@ -1633,6 +1643,48 @@ fn handleMemoryDelete(context: *anyopaque, invocation: native_sdk.bridge.Invocat
     var writer = std.Io.Writer.fixed(output);
     try writer.writeAll("{\"ok\":true}");
     return writer.buffered();
+}
+
+/// `memory.topics`: every topic, hidden ones too, as
+/// `{ topics: [{ id, kind, name, otherNames, pinned, hidden, origin,
+/// sourceCount, lastMentionedOn, hasPage, firstLine }], truncated }`.
+fn handleMemoryTopics(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
+    _ = invocation;
+    const self: *App = @ptrCast(@alignCast(context));
+    try requireReady(self);
+    try requireMemoriesEnabled();
+    return self.store.topicsList(output);
+}
+
+/// `memory.topic`: one topic, or About you for id 0, with its lines, sources,
+/// note, and page text.
+fn handleMemoryTopic(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
+    const self: *App = @ptrCast(@alignCast(context));
+    try requireReady(self);
+    try requireMemoriesEnabled();
+    return self.store.topicDetail(invocation.request.payload, output);
+}
+
+/// `memory.topicSave`: every change in the payload in one write.
+fn handleMemoryTopicSave(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
+    const self: *App = @ptrCast(@alignCast(context));
+    try requireReady(self);
+    try requireMemoriesEnabled();
+    return self.store.topicSave(invocation.request.payload, output);
+}
+
+fn handleMemoryTopicMerge(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
+    const self: *App = @ptrCast(@alignCast(context));
+    try requireReady(self);
+    try requireMemoriesEnabled();
+    return self.store.topicMerge(invocation.request.payload, output);
+}
+
+fn handleMemoryTopicDelete(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
+    const self: *App = @ptrCast(@alignCast(context));
+    try requireReady(self);
+    try requireMemoriesEnabled();
+    return self.store.topicDelete(invocation.request.payload, output);
 }
 
 // --- lock ---
@@ -3195,7 +3247,7 @@ fn completeAgentJob(self: *App, job: *agent_server.Job) void {
             // still answers, by the words of the query alone, and says so.
             // Facts and events are found by meaning only.
             const vector: ?[]const f32 = if (job.err == null and job.vectors.len > 0) job.vectors[0] else null;
-            if (vector == null and job.target.needsMemory()) {
+            if (vector == null and job.target.needsVector()) {
                 if (job.err != null) {
                     agent_server.replyJson(io, job.stream, 503, "Service Unavailable", "{\"error\":\"embed_failed\"}");
                 } else {
@@ -3221,6 +3273,9 @@ fn completeAgentJob(self: *App, job: *agent_server.Job) void {
                 }, &body.writer),
                 .facts => self.store.semanticSearchFacts(vector.?, job.limit, &body.writer),
                 .events => self.store.semanticSearchEvents(vector.?, job.limit, &body.writer),
+                // A topic is found by its name when the query could not be
+                // embedded, and the answer says so.
+                .topics => self.store.searchTopics(job.query, vector, job.limit, &body.writer),
             };
             found catch {
                 agent_server.replyJson(io, job.stream, 500, "Internal Server Error", "{\"error\":\"internal\"}");
@@ -3328,6 +3383,24 @@ fn completeAgentJob(self: *App, job: *agent_server.Job) void {
             };
             agent_server.replyJson(io, job.stream, 200, "OK", body.written());
         },
+        .memory_about => {
+            defer agent_server.closeJob(allocator, io, job);
+            if (journalAccessBlocked(self)) {
+                agent_server.replyLocked(io, job.stream);
+                return;
+            }
+            if (!build_options.memory_enabled) {
+                agent_server.replyJson(io, job.stream, 404, "Not Found", "{\"error\":\"not_found\"}");
+                return;
+            }
+            var body = std.Io.Writer.Allocating.init(allocator);
+            defer body.deinit();
+            self.store.writeAboutJson(&body.writer) catch {
+                agent_server.replyJson(io, job.stream, 500, "Internal Server Error", "{\"error\":\"internal\"}");
+                return;
+            };
+            agent_server.replyJson(io, job.stream, 200, "OK", body.written());
+        },
         .agent_instructions => {
             defer agent_server.closeJob(allocator, io, job);
             if (journalAccessBlocked(self)) {
@@ -3380,10 +3453,11 @@ fn runSearchEmbed(
     } else {
         job.model_name = status.model_name;
         const chunks = [_][]const u8{job.query};
-        // A search for entries or chats is a query, and the model reads it as
-        // one. Fact and event vectors carry no prefix, so those searches send none.
+        // A search for entries, chats, or topics is a query, and the model reads
+        // it as one. A topic's lines are stored as passages. Fact and event
+        // vectors carry no prefix, so those searches send none.
         const task: ?ollama.EmbedTask = switch (job.target) {
-            .journal, .chats => .query,
+            .journal, .chats, .topics => .query,
             .facts, .events => null,
         };
         if (ollama.embed(io, allocator, &chunks, job.model_name, task, &abort)) |vectors| {
@@ -7182,4 +7256,118 @@ test "embeddings.generate with a summary id refuses while locked" {
     try handleEmbeddingsGenerate(@ptrCast(&rig.app), invocation, rig.responder());
     try std.testing.expect(rig.capture.done.load(.acquire));
     try std.testing.expect(std.mem.indexOf(u8, rig.capture.body(), "Sage is locked.") != null);
+}
+
+const TopicCall = struct {
+    name: []const u8,
+    payload: []const u8,
+    handler: *const fn (*anyopaque, native_sdk.bridge.Invocation, []u8) anyerror![]const u8,
+};
+
+const topic_calls = [_]TopicCall{
+    .{ .name = "memory.topics", .payload = "{}", .handler = handleMemoryTopics },
+    .{ .name = "memory.topic", .payload = "{\"id\":0}", .handler = handleMemoryTopic },
+    .{ .name = "memory.topicSave", .payload = "{\"name\":\"Mom\",\"kind\":\"person\"}", .handler = handleMemoryTopicSave },
+    .{ .name = "memory.topicMerge", .payload = "{\"into\":1,\"from\":2}", .handler = handleMemoryTopicMerge },
+    .{ .name = "memory.topicDelete", .payload = "{\"id\":1}", .handler = handleMemoryTopicDelete },
+};
+
+test "the topic commands are in both command lists, in order, and none is a bridge command in an old build" {
+    var found: usize = 0;
+    for (command_names, 0..) |name, index| {
+        if (std.mem.eql(u8, name, "memory.delete")) {
+            for (topic_calls, 0..) |call, offset| {
+                try std.testing.expectEqualStrings(call.name, command_names[index + 1 + offset]);
+                found += 1;
+            }
+        }
+    }
+    try std.testing.expectEqual(topic_calls.len, found);
+}
+
+test "the topic commands answer in a memory build and are refused in one without memory" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    var output: [8192]u8 = undefined;
+
+    if (build_options.memory_enabled) {
+        const saved = native_sdk.bridge.Invocation{
+            .request = .{ .id = "t-topic-save", .command = "memory.topicSave", .payload = topic_calls[2].payload },
+            .source = .{},
+        };
+        try std.testing.expectEqualStrings("{\"ok\":true,\"id\":1}", try handleMemoryTopicSave(@ptrCast(&rig.app), saved, &output));
+        const listed = native_sdk.bridge.Invocation{ .request = .{ .id = "t-topics", .command = "memory.topics", .payload = "{}" }, .source = .{} };
+        try std.testing.expect(std.mem.indexOf(u8, try handleMemoryTopics(@ptrCast(&rig.app), listed, &output), "\"name\":\"Mom\"") != null);
+        const one = native_sdk.bridge.Invocation{ .request = .{ .id = "t-topic", .command = "memory.topic", .payload = "{\"id\":1}" }, .source = .{} };
+        try std.testing.expect(std.mem.indexOf(u8, try handleMemoryTopic(@ptrCast(&rig.app), one, &output), "\"pageText\"") != null);
+        const merge = native_sdk.bridge.Invocation{ .request = .{ .id = "t-merge", .command = "memory.topicMerge", .payload = "{\"into\":1,\"from\":2}" }, .source = .{} };
+        try std.testing.expectError(error.NotFound, handleMemoryTopicMerge(@ptrCast(&rig.app), merge, &output));
+        const delete = native_sdk.bridge.Invocation{ .request = .{ .id = "t-delete", .command = "memory.topicDelete", .payload = "{\"id\":1}" }, .source = .{} };
+        try std.testing.expectEqualStrings("{\"ok\":true,\"deleted\":true}", try handleMemoryTopicDelete(@ptrCast(&rig.app), delete, &output));
+    } else {
+        for (topic_calls) |call| {
+            const invocation = native_sdk.bridge.Invocation{ .request = .{ .id = "t-topic", .command = call.name, .payload = call.payload }, .source = .{} };
+            try std.testing.expectError(error.MemoryUnavailable, call.handler(@ptrCast(&rig.app), invocation, &output));
+        }
+    }
+}
+
+test "the topic commands refuse while Sage is locked" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    var output: [8192]u8 = undefined;
+    _ = try rig.app.lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
+    rig.app.lock.unlocked = false;
+    for (topic_calls) |call| {
+        const invocation = native_sdk.bridge.Invocation{ .request = .{ .id = "t-topic-locked", .command = call.name, .payload = call.payload }, .source = .{} };
+        try std.testing.expectError(error.Locked, call.handler(@ptrCast(&rig.app), invocation, &output));
+    }
+}
+
+test "GET /memory/about and POST /memory/topics/search are for memory builds and refuse while locked" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+
+    const about = try agentReply(&rig.app, .{ .kind = .memory_about, .stream = undefined });
+    defer std.testing.allocator.free(about);
+    const search = try agentReply(&rig.app, .{
+        .kind = .search_ready,
+        .stream = undefined,
+        .target = .topics,
+        .query = try std.testing.allocator.dupe(u8, "How is Priya?"),
+        .err = error.OllamaNotRunning,
+    });
+    defer std.testing.allocator.free(search);
+    if (build_options.memory_enabled) {
+        try std.testing.expect(std.mem.indexOf(u8, about, "200 OK") != null);
+        try std.testing.expect(std.mem.indexOf(u8, about, "{\"text\":\"\"}") != null);
+        // A topic is found by its name when the query could not be embedded.
+        try std.testing.expect(std.mem.indexOf(u8, search, "200 OK") != null);
+        try std.testing.expect(std.mem.indexOf(u8, search, "\"keywordOnly\":true") != null);
+        try std.testing.expect(std.mem.indexOf(u8, search, "\"results\":[]") != null);
+    } else {
+        try std.testing.expect(std.mem.indexOf(u8, about, "404") != null);
+        try std.testing.expect(std.mem.indexOf(u8, search, "404") != null);
+    }
+
+    var output: [8192]u8 = undefined;
+    _ = try rig.app.lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
+    try markScrubPending(&rig.app, true);
+    const locked_about = try agentReply(&rig.app, .{ .kind = .memory_about, .stream = undefined });
+    defer std.testing.allocator.free(locked_about);
+    const locked_search = try agentReply(&rig.app, .{
+        .kind = .search_ready,
+        .stream = undefined,
+        .target = .topics,
+        .query = try std.testing.allocator.dupe(u8, "How is Priya?"),
+        .err = error.OllamaNotRunning,
+    });
+    defer std.testing.allocator.free(locked_search);
+    for ([_][]const u8{ locked_about, locked_search }) |reply| {
+        try std.testing.expect(std.mem.indexOf(u8, reply, "409") != null);
+        try std.testing.expect(std.mem.indexOf(u8, reply, "\"error\":\"locked\"") != null);
+    }
 }

@@ -32,24 +32,44 @@ pub const Queue = struct {
     }
 };
 
+/// The epoch of the run that is going, which a worker thread reads. The loop
+/// thread moves it with `Runner.epoch` whenever it stops a run, so a worker sees
+/// a lock or a wipe between its model calls and stops calling the model.
+var live_epoch = std.atomic.Value(u64).init(0);
+
 pub const Runner = struct {
     checking: bool = false,
     running: bool = false,
     done: usize = 0,
     total: usize = 0,
-    facts: usize = 0,
-    events: usize = 0,
+    /// Topics Dream made, and lines it saved, in this run.
+    topics: usize = 0,
+    lines: usize = 0,
     failures: usize = 0,
     generation: u64 = 0,
     epoch: u64 = 0,
     items: []journal.DreamItem = &.{},
     next_index: usize = 0,
+    /// A run reads the sources first, then turns the mentions of topics that have
+    /// a page into lines.
+    phase: Phase = .sources,
+    line_items: []journal.LineItem = &.{},
+    line_next: usize = 0,
     in_flight: bool = false,
     start_responder: ?native_sdk.bridge.AsyncResponder = null,
     start_request_id: []u8 = &.{},
 
+    pub const Phase = enum { sources, lines };
+
     pub fn busy(self: *const Runner) bool {
         return self.checking or self.running;
+    }
+
+    /// Stop whatever is going: a job that finishes later is dropped, and a worker
+    /// that has not made its next model call does not make it.
+    fn bumpEpoch(self: *Runner) void {
+        self.epoch += 1;
+        live_epoch.store(self.epoch, .release);
     }
 
     pub fn writeStatus(self: *const Runner, last_dreamed_at: []const u8, pending: usize, output: []u8) ![]const u8 {
@@ -112,6 +132,23 @@ pub const Job = struct {
     /// write which topics this source mentions. A source with no words of the
     /// user's has nothing to read and still writes, so it ends with no mentions.
     scan_names: bool = false,
+    /// A memory build's About you step: list what the user's own words say about
+    /// the writer. As with names, a source with no words still writes, and ends
+    /// with no support for any line.
+    scan_about: bool = false,
+    /// The local day of each User message of a chat, as spans of `user_text`.
+    user_days: []topics.DaySpan = &.{},
+    /// Everything a lines call builds lives here: the excerpt, the names, the
+    /// lines the model gave, and their vectors. One `deinit` frees it.
+    line_arena: ?std.heap.ArenaAllocator = null,
+    line_topic: i64 = 0,
+    line_version: i64 = 0,
+    line_label: []const u8 = "",
+    line_names: []const []const u8 = &.{},
+    line_input: topics.Input = .{ .text = "", .pieces = &.{}, .days = .{} },
+    /// The lines that passed the checks, and one vector for each.
+    found_lines: []topics.FoundLine = &.{},
+    found_vectors: [][]f32 = &.{},
     /// The source's `updated_at` from before its text was read. The write drops
     /// the names if a save has moved it.
     source_updated_at: []u8 = &.{},
@@ -136,7 +173,7 @@ pub const Job = struct {
     err: ?anyerror = null,
     generation: u64 = 0,
 
-    const Kind = enum { status, item };
+    const Kind = enum { status, item, lines };
 };
 
 pub fn start(host: Host, responder: native_sdk.bridge.AsyncResponder, request_id: []const u8) !void {
@@ -148,7 +185,7 @@ pub fn start(host: Host, responder: native_sdk.bridge.AsyncResponder, request_id
     errdefer allocator.free(owned_id);
     const job = try allocator.create(Job);
     errdefer allocator.destroy(job);
-    runner.epoch += 1;
+    runner.bumpEpoch();
     job.* = .{
         .kind = .status,
         .epoch = runner.epoch,
@@ -174,7 +211,7 @@ pub fn drain(host: Host) void {
 pub fn abort(host: Host, message: []const u8) void {
     const runner = host.runner;
     if (!runner.busy()) return;
-    runner.epoch += 1;
+    runner.bumpEpoch();
     if (runner.start_responder != null) {
         failStart(host, message);
         resetRunner(host);
@@ -188,7 +225,7 @@ pub fn abort(host: Host, message: []const u8) void {
 pub fn abortSilent(host: Host) void {
     const runner = host.runner;
     if (!runner.busy()) return;
-    runner.epoch += 1;
+    runner.bumpEpoch();
     if (runner.start_responder != null) {
         failStart(host, "Journal data was deleted.");
         resetRunner(host);
@@ -237,12 +274,29 @@ fn needsNamesCall(job: *const Job) bool {
     return job.scan_names and std.mem.trim(u8, extractionInput(job), " \t\r\n").len > 0;
 }
 
+/// Whether the About you step has words to send to the model. A source with none
+/// still writes, and ends with no support for any line, and needs no model for it.
+fn needsAboutCall(job: *const Job) bool {
+    return job.scan_about and std.mem.trim(u8, extractionInput(job), " \t\r\n").len > 0;
+}
+
 fn itemNeedsSummaryModel(job: *const Job) bool {
-    return job.need_summary or job.need_title or job.extract_memory or needsNamesCall(job);
+    return job.need_summary or job.need_title or job.extract_memory or needsNamesCall(job) or needsAboutCall(job);
 }
 
 fn itemNeedsEmbeddingModel(job: *const Job) bool {
-    return job.need_embed or job.need_summary or job.extract_memory;
+    return job.need_embed or job.need_summary or job.extract_memory or needsAboutCall(job);
+}
+
+/// Asks, before each model call of a worker, whether the run was stopped.
+fn jobCancel(job: *const Job) topics.Cancel {
+    return .{ .epoch = &live_epoch, .expected = job.epoch };
+}
+
+/// The arena for what a job builds for lines. Made on first use.
+fn jobArena(allocator: std.mem.Allocator, job: *Job) std.mem.Allocator {
+    if (job.line_arena == null) job.line_arena = std.heap.ArenaAllocator.init(allocator);
+    return job.line_arena.?.allocator();
 }
 
 fn runItemJob(
@@ -278,6 +332,7 @@ fn runItemJob(
 }
 
 fn runItemPhases(io: std.Io, allocator: std.mem.Allocator, job: *Job) !void {
+    const cancel = jobCancel(job);
     if (job.need_embed) {
         switch (job.source) {
             .entry => {
@@ -296,6 +351,7 @@ fn runItemPhases(io: std.Io, allocator: std.mem.Allocator, job: *Job) !void {
     }
 
     if (job.need_summary) {
+        if (cancel.stopped()) return error.DreamStopped;
         var summarize_abort: ollama.Abort = .{ .io = io };
         const summarize_watchdog = ollama.startWatchdog(&summarize_abort, summarize_timeout_ms);
         const summary = switch (job.source) {
@@ -319,6 +375,7 @@ fn runItemPhases(io: std.Io, allocator: std.mem.Allocator, job: *Job) !void {
     }
 
     if (job.extract_memory) {
+        if (cancel.stopped()) return error.DreamStopped;
         var extract_abort: ollama.Abort = .{ .io = io };
         const extract_watchdog = ollama.startWatchdog(&extract_abort, summarize_timeout_ms);
         const extraction = ollama.extract(io, allocator, extractionInput(job), job.source_date, job.summary_model_name, &extract_abort);
@@ -328,7 +385,7 @@ fn runItemPhases(io: std.Io, allocator: std.mem.Allocator, job: *Job) !void {
 
     if (job.need_title) {
         const trimmed_recent = std.mem.trim(u8, job.recent_text, " \t\r\n");
-        if (trimmed_recent.len > 0) {
+        if (trimmed_recent.len > 0 and !cancel.stopped()) {
             var title_abort: ollama.Abort = .{ .io = io };
             const title_watchdog = ollama.startWatchdog(&title_abort, generate_timeout_ms);
             const titled = ollama.titleChat(io, allocator, job.recent_text, job.summary_model_name, &title_abort);
@@ -339,11 +396,91 @@ fn runItemPhases(io: std.Io, allocator: std.mem.Allocator, job: *Job) !void {
         }
     }
 
-    if (job.extract_memory) try embedExtraction(io, allocator, job);
+    if (job.extract_memory) {
+        if (cancel.stopped()) return error.DreamStopped;
+        try embedExtraction(io, allocator, job);
+    }
 
     if (needsNamesCall(job)) {
-        job.names = try topics.findNames(io, allocator, extractionInput(job), job.summary_model_name, summarize_timeout_ms);
+        job.names = try topics.findNames(io, allocator, extractionInput(job), job.summary_model_name, summarize_timeout_ms, cancel);
     }
+
+    if (needsAboutCall(job)) try findAbout(io, allocator, job, cancel);
+}
+
+/// The About you step: what the user's own words say about the writer, as lines
+/// that passed the checks, with a vector for each. The lines and vectors live in
+/// the job's arena.
+fn findAbout(io: std.Io, allocator: std.mem.Allocator, job: *Job, cancel: topics.Cancel) !void {
+    const arena = jobArena(allocator, job);
+    const days: topics.Days = .{
+        .spans = job.user_days,
+        .fallback = if (job.source == .entry) job.source_date else job.mentioned_on,
+    };
+    job.found_lines = try topics.findAboutLines(io, arena, extractionInput(job), days, job.source_date, job.summary_model_name, summarize_timeout_ms, cancel);
+    job.found_vectors = try embedFound(io, arena, job.found_lines, job.model_name, cancel);
+}
+
+/// One vector for each line, made as a stored passage. The vectors live in
+/// `arena`.
+fn embedFound(io: std.Io, arena: std.mem.Allocator, found: []const topics.FoundLine, model_name: []const u8, cancel: topics.Cancel) ![][]f32 {
+    if (found.len == 0) return &.{};
+    if (cancel.stopped()) return error.DreamStopped;
+    const texts = try arena.alloc([]const u8, found.len);
+    for (found, texts) |line, *slot| slot.* = line.text;
+    return ollama.embedInBatches(io, arena, texts, model_name, .document, embed_chunks_per_call, generate_timeout_ms);
+}
+
+/// A worker for one mention's lines: the model lists lines from the topic's
+/// excerpt of one source, code checks them, and the lines are embedded for the
+/// write.
+fn runLinesJob(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    queue: *Queue,
+    services: native_sdk.platform.PlatformServices,
+    job: *Job,
+    models: ollama.ModelPrefixes,
+) void {
+    var status_abort: ollama.Abort = .{ .io = io };
+    const status_watchdog = ollama.startWatchdog(&status_abort, status_timeout_ms);
+    const status = ollama.checkSummaryStatus(io, allocator, &status_abort, models);
+    ollama.finishWatchdog(&status_abort, status_watchdog);
+    if (!status.running) {
+        job.err = error.OllamaNotRunning;
+        freeStatusNames(allocator, status);
+    } else if (!status.summary_pulled or status.summary_model_name.len == 0) {
+        job.err = error.SummaryModelNotPulled;
+        freeStatusNames(allocator, status);
+    } else if (!status.embed_pulled or status.embed_model_name.len == 0) {
+        job.err = error.ModelNotPulled;
+        freeStatusNames(allocator, status);
+    } else {
+        job.model_name = status.embed_model_name;
+        job.summary_model_name = status.summary_model_name;
+        runLinePhases(io, job) catch |err| {
+            job.err = err;
+        };
+    }
+    queue.push(io, job);
+    services.wake() catch {};
+}
+
+fn runLinePhases(io: std.Io, job: *Job) !void {
+    const arena = job.line_arena.?.allocator();
+    const cancel = jobCancel(job);
+    job.found_lines = try topics.findTopicLines(
+        io,
+        arena,
+        job.line_input,
+        job.line_label,
+        job.line_names,
+        job.source_date,
+        job.summary_model_name,
+        summarize_timeout_ms,
+        cancel,
+    );
+    job.found_vectors = try embedFound(io, arena, job.found_lines, job.model_name, cancel);
 }
 
 /// Embed each fact and event of the extraction, for the write.
@@ -379,6 +516,7 @@ fn complete(host: Host, job: *Job) void {
     switch (job.kind) {
         .status => completeStatus(host, job),
         .item => completeItem(host, job),
+        .lines => completeLines(host, job),
     }
 }
 
@@ -399,10 +537,13 @@ fn completeStatus(host: Host, job: *Job) void {
     // total counts them all, so the percent does not fall back between batches.
     runner.total = @max(items.len, host.store.countPendingDream(host.memory_enabled) catch 0);
     runner.done = 0;
-    runner.facts = 0;
-    runner.events = 0;
+    runner.topics = 0;
+    runner.lines = 0;
     runner.failures = 0;
     runner.next_index = 0;
+    runner.phase = .sources;
+    runner.line_items = &.{};
+    runner.line_next = 0;
     runner.generation = host.store.data_generation;
     runner.running = true;
     emitStarted(host, runner.total);
@@ -428,19 +569,106 @@ fn completeItem(host: Host, job: *Job) void {
             processNext(host);
             return;
         };
-        runner.facts += written.facts;
-        runner.events += written.events;
+        runner.topics += written.topics;
+        runner.lines += written.lines;
     }
     runner.done += 1;
     emitProgress(host);
     processNext(host);
 }
 
+/// A lines job came back. The write is dropped, and the mention stays pending, if
+/// the source was saved, the topic was edited or hidden, or the data was deleted
+/// while the model read. A lock or a delete drops the job before this.
+fn completeLines(host: Host, job: *Job) void {
+    const runner = host.runner;
+    runner.in_flight = false;
+    if (!runner.running) return;
+    if (job.generation != host.store.data_generation) {
+        abort(host, "Journal data was deleted.");
+        return;
+    }
+    if (job.err) |_| {
+        runner.failures += 1;
+    } else if (writeLines(host.store, job)) |written| {
+        runner.lines += written;
+    } else |_| {
+        runner.failures += 1;
+    }
+    runner.done += 1;
+    emitProgress(host);
+    processNext(host);
+}
+
+/// Write one mention's lines. Returns how many new lines it made.
+fn writeLines(store: *journal.Store, job: *Job) !usize {
+    const candidates = try lineCandidates(store.allocator, job.found_lines, job.found_vectors);
+    defer store.allocator.free(candidates);
+    const written = try store.replaceLines(
+        .{ .topic = .{ .id = job.line_topic, .version = job.line_version } },
+        job.source,
+        job.source_id,
+        job.source_updated_at,
+        candidates,
+    );
+    return written.inserted;
+}
+
+/// The lines that passed the checks, with their vectors, as the store writes
+/// them. A line with no vector, which a reply of the wrong length leaves, is left
+/// out. Caller frees the slice.
+fn lineCandidates(allocator: std.mem.Allocator, found: []const topics.FoundLine, vectors: []const []f32) ![]journal.LineCandidate {
+    const candidates = try allocator.alloc(journal.LineCandidate, found.len);
+    var count: usize = 0;
+    errdefer allocator.free(candidates);
+    for (found, 0..) |line, index| {
+        if (index >= vectors.len) break;
+        candidates[count] = .{ .text = line.text, .quote = line.quote, .said_on = line.said_on, .vector = vectors[index] };
+        count += 1;
+    }
+    return allocator.realloc(candidates, count);
+}
+
 fn processNext(host: Host) void {
     const runner = host.runner;
     while (runner.running and !runner.in_flight) {
-        if (runner.next_index >= runner.items.len) {
-            const listed_more = listNextBatch(host) catch {
+        if (runner.phase == .sources) {
+            if (runner.next_index >= runner.items.len) {
+                const listed_more = listNextBatch(host) catch {
+                    finish(host, false, "Could not look up what to dream.");
+                    return;
+                };
+                if (listed_more) {
+                    emitProgress(host);
+                    continue;
+                }
+                // The sources are read. Now the lines of the mentions they made.
+                startLinePhase(host) catch {
+                    finish(host, false, "Could not look up what to dream.");
+                    return;
+                };
+                emitProgress(host);
+                continue;
+            }
+            const item = runner.items[runner.next_index];
+            runner.next_index += 1;
+            switch (spawnItem(host, item)) {
+                .spawned => return,
+                .skipped => {
+                    runner.done += 1;
+                    emitProgress(host);
+                },
+                .failed => {
+                    runner.failures += 1;
+                    runner.done += 1;
+                    emitProgress(host);
+                },
+            }
+            continue;
+        }
+
+        if (runner.line_next >= runner.line_items.len) {
+            const listed_more = listNextLineBatch(host) catch {
                 finish(host, false, "Could not look up what to dream.");
                 return;
             };
@@ -451,9 +679,9 @@ fn processNext(host: Host) void {
             finish(host, true, "");
             return;
         }
-        const item = runner.items[runner.next_index];
-        runner.next_index += 1;
-        switch (spawnItem(host, item)) {
+        const item = runner.line_items[runner.line_next];
+        runner.line_next += 1;
+        switch (spawnLines(host, item)) {
             .spawned => return,
             .skipped => {
                 runner.done += 1;
@@ -488,11 +716,42 @@ fn listNextBatch(host: Host) !bool {
     return true;
 }
 
+/// Move on to the mentions whose lines are due. The sources may have made new
+/// topics and new mentions, so the work is listed now, and the total grows to
+/// hold it.
+fn startLinePhase(host: Host) !void {
+    const runner = host.runner;
+    runner.phase = .lines;
+    runner.line_next = 0;
+    runner.line_items = try host.store.listPendingLines(host.memory_enabled);
+    if (runner.line_items.len == 0) return;
+    const pending = try host.store.countPendingLines(host.memory_enabled);
+    runner.total = @max(runner.total, runner.done + @max(pending, runner.line_items.len));
+}
+
+/// As `listNextBatch`, for mentions.
+fn listNextLineBatch(host: Host) !bool {
+    const runner = host.runner;
+    if (runner.line_items.len < journal.dream_pending_limit) return false;
+    const allocator = host.allocator();
+    const next = try host.store.listPendingLinesAfter(runner.line_items[runner.line_items.len - 1], host.memory_enabled);
+    if (next.len == 0) {
+        allocator.free(next);
+        return false;
+    }
+    allocator.free(runner.line_items);
+    runner.line_items = next;
+    runner.line_next = 0;
+    runner.total = @max(runner.total, runner.done + next.len);
+    return true;
+}
+
 fn spawnItem(host: Host, item: journal.DreamItem) SpawnResult {
     const services = host.services orelse return .failed;
     const allocator = host.allocator();
     var text: []u8 = &.{};
     var user_text: []u8 = &.{};
+    var user_days: []topics.DaySpan = &.{};
     var date: []u8 = &.{};
     var recent: []u8 = &.{};
     var need_embed = false;
@@ -500,10 +759,12 @@ fn spawnItem(host: Host, item: journal.DreamItem) SpawnResult {
     var need_title = false;
     const extract_memory = host.memory_enabled and item.needs_memory_extraction;
     const scan_names = host.memory_enabled and item.needs_names;
+    const scan_about = host.memory_enabled and item.needs_about;
+    const reads_topics = scan_names or scan_about;
 
-    // The names step writes only if the source has not changed since its text was
-    // read, so the time is read first. A save after this leaves the text read
-    // newer than the time, and the write is dropped.
+    // The names step and the About you step write only if the source has not
+    // changed since its text was read, so the time is read first. A save after
+    // this leaves the text read newer than the time, and the write is dropped.
     var updated_at: []u8 = &.{};
     var mentioned_on: []u8 = &.{};
     var handed_off = false;
@@ -511,7 +772,7 @@ fn spawnItem(host: Host, item: journal.DreamItem) SpawnResult {
         if (updated_at.len > 0) allocator.free(updated_at);
         if (mentioned_on.len > 0) allocator.free(mentioned_on);
     };
-    if (scan_names) {
+    if (reads_topics) {
         updated_at = host.store.sourceUpdatedAt(item.source, item.id) catch |err| switch (err) {
             error.NotFound => return .skipped,
             else => return .failed,
@@ -544,7 +805,7 @@ fn spawnItem(host: Host, item: journal.DreamItem) SpawnResult {
                 allocator.free(date);
                 return .failed;
             };
-            if (scan_names) {
+            if (reads_topics) {
                 mentioned_on = allocator.dupe(u8, date) catch {
                     allocator.free(text);
                     allocator.free(date);
@@ -559,20 +820,21 @@ fn spawnItem(host: Host, item: journal.DreamItem) SpawnResult {
             };
             text = loaded.text;
             user_text = loaded.user_text;
+            user_days = loaded.user_days;
             date = loaded.date;
             recent = loaded.recent;
-            if (scan_names) {
+            if (reads_topics) {
                 mentioned_on = loaded.mentioned_on;
             } else {
                 allocator.free(loaded.mentioned_on);
             }
             need_title = item.needs_memory_extraction and !loaded.title_locked;
             need_embed = host.store.chatIndexDue(item.id) catch {
-                freeLoaded(allocator, text, user_text, date, recent);
+                freeLoaded(allocator, text, user_text, user_days, date, recent);
                 return .failed;
             };
             need_summary = host.store.chatSummaryStale(item.id) catch {
-                freeLoaded(allocator, text, user_text, date, recent);
+                freeLoaded(allocator, text, user_text, user_days, date, recent);
                 return .failed;
             };
         },
@@ -580,12 +842,13 @@ fn spawnItem(host: Host, item: journal.DreamItem) SpawnResult {
 
     const trimmed = std.mem.trim(u8, text, " \t\r\n");
     if (trimmed.len == 0) {
-        freeLoaded(allocator, text, user_text, date, recent);
+        freeLoaded(allocator, text, user_text, user_days, date, recent);
         if (item.source == .conversation) {
             host.store.markChatIndexSkipped(item.id) catch return .failed;
         }
         host.store.markDreamed(item.source, item.id) catch return .failed;
         if (scan_names) writeNoNames(host.store, item, updated_at, mentioned_on) catch return .failed;
+        if (scan_about) writeNoAbout(host.store, item, updated_at) catch return .failed;
         return .skipped;
     }
 
@@ -598,14 +861,14 @@ fn spawnItem(host: Host, item: journal.DreamItem) SpawnResult {
     var chat_batch: journal.ChatIndexBatch = .{};
     if (item.source == .conversation and need_embed) {
         chat_batch = host.store.chatMessagesToIndex(item.id, journal.chat_index_dream_messages) catch {
-            freeLoaded(allocator, text, user_text, date, recent);
+            freeLoaded(allocator, text, user_text, user_days, date, recent);
             return .failed;
         };
         // Every message already has a row, so only the index state is behind.
         if (chat_batch.messages.len == 0) {
             defer chat_batch.deinit(allocator);
             _ = host.store.addChatMessageEmbeddings(item.id, chat_batch, &.{}, "") catch {
-                freeLoaded(allocator, text, user_text, date, recent);
+                freeLoaded(allocator, text, user_text, user_days, date, recent);
                 return .failed;
             };
             need_embed = false;
@@ -614,20 +877,23 @@ fn spawnItem(host: Host, item: journal.DreamItem) SpawnResult {
 
     // A source with nothing the model must read, and no other work, ends here.
     // Its names step, if it has one, has no words to read and writes no mentions.
-    const reads_names = scan_names and std.mem.trim(u8, switch (item.source) {
+    const reads_names_text = std.mem.trim(u8, switch (item.source) {
         .entry => text,
         .conversation => user_text,
     }, " \t\r\n").len > 0;
-    if (!extract_memory and !need_embed and !need_summary and !need_title and !reads_names) {
-        freeLoaded(allocator, text, user_text, date, recent);
+    const reads_names = scan_names and reads_names_text;
+    const reads_about = scan_about and reads_names_text;
+    if (!extract_memory and !need_embed and !need_summary and !need_title and !reads_names and !reads_about) {
+        freeLoaded(allocator, text, user_text, user_days, date, recent);
         host.store.markDreamed(item.source, item.id) catch return .failed;
         if (scan_names) writeNoNames(host.store, item, updated_at, mentioned_on) catch return .failed;
+        if (scan_about) writeNoAbout(host.store, item, updated_at) catch return .failed;
         return .skipped;
     }
 
     const job = allocator.create(Job) catch {
         chat_batch.deinit(allocator);
-        freeLoaded(allocator, text, user_text, date, recent);
+        freeLoaded(allocator, text, user_text, user_days, date, recent);
         return .failed;
     };
     job.* = .{
@@ -645,10 +911,13 @@ fn spawnItem(host: Host, item: journal.DreamItem) SpawnResult {
         .need_title = need_title,
         .extract_memory = extract_memory,
         .scan_names = scan_names,
+        .scan_about = scan_about,
+        .user_days = user_days,
         .source_updated_at = updated_at,
         .mentioned_on = mentioned_on,
         .generation = host.runner.generation,
     };
+    live_epoch.store(host.runner.epoch, .release);
     handed_off = true;
     host.runner.in_flight = true;
     const thread = std.Thread.spawn(.{}, runItemJob, .{ host.io, allocator, host.queue, services, job, host.models }) catch {
@@ -667,14 +936,135 @@ fn writeNoNames(store: *journal.Store, item: journal.DreamItem, updated_at: []co
     _ = try store.replaceMentions(item.source, item.id, updated_at, mentioned_on, &.{});
 }
 
-fn freeLoaded(allocator: std.mem.Allocator, text: []u8, user_text: []u8, date: []u8, recent: []u8) void {
+/// Start the lines job for one mention. On the loop thread it reads the topic and
+/// the source's words, builds the topic's excerpt, and hands the model call to a
+/// worker. A mention with nothing to read, its topic hidden or gone, or its source
+/// gone, needs no model:
+///
+/// - A source or topic that is gone is skipped, and the mention is not pending.
+/// - An excerpt with no words, because no paragraph names the topic, is marked
+///   read, with no lines, so the mention is not pending forever.
+fn spawnLines(host: Host, item: journal.LineItem) SpawnResult {
+    const services = host.services orelse return .failed;
+    const allocator = host.allocator();
+    const store = host.store;
+
+    const updated_at = store.sourceUpdatedAt(item.source, item.id) catch |err| switch (err) {
+        error.NotFound => return .skipped,
+        else => return .failed,
+    };
+    var handed_off = false;
+    defer if (!handed_off) allocator.free(updated_at);
+
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer if (!handed_off) arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const head = (store.lineHead(arena, item) catch return .failed) orelse return .skipped;
+
+    // The source's own words, and the day each was written.
+    var days: topics.Days = .{ .fallback = head.mentioned_on };
+    var source_date: []const u8 = head.mentioned_on;
+    var user_text: []const u8 = "";
+    switch (item.source) {
+        .entry => {
+            const loaded = store.loadBody(item.id) catch |err| switch (err) {
+                error.NotFound => return .skipped,
+                else => return .failed,
+            };
+            defer allocator.free(loaded.format);
+            defer allocator.free(loaded.body);
+            const plain = ollama.extractPlainText(arena, loaded.body, loaded.format) catch return .failed;
+            user_text = plain;
+            const date = store.entryDate(item.id) catch |err| switch (err) {
+                error.NotFound => return .skipped,
+                else => return .failed,
+            };
+            defer allocator.free(date);
+            source_date = arena.dupe(u8, date) catch return .failed;
+            days.fallback = source_date;
+        },
+        .conversation => {
+            const loaded = store.loadConversationText(item.id) catch |err| switch (err) {
+                error.NotFound => return .skipped,
+                else => return .failed,
+            };
+            defer allocator.free(loaded.text);
+            defer allocator.free(loaded.recent);
+            defer allocator.free(loaded.mentioned_on);
+            defer allocator.free(loaded.user_days);
+            defer allocator.free(loaded.user_text);
+            defer allocator.free(loaded.date);
+            user_text = arena.dupe(u8, loaded.user_text) catch return .failed;
+            days.spans = arena.dupe(topics.DaySpan, loaded.user_days) catch return .failed;
+            source_date = arena.dupe(u8, loaded.date) catch return .failed;
+        },
+    }
+
+    const names = arena.alloc([]const u8, head.others.len + 1) catch return .failed;
+    names[0] = head.name;
+    @memcpy(names[1..], head.others);
+    const input = topics.buildExcerpt(arena, user_text, names, days, topics.max_excerpt_bytes) catch return .failed;
+    const scope: journal.LineScope = .{ .topic = .{ .id = item.topic_id, .version = head.version } };
+    if (std.mem.trim(u8, input.text, " \t\r\n").len == 0) {
+        // No paragraph names the topic, so there is nothing for a model to read.
+        const written = store.replaceLines(scope, item.source, item.id, updated_at, &.{}) catch return .failed;
+        _ = written;
+        return .skipped;
+    }
+    const label = topics.topicLabel(arena, head.name, head.others) catch return .failed;
+
+    const job = allocator.create(Job) catch return .failed;
+    job.* = .{
+        .kind = .lines,
+        .epoch = host.runner.epoch,
+        .source = item.source,
+        .source_id = item.id,
+        .source_date = allocator.dupe(u8, source_date) catch {
+            allocator.destroy(job);
+            return .failed;
+        },
+        .source_updated_at = updated_at,
+        .line_arena = arena_state,
+        .line_topic = item.topic_id,
+        .line_version = head.version,
+        .line_label = label,
+        .line_names = names,
+        .line_input = input,
+        .generation = host.runner.generation,
+    };
+    handed_off = true;
+    live_epoch.store(host.runner.epoch, .release);
+    host.runner.in_flight = true;
+    const thread = std.Thread.spawn(.{}, runLinesJob, .{ host.io, allocator, host.queue, services, job, host.models }) catch {
+        host.runner.in_flight = false;
+        destroyJob(allocator, job);
+        return .failed;
+    };
+    thread.detach();
+    return .spawned;
+}
+
+/// Mark a source read by the About you step when it has no words to read: write
+/// no lines, and drop the support it gave. A save since its time was read leaves
+/// it pending.
+fn writeNoAbout(store: *journal.Store, item: journal.DreamItem, updated_at: []const u8) !void {
+    const written = try store.replaceLines(.about, item.source, item.id, updated_at, &.{});
+    if (written.outcome == .stale) try store.resetAbout(item.source, item.id);
+}
+
+fn freeLoaded(allocator: std.mem.Allocator, text: []u8, user_text: []u8, user_days: []topics.DaySpan, date: []u8, recent: []u8) void {
     if (text.len > 0) allocator.free(text);
     if (user_text.len > 0) allocator.free(user_text);
+    if (user_days.len > 0) allocator.free(user_days);
     if (date.len > 0) allocator.free(date);
     if (recent.len > 0) allocator.free(recent);
 }
 
-const Written = struct { facts: usize, events: usize };
+/// What one item saved. Facts and events are the old memories, and topics and
+/// lines are the new ones: the topics the names step made, and the lines the
+/// About you step made.
+const Written = struct { facts: usize, events: usize, topics: usize = 0, lines: usize = 0 };
 
 fn writeItem(store: *journal.Store, job: *Job) !Written {
     if (!try store.sourceExists(job.source, job.source_id)) {
@@ -700,10 +1090,13 @@ fn writeItem(store: *journal.Store, job: *Job) !Written {
             .conversation => try store.replaceChatSummary(job.source_id, job.summary, job.summary_vector, job.summary_model_name, job.model_name),
         }
     }
-    const written = try writeMemory(store, job);
+    var written = try writeMemory(store, job);
     // The names go in after the source is marked dreamed, so the mark is not
     // what makes a source with no mentions look finished.
-    try writeNames(store, job);
+    written.topics = try writeNames(store, job);
+    // About you goes in last, because its mark lives on the Dream state row that
+    // the mark above makes.
+    written.lines = try writeAbout(store, job);
     return written;
 }
 
@@ -714,7 +1107,7 @@ fn writeMemory(store: *journal.Store, job: *Job) !Written {
         // A names job read the source's time before its text. A save since then
         // is newer than what the job read, so the mark is left for the Dream
         // that reads it, and the source stays pending for its memories.
-        if (job.scan_names and try sourceChangedSince(store, job)) return .{ .facts = 0, .events = 0 };
+        if ((job.scan_names or job.scan_about) and try sourceChangedSince(store, job)) return .{ .facts = 0, .events = 0 };
         try store.markDreamed(job.source, job.source_id);
         return .{ .facts = 0, .events = 0 };
     }
@@ -769,13 +1162,39 @@ fn sourceChangedSince(store: *journal.Store, job: *const Job) !bool {
 /// since an extraction's dream mark above is newer than the change. A write that
 /// fails does the same, so a source never keeps mentions from a text it no
 /// longer holds.
-fn writeNames(store: *journal.Store, job: *Job) !void {
-    if (!job.scan_names) return;
+fn writeNames(store: *journal.Store, job: *Job) !usize {
+    if (!job.scan_names) return 0;
+    const before = try store.topicLastId();
     const outcome = store.replaceMentions(job.source, job.source_id, job.source_updated_at, job.mentioned_on, job.names.items) catch |err| {
         store.resetScan(job.source, job.source_id) catch {};
         return err;
     };
-    if (outcome == .stale) try store.resetScan(job.source, job.source_id);
+    if (outcome == .stale) {
+        try store.resetScan(job.source, job.source_id);
+        return 0;
+    }
+    // A topic takes the next id, and no id is given out twice, so the ids that
+    // came after `before` are the topics this write made.
+    return @intCast(@max(try store.topicLastId() - before, 0));
+}
+
+/// Write the lines the About you step found. As with names, the write is dropped
+/// when the source has changed since its text was read, and the source then goes
+/// back to unread, since a dream mark above is newer than the change. A write
+/// that fails does the same. Returns how many new lines it made.
+fn writeAbout(store: *journal.Store, job: *Job) !usize {
+    if (!job.scan_about) return 0;
+    const candidates = try lineCandidates(store.allocator, job.found_lines, job.found_vectors);
+    defer store.allocator.free(candidates);
+    const written = store.replaceLines(.about, job.source, job.source_id, job.source_updated_at, candidates) catch |err| {
+        store.resetAbout(job.source, job.source_id) catch {};
+        return err;
+    };
+    if (written.outcome == .stale) {
+        try store.resetAbout(job.source, job.source_id);
+        return 0;
+    }
+    return written.inserted;
 }
 
 fn succeedStart(host: Host, total: usize) void {
@@ -802,12 +1221,12 @@ fn failStart(host: Host, message: []const u8) void {
 
 fn finish(host: Host, ok: bool, message: []const u8) void {
     const runner = host.runner;
-    const facts = runner.facts;
-    const events = runner.events;
+    const made = runner.topics;
+    const lines = runner.lines;
     const failures = runner.failures;
     resetRunner(host);
     if (ok) {
-        emitFinished(host, facts, events, failures);
+        emitFinished(host, made, lines, failures);
     } else {
         emitFailed(host, message);
     }
@@ -818,6 +1237,7 @@ fn resetRunner(host: Host) void {
     const allocator = host.allocator();
     const epoch = runner.epoch;
     if (runner.items.len > 0) allocator.free(runner.items);
+    if (runner.line_items.len > 0) allocator.free(runner.line_items);
     if (runner.start_request_id.len > 0) allocator.free(runner.start_request_id);
     runner.* = .{
         .epoch = epoch,
@@ -836,14 +1256,20 @@ fn emitProgress(host: Host) void {
     host.emit("dream:progress", payload);
 }
 
-fn emitFinished(host: Host, facts: usize, events: usize, failures: usize) void {
+fn emitFinished(host: Host, topics_made: usize, lines: usize, failures: usize) void {
     var buffer: [128]u8 = undefined;
-    const payload = std.fmt.bufPrint(
-        &buffer,
-        "{{\"facts\":{d},\"events\":{d},\"failures\":{d}}}",
-        .{ facts, events, failures },
-    ) catch "{\"facts\":0,\"events\":0,\"failures\":0}";
+    const payload = finishedPayload(&buffer, topics_made, lines, failures);
     host.emit("dream:finished", payload);
+}
+
+/// The `dream:finished` payload: the topics Dream made, the lines it saved, and
+/// how many items failed.
+fn finishedPayload(buffer: []u8, topics_made: usize, lines: usize, failures: usize) []const u8 {
+    return std.fmt.bufPrint(
+        buffer,
+        "{{\"topics\":{d},\"lines\":{d},\"failures\":{d}}}",
+        .{ topics_made, lines, failures },
+    ) catch "{\"topics\":0,\"lines\":0,\"failures\":0}";
 }
 
 fn emitFailed(host: Host, message: []const u8) void {
@@ -877,6 +1303,8 @@ fn destroyJob(allocator: std.mem.Allocator, job: *Job) void {
     if (job.recent_text.len > 0) allocator.free(job.recent_text);
     if (job.source_updated_at.len > 0) allocator.free(job.source_updated_at);
     if (job.mentioned_on.len > 0) allocator.free(job.mentioned_on);
+    if (job.user_days.len > 0) allocator.free(job.user_days);
+    if (job.line_arena) |*arena| arena.deinit();
     job.names.deinit(allocator);
     for (job.chunks) |chunk| allocator.free(chunk);
     if (job.chunks.len > 0) allocator.free(job.chunks);
@@ -1122,6 +1550,8 @@ test "a names-only item writes its mentions and leaves the source's memories alo
     try addWordlessEntry(&store, 1, "Lunch with Priya.");
     const facts = [_]journal.NewFact{.{ .kind = "profile", .subject = "user", .fact = "Keeps a journal", .embedding = null }};
     _ = try store.commitDreamMemory(.entry, 1, &facts, &.{}, "nomic-embed-text:v1.5");
+    // Only its names are due. The About you step has read it.
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE dream_state SET about_version = 1 WHERE source_type = 'entry' AND source_id = 1;" }}) == .ok);
     try std.testing.expectEqual(@as(usize, 1), try store.countPendingDream(true));
     try std.testing.expectEqual(@as(usize, 0), try store.countPendingDream(false));
 
@@ -1266,9 +1696,9 @@ test "a source with no words of the user's ends its names step with no mentions,
 
     // With memory off, the sources are skipped and the names stay unread.
     const sources = [_]journal.DreamItem{
-        .{ .source = .entry, .id = 1, .needs_memory_extraction = false, .needs_names = true },
-        .{ .source = .conversation, .id = 1, .needs_memory_extraction = false, .needs_names = true },
-        .{ .source = .conversation, .id = 2, .needs_memory_extraction = false, .needs_names = true },
+        .{ .source = .entry, .id = 1, .needs_memory_extraction = false, .needs_names = true, .needs_about = true },
+        .{ .source = .conversation, .id = 1, .needs_memory_extraction = false, .needs_names = true, .needs_about = true },
+        .{ .source = .conversation, .id = 2, .needs_memory_extraction = false, .needs_names = true, .needs_about = true },
     };
     for (sources) |item| try std.testing.expectEqual(SpawnResult.skipped, spawnItem(host, item));
     try std.testing.expectEqual(@as(i64, 0), try scanVersion(&store, "entry", 1));
@@ -1316,4 +1746,296 @@ test "a memory-build Dream run reads the names of sources it needs no model for 
     processNext(host);
     try std.testing.expect(!runner.running);
     try std.testing.expectEqual(@as(usize, 0), try store.countPendingDream(true));
+}
+
+// --- The lines step and the About you step ---
+
+/// A Dream host for a test, with no worker threads: every item it works on needs
+/// no model.
+fn lineTestHost(store: *journal.Store, queue: *Queue, runner: *Runner, memory: bool) Host {
+    return .{
+        .store = store,
+        .io = std.testing.io,
+        .queue = queue,
+        .runner = runner,
+        .services = .{},
+        .runtime = null,
+        .memory_enabled = memory,
+    };
+}
+
+/// Three entries, none of which names Priya in a paragraph, and the mentions the
+/// names step would have written for them. Priya has a page.
+fn insertPriyaMentions(store: *journal.Store) !void {
+    for ([_]i64{ 1, 2, 3 }) |id| {
+        try addWordlessEntry(store, id, "A quiet day.");
+        try store.markDreamed(.entry, id);
+        var buf: [32]u8 = undefined;
+        const day = try std.fmt.bufPrint(&buf, "2026-09-0{d}", .{id});
+        const stamp = try store.sourceUpdatedAt(.entry, id);
+        defer store.allocator.free(stamp);
+        _ = try store.replaceMentions(.entry, id, stamp, day, &.{.{ .name = "Priya", .kind = .person }});
+        _ = try store.replaceLines(.about, .entry, id, stamp, &.{});
+    }
+}
+
+test "a mention whose excerpt is empty is read with no model, so nothing is pending for ever" {
+    var store = try namesTestStore();
+    defer store.deinit();
+    try insertPriyaMentions(&store);
+    try std.testing.expectEqual(@as(usize, 3), try store.countPendingDream(true));
+
+    var queue: Queue = .{};
+    var runner: Runner = .{};
+    const host = lineTestHost(&store, &queue, &runner, true);
+    const due = try store.listPendingLines(true);
+    defer store.allocator.free(due);
+    for (due) |item| try std.testing.expectEqual(SpawnResult.skipped, spawnLines(host, item));
+    try std.testing.expectEqual(@as(usize, 0), try store.countPendingDream(true));
+    try std.testing.expectEqual(@as(i64, 3), try store.countDataRows("SELECT count(*) AS n FROM topic_mention WHERE lines_at IS NOT NULL;"));
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM topic_line;"));
+    try std.testing.expect(!runner.in_flight);
+
+    // A source that is gone, or a topic that is hidden, is skipped.
+    try std.testing.expectEqual(SpawnResult.skipped, spawnLines(host, .{ .topic_id = 1, .source = .entry, .id = 99 }));
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE topic SET hidden = 1 WHERE id = 1;" }}) == .ok);
+    try std.testing.expectEqual(SpawnResult.skipped, spawnLines(host, .{ .topic_id = 1, .source = .entry, .id = 1 }));
+}
+
+test "a Dream run turns the mentions of topics with a page into lines after the sources, and finishes" {
+    var store = try namesTestStore();
+    defer store.deinit();
+    try insertPriyaMentions(&store);
+    // Make them pending again, as a source read by the names step leaves them.
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE topic_mention SET lines_at = NULL;" }}) == .ok);
+
+    var queue: Queue = .{};
+    var runner: Runner = .{ .running = true };
+    const host = lineTestHost(&store, &queue, &runner, true);
+    runner.items = try store.listPendingDream(true);
+    try std.testing.expectEqual(@as(usize, 0), runner.items.len);
+    runner.total = try store.countPendingDream(true);
+    try std.testing.expectEqual(@as(usize, 3), runner.total);
+    processNext(host);
+
+    // The run reached the line phase, skipped each mention, and finished.
+    try std.testing.expect(!runner.running);
+    try std.testing.expectEqual(@as(usize, 0), try store.countPendingDream(true));
+}
+
+test "the line phase grows the total to hold the work the sources made" {
+    var store = try namesTestStore();
+    defer store.deinit();
+    try insertPriyaMentions(&store);
+    var queue: Queue = .{};
+    var runner: Runner = .{ .running = true, .done = 4, .total = 4 };
+    const host = lineTestHost(&store, &queue, &runner, true);
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE topic_mention SET lines_at = NULL;" }}) == .ok);
+    try startLinePhase(host);
+    defer store.allocator.free(runner.line_items);
+    try std.testing.expectEqual(Runner.Phase.lines, runner.phase);
+    try std.testing.expectEqual(@as(usize, 3), runner.line_items.len);
+    // Four sources were done, and three mentions wait.
+    try std.testing.expectEqual(@as(usize, 7), runner.total);
+}
+
+test "a build with memory off does no line work and leaves the mentions as they are" {
+    var store = try namesTestStore();
+    defer store.deinit();
+    try insertPriyaMentions(&store);
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE topic_mention SET lines_at = NULL;" }}) == .ok);
+    try std.testing.expectEqual(@as(usize, 0), try store.countPendingDream(false));
+
+    var queue: Queue = .{};
+    var runner: Runner = .{ .running = true };
+    const host = lineTestHost(&store, &queue, &runner, false);
+    processNext(host);
+    try std.testing.expect(!runner.running);
+    try std.testing.expectEqual(@as(i64, 3), try store.countDataRows("SELECT count(*) AS n FROM topic_mention WHERE lines_at IS NULL;"));
+}
+
+/// A lines job as the worker leaves it: one line, with its vector, in the job's
+/// arena.
+fn linesJobFor(store: *journal.Store, topic_id: i64, source_id: i64) !*Job {
+    const allocator = store.allocator;
+    const job = try allocator.create(Job);
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    const a = arena.allocator();
+    const found = try a.alloc(topics.FoundLine, 1);
+    found[0] = .{ .text = "Priya runs a bakery.", .quote = "Priya runs a bakery.", .said_on = "2026-09-01" };
+    const vectors = try a.alloc([]f32, 1);
+    vectors[0] = try a.dupe(f32, &.{ 0, 1, 0, 0 });
+    const version = try store.countDataRows("SELECT version AS n FROM topic WHERE id = 1;");
+    job.* = .{
+        .kind = .lines,
+        .source = .entry,
+        .source_id = source_id,
+        .source_updated_at = try store.sourceUpdatedAt(.entry, source_id),
+        .line_arena = arena,
+        .line_topic = topic_id,
+        .line_version = version,
+        .found_lines = found,
+        .found_vectors = vectors,
+        .generation = store.data_generation,
+    };
+    return job;
+}
+
+test "a lines job writes its lines, and the write is dropped when the topic was edited since" {
+    var store = try namesTestStore();
+    defer store.deinit();
+    try insertPriyaMentions(&store);
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE topic_mention SET lines_at = NULL;" }}) == .ok);
+
+    const job = try linesJobFor(&store, 1, 1);
+    defer destroyJob(store.allocator, job);
+    try std.testing.expectEqual(@as(usize, 1), try writeLines(&store, job));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM topic_line WHERE topic_id = 1;"));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM topic_line_source WHERE source_type = 'entry' AND source_id = 1 AND said_on = '2026-09-01';"));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM topic_mention WHERE source_id = 1 AND lines_at IS NOT NULL;"));
+
+    // The person edits the topic while the model reads the next source.
+    const late = try linesJobFor(&store, 1, 2);
+    defer destroyJob(store.allocator, late);
+    var output: [256]u8 = undefined;
+    _ = try store.topicSave("{\"id\":1,\"note\":\"Changed.\"}", &output);
+    try std.testing.expectEqual(@as(usize, 0), try writeLines(&store, late));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM topic_line_source;"));
+    // That mention is still waiting for its lines.
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM topic_mention WHERE source_id = 2 AND lines_at IS NULL;"));
+}
+
+test "a lines job that comes back after the data was deleted stops the run and writes nothing" {
+    var store = try namesTestStore();
+    defer store.deinit();
+    try insertPriyaMentions(&store);
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE topic_mention SET lines_at = NULL;" }}) == .ok);
+
+    var queue: Queue = .{};
+    var runner: Runner = .{ .running = true, .in_flight = true, .total = 1 };
+    const host = lineTestHost(&store, &queue, &runner, true);
+    const job = try linesJobFor(&store, 1, 1);
+    defer destroyJob(store.allocator, job);
+    // Delete all memories bumps the generation, as the Settings action does.
+    var output: [256]u8 = undefined;
+    _ = try store.deleteMemories(&output);
+    completeLines(host, job);
+    try std.testing.expect(!runner.running);
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM topic_line;"));
+}
+
+test "a stopped run is seen by the workers it had, between their model calls" {
+    var store = try namesTestStore();
+    defer store.deinit();
+    var queue: Queue = .{};
+    var runner: Runner = .{ .running = true };
+    const host = lineTestHost(&store, &queue, &runner, true);
+    runner.bumpEpoch();
+    const job = Job{ .kind = .lines, .epoch = runner.epoch };
+    try std.testing.expect(!jobCancel(&job).stopped());
+
+    // Locking or deleting data stops the run, and a worker sees it before its
+    // next call.
+    abort(host, "Dream stopped because Sage locked.");
+    try std.testing.expect(!runner.running);
+    try std.testing.expect(jobCancel(&job).stopped());
+
+    runner.running = true;
+    runner.bumpEpoch();
+    const next = Job{ .kind = .lines, .epoch = runner.epoch };
+    try std.testing.expect(!jobCancel(&next).stopped());
+    abortSilent(host);
+    try std.testing.expect(jobCancel(&next).stopped());
+
+    // A lock on its own, before the run knows, stops it too.
+    runner.bumpEpoch();
+    const third = Job{ .kind = .lines, .epoch = runner.epoch };
+    try std.testing.expect(!jobCancel(&third).stopped());
+    ollama.unload_after_request.store(true, .release);
+    defer ollama.unload_after_request.store(false, .release);
+    try std.testing.expect(jobCancel(&third).stopped());
+}
+
+test "the finish payload names the topics, the lines, and the failures" {
+    var buffer: [128]u8 = undefined;
+    try std.testing.expectEqualStrings("{\"topics\":2,\"lines\":9,\"failures\":1}", finishedPayload(&buffer, 2, 9, 1));
+    try std.testing.expectEqualStrings("{\"topics\":0,\"lines\":0,\"failures\":0}", finishedPayload(&buffer, 0, 0, 0));
+}
+
+test "the About you step needs both models, and only when the source has the user's words" {
+    const reads = Job{
+        .kind = .item,
+        .source = .entry,
+        .scan_about = true,
+        .text = @constCast("I like tea."),
+    };
+    try std.testing.expect(needsAboutCall(&reads));
+    try std.testing.expect(itemNeedsSummaryModel(&reads));
+    try std.testing.expect(itemNeedsEmbeddingModel(&reads));
+
+    // A chat of Sage's lines alone has none of the user's, so no model is needed.
+    const quiet = Job{
+        .kind = .item,
+        .source = .conversation,
+        .scan_about = true,
+        .text = @constCast("Sage: Hello."),
+    };
+    try std.testing.expect(!needsAboutCall(&quiet));
+    try std.testing.expect(!itemNeedsSummaryModel(&quiet));
+    try std.testing.expect(!itemNeedsEmbeddingModel(&quiet));
+
+    // A build with memory off never sets the flag.
+    const off = Job{ .kind = .item, .source = .entry, .text = @constCast("I like tea.") };
+    try std.testing.expect(!needsAboutCall(&off));
+}
+
+test "an item with About you work and no words writes no lines and marks the source read" {
+    var store = try namesTestStore();
+    defer store.deinit();
+    try addWordlessEntry(&store, 1, "");
+    try store.markDreamed(.entry, 1);
+    // Its names are read, so About you is the only work it has.
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE dream_state SET scan_version = 1 WHERE source_id = 1;" }}) == .ok);
+    // A line the source gave once, which a re-read with no words removes.
+    try std.testing.expect(store.db.exec(&.{
+        .{ .sql = "INSERT INTO topic_line (id, topic_id, text, origin) VALUES (1, NULL, 'Likes tea.', 'dream');" },
+        .{ .sql = "INSERT INTO topic_line_source (line_id, source_type, source_id, said_on, quote) VALUES (1, 'entry', 1, '2026-09-01', 'I like tea.');" },
+    }) == .ok);
+
+    var queue: Queue = .{};
+    var runner: Runner = .{};
+    var host = lineTestHost(&store, &queue, &runner, false);
+    const item = journal.DreamItem{ .source = .entry, .id = 1, .needs_memory_extraction = false, .needs_names = false, .needs_about = true };
+    // Memory off: nothing is read.
+    try std.testing.expectEqual(SpawnResult.skipped, spawnItem(host, item));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM topic_line_source;"));
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT about_version AS n FROM dream_state WHERE source_id = 1;"));
+
+    host.memory_enabled = true;
+    try std.testing.expectEqual(SpawnResult.skipped, spawnItem(host, item));
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM topic_line;"));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT about_version AS n FROM dream_state WHERE source_id = 1;"));
+    try std.testing.expectEqual(@as(usize, 0), try store.countPendingDream(true));
+}
+
+test "an About you write is dropped, and the source goes back to unread, when the source was saved since" {
+    var store = try namesTestStore();
+    defer store.deinit();
+    try addWordlessEntry(&store, 1, "I like tea.");
+    try store.markDreamed(.entry, 1);
+    const stamp = try store.sourceUpdatedAt(.entry, 1);
+    var job = Job{
+        .kind = .item,
+        .source = .entry,
+        .source_id = 1,
+        .scan_about = true,
+        .source_updated_at = stamp,
+    };
+    defer store.allocator.free(job.source_updated_at);
+    // Saved while the model read.
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE journal_entry SET updated_at = '2999-01-01T00:00:00.000Z' WHERE id = 1;" }}) == .ok);
+    // The mark says it was read, which the save makes untrue.
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE dream_state SET about_version = 1 WHERE source_id = 1;" }}) == .ok);
+    try std.testing.expectEqual(@as(usize, 0), try writeAbout(&store, &job));
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT about_version AS n FROM dream_state WHERE source_id = 1;"));
 }

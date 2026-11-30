@@ -235,21 +235,23 @@ On launch, Sage deletes run folders in `.eve/.workflow-data` that no saved chat 
 
 ## Deleting data
 
-Settings > Data counts journal entries, conversations, index rows, and visible memories. Topics that are not hidden count as memories. Each action stays off until the counts load, and a count of zero turns that action off. Every action asks you to type `delete` in lowercase.
+Settings > Data counts journal entries, conversations, index rows, and visible memories. Topics that are not hidden, lines that are not hidden, and notes count as memories. Each action stays off until the counts load, and a count of zero turns that action off. Every action asks you to type `delete` in lowercase.
 
 | Action | Command | Deletes | Keeps |
 | --- | --- | --- | --- |
-| Journal entries | `data.deleteEntries` | Every entry, its embeddings and summary, and the memories and topic mentions Dream wrote from it, including pinned and hidden rows | Memories you added, topics you pinned, hid, or made, and all conversations |
-| Conversations | `data.deleteConversations` | Every conversation, its transcript, embeddings, and summary, and the memories and topic mentions Dream wrote from it | Memories you added, topics you pinned, hid, or made, and journal entries |
+| Journal entries | `data.deleteEntries` | Every entry, its embeddings and summary, and the memories, topic mentions, and support for lines that Dream wrote from it, including pinned and hidden rows, and each Dream line no chat supports | Memories you added, topics you pinned, hid, or made, lines you wrote, pinned, or hid, notes, and all conversations |
+| Conversations | `data.deleteConversations` | Every conversation, its transcript, embeddings, and summary, and the memories, topic mentions, and support for lines that Dream wrote from it, and each Dream line no entry supports | Memories you added, topics you pinned, hid, or made, lines you wrote, pinned, or hid, notes, and journal entries |
 | Embeddings | `data.deleteEmbeddings` | `entry_embedding`, `entry_summary`, `chat_embedding`, and `chat_summary` | Entries, conversations, memories, and memory embeddings |
-| Memories | `data.deleteMemories` | Every profile sentence, fact, and event, and every topic with its other names and mentions, including rows you added and hidden rows, plus Dream times | Entries and conversations |
-| Delete all data | `data.deleteAll` | Every entry, conversation, embedding, summary, memory, and topic | The lock password, Touch ID, encryption settings, and Chat instructions |
+| Memories | `data.deleteMemories` | Every profile sentence, fact, and event, and every topic with its other names, mentions, lines, support, and notes, and About you, including rows you added and hidden rows, plus Dream times | Entries and conversations |
+| Delete all data | `data.deleteAll` | Every entry, conversation, embedding, summary, memory, topic, line, and note | The lock password, Touch ID, encryption settings, and Chat instructions |
 
 After the Embeddings wipe, Sage embeds entries and indexes chat messages again, and the next Dream rebuilds summaries. The confirmation closes once the entries are embedded, and the chats are indexed in the background after them.
 
 Dream times stay, so Dream does not extract memories again. If Ollama is down, Sage embeds the entries and indexes the chats once Ollama is back.
 
 The Memories count includes visible rows only. If only hidden rows remain, the count is zero and the action stays off.
+
+The tables behind a page are `topic_line` for the lines, `topic_line_source` for the sources that say each one, and `topic_note` for your notes, where topic id 0 is About you. A line with no topic is an About you line. `topic_mention.lines_at` and `dream_state.about_version` record what Dream has read. [Memories](memories.md#topic-pages-and-about-you) explains what they hold.
 
 No action lowers the highest topic id, so an id that Chat has seen never names a new topic. `topic_id_counter` holds it.
 

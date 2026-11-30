@@ -11,6 +11,7 @@ With encryption on, these fields are stored as ciphertext:
 - Chat titles, each chat event, chat summaries, and the text next to each chat embedding
 - Facts, events, and each memory’s `origin_text`
 - Each topic’s name and other names, which Dream finds in entries and chats
+- Each line on a topic’s page or on About you, the wording Dream wrote before you edited it, the quote that backs it from each source, and your notes
 - Chat instructions from Settings > Agent
 
 The file stays unreadable until you unlock Sage with the same password or Touch ID as the app lock, or with a recovery key if you made one. In a packaged app, Chat’s session files under `.eve/.workflow-data` are encrypted too, as [Chat workflow files](#chat-workflow-files) explains.
@@ -181,9 +182,12 @@ These stay unencrypted on purpose, so the date-sorted sidebar, search by meaning
 - The highest entry id and chat id Sage has used (`entry_id_counter` and `chat_id_counter`)
 - Each topic’s kind, origin, pinned and hidden flags, version, and times, and the highest topic id Sage has used (`topic_id_counter`)
 - Which entry or chat mentions which topic, and the day it was written (`topic_mention`)
-- The version of the names step that last read each source (`dream_state.scan_version`)
+- The version of the names step and of the About you step that last read each source (`dream_state.scan_version` and `dream_state.about_version`)
+- When each mention was last turned into lines (`topic_mention.lines_at`)
+- A line’s origin, pinned and hidden flags, and times, its vector, and which entry or chat supports it and the day that source wrote it (`topic_line_source.said_on`). Each line’s vector is made from its text.
+- Which topic has a note, and when it changed (`topic_note`)
 
-Someone holding the file can see when and how much you wrote and when you chatted, and can run searches against the vectors. They can also see how many topics you have, which entries and chats mention the same one, and on which days. They cannot read the words, the topic names, or the chat transcripts.
+Someone holding the file can see when and how much you wrote and when you chatted, and can run searches against the vectors. They can also see how many topics you have, which entries and chats mention the same one, and on which days. They can see how many lines a topic has and which sources say each, and run searches against the line vectors. They cannot read the words, the topic names, the lines, the quotes, the notes, or the chat transcripts.
 
 Export writes entries and chat transcripts as plaintext files in the folder you pick, even when encryption is on. Sage does not track or encrypt those files afterward, as [Chat storage](../agent/storage.md#exporting-conversations) explains.
 

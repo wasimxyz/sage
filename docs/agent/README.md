@@ -37,5 +37,5 @@ Each conversation is one row in `chat_conversation`, plus one `chat_event` row p
 - [The eve app](eve-app.md): the agent’s files, model selection, tools, and configuration
 - [The Chat frontend](frontend.md): the Chat tab, streaming, tool rows, and the model picker
 - [Chat storage](storage.md): the tables, saving and resuming, export, and deleting data
-- [Memories](memories.md): the optional Facts and Events feature, and how your edits stay after Dream
+- [Memories](memories.md): the optional memory build, topics and About you, and how your edits stay after Dream
 - [Local agent server](../security/agent-server.md): how the agent reads the journal and how its token is checked

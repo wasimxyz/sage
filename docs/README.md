@@ -17,7 +17,7 @@ These pages explain how Sage works once you are past the [README](../README.md).
 - [The eve app](agent/eve-app.md): the agent’s files, model selection, tools, and configuration
 - [The Chat frontend](agent/frontend.md): the Chat tab, the open chat, streaming, tool rows, and the model picker
 - [Chat storage](agent/storage.md): the chat tables, saving and resuming, the message index, export, and deleting data
-- [Memories](agent/memories.md): the optional memory build, Facts and Events, and how your edits stay after Dream
+- [Memories](agent/memories.md): the optional memory build, topics and About you, and how your edits stay after Dream
 
 ## Evals
 

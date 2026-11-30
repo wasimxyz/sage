@@ -59,6 +59,8 @@ export const dreamPromptFiles = [
   "chat-title.md",
   "extract.md",
   "names.md",
+  "lines.md",
+  "about.md",
 ] as const;
 
 export const baselineDreamPrompt = "baseline";

@@ -115,7 +115,7 @@ Choosing a hit opens it:
 
 - A journal hit opens the Journal tab with that entry.
 - A conversation hit opens the Chat tab with that conversation. If the hit has a `seq`, Chat scrolls to the matching message, and a title-only hit opens it without scrolling. A hit in the chat that is already open scrolls to its message without reading the chat again.
-- A memory hit opens that memory on the Memories screen, in the Chat tab. Profile and topic hits open the subject pane, and an event hit opens its edit dialog.
+- A memory hit opens the Memories screen, in the Chat tab. A profile or fact hit opens About you, and an event hit opens Topics. The screen has no row for a fact or an event, so the hit opens the tab and nothing more.
 
 ## Streaming a turn
 

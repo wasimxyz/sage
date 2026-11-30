@@ -27,8 +27,8 @@ export function isNewKey(event: KeyLike): boolean {
 
 /**
  * What ⌘N starts on each screen: a chat in the Chat tab, which holds Chat and
- * Memories, and an entry in the Journal tab. Memories starts nothing while a
- * memory is open for editing, because leaving would drop what is typed.
+ * Memories, and an entry in the Journal tab. Memories starts nothing while it
+ * holds text that is not saved, because leaving would drop what is typed.
  */
 export function newTarget(
   section: Section,

@@ -25,7 +25,7 @@ const pattern1 = /^[a-f0-9]{64}$/u;
 const noFolderPattern =
   /Dream prompt "typo" .* has no folder\. Folders here: careful, terse\. Use baseline/u;
 const noFilesPattern =
-  /holds none of summary\.md, chat-summary\.md, chat-title\.md, extract\.md, names\.md/u;
+  /holds none of summary\.md, chat-summary\.md, chat-title\.md, extract\.md, names\.md, lines\.md, about\.md/u;
 const unknownFilePattern =
   /"misnamed" .* holds Summary\.md, notes\.txt, which Dream does not read/u;
 const emptyFilePattern = /"blank" .*: extract\.md is empty/u;

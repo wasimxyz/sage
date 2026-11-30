@@ -35,9 +35,10 @@ type SettingsApi = ReturnType<typeof useSettings>;
 
 /**
  * Keeps the URL hash in sync with the current section, open journal entry,
- * open chat, Memories tab, and Settings dialog so Cmd+R, back/forward, and an
- * unlock restore the same place. Answers true once the hash Sage opened with
- * has been applied, so the screen on show is the real one.
+ * open chat, Memories tab and open topic, and Settings dialog so Cmd+R,
+ * back/forward, and an unlock restore the same place. Answers true once the
+ * hash Sage opened with has been applied, so the screen on show is the real
+ * one.
  */
 export function useRouteSync(): boolean {
   const [applied, setApplied] = useState(false);
@@ -122,7 +123,7 @@ export function useRouteSync(): boolean {
 
   const { section, selection } = journal.state;
   const { paneKey, selection: chatSelection } = chat.state;
-  const { tab: memoriesTab } = memories.state;
+  const { tab: memoriesTab, topicId: memoriesTopicId } = memories.state;
   const { open: settingsOpen, tab: settingsTab } = settings.state;
   const entryId = selection.kind === "id" ? selection.id : null;
   const chatId = chatSelection.kind === "saved" ? chatSelection.id : null;
@@ -132,6 +133,7 @@ export function useRouteSync(): boolean {
       chatId,
       entryId,
       memoriesTab,
+      memoriesTopicId,
       section,
       settingsOpen,
       settingsTab,
@@ -185,6 +187,7 @@ export function useRouteSync(): boolean {
     entryId,
     memoryFeatureReady,
     memoriesTab,
+    memoriesTopicId,
     paneKey,
     section,
     settingsOpen,
@@ -211,6 +214,7 @@ function routeFromProviders(
     entryId:
       journal.state.selection.kind === "id" ? journal.state.selection.id : null,
     memoriesTab: memories.state.tab,
+    memoriesTopicId: memories.state.topicId,
     section: journal.state.section,
     settingsOpen,
     settingsTab: settings.state.tab,
@@ -295,7 +299,7 @@ async function applyMemoriesHash(
       return;
     }
   }
-  memories.actions.setTab(route.tab);
+  memories.actions.show(route.tab, route.topicId);
 }
 
 // Settings opens over the screen already showing. A launch on a settings
