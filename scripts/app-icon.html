@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sage app icon</title>
+<!--
+  Draws Sage's app icon for render-app-icon.sh, which screenshots it with
+  headless Chrome. The drawing code is a copy of the app icon mockup's.
+
+  Query:
+  - p: the image size in points.
+  - theme: day or night.
+  - mode: grid draws the rounded tile on the macOS icon grid (824 of 1024,
+    centered) for AppIcon.icns. full fills the whole image with a square tile,
+    for a layer in AppIcon.icon, which macOS masks itself.
+  - parts: what to draw, from sky, dots, leaf, leafshadow, edge, and shadow.
+-->
+<style>
+html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
+#tile { position: absolute; overflow: hidden; }
+#sky { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+#leaf { position: absolute; overflow: visible; }
+#edge { position: absolute; inset: 0; border-radius: inherit; pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="tile">
+<canvas id="sky"></canvas>
+<svg id="leaf" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-linecap="round" stroke-linejoin="round"><path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"></path><path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"></path></svg>
+<div id="edge"></div>
+</div>
+<script>
+function sageHash(x, y) {
+  var n = (Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263)) | 0;
+  n = Math.imul(n ^ (n >>> 13), 1274126177);
+  n ^= n >>> 16;
+  return (n >>> 0) / 4294967296;
+}
+function sageNoise(x, y) {
+  var xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+  var u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+  var a = sageHash(xi, yi), b = sageHash(xi + 1, yi), c = sageHash(xi, yi + 1), d = sageHash(xi + 1, yi + 1);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+}
+function sageCloud(x, y) {
+  return 0.5 * sageNoise(x, y) + 0.3 * sageNoise(x * 2.1 + 17, y * 2.1 + 5) + 0.2 * sageNoise(x * 4.3 + 41, y * 4.3 + 11);
+}
+function sageBias(l, u, v) {
+  var dx = u - 0.5, dy = v - 0.5;
+  if (l === 'top') return 0.25 * (0.45 - v);
+  if (l === 'corners' || l === 'diagonal') return dx * dy;
+  if (l === 'corners-flip') return -dx * dy;
+  if (l === 'edges') return 0.55 * (Math.sqrt(dx * dx + dy * dy) - 0.36);
+  if (l === 'left') return 0.28 * (0.45 - u);
+  if (l === 'right') return 0.28 * (u - 0.55);
+  if (l === 'scatter') return 0;
+  return 0.2 * (v - 0.55);
+}
+function sageDrawDots(canvas, o) {
+  var ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  var S = o.size, dpr = Math.min(window.devicePixelRatio || 1, 3);
+  canvas.width = Math.max(1, Math.round(S * dpr));
+  canvas.height = Math.max(1, Math.round(S * dpr));
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, S, S);
+  var night = o.theme === 'night';
+  var cols = Math.max(7, Math.min(o.dots, Math.round(S / 5)));
+  var gap = S / cols, F = 2.2, sh = o.shape * 7.31;
+  var thr = 0.6 - o.amount * 0.3;
+  var lo = night ? 0.07 : 0.2, hi = night ? 0.45 : 0.92;
+  var stars = [];
+  ctx.fillStyle = night ? 'rgb(185,198,230)' : '#FFFFFF';
+  for (var iy = 0; iy < cols; iy++) {
+    for (var ix = 0; ix < cols; ix++) {
+      var x = (ix + 0.5) * gap, y = (iy + 0.5) * gap, u = x / S, v = y / S;
+      var w = (v - 0.35) / 0.25;
+      if (w < 0) w = 0; if (w > 1) w = 1;
+      w = w * w * (3 - 2 * w);
+      var vv = v - o.drop * w;
+      var c = sageCloud(u * F + sh, vv * F * 1.5 + sh * 0.6) + sageBias(o.layout, u, vv)
+        + o.puff * 0.42 * Math.exp(-((u - 0.15) * (u - 0.15) + (v - 0.13) * (v - 0.13)) / 0.0242);
+      var k = (c - thr) / 0.28;
+      if (k < 0) k = 0; if (k > 1) k = 1;
+      k = k * k * (3 - 2 * k);
+      var dx = u - 0.5, dy = v - 0.5, d = Math.sqrt(dx * dx + dy * dy);
+      var m = (d - 0.16) / 0.26;
+      if (m < 0) m = 0; if (m > 1) m = 1;
+      m = m * m * (3 - 2 * m);
+      k *= 1 - 0.85 * (1 - m);
+      if (o.layout === 'diagonal') {
+        var q = (-dx * dy - 0.004) / 0.026;
+        if (q < 0) q = 0; if (q > 1) q = 1;
+        k *= 1 - q * q * (3 - 2 * q);
+      }
+      if (night && k < 0.2 && sageHash(ix + 991 + o.shape * 13, iy + 337) > 0.955) { stars.push(x, y); continue; }
+      ctx.globalAlpha = lo + k * (hi - lo);
+      ctx.beginPath();
+      ctx.arc(x, y, gap * (0.06 + 0.36 * k), 0, 6.2832);
+      ctx.fill();
+    }
+  }
+  ctx.fillStyle = '#FFFFFF';
+  ctx.globalAlpha = 0.85;
+  for (var i = 0; i < stars.length; i += 2) {
+    ctx.beginPath();
+    ctx.arc(stars[i], stars[i + 1], Math.max(0.6, gap * 0.11), 0, 6.2832);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+var query = new URLSearchParams(location.search);
+var P = Number(query.get('p')) || 1024;
+var night = query.get('theme') === 'night';
+var full = query.get('mode') === 'full';
+var parts = (query.get('parts') || 'sky,dots,leaf,leafshadow,edge,shadow').split(',');
+var has = function (name) { return parts.indexOf(name) >= 0; };
+var r = function (n) { return Math.round(n * 10) / 10; };
+
+// s is the tile's size, which the mockup sizes everything from. Small tiles
+// get a bigger, bolder leaf and fewer dots, as in the mockup.
+var s = full ? P : P * 824 / 1024;
+var tile = document.getElementById('tile');
+tile.style.width = s + 'px';
+tile.style.height = s + 'px';
+tile.style.left = (P - s) / 2 + 'px';
+tile.style.top = (P - s) / 2 + 'px';
+if (!full) tile.style.borderRadius = '22.37%';
+if (has('sky')) tile.style.background = night
+  ? 'linear-gradient(180deg, #050A1A 0%, #0C1736 60%, #1A2A52 100%)'
+  : 'linear-gradient(180deg, #2E6BC9 0%, #5D97E0 55%, #A3C6F0 100%)';
+if (has('shadow')) tile.style.boxShadow = night
+  ? '0 ' + r(s * 0.03) + 'px ' + r(s * 0.07) + 'px rgba(0,0,0,0.55)'
+  : '0 ' + r(s * 0.03) + 'px ' + r(s * 0.07) + 'px rgba(20,40,80,0.28)';
+if (has('edge')) document.getElementById('edge').style.boxShadow = night
+  ? 'inset 0 0 0 ' + r(Math.max(0.5, s * 0.002)) + 'px rgba(255,255,255,0.12)'
+  : 'inset 0 0 0 ' + r(Math.max(0.5, s * 0.002)) + 'px rgba(255,255,255,0.22)';
+
+var leaf = document.getElementById('leaf');
+if (has('leaf')) {
+  var pct = s >= 64 ? 54 : s >= 32 ? 60 : 66;
+  leaf.setAttribute('stroke-width', s >= 128 ? 2 : s >= 64 ? 2.3 : s >= 32 ? 2.7 : 3);
+  leaf.style.left = (100 - pct) / 2 + '%';
+  leaf.style.top = (100 - pct) / 2 + '%';
+  leaf.style.width = pct + '%';
+  leaf.style.height = pct + '%';
+  if (s >= 64 && has('leafshadow')) leaf.style.filter = night
+    ? 'drop-shadow(0 ' + r(s * 0.01) + 'px ' + r(s * 0.04) + 'px rgba(0,0,0,0.55))'
+    : 'drop-shadow(0 ' + r(s * 0.012) + 'px ' + r(s * 0.03) + 'px rgba(10,35,90,0.35))';
+} else {
+  leaf.style.display = 'none';
+}
+
+var sky = document.getElementById('sky');
+if (has('dots')) {
+  // The mockup's chosen cloud settings.
+  sageDrawDots(sky, { size: s, theme: night ? 'night' : 'day', layout: 'diagonal', puff: 0, drop: 0.1, shape: 2, amount: 0.55, dots: 20 });
+} else {
+  sky.style.display = 'none';
+}
+</script>
+</body>
+</html>

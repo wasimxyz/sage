@@ -1,7 +1,8 @@
 #!/bin/sh
 # Copy the eve self-host trio, a pinned Node.js, a pinned Ollama CLI, and the
 # speech library into a packaged Sage.app so `eve start`, local AI, and
-# dictation run without system installs. Usage:
+# dictation run without system installs. It also adds the app icon for macOS
+# 26 and later. Usage:
 #   copy-agent-into-app.sh [Sage.app [libSageSpeech.dylib]]
 set -eu
 
@@ -71,6 +72,18 @@ mic_text="Sage listens only while you dictate. Audio stays on this Mac and is ne
 plist="$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :NSMicrophoneUsageDescription $mic_text" "$plist" 2>/dev/null ||
   /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string $mic_text" "$plist"
+
+# The app icon. `native package` ships assets/AppIcon.icns as it is, and macOS
+# 15 and older show it. macOS 26 and later show the icon named AppIcon in
+# Assets.car instead, which also has a dark version. Name it in the plist
+# before signing, for the same reason as the microphone text.
+if [ ! -f "$root/assets/Assets.car" ]; then
+  echo "copy-agent-into-app: no assets/Assets.car; build it with make app-icon" >&2
+  exit 1
+fi
+cp "$root/assets/Assets.car" "$app/Contents/Resources/Assets.car"
+/usr/libexec/PlistBuddy -c "Set :CFBundleIconName AppIcon" "$plist" 2>/dev/null ||
+  /usr/libexec/PlistBuddy -c "Add :CFBundleIconName string AppIcon" "$plist"
 
 channel="$dest/agent/channels/eve.ts"
 if ! grep -q 'origin: "zero://app"' "$channel" || ! grep -q 'allowHeaders: "*"' "$channel"; then
