@@ -55,7 +55,7 @@ Apple can’t staple a ZIP, so for an app, `notarize.sh` uploads a ZIP and stapl
 
 `import-signing-certificate.sh` runs only in the release workflow’s sign job, on a runner that installs no npm package. It puts the certificate in a temporary keychain and writes the notary key beside it, as [Releasing Sage](../docs/release.md#signing-and-notarization) explains.
 
-`make test` runs `security-tests/signing.test.ts`. It checks both entitlements files, that Developer ID signing uses a timestamp and never `--deep`, that the release workflow signs in a job that installs no npm package, and that third-party actions are pinned.
+`make test` runs `security-tests/signing.test.ts`. It checks both entitlements files, that Developer ID signing uses a timestamp and never `--deep`, that the release workflow signs in a job that installs no npm package, even in the scripts it runs, and that third-party actions are pinned.
 
 It also runs `sign-app.test.sh`, which runs `sign-app.sh` on a fake app with a stub `codesign`, and `unpack-app.test.sh`, which gives `unpack-app.sh` tars that try to reach outside the app. Both skip on Linux.
 

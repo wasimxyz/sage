@@ -129,12 +129,13 @@ function dropComments(text: string): string {
     .join("\n");
 }
 
-// release.yml's text before `jobs:`. Its `env` reaches every job.
+// release.yml's text before `jobs:`. Its `env` and `permissions` reach every
+// job.
 function releaseTop(): string {
   const workflow = read(".github/workflows/release.yml");
   const jobs = workflow.indexOf("\njobs:\n");
   assert.ok(jobs >= 0, "release.yml has no jobs: line.");
-  return dropComments(workflow.slice(0, jobs));
+  return workflow.slice(0, jobs);
 }
 
 // release.yml's jobs in order. The header is the job's text before its first
@@ -168,7 +169,75 @@ function code(job: Job): string {
   return dropComments([job.header, ...job.steps].join("\n"));
 }
 
-const signingSecret = /secrets\.(MACOS_CERTIFICATE|NOTARY_API)/;
+function text(job: Job): string {
+  return [job.header, ...job.steps].join("\n");
+}
+
+// The secrets a workflow text names in its ${{ }} expressions, in capitals,
+// because GitHub ignores case in secret names. A use with no plain name, such
+// as toJSON(secrets) or `secrets: inherit`, could be any secret, so it is "*".
+// Comments count, because GitHub fills in expressions in a run script's
+// comments too.
+function secretsIn(workflowText: string): string[] {
+  const names: string[] = [];
+  for (const [, expression] of workflowText.matchAll(/\$\{\{([\s\S]*?)\}\}/g)) {
+    for (const match of expression.matchAll(
+      /\bsecrets\b(?:\s*\.\s*(\w+)|\s*\[\s*(['"])(\w+)\2\s*\])?/gi
+    )) {
+      names.push((match[1] ?? match[3] ?? "*").toUpperCase());
+    }
+  }
+  if (/^\s*secrets:/m.test(workflowText)) {
+    names.push("*");
+  }
+  return names;
+}
+
+function usesSigningSecret(workflowText: string): boolean {
+  return secretsIn(workflowText).some(
+    (name) => name === "*" || /^(MACOS_CERTIFICATE|NOTARY_API)/.test(name)
+  );
+}
+
+// The release-archive recipe. The match also fails when the target depends on
+// another target.
+function releaseArchiveRecipe(): string {
+  const recipe = read("Makefile").match(/\nrelease-archive:\n((?:\t.*\n)+)/)?.[1];
+  assert.ok(
+    recipe,
+    "The Makefile has no release-archive target, or the target now depends on another one."
+  );
+  return recipe;
+}
+
+// The scripts a job runs, followed through `make release-archive` and through
+// scripts that run other scripts.
+function scriptsRunBy(jobCode: string): string[] {
+  const scripts = new Set<string>();
+  const texts = [jobCode];
+  if (/\bmake release-archive\b/.test(jobCode)) {
+    texts.push(releaseArchiveRecipe());
+  }
+  for (let next = texts.pop(); next !== undefined; next = texts.pop()) {
+    for (const [script] of dropComments(next).matchAll(/scripts\/[\w-]+\.sh/g)) {
+      if (!scripts.has(script)) {
+        scripts.add(script);
+        texts.push(read(script));
+      }
+    }
+  }
+  return [...scripts];
+}
+
+// A package manager, Node, or the Native SDK CLI. The check on scripts also
+// catches make, and leaves out Node, because sign-app.sh signs Node without
+// running it.
+const runsPackages =
+  /\b(npm|npx|pnpm|yarn|bunx?|corepack|deno|node)\b|\bnative\s/;
+const scriptRunsPackages =
+  /\b(npm|npx|pnpm|yarn|bunx?|corepack|deno)\b|\bnative\s+[a-z]|\bmake\s/;
+const signJobActions =
+  /^actions\/(checkout|download-artifact|upload-artifact)@/;
 
 test("the signing key is on a runner that installs no npm package", () => {
   const jobs = releaseJobs();
@@ -198,14 +267,20 @@ test("the signing key is on a runner that installs no npm package", () => {
 
   // A runner gets every secret its job uses when the job starts, so a
   // process left running by npm code could read them from its memory.
-  assert.doesNotMatch(
-    releaseTop(),
-    /\bsecrets\b/,
+  const top = releaseTop();
+  assert.deepEqual(
+    secretsIn(top),
+    [],
     "release.yml gives a secret to every job, so the build job, which runs npm install scripts, gets it too."
   );
-  assert.doesNotMatch(
-    [build.header, ...build.steps].join("\n"),
-    /secrets\./,
+  assert.match(
+    top,
+    /^permissions: \{\}$/m,
+    "release.yml must give the token no scopes by default, so a job without its own permissions, like the build job, can't write."
+  );
+  assert.deepEqual(
+    secretsIn(text(build)),
+    [],
     "The build job runs npm install scripts, so it must not use any secret."
   );
   assert.doesNotMatch(
@@ -213,14 +288,51 @@ test("the signing key is on a runner that installs no npm package", () => {
     /: write/,
     "The build job runs npm install scripts, so its token must not be able to write."
   );
+
   for (const job of jobs) {
-    if (signingSecret.test([job.header, ...job.steps].join("\n"))) {
-      assert.doesNotMatch(
-        code(job),
-        /\b(npm|npx|node|native)\s|setup-node|make (package|check|test)\b/,
-        `The ${job.id} job uses a signing secret, so it must not install or run an npm package.`
+    if (!usesSigningSecret(text(job))) {
+      continue;
+    }
+    const jobCode = code(job);
+    const why = `The ${job.id} job uses a signing secret`;
+    for (const [, action] of jobCode.matchAll(/uses:\s*([^\s#]+)/g)) {
+      assert.match(
+        action,
+        signJobActions,
+        `${why}, so it may use only actions/checkout, actions/download-artifact, and actions/upload-artifact, not ${action}.`
       );
     }
+    assert.doesNotMatch(
+      jobCode,
+      runsPackages,
+      `${why}, so it must not install or run an npm package.`
+    );
+    for (const [line] of jobCode.matchAll(/\bmake\b.*/g)) {
+      assert.equal(
+        line,
+        "make release-archive",
+        `${why}, so the only make it may run is make release-archive, which installs nothing.`
+      );
+    }
+    assert.doesNotMatch(
+      jobCode,
+      /continue-on-error/,
+      `${why}, so a step that fails, such as unpack-app.sh refusing the tar, must stop it.`
+    );
+    for (const script of scriptsRunBy(jobCode)) {
+      assert.doesNotMatch(
+        dropComments(read(script)),
+        scriptRunsPackages,
+        `${why} and runs ${script}, so that script must not install or run an npm package.`
+      );
+    }
+  }
+  for (const line of releaseArchiveRecipe().trimEnd().split("\n")) {
+    assert.match(
+      line,
+      /^\tsh scripts\/[\w-]+\.sh( zig-out\/package\/Sage\.app)?$/,
+      `make release-archive runs in the sign job, so it may only run scripts: ${line.trim()}`
+    );
   }
 
   const pack = stepIndex(build, "Package the app");
@@ -275,16 +387,15 @@ test("the signing key is on a runner that installs no npm package", () => {
   );
 
   for (const job of jobs) {
-    assert.doesNotMatch(
-      job.header,
-      signingSecret,
+    assert.ok(
+      !usesSigningSecret(job.header),
       `The ${job.id} job gives a signing secret to every step.`
     );
     for (const [index, step] of job.steps.entries()) {
       const signs =
         job === sign && (index === importCert || index === archive);
       if (
-        signingSecret.test(step) &&
+        usesSigningSecret(step) &&
         !signs &&
         !step.includes("name: Check the signing secrets\n")
       ) {
@@ -297,9 +408,7 @@ test("the signing key is on a runner that installs no npm package", () => {
 });
 
 test("the update ZIP is made from the notarized app", () => {
-  const makefile = read("Makefile");
-  const recipe = makefile.match(/\nrelease-archive:\n((?:\t.*\n)+)/)?.[1];
-  assert.ok(recipe, "The Makefile has no release-archive target.");
+  const recipe = releaseArchiveRecipe();
   const order = [
     "scripts/sign-app.sh",
     "scripts/notarize.sh",

@@ -88,6 +88,15 @@ pack climb -s ',^evil$,Sage.app/../evil,' Sage.app evil
 expect_refused climb "Path contains '..'"
 [ ! -e "$work/out/climb/evil" ] || fail "unpack-app.sh let a path climb out of Sage.app"
 
+# A file written through a link out of the app. bsdtar refuses it unless it
+# gets -P.
+make_app through
+ln -s "$outside" "$work/src/through/Sage.app/out"
+printf 'x\n' >"$work/src/through/planted"
+pack through -s ',^planted$,Sage.app/out/planted,' Sage.app planted
+expect_refused through "Cannot extract through symlink"
+[ ! -e "$outside/planted" ] || fail "unpack-app.sh wrote through a link out of Sage.app"
+
 # Sage.app itself is a link to another folder.
 mkdir -p "$work/src/app-link"
 ln -s "$outside" "$work/src/app-link/Sage.app"

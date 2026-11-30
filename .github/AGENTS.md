@@ -11,6 +11,7 @@
 - Pin each third-party action to a full commit SHA, with its version in a comment. The release sign job holds the signing key, and `security-tests/signing.test.ts` fails on a tag.
 - A runner gets every secret its job uses when the job starts. So in `release.yml`, a signing secret goes only to a job that installs no npm package, and inside it only to the step that needs it.
 - `release.yml` builds, signs, and publishes in separate jobs. The build job runs npm install scripts, so it gets no secret and a read-only token. The sign job installs nothing, unpacks the app with `scripts/unpack-app.sh`, imports the certificate, and deletes it right after `make release-archive`.
+- In `release.yml`, a job that gets a signing secret uses only `actions/checkout`, `actions/download-artifact`, and `actions/upload-artifact`, runs no `make` target but `release-archive`, and has no `continue-on-error`. `security-tests/signing.test.ts` also fails when a script that job runs calls a package manager or the Native SDK CLI.
 - Only the `zig-tests` job caches Zig's build output. Its key names the Zig version, so a Zig bump changes the key too. `release.yml` never uses a cache.
 - A workflow change is proven only when it runs on GitHub. Try a `release.yml` change with an rc tag first. An rc tag doesn't change the version in `app.json`, and a tag can't be reused after its run fails.
 - A flaky test on `main` gets fixed. A rerun isn't a fix.
