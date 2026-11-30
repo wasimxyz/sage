@@ -78,10 +78,9 @@ if ! grep -q 'origin: "zero://app"' "$channel" || ! grep -q 'allowHeaders: "*"' 
   exit 1
 fi
 
-# Copying into Contents/Resources breaks an earlier codesign seal. Re-sign
-# ad-hoc so a local .app still launches on Apple silicon.
-if command -v codesign >/dev/null 2>&1; then
-  codesign --force --deep --sign - "$app"
-fi
+# Copying into Contents/Resources breaks an earlier codesign seal, so sign
+# again last: ad hoc for a local build, or with SAGE_SIGN_IDENTITY for a
+# release.
+sh "$root/scripts/sign-app.sh" "$app"
 
 echo "Copied Chat agent into $dest"

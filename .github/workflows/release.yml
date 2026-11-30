@@ -38,7 +38,28 @@ jobs:
             exit 1
           fi
           sh scripts/release-version.sh "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
-      - uses: vercel-labs/setup-zig@v1
+      # Fail before the long build when a signing secret is missing.
+      - name: Check the signing secrets
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          NOTARY_API_KEY: ${{ secrets.NOTARY_API_KEY }}
+          NOTARY_API_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
+          NOTARY_API_ISSUER_ID: ${{ secrets.NOTARY_API_ISSUER_ID }}
+        run: |
+          missing=""
+          [ -n "$MACOS_CERTIFICATE_P12" ] || missing="$missing MACOS_CERTIFICATE_P12"
+          [ -n "$MACOS_CERTIFICATE_PASSWORD" ] || missing="$missing MACOS_CERTIFICATE_PASSWORD"
+          [ -n "$NOTARY_API_KEY" ] || missing="$missing NOTARY_API_KEY"
+          [ -n "$NOTARY_API_KEY_ID" ] || missing="$missing NOTARY_API_KEY_ID"
+          [ -n "$NOTARY_API_ISSUER_ID" ] || missing="$missing NOTARY_API_ISSUER_ID"
+          if [ -n "$missing" ]; then
+            echo "These secrets are not set:$missing. docs/release.md explains each one." >&2
+            exit 1
+          fi
+      # Pinned to a commit, because a tag can be moved to other code, and this
+      # job later holds the signing key.
+      - uses: vercel-labs/setup-zig@83c1594f26b86da8a9a8ddd9b5ee5f3af0f96943 # v1.0.2
         with:
           version: 0.16.0
       - uses: actions/setup-node@v4
@@ -63,9 +84,23 @@ jobs:
       - run: make check
       - run: make test
       # Tests need the agent's dev modules. `make package` installs it again
-      # with --omit=dev, so it must run after them.
+      # with --omit=dev, so it must run after them. It runs npm install scripts,
+      # so it runs before the signing key is on the runner.
       - name: Package the app
-        run: make package-archive
+        run: make package
+      - name: Import the signing certificate
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          NOTARY_API_KEY: ${{ secrets.NOTARY_API_KEY }}
+        run: sh scripts/import-signing-certificate.sh
+      # Signs the app with the Developer ID, notarizes the app and the DMG,
+      # builds the update ZIP from the stapled app, and checks all three.
+      - name: Sign, notarize, and archive
+        env:
+          SAGE_NOTARY_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
+          SAGE_NOTARY_ISSUER: ${{ secrets.NOTARY_API_ISSUER_ID }}
+        run: make release-archive
       - name: Sign the update feed
         env:
           UPDATE_PRIVATE_KEY: ${{ secrets.UPDATE_PRIVATE_KEY }}
@@ -109,3 +144,10 @@ jobs:
             gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes --title "$title" $files
             gh release edit "$GITHUB_REF_NAME" --draft=false --latest
           fi
+      - name: Remove the signing certificate
+        if: always()
+        run: |
+          if [ -n "${SAGE_SIGNING_KEYCHAIN:-}" ]; then
+            security delete-keychain "$SAGE_SIGNING_KEYCHAIN" || true
+          fi
+          rm -f "$RUNNER_TEMP/sage-notary.p8" "$RUNNER_TEMP/sage-signing.p12"

@@ -1,4 +1,4 @@
-.PHONY: setup check check-native-sdk-version check-private-keywords test test-js test-zig test-frontend test-agent test-eval-viewer test-scripts test-security fe-build build dev reset-dev seed-dev seed-local screenshots eval eval-upload eval-viewer-build eval-viewer-dev eval-viewer-start package package-local package-archive precommit
+.PHONY: setup check check-native-sdk-version check-private-keywords test test-js test-zig test-frontend test-agent test-eval-viewer test-scripts test-security fe-build build dev reset-dev seed-dev seed-local screenshots eval eval-upload eval-viewer-build eval-viewer-dev eval-viewer-start package package-local package-archive release-archive precommit
 
 # `native build` / `native test` drive this repo's ejected build.zig.
 # Pass the global CLI only when it is actually installed; otherwise
@@ -203,8 +203,21 @@ package-local:
 	sh scripts/copy-agent-into-app.sh "zig-out/local/Sage Local.app" zig-out/local/lib/libSageSpeech.dylib
 
 package-archive: package
+	$(MAKE) release-archive
+
+# Sign zig-out/package/Sage.app again, notarize it, and build the DMG and the
+# update ZIP. With SAGE_SIGN_IDENTITY set, the app is signed with that
+# Developer ID, the app and then the DMG go to Apple's notary service, and the
+# ZIP is made last from the stapled app. Without it, the app stays ad hoc and
+# the notarize and check steps skip. The release workflow runs package and this
+# as separate steps, so no npm install script runs while the signing key is on
+# the runner.
+release-archive:
+	sh scripts/sign-app.sh zig-out/package/Sage.app
+	sh scripts/notarize.sh zig-out/package/Sage.app
 	sh scripts/archive-packaged-app.sh
 	sh scripts/update-archive-packaged-app.sh
+	sh scripts/check-signed-app.sh
 
 precommit:
 	make check

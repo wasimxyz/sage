@@ -1,6 +1,6 @@
 # The Touch ID Keychain mirror
 
-This page explains how Touch ID opens the journal’s data key without your password. Sage keeps a copy of the key in the macOS Keychain and asks for Touch ID before it reads it. What protects that copy today depends on how Sage is signed, and the code is `src/keychain.zig`.
+This page explains how Touch ID opens the journal’s data key without your password. Sage keeps a copy of the key in the macOS Keychain and asks for Touch ID before it reads it. What protects that copy today depends on whether Sage ships with a provisioning profile, and the code is `src/keychain.zig`.
 
 ## Why the mirror exists
 
@@ -19,16 +19,18 @@ A journal in `SAGE_DATA_DIR`, such as the throwaway one `make eval` or `make scr
 
 The read reuses the Touch ID prompt you answered. Sage passes that prompt’s context with the Keychain request, so macOS does not ask twice.
 
-## Unsigned builds
+## Builds without a provisioning profile
 
-macOS refuses access-controlled Keychain items from ad hoc signed builds, and both development and packaged builds are ad hoc signed. When that happens, Sage falls back to a plain item in the file-based login keychain. That item has weaker guarantees:
+macOS refuses access-controlled Keychain items from a build without Keychain entitlements, and Apple’s Technical Note TN3137 says a provisioning profile must authorize those. No Sage build has one yet, whether it is signed ad hoc or with a Developer ID.
+
+When macOS refuses, Sage falls back to a plain item in the file-based login keychain. That item has weaker guarantees:
 
 - **No Touch ID check from macOS**: the item has no user-presence setting, so Sage’s own Touch ID prompt is the only Touch ID check.
 - **Not tied to this device**: the file-based keychain accepts the this-device-only setting but does not store it, and on macOS 26 the item reads back without it.
 
 Apple’s Technical Note TN3137 describes a file-based keychain as a file you can copy to another Mac and unlock with its password. On macOS 26.4 and later, that can also need a protected entropy file.
 
-The login keychain is encrypted with your Mac login password, and a copy of `app.db` alone still holds no readable entries. Someone who has both your Mac login password and the login keychain file can read the data key. The stronger setup turns on by itself once Sage ships signed with a developer identity.
+The login keychain is encrypted with your Mac login password, and a copy of `app.db` alone still holds no readable entries. Someone who has both your Mac login password and the login keychain file can read the data key. The stronger setup turns on by itself once Sage ships with a provisioning profile, which a Developer ID signature alone does not give.
 
 FileVault matters here too. With encryption on, Touch ID on, no password, and FileVault off, Settings > Security warns that your Mac password is the only thing protecting the journal key.
 

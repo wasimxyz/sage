@@ -375,7 +375,7 @@ test("the microphone prompt is set before the app is signed", () => {
     script.find(({ text }) => text.includes(needle))?.index ?? -1;
   const plist = lineOf("PlistBuddy");
   const library = lineOf("Frameworks/libSageSpeech.dylib");
-  const sign = lineOf("codesign");
+  const sign = lineOf("scripts/sign-app.sh");
   assert.ok(
     plist >= 0,
     "copy-agent-into-app.sh no longer sets the microphone text with PlistBuddy, so the packaged prompt keeps the Native SDK's wording."
@@ -386,15 +386,15 @@ test("the microphone prompt is set before the app is signed", () => {
   );
   assert.ok(
     sign >= 0,
-    "copy-agent-into-app.sh no longer signs the app, so the copied files break its seal."
+    "copy-agent-into-app.sh no longer runs sign-app.sh, so the copied files break the app's seal."
   );
   assert.ok(
     plist < sign,
-    "copy-agent-into-app.sh edits Info.plist after codesign, which breaks the seal and macOS refuses the app."
+    "copy-agent-into-app.sh edits Info.plist after sign-app.sh, which breaks the seal and macOS refuses the app."
   );
   assert.ok(
     library < sign,
-    "copy-agent-into-app.sh copies the speech library after codesign, so it ships unsigned inside a signed bundle."
+    "copy-agent-into-app.sh copies the speech library after sign-app.sh, so it ships unsigned inside a signed bundle."
   );
 });
 

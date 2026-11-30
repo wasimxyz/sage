@@ -8,7 +8,8 @@ const objc = @import("objc.zig");
 /// Mac login password — so macOS itself refuses to hand the key out without
 /// the user. In a signed build it never syncs and never leaves this Mac
 /// (kSecAttrAccessibleWhenUnlockedThisDeviceOnly via the access control).
-/// Ad-hoc builds get the weaker fallback described in `storeKey`.
+/// Builds without a provisioning profile get the weaker fallback described in
+/// `storeKey`.
 ///
 /// All Security.framework calls go through dlopen'd symbols and the
 /// Objective-C runtime, in the same style as touchid.zig: the Native SDK
@@ -23,8 +24,8 @@ const user_presence: usize = 1;
 
 const err_sec_success: i32 = 0;
 const err_sec_item_not_found: i32 = -25300;
-// Access-controlled items need a real code signature; ad-hoc dev builds get
-// this refusal instead.
+// Access-controlled items need Keychain entitlements, which a provisioning
+// profile must authorize (Apple TN3137). Builds without one get this refusal.
 const err_sec_missing_entitlement: i32 = -34018;
 
 const SecAccessControlCreateWithFlagsFn = *const fn (
@@ -106,11 +107,13 @@ pub var last_os_status: i32 = 0;
 ///
 /// The preferred item carries a SecAccessControl requiring user presence, so
 /// macOS itself demands Touch ID or the login password before releasing the
-/// key. That needs a real code signature: ad-hoc dev builds get
-/// errSecMissingEntitlement, and fall back to a plain login-keychain item,
-/// where the app's own LocalAuthentication prompt is the only gate. The
-/// fallback still passes kSecAttrAccessible, but the file-based keychain
-/// does not store it. The strong path takes over once Sage ships signed.
+/// key. That needs Keychain entitlements that a provisioning profile
+/// authorizes. Sage ships without one, whether signed ad hoc or with a
+/// Developer ID, so it gets errSecMissingEntitlement and falls back to a plain
+/// login-keychain item, where the app's own LocalAuthentication prompt is the
+/// only gate. The fallback still passes kSecAttrAccessible, but the file-based
+/// keychain does not store it. The strong path takes over once Sage ships a
+/// provisioning profile.
 pub fn storeKey(service: [:0]const u8, key: *const [32]u8) bool {
     last_os_status = 0;
     if (builtin.os.tag != .macos) return false;
@@ -136,10 +139,10 @@ pub fn storeKey(service: [:0]const u8, key: *const [32]u8) bool {
         return false;
     }
 
-    // Unsigned-build fallback: no access control, so Sage's own Touch ID
-    // prompt is the only Touch ID check. The file-based login keychain accepts
-    // kSecAttrAccessible but does not store it, so the item is not marked this
-    // device only either (docs/security/keychain.md).
+    // Fallback without a provisioning profile: no access control, so Sage's
+    // own Touch ID prompt is the only Touch ID check. The file-based login
+    // keychain accepts kSecAttrAccessible but does not store it, so the item
+    // is not marked this device only either (docs/security/keychain.md).
     const dict = baseQuery(obj, api, service) orelse return false;
     defer api.cf_release(dict);
     dictSet(obj, dict, api.value_data, data);

@@ -94,7 +94,7 @@ Audio stays on this Mac and is never saved.” For a packaged app, `scripts/copy
 
 Turn it on in Privacy & Security > Microphone, or run `make dev` from a terminal app that has it. `build.zig` still puts the text in the dev program (`microphone_usage_text`), because macOS stops a program that asks for the mic without one.
 
-Sage builds are signed ad hoc, so macOS treats each update as a new app and asks for the microphone again. That is accepted for now.
+macOS remembers microphone access by how the app is signed. Release builds share one Developer ID, so access carries over from one update to the next. An ad hoc build, such as Sage Local or a release up to 0.6.3, looks like a new app after each update, so macOS asks again.
 
 If you refuse, Sage says so and offers **Open System Settings**, which opens Privacy & Security > Microphone. The core fixes that address, and the web view never picks one. `src/microphone.zig` reads the permission with `AVCaptureDevice authorizationStatusForMediaType:`, because the Native SDK reports a refused permission, a missing mic, and a failed engine start as the same failure.
 

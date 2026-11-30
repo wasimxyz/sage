@@ -10,7 +10,7 @@ The eval runner is TypeScript, and it lives in `agent/scripts/eval/`. The seedin
 
 `make package` builds the real app, which opens your own journal, so it prints a warning when it finishes. It also stops at once when `SAGE_MEMORY` is not `false`. `make package-local` runs the same steps for [Sage Local](#sage-local).
 
-`copy-agent-into-app.sh` copies the built Chat agent into `Sage.app`, along with the pinned Node.js and Ollama and the speech library. Before it finishes, it sets the microphone text, checks that the copied Chat channel still allows `zero://app` (the address the packaged app uses to call Chat), and signs the app again so the copy still opens. The scripts it runs first are:
+`copy-agent-into-app.sh` copies the built Chat agent into `Sage.app`, along with the pinned Node.js and Ollama and the speech library. Before it finishes, it sets the microphone text, checks that the copied Chat channel still allows `zero://app` (the address the packaged app uses to call Chat), and runs `sign-app.sh` so the copy still opens. The scripts it runs first are:
 
 1. `refuse-packaged-dev-modules.sh` stops the copy when `typescript`, `@types`, `@biomejs`, `ultracite`, or `@vercel/blob` is still installed in the copied agent.
 2. `fetch-node.sh` downloads Node.js 24.22.2 once into `third_party/node/`, checks that the download is the expected file, and copies the `node` program into the app.
@@ -21,12 +21,37 @@ The script then does two things for [dictation](../docs/dictation.md):
 - **The speech library**: it copies `libSageSpeech.dylib` into `Contents/Frameworks/` and stops if the library is missing. Sage loads it from there at run time, and the Sage executable never links it.
 - **The microphone text**: it replaces `NSMicrophoneUsageDescription` in `Info.plist` with “Sage listens only while you dictate. Audio stays on this Mac and is never saved.” using PlistBuddy. `native package` writes its own text, which says “recording”. The script adds the key if `native package` left it out. This step must run before the final signing, because editing the plist after it breaks the seal.
 
-`make test` runs `security-tests/dictation-no-audio.test.ts`, which checks that the plist step and the library copy come before `codesign`, and that the text matches the one `build.zig` gives the dev build.
+`make test` runs `security-tests/dictation-no-audio.test.ts`, which checks that the plist step and the library copy come before `sign-app.sh`, and that the text matches the one `build.zig` gives the dev build.
 
-`make package-archive` runs two more scripts after that copy. Both read the version from the app’s `Info.plist` and work on the app that already contains the Chat agent and Node.js.
+`make package-archive` runs `make package`, then `make release-archive`. That runs these scripts in order on the app that already contains the Chat agent and Node.js:
 
-- `archive-packaged-app.sh` builds `zig-out/package/Sage-<version>-macos.dmg`.
-- `update-archive-packaged-app.sh` builds `zig-out/package/Sage-<version>-macos-update.zip`, the file installed copies download. It stands in for `native package --update-archive`, which zips the app before the Chat agent is copied in. It also refuses an app with no executable `Resources/ollama/ollama` and an app with no `Contents/Frameworks/libSageSpeech.dylib`.
+1. `sign-app.sh` signs the app again, with the Developer ID when `SAGE_SIGN_IDENTITY` is set.
+2. `notarize.sh` notarizes the app and staples its ticket.
+3. `archive-packaged-app.sh` builds `zig-out/package/Sage-<version>-macos.dmg`. With `SAGE_SIGN_IDENTITY` set, it also signs the DMG and runs `notarize.sh` on it.
+4. `update-archive-packaged-app.sh` builds `zig-out/package/Sage-<version>-macos-update.zip`, the file installed copies download. It stands in for `native package --update-archive`, which zips the app before the Chat agent is copied in. It also refuses an app with no executable `Resources/ollama/ollama` and an app with no `Contents/Frameworks/libSageSpeech.dylib`.
+5. `check-signed-app.sh` checks the result.
+
+Without `SAGE_SIGN_IDENTITY`, the app stays ad hoc, and steps 2 and 5 skip.
+
+### Signing and notarizing
+
+`sign-app.sh` signs a finished app. With no `SAGE_SIGN_IDENTITY`, it signs ad hoc, as every local build does. With a Developer ID Application identity there, it signs each piece of code from the inside out and never passes `--deep`, as Apple asks:
+
+- **Libraries**: `libSageSpeech.dylib`, Ollama’s MLX libraries, and the `.node` file in the agent get a secure timestamp and nothing else.
+- **Programs**: Node.js and the programs at the top of `Contents/Resources/ollama/` also get the hardened runtime and an identifier made from the bundle id. Node.js gets `entitlements/node.plist` too, which allows only its JIT.
+- **The app**: signed last, with the hardened runtime and `entitlements/sage.plist`, which allows only the microphone.
+
+The script stops on any other program, so a new one is never signed the wrong way. Apple’s bundle layout puts programs in `Contents/MacOS` or `Contents/Helpers` and libraries in `Contents/Frameworks`. Ollama’s tree needs its subfolders, so Sage keeps Node.js and Ollama in `Contents/Resources`, as Ollama’s own notarized app does.
+
+`notarize.sh` sends a signed `.app` or DMG to Apple’s notary service, then staples the ticket to it. It reads `SAGE_NOTARY_PROFILE`, a notarytool Keychain profile, or the `SAGE_NOTARY_KEY`, `SAGE_NOTARY_KEY_ID`, and `SAGE_NOTARY_ISSUER` that the release workflow sets. It prints Apple’s log for every submission.
+
+Apple can’t staple a ZIP, so for an app, `notarize.sh` uploads a ZIP and staples the app itself. It runs `syspolicy_check notary-submission` first, which runs the notary service’s checks before the long upload. That check warns about each file of code in `Contents/Resources`, so `notarize.sh` stops only on a finding worse than a warning.
+
+`check-signed-app.sh` checks that Gatekeeper accepts the app and the DMG as notarized, and that the app in the update ZIP carries its ticket. It also runs the signature check the updater runs on a download, with the app’s own team.
+
+`import-signing-certificate.sh` runs only in the release workflow, after `make package`. It puts the certificate in a temporary keychain and writes the notary key beside it, as [Releasing Sage](../docs/release.md#signing-and-notarization) explains.
+
+`make test` runs `security-tests/signing.test.ts`. It checks both entitlements files, that Developer ID signing uses a timestamp and never `--deep`, the order of the release steps, and that third-party actions are pinned.
 
 `zig build package` runs `update-archive-packaged-app.sh` itself when `app.json` has an `updates` block.
 
@@ -138,7 +163,7 @@ The script deletes these:
 - `~/Library/Application Support/com.wasimxyz.sage-dev`: `app.db`, the memory build marker, and window positions
 - `agent/.eve/.workflow-data`: the Chat session files `make dev` writes
 - `~/Library/WebKit/Sage`, `~/Library/Caches/Sage`, and `~/Library/HTTPStorages/Sage.binarycookies`: the web view’s local storage and caches
-- The `journal-data-key` Keychain item for `com.wasimxyz.sage-dev`: the Touch ID copy of the data key. A dev build is ad hoc signed, so the item lives in the login keychain, as [The Touch ID Keychain mirror](../docs/security/keychain.md#unsigned-builds) explains
+- The `journal-data-key` Keychain item for `com.wasimxyz.sage-dev`: the Touch ID copy of the data key. A dev build has no provisioning profile, so the item lives in the login keychain, as [The Touch ID Keychain mirror](../docs/security/keychain.md#builds-without-a-provisioning-profile) explains
 
 The script refuses to start in these cases:
 
