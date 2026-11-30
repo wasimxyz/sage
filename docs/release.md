@@ -127,34 +127,51 @@ To rehearse a release, push a tag such as `v0.1.1-rc.1`. An `rc` tag builds the 
 
 ## What the workflow does
 
-`.github/workflows/release.yml` runs on every pushed tag that starts with `v`. It does this, in order:
+`.github/workflows/release.yml` runs on every pushed tag that starts with `v`. It runs four jobs, one after another, each on a fresh runner.
 
-1. Checks that the runner has the macOS 26 SDK, which the speech library needs.
-2. Checks that the tag is on `main` and that its version matches `app.json`.
-3. Checks that the five [signing secrets](#the-secrets) are set.
+The `check-secrets` job:
+
+1. Checks that the five [signing secrets](#the-secrets) are set.
+
+The `build` job:
+
+2. Checks that the runner has the macOS 26 SDK, which the speech library needs.
+3. Checks that the tag is on `main` and that its version matches `app.json`.
 4. Installs Zig, Node.js, the pinned Native SDK CLI, and the dependencies.
 5. Runs `native validate app.json`, `make check`, and `make test`.
 6. Runs `make package`, which builds the `.app` with Chat, Node.js, Ollama, and the speech library inside.
-7. Puts the certificate in a temporary keychain with `scripts/import-signing-certificate.sh`.
-8. Runs `make release-archive`, which signs and notarizes the app and the DMG, builds the update ZIP from the notarized app, and checks that Gatekeeper accepts all three.
-9. Deletes the temporary keychain and the `.p8`, even when an earlier step failed.
-10. Signs the ZIP into `native-update.json`. The signer also checks that the ZIP holds an arm64 app with the right bundle ID and version.
-11. Copies the DMG to `Sage.dmg`, creates a draft release with the four files, then publishes it. Publishing last means “latest” never points at a release that is missing its ZIP or `Sage.dmg`.
+7. Packs the app in a tar, which keeps its symlinks and file modes, and uploads it.
 
-The signing key is on the runner only from step 7 to step 9. Steps 4 to 6 run npm install scripts and other npm code, and they finish before the key arrives. A process that one of them starts could keep running into later steps, though, so this order lowers the risk and does not remove it.
+The `sign` job:
+
+8. Downloads the tar, stops if it holds anything but `Sage.app`, and unpacks the app.
+9. Puts the certificate in a temporary keychain with `scripts/import-signing-certificate.sh`.
+10. Runs `make release-archive`, which signs and notarizes the app and the DMG, builds the update ZIP from the notarized app, and checks that Gatekeeper accepts all three.
+11. Deletes the temporary keychain and the `.p8`, even when an earlier step failed.
+12. Uploads the DMG and the update ZIP.
+
+The `publish` job:
+
+13. Installs Node.js and the pinned Native SDK CLI.
+14. Signs the ZIP into `native-update.json`. The signer also checks that the ZIP holds an arm64 app with the right bundle ID and version.
+15. Copies the DMG to `Sage.dmg`, creates a draft release with the four files, then publishes it. Publishing last means “latest” never points at a release that is missing its ZIP or `Sage.dmg`.
+
+The signing key is only ever on the sign job’s runner, which installs no npm package. A runner gets every secret its job uses when the job starts, and a process on it can read them from the runner’s memory. So the build job, which runs npm install scripts, gets no secret and a token that can only read, and the check in step 1 has a job of its own.
+
+The build job still makes the app that the sign job signs, so npm code there could change the app. The publish job installs the Native SDK CLI, an npm package, and gets only the update key and a token that can write to the repository.
 
 GitHub writes the release notes. The feed’s own notes are empty, so the update dialog says only that the version is ready to install.
 
 ## If the workflow fails
 
-A failure before step 11 publishes nothing. If Apple rejects a submission in step 8, the notary log printed above the error says why. Fix the cause, delete the tag, and push it again:
+A failure before step 15 publishes nothing. If Apple rejects a submission in step 10, the notary log printed above the error says why. Fix the cause, delete the tag, and push it again:
 
 ```sh
 git tag -d v0.1.1
 git push origin :refs/tags/v0.1.1
 ```
 
-A failure during step 11 can leave a draft release. Delete the draft on GitHub first, since creating a release fails when one already exists for the tag.
+A failure during step 15 can leave a draft release. Delete the draft on GitHub first, since creating a release fails when one already exists for the tag.
 
 ## Install a release
 

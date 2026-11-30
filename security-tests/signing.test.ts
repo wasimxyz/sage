@@ -119,37 +119,117 @@ test("Developer ID signing uses the hardened runtime and never --deep", () => {
   );
 });
 
-test("the signing key is on the runner only while the app is signed", () => {
+type Job = { id: string; header: string; steps: string[] };
+
+// release.yml's jobs in order. The header is the job's text before its first
+// step, and each step is its text from the line that starts with `-`.
+function releaseJobs(): Job[] {
   const workflow = read(".github/workflows/release.yml");
-  const steps = workflow.split(/\n {6}- /);
-  const stepNamed = (name: string) =>
-    steps.findIndex((step) => step.includes(`name: ${name}\n`));
+  const body = workflow.slice(workflow.indexOf("\njobs:\n") + 1);
+  return body
+    .split(/\n(?= {2}[\w-]+:\n)/)
+    .slice(1)
+    .map((text) => {
+      const [header, ...steps] = text.split(/\n {6}- /);
+      return { id: header.match(/^ {2}([\w-]+):/)?.[1] ?? "", header, steps };
+    });
+}
 
-  const pack = stepNamed("Package the app");
-  const importCert = stepNamed("Import the signing certificate");
-  const archive = stepNamed("Sign, notarize, and archive");
-  assert.ok(
-    pack >= 0 && importCert >= 0 && archive >= 0,
-    "release.yml no longer has the package, import, and sign steps."
+function jobWithStep(jobs: Job[], name: string): Job {
+  const job = jobs.find((candidate) =>
+    candidate.steps.some((step) => step.includes(`name: ${name}\n`))
   );
-  assert.ok(
-    pack < importCert && importCert < archive,
-    "release.yml must package the app, then import the certificate, then sign and notarize."
+  assert.ok(job, `release.yml no longer has a step named ${name}.`);
+  return job;
+}
+
+function stepIndex(job: Job, name: string): number {
+  return job.steps.findIndex((step) => step.includes(`name: ${name}\n`));
+}
+
+// A job's text with its comments dropped.
+function code(job: Job): string {
+  return [job.header, ...job.steps]
+    .join("\n")
+    .split("\n")
+    .filter((line) => !line.trim().startsWith("#"))
+    .join("\n");
+}
+
+const signingSecret = /secrets\.(MACOS_CERTIFICATE|NOTARY_API)/;
+
+test("the signing key is on a runner that installs no npm package", () => {
+  const jobs = releaseJobs();
+  const build = jobWithStep(jobs, "Package the app");
+  const sign = jobWithStep(jobs, "Import the signing certificate");
+  const check = jobWithStep(jobs, "Check the signing secrets");
+  assert.notEqual(
+    sign.id,
+    build.id,
+    "release.yml must sign on a runner of its own, not the one that ran npm install scripts."
   );
-  assert.match(steps[pack], /run: make package$/m);
+  assert.notEqual(
+    check.id,
+    build.id,
+    "The signing secrets must be checked in a job of their own, not the one that runs npm install scripts."
+  );
+  assert.match(
+    build.header,
+    new RegExp(`needs: \\[?[^\\n]*\\b${check.id}\\b`),
+    "The build job must wait for the signing secrets check, so a missing secret fails before the long build."
+  );
+  assert.match(
+    sign.header,
+    new RegExp(`needs: \\[?[^\\n]*\\b${build.id}\\b`),
+    "The sign job must wait for the build job, which packages the app."
+  );
+
+  // A runner gets every secret its job uses when the job starts, so a
+  // process left running by npm code could read them from its memory.
   assert.doesNotMatch(
-    steps[pack],
+    [build.header, ...build.steps].join("\n"),
     /secrets\./,
-    "The Package the app step runs npm install scripts, so it must not get any secret."
+    "The build job runs npm install scripts, so it must not use any secret."
   );
-  assert.match(steps[importCert], /import-signing-certificate\.sh/);
-  assert.match(steps[archive], /run: make release-archive/);
+  assert.doesNotMatch(
+    build.header,
+    /: write/,
+    "The build job runs npm install scripts, so its token must not be able to write."
+  );
+  for (const job of jobs) {
+    if (signingSecret.test([job.header, ...job.steps].join("\n"))) {
+      assert.doesNotMatch(
+        code(job),
+        /\b(npm|npx|node|native)\s|setup-node|make (package|check|test)\b/,
+        `The ${job.id} job uses a signing secret, so it must not install or run an npm package.`
+      );
+    }
+  }
 
-  const cleanup = stepNamed("Remove the signing certificate");
+  const pack = stepIndex(build, "Package the app");
+  assert.match(build.steps[pack], /run: make package$/m);
+
+  const unpack = stepIndex(sign, "Unpack the app");
+  const importCert = stepIndex(sign, "Import the signing certificate");
+  const archive = stepIndex(sign, "Sign, notarize, and archive");
+  assert.ok(
+    unpack >= 0 && unpack < importCert && importCert < archive,
+    "The sign job must unpack the app, then import the certificate, then sign and notarize."
+  );
+  assert.match(
+    sign.steps[unpack],
+    /grep -Evq '\^Sage\\\.app\(\/\|\$\)'/,
+    "The Unpack the app step must refuse a tar that holds anything but Sage.app, because the build job that made it ran npm code."
+  );
+  assert.match(sign.steps[importCert], /import-signing-certificate\.sh/);
+  assert.match(sign.steps[archive], /run: make release-archive/);
+
+  const steps = sign.steps;
+  const cleanup = stepIndex(sign, "Remove the signing certificate");
   assert.equal(
     cleanup,
     archive + 1,
-    "release.yml must remove the signing certificate right after signing, so no later step can sign with it or read the notary key."
+    "The sign job must remove the signing certificate right after signing, so no later step can sign with it or read the notary key."
   );
   assert.match(
     steps[cleanup],
@@ -177,16 +257,24 @@ test("the signing key is on the runner only while the app is signed", () => {
     "The Remove the signing certificate step no longer deletes the notary key."
   );
 
-  for (const [index, step] of steps.entries()) {
-    if (
-      /secrets\.(MACOS_CERTIFICATE|NOTARY_API)/.test(step) &&
-      index !== importCert &&
-      index !== archive &&
-      !step.includes("name: Check the signing secrets\n")
-    ) {
-      assert.fail(
-        `A signing secret reaches a step that does not sign: ${step.split("\n")[0]}`
-      );
+  for (const job of jobs) {
+    assert.doesNotMatch(
+      job.header,
+      signingSecret,
+      `The ${job.id} job gives a signing secret to every step.`
+    );
+    for (const [index, step] of job.steps.entries()) {
+      const signs =
+        job === sign && (index === importCert || index === archive);
+      if (
+        signingSecret.test(step) &&
+        !signs &&
+        !step.includes("name: Check the signing secrets\n")
+      ) {
+        assert.fail(
+          `A signing secret reaches a step that does not sign: ${step.split("\n")[0]}`
+        );
+      }
     }
   }
 });
@@ -226,7 +314,7 @@ test("third-party actions are pinned to a commit", () => {
       assert.match(
         action,
         /@[0-9a-f]{40}$/,
-        `${path} uses ${action} by tag. The release job holds the signing key, and a tag can be moved to other code.`
+        `${path} uses ${action} by tag. The sign job holds the signing key, and a tag can be moved to other code.`
       );
     }
   }

@@ -51,9 +51,9 @@ Apple can’t staple a ZIP, so for an app, `notarize.sh` uploads a ZIP and stapl
 
 `check-signed-app.sh` checks that Gatekeeper accepts the app and the DMG as notarized, and that the app in the update ZIP carries its ticket. It also runs the signature check the updater runs on a download, with the app’s own team.
 
-`import-signing-certificate.sh` runs only in the release workflow, after `make package`. It puts the certificate in a temporary keychain and writes the notary key beside it, as [Releasing Sage](../docs/release.md#signing-and-notarization) explains.
+`import-signing-certificate.sh` runs only in the release workflow’s sign job, on a runner that installs no npm package. It puts the certificate in a temporary keychain and writes the notary key beside it, as [Releasing Sage](../docs/release.md#signing-and-notarization) explains.
 
-`make test` runs `security-tests/signing.test.ts`. It checks both entitlements files, that Developer ID signing uses a timestamp and never `--deep`, the order of the release steps, and that third-party actions are pinned. It also runs `sign-app.test.sh`, which runs `sign-app.sh` on a fake app with a stub `codesign`, and skips on Linux.
+`make test` runs `security-tests/signing.test.ts`. It checks both entitlements files, that Developer ID signing uses a timestamp and never `--deep`, that the release workflow signs in a job that installs no npm package, and that third-party actions are pinned. It also runs `sign-app.test.sh`, which runs `sign-app.sh` on a fake app with a stub `codesign`, and skips on Linux.
 
 `zig build package` runs `update-archive-packaged-app.sh` itself when `app.json` has an `updates` block.
 

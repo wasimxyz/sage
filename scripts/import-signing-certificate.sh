@@ -1,7 +1,7 @@
 #!/bin/sh
 # Put the Developer ID certificate in a temporary keychain on a release runner,
-# and write the notary key beside it. release.yml runs this after `make
-# package`, so no npm install script runs while the key is on the runner.
+# and write the notary key beside it. release.yml runs this in its sign job,
+# on a runner that installs no npm package.
 #
 # Reads MACOS_CERTIFICATE_P12 (the .p12, as base64), MACOS_CERTIFICATE_PASSWORD,
 # and NOTARY_API_KEY (the .p8, as base64). Adds SAGE_SIGN_IDENTITY and
