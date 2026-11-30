@@ -88,6 +88,7 @@ test-scripts:
 	$(HOLD) sh scripts/held-output.test.sh
 	$(HOLD) sh scripts/seed-local.test.sh
 	$(HOLD) sh scripts/private-keywords.test.sh
+	$(HOLD) sh scripts/sign-app.test.sh
 
 test-security:
 	$(HOLD) node --test --experimental-strip-types security-tests/*.test.ts

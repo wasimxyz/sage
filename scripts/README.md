@@ -43,7 +43,7 @@ Without `SAGE_SIGN_IDENTITY`, the app stays ad hoc, and steps 2 and 5 skip.
 - **Programs**: Node.js and the programs at the top of `Contents/Resources/ollama/` also get the hardened runtime and an identifier made from the bundle id. Node.js gets `entitlements/node.plist` too, which allows only its JIT.
 - **The app**: signed last, with the hardened runtime and `entitlements/sage.plist`, which allows only the microphone.
 
-The script stops on any other program, so a new one is never signed the wrong way. Apple’s bundle layout puts programs in `Contents/MacOS` or `Contents/Helpers` and libraries in `Contents/Frameworks`. Ollama’s tree needs its subfolders, so Sage keeps Node.js and Ollama in `Contents/Resources`, as Ollama’s own notarized app does.
+The script stops on any other program, even in an ad hoc build, so `make package-local` finds a new one long before a release does. Apple’s bundle layout puts programs in `Contents/MacOS` or `Contents/Helpers` and libraries in `Contents/Frameworks`. Ollama’s tree needs its subfolders, so Sage keeps Node.js and Ollama in `Contents/Resources`, as Ollama’s own notarized app does.
 
 `notarize.sh` sends a signed `.app` or DMG to Apple’s notary service, then staples the ticket to it. It reads `SAGE_NOTARY_PROFILE`, a notarytool Keychain profile, or the `SAGE_NOTARY_KEY`, `SAGE_NOTARY_KEY_ID`, and `SAGE_NOTARY_ISSUER` that the release workflow sets. It prints Apple’s log for every submission.
 
@@ -53,7 +53,7 @@ Apple can’t staple a ZIP, so for an app, `notarize.sh` uploads a ZIP and stapl
 
 `import-signing-certificate.sh` runs only in the release workflow, after `make package`. It puts the certificate in a temporary keychain and writes the notary key beside it, as [Releasing Sage](../docs/release.md#signing-and-notarization) explains.
 
-`make test` runs `security-tests/signing.test.ts`. It checks both entitlements files, that Developer ID signing uses a timestamp and never `--deep`, the order of the release steps, and that third-party actions are pinned.
+`make test` runs `security-tests/signing.test.ts`. It checks both entitlements files, that Developer ID signing uses a timestamp and never `--deep`, the order of the release steps, and that third-party actions are pinned. It also runs `sign-app.test.sh`, which runs `sign-app.sh` on a fake app with a stub `codesign`, and skips on Linux.
 
 `zig build package` runs `update-archive-packaged-app.sh` itself when `app.json` has an `updates` block.
 

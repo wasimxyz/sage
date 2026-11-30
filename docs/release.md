@@ -54,7 +54,7 @@ To make them:
 1. In Xcode, open Settings > Accounts, select the team, and choose **Manage Certificates**.
 2. Click + and choose **Developer ID Application**, which only the Account Holder can make.
 3. In Keychain Access, find the certificate under My Certificates and export it as a `.p12` with a password.
-4. In App Store Connect, open Users and Access > Integrations > App Store Connect API, then Team Keys, and generate a key.
+4. In App Store Connect, open Users and Access > Integrations > App Store Connect API, then Team Keys, and generate a key with **Developer** access, which is enough for notarytool.
 5. Download its `.p8`, which Apple lets you download only once.
 6. Store the secrets:
 
@@ -107,7 +107,7 @@ The packaged app carries a pinned Ollama. `scripts/fetch-ollama.sh` holds its ve
 1. Open the [Ollama releases page](https://github.com/ollama/ollama/releases) and find the new release. Take the SHA-256 of `ollama-darwin.tgz` from that release’s `sha256sum.txt`, and the SHA-256 of `LICENSE` at its tag.
 2. Change `OLLAMA_VERSION`, `expected_sha`, and `license_sha` in `scripts/fetch-ollama.sh`.
 3. Run `make package`, then check that `Sage.app/Contents/Resources/ollama/ollama --version` prints the new version and that `lipo -archs` on that file still says `arm64`.
-4. Check that no new program sits in a subfolder of `Contents/Resources/ollama/`, because `sign-app.sh` stops the release on a program it does not know.
+4. If `make package` stops with “is a program Sage does not know how to sign”, add that program to `scripts/sign-app.sh`.
 5. Send the change as a small PR of its own.
 
 ## Cut a release
