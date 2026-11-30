@@ -1,6 +1,6 @@
 # Memories
 
-This page explains the optional memory feature: the three kinds of memory, how Dream writes them, how Chat reads them, and how your edits stay after Dream. The code is the memory section of `src/journal.zig`, plus `src/dream.zig`, `agent/agent/memory/`, and `frontend/src/components/memories-screen.tsx`.
+This page explains the optional memory feature: the three kinds of memory, how Dream writes them, how Chat reads them, and how your edits stay after Dream. It also covers the topics and mentions that Dream records, which nothing shows yet. The code is the memory section of `src/journal.zig`, plus `src/dream.zig`, `src/topics.zig`, `agent/agent/memory/`, and `frontend/src/components/memories-screen.tsx`.
 
 A memory build keeps profile facts about you, topic facts about people and subjects, and dated events. Dream writes them from journal entries and chats. You can add and edit them on the Memories screen, and Chat can recall them when it answers.
 
@@ -23,6 +23,8 @@ If cleanup or the rebuild fails, Chat stays unavailable and the next launch trie
 
 When a new build turns memory on, Sage records a pending refresh and clears Dream times. The next Dream can then extract memories from existing entries and chats. It reuses the current journal embeddings and summaries.
 
+A build that finds no saved mode skips the refresh. The next Dream then reads the names of the sources it already dreamed, and leaves their memories alone, as [Dream](../dream.md#what-counts-as-changed) explains.
+
 ## Memory types
 
 Profile and topic facts live in `semantic_fact`, and events live in `episodic_event`. Every row records its source: a journal entry, a chat, or you.
@@ -40,6 +42,20 @@ In a memory build, [Dream](../dream.md) extracts memories from each changed entr
 3. It saves the rows, skipping any that match a row you pinned or hid.
 
 [How your edits stay after Dream](#how-your-edits-stay-after-dream) covers that last step.
+
+## Topics and mentions
+
+In a memory build, Dream also records topics. A topic is a person, a place, a pet, or a project that your entries and chats name. No screen lists topics yet, Chat does not read them, and no bridge command or route returns them.
+
+Each topic has a name, a kind, and other names the text gave it, such as a nickname. Dream makes a topic with the origin `dream`. A topic can be pinned or hidden, and a hidden topic is never made again.
+
+A mention says that one entry or chat names one topic, and on which day. The day is the entry’s date, or the local day of the chat’s newest User message. [Dream](../dream.md#reading-names) explains how it finds names and matches them to topics.
+
+- **Replaced each time**: Dream replaces a source’s mentions whenever it reads the source.
+- **Deleted when nothing mentions them**: a topic Dream made that no source mentions is deleted with its other names. A pinned or hidden topic, and one you made, stays.
+- **Ids are never reused**: Chat will name a topic by its id. `topic_id_counter` holds the highest id given out.
+- **Encrypted**: with encryption on, a topic’s name and each other name are ciphertext. [Encryption at rest](../security/encryption.md#what-stays-readable) lists what stays readable.
+- **Matched in memory**: to match a name, Dream keeps every topic’s name and other names decrypted in memory. Sage drops them when it locks, when a topic changes, and when you delete data.
 
 ## How Chat uses memories
 
@@ -99,13 +115,17 @@ Editing does not change memories right away. Saving marks the entry or chat for 
 
 ## When you delete a journal entry or a chat
 
-Deleting an entry or a chat also deletes every memory Dream wrote from it, including rows you pinned or hid. That happens when the undo toast closes.
+Deleting an entry or a chat also deletes every memory Dream wrote from it, including rows you pinned or hid. It deletes the source’s mentions too, and each topic Dream made that no other source mentions. That happens when the undo toast closes.
 
-Rows you added yourself on the Memories screen stay. A Dream item that started before the delete does not write those rows back.
+Rows you added yourself on the Memories screen stay, and so does a topic you pinned, hid, or made. A Dream item that started before the delete does not write those rows back.
+
+The Journal entries and Conversations actions in Settings > Data do the same for every entry or every chat, as [Chat storage](storage.md#deleting-data) explains.
 
 ## Deleting all memories
 
-Settings > Data > Memories deletes every memory, including rows you added and hidden rows. It also clears Dream times, so the next Dream can learn again from the entries and chats that remain.
+Settings > Data > Memories deletes every memory, including rows you added and hidden rows. It deletes every topic, other name, and mention too, pinned or hidden ones included. It also clears Dream times, so the next Dream can learn again from the entries and chats that remain.
+
+The memory count in Settings > Data counts topics that are not hidden. Topic ids are not reused after this, so an id Chat has seen never names a new topic.
 
 ## Bridge commands
 

@@ -131,7 +131,7 @@ Sage deletes the entry when the toast closes. It also tries when you close the w
 
 Starting Dream or an export finishes the delete first. A locked Sage cannot delete anything, so if it locks or quits during the wait, it saves the delete and runs it after the next unlock. Until then the entry stays in your journal.
 
-`journal.delete` removes one entry, its embeddings and summary, and every memory Dream wrote from it. Settings > Data can delete every entry at once, as [Chat storage](agent/storage.md#deleting-data) explains.
+`journal.delete` removes one entry, its embeddings and summary, and every memory and topic mention Dream wrote from it. Settings > Data can delete every entry at once, as [Chat storage](agent/storage.md#deleting-data) explains.
 
 ## Bridge commands
 

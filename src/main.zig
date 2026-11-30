@@ -797,6 +797,8 @@ fn sessionLock(self: *App) void {
     if (!self.lock.lockSession()) return;
     touchid.resetContext();
     self.vault.lockMemory();
+    // The topic names Dream matches against are plain text in memory.
+    self.store.clearTopicNames();
     wipeRecoveryCandidate(self);
     if (self.agent.started) agent_server.setAvailable(&self.agent, false);
     self.eve.stop();
@@ -1585,7 +1587,7 @@ fn handleDreamStatus(context: *anyopaque, invocation: native_sdk.bridge.Invocati
     const last = self.store.lastDreamedAt() catch null;
     defer if (last) |text| self.store.allocator.free(text);
     // The same rows dream.start works through, so the dot matches what a Dream would do.
-    const pending = self.store.countPendingDream() catch 0;
+    const pending = self.store.countPendingDream(build_options.memory_enabled) catch 0;
     return self.dream_runner.writeStatus(if (last) |text| text else "", pending, output);
 }
 
@@ -3913,6 +3915,7 @@ test {
     _ = @import("eve_sidecar.zig");
     _ = @import("dream.zig");
     _ = @import("search.zig");
+    _ = @import("topics.zig");
     _ = dictation_mod;
     _ = display_awake;
     _ = microphone;

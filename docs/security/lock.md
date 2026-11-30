@@ -70,7 +70,7 @@ Sage starts its Ollama server at launch, before you unlock, and the lock does no
 
 Any program on this Mac can reach it while Sage runs, because the server does not check the lock. The Ollama commands in Sage still refuse while the lock is on, as the list above says.
 
-When the lock turns on, Sage stops a running Dream and asks the server to unload every model it has loaded, so no model keeps the last prompt in memory. A Dream or search request that was already running finishes and then unloads its model.
+When the lock turns on, Sage stops a running Dream, drops the decrypted topic names it keeps for matching, and asks the server to unload every model it has loaded, so no model keeps the last prompt in memory. A Dream or search request that was already running finishes and then unloads its model.
 
 Unlocking clears this, so the next request loads its model as usual. A download keeps running while the lock is on.
 

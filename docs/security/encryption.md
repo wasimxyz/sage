@@ -10,6 +10,7 @@ With encryption on, these fields are stored as ciphertext:
 - The text stored next to each entry embedding
 - Chat titles, each chat event, chat summaries, and the text next to each chat embedding
 - Facts, events, and each memory’s `origin_text`
+- Each topic’s name and other names, which Dream finds in entries and chats
 - Chat instructions from Settings > Agent
 
 The file stays unreadable until you unlock Sage with the same password or Touch ID as the app lock, or with a recovery key if you made one. In a packaged app, Chat’s session files under `.eve/.workflow-data` are encrypted too, as [Chat workflow files](#chat-workflow-files) explains.
@@ -178,8 +179,11 @@ These stay unencrypted on purpose, so the date-sorted sidebar, search by meaning
 - Embedding and summary vectors, and `entry_summary.embed_version`, the number of the recipe that made a summary’s vector
 - Chat session ids, event positions, model names, Thinking settings, and context lengths
 - The highest entry id and chat id Sage has used (`entry_id_counter` and `chat_id_counter`)
+- Each topic’s kind, origin, pinned and hidden flags, version, and times, and the highest topic id Sage has used (`topic_id_counter`)
+- Which entry or chat mentions which topic, and the day it was written (`topic_mention`)
+- The version of the names step that last read each source (`dream_state.scan_version`)
 
-Someone holding the file can see when and how much you wrote and when you chatted, and can run searches against the vectors. They cannot read the words or the chat transcripts.
+Someone holding the file can see when and how much you wrote and when you chatted, and can run searches against the vectors. They can also see how many topics you have, which entries and chats mention the same one, and on which days. They cannot read the words, the topic names, or the chat transcripts.
 
 Export writes entries and chat transcripts as plaintext files in the folder you pick, even when encryption is on. Sage does not track or encrypt those files afterward, as [Chat storage](../agent/storage.md#exporting-conversations) explains.
 

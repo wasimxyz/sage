@@ -31,7 +31,7 @@ pub const rrf_k: f64 = 60;
 /// no Unicode tables, so non-ASCII text is told apart by block. Punctuation
 /// and symbol blocks split words, and every script's letters join them. The
 /// blocks cover what a journal holds, not every code point.
-fn isWordCodepoint(cp: u21) bool {
+pub fn isWordCodepoint(cp: u21) bool {
     if (cp < 0x80) return std.ascii.isAlphanumeric(@intCast(cp));
     // Latin-1 punctuation and symbols, except the three letters among them.
     if (cp < 0xC0) return cp == 0xAA or cp == 0xB5 or cp == 0xBA;
@@ -83,7 +83,7 @@ const ascii_lower: [128]u8 = blk: {
 /// Han characters and kana have no spaces between words, so each one counts
 /// as a word of its own. A search for a Japanese or Chinese word then finds
 /// the characters, in whatever order and wherever they stand.
-fn isIdeograph(cp: u21) bool {
+pub fn isIdeograph(cp: u21) bool {
     return switch (cp) {
         0x3041...0x309F, 0x30A1...0x30FA, 0x30FD...0x30FF => true,
         0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF => true,
@@ -94,7 +94,7 @@ fn isIdeograph(cp: u21) bool {
 
 /// The lower case of a code point, for the scripts that have one. Latin,
 /// Greek, and Cyrillic cover the writing a journal is likely to hold.
-fn lowerCodepoint(cp: u21) u21 {
+pub fn lowerCodepoint(cp: u21) u21 {
     return switch (cp) {
         'A'...'Z' => cp + 32,
         0xC0...0xD6, 0xD8...0xDE => cp + 32,
@@ -120,9 +120,9 @@ fn lowerCodepoint(cp: u21) u21 {
     };
 }
 
-const Decoded = struct { cp: u21, width: u3, valid: bool };
+pub const Decoded = struct { cp: u21, width: u3, valid: bool };
 
-fn decodeAt(text: []const u8, at: usize) Decoded {
+pub fn decodeAt(text: []const u8, at: usize) Decoded {
     const first = text[at];
     if (first < 0x80) return .{ .cp = first, .width = 1, .valid = true };
     const width = std.unicode.utf8ByteSequenceLength(first) catch return .{ .cp = 0, .width = 1, .valid = false };
@@ -131,7 +131,7 @@ fn decodeAt(text: []const u8, at: usize) Decoded {
     return .{ .cp = cp, .width = @intCast(width), .valid = true };
 }
 
-fn isWordAt(text: []const u8, at: usize) bool {
+pub fn isWordAt(text: []const u8, at: usize) bool {
     if (at >= text.len) return false;
     const found = decodeAt(text, at);
     return found.valid and isWordCodepoint(found.cp);

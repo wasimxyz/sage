@@ -196,13 +196,65 @@ const extract_prompt_prefix =
     "Text: Tired today. Not much happened.\n" ++
     "JSON: {\"profile\":[],\"facts\":[],\"events\":[]}\n\n";
 
-/// The four prompt prefixes Dream puts in front of its input. Each ends with
+/// The most names one window of text may list, and the most other names one
+/// name may carry. The schema holds both, and `topics.zig` holds the same two
+/// caps on what it keeps.
+pub const names_per_window: usize = 24;
+pub const names_aliases_per_name: usize = 3;
+
+/// The shape of a names reply. It is sent as the request's `format` and written
+/// into the prompt, as `extract_schema` is. A `names.md` override replaces the
+/// prompt text and never this.
+const names_schema =
+    "{\"type\":\"object\",\"properties\":{\"names\":{\"type\":\"array\",\"maxItems\":" ++
+    std.fmt.comptimePrint("{d}", .{names_per_window}) ++
+    ",\"items\":{\"type\":\"object\",\"properties\":{" ++
+    "\"name\":{\"type\":\"string\"}," ++
+    "\"kind\":{\"type\":\"string\",\"enum\":[\"person\",\"place\",\"pet\",\"project\"]}," ++
+    "\"also\":{\"type\":\"array\",\"maxItems\":" ++
+    std.fmt.comptimePrint("{d}", .{names_aliases_per_name}) ++
+    ",\"items\":{\"type\":\"string\"}}" ++
+    "},\"required\":[\"name\",\"kind\",\"also\"]}}},\"required\":[\"names\"]}";
+
+/// Naming is as repeatable as the model allows, like extraction. A full reply of
+/// 24 names with their other names runs about 700 tokens.
+const names_options: GenerateOptions = .{
+    .format = names_schema,
+    .temperature = 0,
+    .seed = 42,
+    .num_predict = 1024,
+};
+
+const names_prompt_prefix =
+    "List the people, places, pets, and projects that the text below names. " ++
+    "Reply with JSON only: no markdown, no commentary, no code fences. " ++
+    "The JSON must fit this schema: " ++ names_schema ++ "\n" ++
+    "name is the name as the text writes it, without 's. " ++
+    "kind is person, place, pet, or project. " ++
+    "also holds other names the text gives the same one, such as a nickname, and is empty when it gives none. " ++
+    "The text was written by one person, so do not list the writer, and do not list a pronoun or a general word such as friend or work. " ++
+    "A line may start with a label such as User:, which is not a name. " ++
+    "A title that stands in for a person, such as Mom, counts when the text writes it as a name. " ++
+    "Do not invent. Use an empty list when the text names nobody. At most " ++
+    std.fmt.comptimePrint("{d}", .{names_per_window}) ++ " names.\n\n" ++
+    "Example.\n" ++
+    "Text: Lunch with Priya today. She is moving to Austin in June. Mom's birthday is Friday, and Biscuit needs a vet visit. Still stuck on the Garden Shed project.\n" ++
+    "JSON: {\"names\":[{\"name\":\"Priya\",\"kind\":\"person\",\"also\":[]},{\"name\":\"Austin\",\"kind\":\"place\",\"also\":[]},{\"name\":\"Mom\",\"kind\":\"person\",\"also\":[]},{\"name\":\"Biscuit\",\"kind\":\"pet\",\"also\":[]},{\"name\":\"Garden Shed\",\"kind\":\"project\",\"also\":[]}]}\n\n" ++
+    "Example.\n" ++
+    "Text: My brother Daniel, who everyone calls Danny, called from Lisbon. I told him I will write back.\n" ++
+    "JSON: {\"names\":[{\"name\":\"Daniel\",\"kind\":\"person\",\"also\":[\"Danny\"]},{\"name\":\"Lisbon\",\"kind\":\"place\",\"also\":[]}]}\n\n" ++
+    "Example.\n" ++
+    "Text: Tired today. Not much happened. I think I will rest.\n" ++
+    "JSON: {\"names\":[]}\n\n";
+
+/// The five prompt prefixes Dream puts in front of its input. Each ends with
 /// `\n\n`, and so does every prefix an override file produces.
 pub const DreamPrompts = struct {
     summary: []const u8 = summary_prompt_prefix,
     chat_summary: []const u8 = chat_summary_prompt_prefix,
     chat_title: []const u8 = chat_title_prompt_prefix,
     extract: []const u8 = extract_prompt_prefix,
+    names: []const u8 = names_prompt_prefix,
 };
 
 /// The prefixes every Dream call uses. `main` sets it once with
@@ -222,6 +274,7 @@ const dream_prompt_files = [_]struct { file: []const u8, field: []const u8 }{
     .{ .file = "chat-summary.md", .field = "chat_summary" },
     .{ .file = "chat-title.md", .field = "chat_title" },
     .{ .file = "extract.md", .field = "extract" },
+    .{ .file = "names.md", .field = "names" },
 };
 
 const prompt_log = std.log.scoped(.dream_prompts);
@@ -234,8 +287,8 @@ const prompt_log = std.log.scoped(.dream_prompts);
 /// and the variable's name is not in the binary. The same flag keeps
 /// `zero://inline` out of those builds.
 ///
-/// Each of `summary.md`, `chat-summary.md`, `chat-title.md`, and `extract.md`
-/// that exists in the folder replaces the matching built-in prefix. A missing
+/// Each of `summary.md`, `chat-summary.md`, `chat-title.md`, `extract.md`, and
+/// `names.md` that exists in the folder replaces the matching built-in prefix. A missing
 /// file keeps the built-in. A folder or file that cannot be read, is empty, or
 /// is larger than 64 KiB logs one line and keeps the built-in. Nothing here
 /// fails the start. The replacement text lives in `allocator` for as long as
@@ -1475,6 +1528,45 @@ pub fn extract(
     return parseExtraction(allocator, cleaned);
 }
 
+/// Ask the summary model which people, places, pets, and projects `window`
+/// names. Returns the model's reply, which `topics.parseNames` reads. Caller
+/// owns the result via `allocator`. An empty window has no reply.
+///
+/// `window` is a span of what the user wrote, at most `topics.window_bytes`.
+/// The reply is not checked here: the model may name what the text does not
+/// hold, and `topics.zig` drops those names.
+pub fn listNames(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    window: []const u8,
+    model_name: []const u8,
+    abort: ?*Abort,
+) ![]u8 {
+    const trimmed = std.mem.trim(u8, window, " \t\r\n");
+    if (trimmed.len == 0) return try allocator.dupe(u8, "");
+
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const prompt = try buildNamesPrompt(a, dream_prompts.names, trimmed);
+    const reply = try generateText(io, a, prompt, model_name, names_options, abort);
+    return try allocator.dupe(u8, reply);
+}
+
+/// The text of a names call: the prompt, then the text under the same label the
+/// prompt's examples use, then the cue for the reply. The labels are code, not
+/// part of the prompt, so a prompt file cannot leave them out.
+fn buildNamesPrompt(a: std.mem.Allocator, prefix: []const u8, input: []const u8) ![]u8 {
+    var prompt = std.ArrayList(u8).empty;
+    errdefer prompt.deinit(a);
+    try prompt.appendSlice(a, prefix);
+    try prompt.appendSlice(a, "Text: ");
+    try prompt.appendSlice(a, input);
+    try prompt.appendSlice(a, "\nJSON: ");
+    return try prompt.toOwnedSlice(a);
+}
+
 /// The text of an extraction call: the prompt, the line that dates the text,
 /// then the text. The date line is code, not part of the prompt, so a prompt
 /// file cannot leave it out.
@@ -2187,7 +2279,7 @@ fn jsonStringValue(value: std.json.Value) ?[]const u8 {
     };
 }
 
-fn salvageJsonObject(raw: []const u8) ?[]const u8 {
+pub fn salvageJsonObject(raw: []const u8) ?[]const u8 {
     const trimmed = std.mem.trim(u8, raw, " \t\r\n");
     if (trimmed.len == 0) return null;
     var slice = trimmed;
@@ -2285,7 +2377,7 @@ fn statusIs2xx(response: []const u8) bool {
         std.mem.startsWith(u8, response, "HTTP/1.0 2");
 }
 
-fn utf8SafeEnd(bytes: []const u8, start: usize, max_len: usize) usize {
+pub fn utf8SafeEnd(bytes: []const u8, start: usize, max_len: usize) usize {
     var end = @min(bytes.len, start + max_len);
     if (end < bytes.len) {
         while (end > start and (bytes[end] & 0xC0) == 0x80) end -= 1;
@@ -2404,6 +2496,50 @@ test "an extraction prompt names the day the text is dated, even with a prompt f
         const without = try buildExtractPrompt(a, "P\n\n", bad, "Text.");
         try std.testing.expectEqualStrings("P\n\nText.", without);
     }
+}
+
+test "naming asks for its schema, no randomness, a fixed seed, and a capped reply" {
+    const allocator = std.testing.allocator;
+    const body = try buildGenerateRequestBody(allocator, "qwen3.5:9b", "prompt", names_options);
+    defer allocator.free(body);
+
+    var parsed = try std.json.parseFromSlice(std.json.Value, allocator, body, .{ .allocate = .alloc_always });
+    defer parsed.deinit();
+    const root = parsed.value.object;
+    // The schema goes in as an object, and it caps the list and each name's other names.
+    const schema = root.get("format").?.object;
+    try std.testing.expectEqualStrings("object", schema.get("type").?.string);
+    const names = schema.get("properties").?.object.get("names").?.object;
+    try std.testing.expectEqual(@as(i64, names_per_window), names.get("maxItems").?.integer);
+    const item = names.get("items").?.object;
+    const fields = item.get("properties").?.object;
+    try std.testing.expectEqual(@as(i64, names_aliases_per_name), fields.get("also").?.object.get("maxItems").?.integer);
+    try std.testing.expectEqual(@as(usize, 4), fields.get("kind").?.object.get("enum").?.array.items.len);
+    try std.testing.expectEqual(@as(usize, 3), item.get("required").?.array.items.len);
+    try std.testing.expectEqual(false, root.get("think").?.bool);
+    const options = root.get("options").?.object;
+    try std.testing.expectEqual(@as(f64, 0), jsonNumber(options.get("temperature").?));
+    try std.testing.expectEqual(@as(i64, 42), options.get("seed").?.integer);
+    try std.testing.expectEqual(@as(i64, 1024), options.get("num_predict").?.integer);
+}
+
+test "the built-in names prompt shows the schema it sends and an empty example" {
+    try std.testing.expect(std.mem.indexOf(u8, names_prompt_prefix, names_schema) != null);
+    try std.testing.expect(std.mem.indexOf(u8, names_prompt_prefix, "JSON: {\"names\":[]}") != null);
+    try std.testing.expect(std.mem.endsWith(u8, names_prompt_prefix, "\n\n"));
+}
+
+test "a names prompt labels the text and cues the reply, even with a prompt file" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const built_in = try buildNamesPrompt(a, names_prompt_prefix, "Lunch with Priya.");
+    try std.testing.expect(std.mem.startsWith(u8, built_in, names_prompt_prefix));
+    try std.testing.expect(std.mem.endsWith(u8, built_in, "Text: Lunch with Priya.\nJSON: "));
+
+    const overridden = try buildNamesPrompt(a, "Custom prompt.\n\n", "Lunch with Priya.");
+    try std.testing.expectEqualStrings("Custom prompt.\n\nText: Lunch with Priya.\nJSON: ", overridden);
 }
 
 test "a nomic embedding model gets its task prefixes and no other model does" {
@@ -2947,11 +3083,13 @@ fn expectDreamPrompts(
     chat_summary: []const u8,
     chat_title: []const u8,
     extract_prompt: []const u8,
+    names_prompt: []const u8,
 ) !void {
     try std.testing.expectEqualStrings(summary, actual.summary);
     try std.testing.expectEqualStrings(chat_summary, actual.chat_summary);
     try std.testing.expectEqualStrings(chat_title, actual.chat_title);
     try std.testing.expectEqualStrings(extract_prompt, actual.extract);
+    try std.testing.expectEqualStrings(names_prompt, actual.names);
 }
 
 fn expectBuiltInDreamPrompts(actual: DreamPrompts) !void {
@@ -2961,6 +3099,7 @@ fn expectBuiltInDreamPrompts(actual: DreamPrompts) !void {
         chat_summary_prompt_prefix,
         chat_title_prompt_prefix,
         extract_prompt_prefix,
+        names_prompt_prefix,
     );
 }
 
@@ -3002,6 +3141,7 @@ test "the built-in prefixes are already in the form a prompt file is normalized 
         chat_summary_prompt_prefix,
         chat_title_prompt_prefix,
         extract_prompt_prefix,
+        names_prompt_prefix,
     };
     for (builtins) |builtin_prompt| {
         const text = (try normalizeDreamPrompt(allocator, builtin_prompt)).?;
@@ -3031,7 +3171,7 @@ test "resolveDreamPrompts ignores the variable when the build has no automation"
 
     // The same folder does replace the prompts when the build has automation.
     const on = resolveDreamPrompts(true, std.testing.io, arena.allocator(), &env);
-    try expectDreamPrompts(on, "Replaced.\n\n", "Replaced.\n\n", "Replaced.\n\n", "Replaced.\n\n");
+    try expectDreamPrompts(on, "Replaced.\n\n", "Replaced.\n\n", "Replaced.\n\n", "Replaced.\n\n", "Replaced.\n\n");
 }
 
 test "resolveDreamPrompts keeps the built-ins when the variable is unset or empty" {
@@ -3066,6 +3206,7 @@ test "a folder with only summary.md replaces only the summary prompt" {
         chat_summary_prompt_prefix,
         chat_title_prompt_prefix,
         extract_prompt_prefix,
+        names_prompt_prefix,
     );
 }
 
@@ -3076,6 +3217,7 @@ test "each prompt file replaces its own prompt" {
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "chat-summary.md", .data = "B" });
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "chat-title.md", .data = "C\n\n\n" });
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "extract.md", .data = "D\r\n" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "names.md", .data = "E\n" });
     var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const folder = try dreamPromptsTmpPath(&tmp, &path_buf);
 
@@ -3086,7 +3228,7 @@ test "each prompt file replaces its own prompt" {
     defer arena.deinit();
 
     const prompts = resolveDreamPrompts(true, std.testing.io, arena.allocator(), &env);
-    try expectDreamPrompts(prompts, "A\n\n", "B\n\n", "C\n\n", "D\n\n");
+    try expectDreamPrompts(prompts, "A\n\n", "B\n\n", "C\n\n", "D\n\n", "E\n\n");
 }
 
 test "a file that holds a built-in prompt gives back that built-in" {
@@ -3170,6 +3312,7 @@ test "a prompt file that cannot be used keeps its built-in and leaves the others
         chat_summary_prompt_prefix,
         chat_title_prompt_prefix,
         "Extract less.\n\n",
+        names_prompt_prefix,
     );
 }
 

@@ -3,6 +3,7 @@ const agent_instructions = @import("agent_instructions");
 const native_sdk = @import("native_sdk");
 const ollama = @import("ollama.zig");
 const search_mod = @import("search.zig");
+const topics_mod = @import("topics.zig");
 const vault_mod = @import("vault.zig");
 
 pub const chunk_bytes: usize = 8 * 1024;
@@ -501,6 +502,7 @@ pub const migrations = [_]native_sdk.relational_store.Migration{
     .{ .version = 25, .name = "chat_event_convert", .sql = @embedFile("schema/0025_chat_event_convert.sql") },
     .{ .version = 26, .name = "chat_session_end", .sql = @embedFile("schema/0026_chat_session_end.sql") },
     .{ .version = 27, .name = "embed_prefixes", .sql = @embedFile("schema/0027_embed_prefixes.sql") },
+    .{ .version = 28, .name = "topics", .sql = @embedFile("schema/0028_topics.sql") },
 };
 
 /// Shipped Chat system prompt. Settings shows this read-only. The build
@@ -558,11 +560,20 @@ pub const DreamItem = struct {
     source: DreamSource,
     id: i64,
     needs_memory_extraction: bool,
+    /// A memory build only. True when the source's names are due: it is
+    /// pending for extraction, which an edit causes, or an earlier names step
+    /// read it, and `topics.names_version` has moved since. A source with this
+    /// and not `needs_memory_extraction` gets the names step alone.
+    needs_names: bool = false,
 };
 
 pub const ConversationText = struct {
     /// The local day the chat was created, as `YYYY-MM-DD`.
     date: []u8,
+    /// The local day of the newest User message, as `YYYY-MM-DD`. A chat whose
+    /// User messages carry no time, as those saved before `saved_at` do, uses
+    /// the day it was created.
+    mentioned_on: []u8,
     /// The User and Sage messages, each labeled.
     text: []u8,
     /// Only the User messages, labeled the same way. Memory extraction reads
@@ -664,12 +675,18 @@ pub const Store = struct {
     /// Bumped before data wipes so background jobs cannot write onto rows
     /// that the wipe deletes.
     data_generation: u64 = 0,
+    /// The decrypted names and other names of every topic, for matching what
+    /// Dream finds to a topic. Built when a source's names are written and
+    /// dropped when a topic changes, when Sage locks, and when data is deleted,
+    /// since it holds plain text. Only the loop thread touches it.
+    topic_names: ?topics_mod.NameCache = null,
 
     pub fn init(allocator: std.mem.Allocator, db: native_sdk.RelationalStore) Store {
         return .{ .allocator = allocator, .db = db };
     }
 
     pub fn deinit(self: *Store) void {
+        self.clearTopicNames();
         self.clearSaveBody();
         self.save_body.deinit(self.allocator);
         self.chat_save_title.deinit(self.allocator);
@@ -713,7 +730,14 @@ pub const Store = struct {
         clearSensitiveBuffer(&self.chat_save_events);
     }
 
+    /// Forget the decrypted topic names. The next match reads them again.
+    pub fn clearTopicNames(self: *Store) void {
+        if (self.topic_names) |*cache| cache.deinit();
+        self.topic_names = null;
+    }
+
     fn beginDataWipe(self: *Store, cancel_journal_save: bool, cancel_chat_save: bool) void {
+        self.clearTopicNames();
         self.data_generation += 1;
         if (cancel_journal_save) {
             self.journal_write_generation += 1;
@@ -922,23 +946,27 @@ pub const Store = struct {
     /// The first `dream_pending_limit` sources with pending Dream work or
     /// stale indexes: entries by id, then chats by id. `needs_memory_extraction`
     /// distinguishes changed sources from index-only repairs so wiping indexes
-    /// does not rerun memory extraction. Caller frees the slice via the store allocator.
-    pub fn listPendingDream(self: *Store) ![]DreamItem {
-        return self.listPendingDreamAfter(null);
+    /// does not rerun memory extraction. `memory` is true in a memory build,
+    /// where a source the names step has not read, or read before the latest
+    /// `topics.names_version`, is pending too and has `needs_names` without
+    /// `needs_memory_extraction`. With it false nothing about names is pending.
+    /// Caller frees the slice via the store allocator.
+    pub fn listPendingDream(self: *Store, memory: bool) ![]DreamItem {
+        return self.listPendingDreamAfter(null, memory);
     }
 
     /// The next `dream_pending_limit` pending sources in that order after
     /// `after`, which is the last one of the batch before. A source that was
     /// listed and could not be dreamed stays pending but is not listed again
     /// by the run that listed it.
-    pub fn listPendingDreamAfter(self: *Store, after: ?DreamItem) ![]DreamItem {
+    pub fn listPendingDreamAfter(self: *Store, after: ?DreamItem, memory: bool) ![]DreamItem {
         var rows = DreamPendingRows.init(self.allocator);
         defer rows.deinit();
         const after_rank: i64 = if (after) |item| dreamSourceRank(item.source) else -1;
         const after_id: i64 = if (after) |item| item.id else 0;
         const outcome = self.db.query(
             dream_pending_batch_sql,
-            &.{ .{ .integer = after_rank }, .{ .integer = after_id } },
+            &.{ .{ .integer = @intFromBool(memory) }, .{ .integer = after_rank }, .{ .integer = after_id } },
             &rows,
             DreamPendingRows.collect,
         );
@@ -949,11 +977,11 @@ pub const Store = struct {
     }
 
     /// How many sources `listPendingDream` would return, without building the list.
-    pub fn countPendingDream(self: *Store) !usize {
+    pub fn countPendingDream(self: *Store, memory: bool) !usize {
         var counts = CountRows{};
         const outcome = self.db.query(
             "SELECT COUNT(*) AS n FROM (" ++ dream_pending_select ++ ");",
-            &.{},
+            &.{.{ .integer = @intFromBool(memory) }},
             &counts,
             CountRows.collect,
         );
@@ -3022,11 +3050,17 @@ pub const Store = struct {
                 .params = &.{ .{ .text = DreamSource.conversation.sqlName() }, .{ .integer = id } },
             },
             .{
+                .sql = delete_source_mentions_sql,
+                .params = &.{ .{ .text = DreamSource.conversation.sqlName() }, .{ .integer = id } },
+            },
+            .{ .sql = delete_empty_topics_sql },
+            .{
                 .sql = "INSERT OR IGNORE INTO chat_session_end (session_id) SELECT ?1 WHERE ?2 = 1 AND length(?1) > 0;",
                 .params = &.{ .{ .text = session_id orelse "" }, .{ .integer = @intFromBool(end_session) } },
             },
         });
         if (outcome != .ok) return error.SqliteWriteFailed;
+        self.clearTopicNames();
         var writer = std.Io.Writer.fixed(output);
         try writer.writeAll("{\"ok\":true,\"eveSessionId\":");
         if (json_session.len == 0)
@@ -3572,8 +3606,14 @@ pub const Store = struct {
                 .sql = "DELETE FROM dream_state WHERE source_type = ?1 AND source_id = ?2;",
                 .params = &.{ .{ .text = DreamSource.entry.sqlName() }, .{ .integer = id } },
             },
+            .{
+                .sql = delete_source_mentions_sql,
+                .params = &.{ .{ .text = DreamSource.entry.sqlName() }, .{ .integer = id } },
+            },
+            .{ .sql = delete_empty_topics_sql },
         });
         if (outcome != .ok) return error.SqliteWriteFailed;
+        self.clearTopicNames();
 
         var writer = std.Io.Writer.fixed(output);
         try writer.writeAll("{\"ok\":true}");
@@ -3597,6 +3637,9 @@ pub const Store = struct {
             .{ .sql = "DELETE FROM chat_session_end;", .params = &.{} },
             .{ .sql = "DELETE FROM semantic_fact;", .params = &.{} },
             .{ .sql = "DELETE FROM episodic_event;", .params = &.{} },
+            .{ .sql = "DELETE FROM topic_mention;", .params = &.{} },
+            .{ .sql = "DELETE FROM topic_alias;", .params = &.{} },
+            .{ .sql = "DELETE FROM topic;", .params = &.{} },
             .{ .sql = "DELETE FROM dream_state WHERE source_type = 'conversation';", .params = &.{} },
         });
         if (outcome != .ok) return error.SqliteWriteFailed;
@@ -3625,7 +3668,8 @@ pub const Store = struct {
             \\    (SELECT count(*) FROM chat_embedding) +
             \\    (SELECT count(*) FROM chat_summary) AS embeddings,
             \\  (SELECT count(*) FROM semantic_fact WHERE hidden = 0) +
-            \\    (SELECT count(*) FROM episodic_event WHERE hidden = 0) AS memories;
+            \\    (SELECT count(*) FROM episodic_event WHERE hidden = 0) +
+            \\    (SELECT count(*) FROM topic WHERE hidden = 0) AS memories;
         ,
             &.{},
             &rows,
@@ -3671,6 +3715,8 @@ pub const Store = struct {
             .{ .sql = "DELETE FROM journal_entry;", .params = &.{} },
             .{ .sql = "DELETE FROM semantic_fact WHERE source_type = 'entry';", .params = &.{} },
             .{ .sql = "DELETE FROM episodic_event WHERE source_type = 'entry';", .params = &.{} },
+            .{ .sql = "DELETE FROM topic_mention WHERE source_type = 'entry';", .params = &.{} },
+            .{ .sql = delete_empty_topics_sql },
             .{ .sql = "DELETE FROM dream_state WHERE source_type = 'entry';", .params = &.{} },
         });
         if (outcome != .ok) return error.SqliteWriteFailed;
@@ -3690,6 +3736,8 @@ pub const Store = struct {
             .{ .sql = "DELETE FROM chat_session_end;", .params = &.{} },
             .{ .sql = "DELETE FROM semantic_fact WHERE source_type = 'conversation';", .params = &.{} },
             .{ .sql = "DELETE FROM episodic_event WHERE source_type = 'conversation';", .params = &.{} },
+            .{ .sql = "DELETE FROM topic_mention WHERE source_type = 'conversation';", .params = &.{} },
+            .{ .sql = delete_empty_topics_sql },
             .{ .sql = "DELETE FROM dream_state WHERE source_type = 'conversation';", .params = &.{} },
         });
         if (outcome != .ok) return error.SqliteWriteFailed;
@@ -3714,6 +3762,9 @@ pub const Store = struct {
         const outcome = self.db.exec(&.{
             .{ .sql = "DELETE FROM semantic_fact;", .params = &.{} },
             .{ .sql = "DELETE FROM episodic_event;", .params = &.{} },
+            .{ .sql = "DELETE FROM topic_mention;", .params = &.{} },
+            .{ .sql = "DELETE FROM topic_alias;", .params = &.{} },
+            .{ .sql = "DELETE FROM topic;", .params = &.{} },
             .{ .sql = "DELETE FROM dream_state;", .params = &.{} },
         });
         if (outcome != .ok) return error.SqliteWriteFailed;
@@ -3750,6 +3801,9 @@ pub const Store = struct {
             .{ .sql = "DELETE FROM journal_entry;", .params = &.{} },
             .{ .sql = "DELETE FROM semantic_fact;", .params = &.{} },
             .{ .sql = "DELETE FROM episodic_event;", .params = &.{} },
+            .{ .sql = "DELETE FROM topic_mention;", .params = &.{} },
+            .{ .sql = "DELETE FROM topic_alias;", .params = &.{} },
+            .{ .sql = "DELETE FROM topic;", .params = &.{} },
             .{ .sql = "DELETE FROM dream_state;", .params = &.{} },
         });
         if (outcome != .ok) return error.SqliteWriteFailed;
@@ -4458,6 +4512,236 @@ pub const Store = struct {
         if (outcome != .ok) return error.SqliteWriteFailed;
     }
 
+    /// The `updated_at` of an entry or chat. A Dream job reads it before it loads
+    /// the source's text and gives it back to `replaceMentions`, which drops the
+    /// job's names if a save has moved it since. `error.NotFound` when the source
+    /// is gone. Caller frees the slice via the store allocator.
+    pub fn sourceUpdatedAt(self: *Store, source: DreamSource, source_id: i64) ![]u8 {
+        var rows = KvRows.init(self.allocator);
+        defer rows.deinit();
+        const sql = switch (source) {
+            .entry => "SELECT 'updated_at' AS key, updated_at AS value FROM journal_entry WHERE id = ?1;",
+            .conversation => "SELECT 'updated_at' AS key, updated_at AS value FROM chat_conversation WHERE id = ?1;",
+        };
+        const outcome = self.db.query(sql, &.{.{ .integer = source_id }}, &rows, KvRows.collect);
+        if (outcome != .ok) return error.SqliteQueryFailed;
+        if (rows.failed) return error.SqlitePageFailed;
+        if (rows.rows.items.len == 0) return error.NotFound;
+        return self.allocator.dupe(u8, rows.rows.items[0].value);
+    }
+
+    /// Put a source back to unread by the names step, so it is pending for the
+    /// next Dream. The source's other Dream state stays.
+    pub fn resetScan(self: *Store, source: DreamSource, source_id: i64) !void {
+        const outcome = self.db.exec(&.{.{
+            .sql = "UPDATE dream_state SET scan_version = 0 WHERE source_type = ?1 AND source_id = ?2;",
+            .params = &.{ .{ .text = source.sqlName() }, .{ .integer = source_id } },
+        }});
+        if (outcome != .ok) return error.SqliteWriteFailed;
+    }
+
+    /// Record which topics an entry or chat names, in place of what it named
+    /// before. In one write, this:
+    ///
+    /// - deletes the source's mentions,
+    /// - creates a topic for each name no topic has, with the other names the
+    ///   text gives it, under the rules in `topics.plan`,
+    /// - records a mention of each topic, on `mentioned_on`,
+    /// - marks the source read by the names step, and
+    /// - deletes each Dream topic that no source mentions now, unless it is
+    ///   pinned or hidden.
+    ///
+    /// `expected_updated_at` is the source's `updated_at` from when its job
+    /// started. If a save has moved it, or the source is gone, nothing is written
+    /// and the answer is `.stale`, so the source stays pending. A name of a hidden
+    /// topic adds no mention and no topic. Only the loop thread calls this.
+    pub fn replaceMentions(
+        self: *Store,
+        source: DreamSource,
+        source_id: i64,
+        expected_updated_at: []const u8,
+        mentioned_on: []const u8,
+        names: []const topics_mod.FoundName,
+    ) !MentionWrite {
+        const current = self.sourceUpdatedAt(source, source_id) catch |err| switch (err) {
+            error.NotFound => return .stale,
+            else => return err,
+        };
+        defer self.allocator.free(current);
+        if (!std.mem.eql(u8, current, expected_updated_at)) return .stale;
+
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const relational = native_sdk.relational_store;
+
+        const cache = try self.topicNames();
+        const plan = try topics_mod.plan(a, cache, names);
+
+        const first_topic_id = try self.topicLastId() + 1;
+        var next_alias_id = try self.maxTableId("topic_alias") + 1;
+        const source_name = source.sqlName();
+
+        var statements = std.ArrayList(relational.Statement).empty;
+        try statements.append(a, .{
+            .sql = delete_source_mentions_sql,
+            .params = try a.dupe(relational.Value, &.{ .{ .text = source_name }, .{ .integer = source_id } }),
+        });
+
+        // New topics, a multi-row insert at a time. A statement binds at most
+        // `max_parameters` values, so 21 rows of 3.
+        var at: usize = 0;
+        while (at < plan.new_topics.len) {
+            const count: usize = @min(topic_rows_per_statement, plan.new_topics.len - at);
+            const params = try a.alloc(relational.Value, count * 3);
+            for (plan.new_topics[at..][0..count], 0..) |topic, row| {
+                const id = first_topic_id + @as(i64, @intCast(at + row));
+                var aad_buf: [80]u8 = undefined;
+                const stored_name = if (self.vault) |v|
+                    try v.encryptField(a, vault_mod.aadTopicName(&aad_buf, id), topic.name)
+                else
+                    topic.name;
+                params[row * 3] = .{ .integer = id };
+                params[row * 3 + 1] = .{ .text = topic.kind.sqlName() };
+                params[row * 3 + 2] = .{ .text = stored_name };
+            }
+            try statements.append(a, .{
+                .sql = try valuesInsertSql(
+                    a,
+                    "INSERT INTO topic (id, kind, name, origin, changed_at, created_at) SELECT column1, column2, column3, 'dream', " ++
+                        "strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now') FROM (VALUES ",
+                    count,
+                    3,
+                    1,
+                ),
+                .params = params,
+            });
+            at += count;
+        }
+
+        // Their other names.
+        const AliasRow = struct { topic_id: i64, text: []const u8 };
+        var alias_rows = std.ArrayList(AliasRow).empty;
+        for (plan.new_topics, 0..) |topic, index| {
+            for (topic.aliases.items) |alias| {
+                try alias_rows.append(a, .{ .topic_id = first_topic_id + @as(i64, @intCast(index)), .text = alias });
+            }
+        }
+        at = 0;
+        while (at < alias_rows.items.len) {
+            const count: usize = @min(topic_rows_per_statement, alias_rows.items.len - at);
+            const params = try a.alloc(relational.Value, count * 3);
+            for (alias_rows.items[at..][0..count], 0..) |row_data, row| {
+                var aad_buf: [80]u8 = undefined;
+                const stored_alias = if (self.vault) |v|
+                    try v.encryptField(a, vault_mod.aadTopicAlias(&aad_buf, next_alias_id), row_data.text)
+                else
+                    row_data.text;
+                params[row * 3] = .{ .integer = next_alias_id };
+                params[row * 3 + 1] = .{ .integer = row_data.topic_id };
+                params[row * 3 + 2] = .{ .text = stored_alias };
+                next_alias_id += 1;
+            }
+            try statements.append(a, .{
+                .sql = try valuesInsertSql(
+                    a,
+                    "INSERT INTO topic_alias (id, topic_id, alias, origin) SELECT column1, column2, column3, 'dream' FROM (VALUES ",
+                    count,
+                    3,
+                    1,
+                ),
+                .params = params,
+            });
+            at += count;
+        }
+
+        // The mentions. Three values are shared by every row.
+        at = 0;
+        while (at < plan.targets.len) {
+            const count: usize = @min(mention_rows_per_statement, plan.targets.len - at);
+            const params = try a.alloc(relational.Value, 3 + count);
+            params[0] = .{ .text = source_name };
+            params[1] = .{ .integer = source_id };
+            params[2] = .{ .text = mentioned_on };
+            for (plan.targets[at..][0..count], 0..) |target, row| {
+                params[3 + row] = .{ .integer = switch (target) {
+                    .existing => |id| id,
+                    .created => |index| first_topic_id + @as(i64, @intCast(index)),
+                } };
+            }
+            try statements.append(a, .{
+                .sql = try valuesInsertSql(
+                    a,
+                    "INSERT INTO topic_mention (topic_id, source_type, source_id, mentioned_on) SELECT column1, ?1, ?2, ?3 FROM (VALUES ",
+                    count,
+                    1,
+                    4,
+                ),
+                .params = params,
+            });
+            at += count;
+        }
+
+        try statements.append(a, .{
+            .sql = "INSERT INTO dream_state (source_type, source_id, dreamed_at, scan_version) VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ','now'), ?3) " ++
+                "ON CONFLICT(source_type, source_id) DO UPDATE SET scan_version = excluded.scan_version;",
+            .params = try a.dupe(relational.Value, &.{ .{ .text = source_name }, .{ .integer = source_id }, .{ .integer = topics_mod.names_version } }),
+        });
+        try statements.append(a, .{ .sql = delete_empty_topics_sql });
+
+        if (statements.items.len > relational.max_exec_statements) return error.TooManyChunks;
+        const outcome = self.db.exec(statements.items);
+        // The write may have added or removed topics, and the cache is stale
+        // either way.
+        self.clearTopicNames();
+        if (outcome != .ok) return error.SqliteWriteFailed;
+        return .written;
+    }
+
+    /// The decrypted names of every topic, built on first use.
+    fn topicNames(self: *Store) !*const topics_mod.NameCache {
+        if (self.topic_names) |*cache| return cache;
+        var cache = topics_mod.NameCache.init(self.allocator);
+        errdefer cache.deinit();
+        try self.fillTopicNames(&cache, false);
+        try self.fillTopicNames(&cache, true);
+        self.topic_names = cache;
+        return &self.topic_names.?;
+    }
+
+    /// Read every topic name, or every other name, into `cache`, a page at a
+    /// time. A topic's names go in before any other name, so a name wins over an
+    /// other name that spells the same.
+    fn fillTopicNames(self: *Store, cache: *topics_mod.NameCache, comptime aliases: bool) !void {
+        const sql = if (aliases)
+            "SELECT topic_alias.id AS id, topic_alias.topic_id AS topic_id, topic_alias.alias AS text, topic.hidden AS hidden " ++
+                "FROM topic_alias JOIN topic ON topic.id = topic_alias.topic_id WHERE topic_alias.id > ?1 ORDER BY topic_alias.id LIMIT ?2;"
+        else
+            "SELECT id, id AS topic_id, name AS text, hidden FROM topic WHERE id > ?1 ORDER BY id LIMIT ?2;";
+        var last_id: i64 = 0;
+        while (true) {
+            var rows = TopicNameRows.init(self.allocator);
+            defer rows.deinit();
+            const outcome = self.db.query(sql, &.{ .{ .integer = last_id }, .{ .integer = topic_name_page_rows } }, &rows, TopicNameRows.collect);
+            if (outcome != .ok) return error.SqliteQueryFailed;
+            if (rows.failed) return error.SqlitePageFailed;
+            if (rows.rows.items.len == 0) break;
+            for (rows.rows.items) |row| {
+                last_id = row.id;
+                var aad_buf: [80]u8 = undefined;
+                const aad = if (aliases) vault_mod.aadTopicAlias(&aad_buf, row.id) else vault_mod.aadTopicName(&aad_buf, row.id);
+                const name = try self.decryptFromStorage(aad, row.text);
+                defer self.allocator.free(name);
+                try cache.put(name, row.topic_id, row.hidden != 0);
+            }
+        }
+    }
+
+    /// The highest topic id Sage has given out, which no topic is given again.
+    fn topicLastId(self: *Store) !i64 {
+        return self.countDataRows("SELECT last_id AS n FROM topic_id_counter WHERE slot = 1;");
+    }
+
     /// Newest `dreamed_at` across every source, or null when nothing has
     /// been dreamed. Caller frees a non-null slice via the store allocator.
     pub fn lastDreamedAt(self: *Store) !?[]u8 {
@@ -4493,7 +4777,8 @@ pub const Store = struct {
     }
 
     /// Decrypt chat events and keep user/assistant text. Caller frees
-    /// `date`, `text`, `user_text`, and `recent` via the store allocator.
+    /// `date`, `mentioned_on`, `text`, `user_text`, and `recent` via the store
+    /// allocator.
     pub fn loadConversationText(self: *Store, id: i64) !ConversationText {
         var meta = ChatRows.init(self.allocator);
         defer meta.deinit();
@@ -4518,13 +4803,16 @@ pub const Store = struct {
         errdefer user_out.deinit(self.allocator);
         var recent_ring = RecentMessages.init(self.allocator);
         defer recent_ring.deinit();
+        // The time of the newest User message that has one.
+        var newest_user_at: [24]u8 = undefined;
+        var newest_user_len: usize = 0;
 
         var last_seq: i64 = -1;
         while (true) {
             var event_rows = ChatEventRows.init(self.allocator);
             defer event_rows.deinit();
             const outcome = self.db.query(
-                "SELECT seq, event FROM chat_event WHERE conversation_id = ?1 AND seq > ?2 ORDER BY seq LIMIT 32;",
+                "SELECT seq, event, saved_at FROM chat_event WHERE conversation_id = ?1 AND seq > ?2 ORDER BY seq LIMIT 32;",
                 &.{ .{ .integer = id }, .{ .integer = last_seq } },
                 &event_rows,
                 ChatEventRows.collect,
@@ -4538,9 +4826,19 @@ pub const Store = struct {
                 const aad = chatEventAad(&aad_buf, id, event_row.seq);
                 const plaintext = try self.decryptFromStorage(aad, event_row.event);
                 defer self.allocator.free(plaintext);
-                try appendTranscriptEvent(&out, &user_out, &recent_ring, self.allocator, plaintext);
+                const from_user = try appendTranscriptEvent(&out, &user_out, &recent_ring, self.allocator, plaintext);
+                if (from_user and event_row.saved_at.len == newest_user_at.len) {
+                    @memcpy(&newest_user_at, event_row.saved_at);
+                    newest_user_len = newest_user_at.len;
+                }
             }
         }
+
+        const mentioned_on = try self.allocator.dupe(u8, if (newest_user_len > 0)
+            localDayOfInstant(newest_user_at[0..newest_user_len], &day_buf)
+        else
+            date);
+        errdefer self.allocator.free(mentioned_on);
 
         const recent = try recent_ring.format();
         errdefer self.allocator.free(recent);
@@ -4548,6 +4846,7 @@ pub const Store = struct {
         errdefer self.allocator.free(text);
         return .{
             .date = date,
+            .mentioned_on = mentioned_on,
             .recent = recent,
             .text = text,
             .title_locked = title_locked,
@@ -5365,6 +5664,12 @@ pub const Store = struct {
             \\  WHERE (length(event) > 0 AND substr(event, 1, length(?1)) <> ?1)
             \\     OR (length(origin_text) > 0 AND substr(origin_text, 1, length(?1)) <> ?1)
             \\  UNION ALL
+            \\  SELECT 1 FROM topic
+            \\  WHERE length(name) > 0 AND substr(name, 1, length(?1)) <> ?1
+            \\  UNION ALL
+            \\  SELECT 1 FROM topic_alias
+            \\  WHERE length(alias) > 0 AND substr(alias, 1, length(?1)) <> ?1
+            \\  UNION ALL
             \\  SELECT 1 FROM agent_instruction
             \\  WHERE key = 'user' AND length(value) > 0
             \\    AND substr(value, 1, length(?1)) <> ?1
@@ -5657,6 +5962,9 @@ pub const Store = struct {
             }
         }
 
+        try self.rewriteTopicNames(v, encrypting, false);
+        try self.rewriteTopicNames(v, encrypting, true);
+
         {
             var rows = KvRows.init(self.allocator);
             defer rows.deinit();
@@ -5676,6 +5984,42 @@ pub const Store = struct {
                 const write_outcome = self.db.exec(&.{.{
                     .sql = "UPDATE agent_instruction SET value = ?1 WHERE key = ?2;",
                     .params = &.{ .{ .text = new_value }, .{ .text = row.key } },
+                }});
+                if (write_outcome != .ok) return error.SqliteWriteFailed;
+            }
+        }
+    }
+
+    /// The encryption walk for topic names, or for their other names, 32 rows at
+    /// a time. Each row's label names its id, so a ciphertext moved to another
+    /// row does not open.
+    fn rewriteTopicNames(self: *Store, v: *vault_mod.Vault, encrypting: bool, comptime aliases: bool) !void {
+        const select_sql = if (aliases)
+            "SELECT id, topic_id, alias AS text, 0 AS hidden FROM topic_alias WHERE id > ?1 ORDER BY id LIMIT 32;"
+        else
+            "SELECT id, id AS topic_id, name AS text, hidden FROM topic WHERE id > ?1 ORDER BY id LIMIT 32;";
+        const update_sql = if (aliases)
+            "UPDATE topic_alias SET alias = ?1 WHERE id = ?2;"
+        else
+            "UPDATE topic SET name = ?1 WHERE id = ?2;";
+        var last_id: i64 = 0;
+        while (true) {
+            var rows = TopicNameRows.init(self.allocator);
+            defer rows.deinit();
+            const outcome = self.db.query(select_sql, &.{.{ .integer = last_id }}, &rows, TopicNameRows.collect);
+            if (outcome != .ok) return error.SqliteQueryFailed;
+            if (rows.failed) return error.SqlitePageFailed;
+            if (rows.rows.items.len == 0) break;
+            for (rows.rows.items) |row| {
+                last_id = row.id;
+                var aad_buf: [80]u8 = undefined;
+                const aad = if (aliases) vault_mod.aadTopicAlias(&aad_buf, row.id) else vault_mod.aadTopicName(&aad_buf, row.id);
+                const new_text = try rewriteField(self.allocator, v, encrypting, aad, row.text);
+                defer self.allocator.free(new_text);
+                if (std.mem.eql(u8, new_text, row.text)) continue;
+                const write_outcome = self.db.exec(&.{.{
+                    .sql = update_sql,
+                    .params = &.{ .{ .text = new_text }, .{ .integer = row.id } },
                 }});
                 if (write_outcome != .ok) return error.SqliteWriteFailed;
             }
@@ -6306,20 +6650,22 @@ fn appendLabeledMessage(
 }
 
 /// Adds a User or Sage message event to the transcript in `out`, and a User
-/// message to `user_out` as well. Any other event adds nothing.
+/// message to `user_out` as well. Any other event adds nothing. Returns true
+/// for a User message.
 fn appendTranscriptEvent(
     out: *std.ArrayList(u8),
     user_out: *std.ArrayList(u8),
     recent: *RecentMessages,
     allocator: std.mem.Allocator,
     raw: []const u8,
-) !void {
-    var parsed = std.json.parseFromSlice(std.json.Value, allocator, raw, .{ .allocate = .alloc_always }) catch return;
+) !bool {
+    var parsed = std.json.parseFromSlice(std.json.Value, allocator, raw, .{ .allocate = .alloc_always }) catch return false;
     defer parsed.deinit();
-    const extracted = readChatEventText(parsed.value) orelse return;
+    const extracted = readChatEventText(parsed.value) orelse return false;
     try appendLabeledMessage(out, allocator, extracted.role, extracted.text);
     if (extracted.role == .user) try appendLabeledMessage(user_out, allocator, .user, extracted.text);
     try recent.push(extracted.role, extracted.text);
+    return extracted.role == .user;
 }
 
 const ChatEventMessage = struct { role: ChatEventRole, text: []u8 };
@@ -6730,12 +7076,30 @@ const ChatEmbedRewriteRows = struct {
     }
 };
 
-/// What Dream would work through. `?1` is 1 when memory is enabled. The list
-/// and the count read the same rows, so the sidebar dot matches a run.
-const dream_pending_select =
+/// The condition for a source the names step has not read, or read before the
+/// current `topics.names_version`. A source with no `dream_state` row is
+/// pending for extraction already, so the NULL this gives it does not matter.
+const names_pending_sql = std.fmt.comptimePrint("dream_state.scan_version < {d}", .{topics_mod.names_version});
+
+/// What Dream would work through. `?1` is 1 in a memory build, where a source
+/// whose `scan_version` is below `topics.names_version` is pending too. The
+/// list and the count read the same rows, so the sidebar dot matches a run.
+///
+/// `needs_names` is 1 for a source with a names step to run: one pending for
+/// extraction, whose text an edit changed, and one the step has not read. It is
+/// 0 whenever `?1` is 0. A source that is pending only for `scan_version` has
+/// `needs_memory_extraction` 0, so the step runs alone and the source's
+/// memories stay as they are.
+const dream_pending_select = std.fmt.comptimePrint(dream_pending_template, .{names_pending_sql});
+
+const dream_pending_template =
     \\SELECT 'entry' AS source_type, journal_entry.id AS source_id,
     \\  CASE WHEN dream_state.dreamed_at IS NULL OR dream_state.dreamed_at < journal_entry.updated_at
-    \\    THEN 1 ELSE 0 END AS needs_memory_extraction
+    \\    THEN 1 ELSE 0 END AS needs_memory_extraction,
+    \\  CASE WHEN ?1 = 1 AND (dream_state.dreamed_at IS NULL
+    \\    OR dream_state.dreamed_at < journal_entry.updated_at
+    \\    OR {0s})
+    \\    THEN 1 ELSE 0 END AS needs_names
     \\FROM journal_entry
     \\LEFT JOIN dream_state
     \\  ON dream_state.source_type = 'entry'
@@ -6749,6 +7113,7 @@ const dream_pending_select =
     \\) emb ON emb.entry_id = journal_entry.id
     \\WHERE dream_state.dreamed_at IS NULL
     \\   OR dream_state.dreamed_at < journal_entry.updated_at
+    \\   OR (?1 = 1 AND {0s})
     \\   OR (journal_entry.word_count > 0 AND (
     \\     entry_summary.summarized_at IS NULL
     \\     OR entry_summary.summarized_at < journal_entry.updated_at
@@ -6758,7 +7123,11 @@ const dream_pending_select =
     \\UNION ALL
     \\SELECT 'conversation' AS source_type, chat_conversation.id AS source_id,
     \\  CASE WHEN dream_state.dreamed_at IS NULL OR dream_state.dreamed_at < chat_conversation.updated_at
-    \\    THEN 1 ELSE 0 END AS needs_memory_extraction
+    \\    THEN 1 ELSE 0 END AS needs_memory_extraction,
+    \\  CASE WHEN ?1 = 1 AND (dream_state.dreamed_at IS NULL
+    \\    OR dream_state.dreamed_at < chat_conversation.updated_at
+    \\    OR {0s})
+    \\    THEN 1 ELSE 0 END AS needs_names
     \\FROM chat_conversation
     \\LEFT JOIN dream_state
     \\  ON dream_state.source_type = 'conversation'
@@ -6769,6 +7138,7 @@ const dream_pending_select =
     \\  ON chat_index_state.conversation_id = chat_conversation.id
     \\WHERE dream_state.dreamed_at IS NULL
     \\   OR dream_state.dreamed_at < chat_conversation.updated_at
+    \\   OR (?1 = 1 AND {0s})
     \\   OR (EXISTS (
     \\     SELECT 1 FROM chat_event
     \\     WHERE chat_event.conversation_id = chat_conversation.id
@@ -6794,13 +7164,115 @@ fn dreamSourceRank(source: DreamSource) i64 {
 
 const dream_source_rank_sql = "CASE source_type WHEN 'entry' THEN 0 ELSE 1 END";
 
-/// One batch of `dream_pending_select` after a source. Parameters: ?1 the
-/// rank of the last source read (-1 for none) and ?2 its id.
+/// One batch of `dream_pending_select` after a source. Parameters: ?1 is 1 in
+/// a memory build, ?2 the rank of the last source read (-1 for none), and ?3
+/// its id.
 const dream_pending_batch_sql = std.fmt.comptimePrint(
-    "SELECT source_type, source_id, needs_memory_extraction FROM (\n{s}\n)\n" ++
-        "WHERE ({s}, source_id) > (?1, ?2)\nORDER BY {s}, source_id LIMIT {d};",
+    "SELECT source_type, source_id, needs_memory_extraction, needs_names FROM (\n{s}\n)\n" ++
+        "WHERE ({s}, source_id) > (?2, ?3)\nORDER BY {s}, source_id LIMIT {d};",
     .{ dream_pending_select, dream_source_rank_sql, dream_source_rank_sql, dream_pending_limit },
 );
+
+/// Whether `Store.replaceMentions` wrote or dropped the names.
+pub const MentionWrite = enum { written, stale };
+
+/// The most new topics, or other names, one statement inserts. Each takes three
+/// values, and a statement binds at most 64.
+const topic_rows_per_statement: usize = 21;
+/// The most mentions one statement inserts. Three values are shared.
+const mention_rows_per_statement: usize = 60;
+const topic_name_page_rows: i64 = 256;
+
+const delete_source_mentions_sql = "DELETE FROM topic_mention WHERE source_type = ?1 AND source_id = ?2;";
+/// A Dream topic that no source mentions any more is deleted, with its other
+/// names. A topic that is pinned or hidden, or that a person made, stays.
+const delete_empty_topics_sql =
+    "DELETE FROM topic WHERE origin = 'dream' AND pinned = 0 AND hidden = 0 " ++
+    "AND NOT EXISTS (SELECT 1 FROM topic_mention WHERE topic_mention.topic_id = topic.id);";
+
+/// `prefix`, then `rows` rows of `columns` numbered parameters starting at
+/// `first`, then the closing parenthesis and semicolon. `prefix` ends with
+/// `VALUES ` and opens the sub-select that `)` closes.
+fn valuesInsertSql(a: std.mem.Allocator, prefix: []const u8, rows: usize, columns: usize, first: usize) ![]u8 {
+    var sql = std.ArrayList(u8).empty;
+    try sql.appendSlice(a, prefix);
+    var next = first;
+    for (0..rows) |row| {
+        if (row > 0) try sql.append(a, ',');
+        try sql.append(a, '(');
+        for (0..columns) |column| {
+            if (column > 0) try sql.append(a, ',');
+            var number: [16]u8 = undefined;
+            try sql.appendSlice(a, try std.fmt.bufPrint(&number, "?{d}", .{next}));
+            next += 1;
+        }
+        try sql.append(a, ')');
+    }
+    try sql.appendSlice(a, ");");
+    return sql.toOwnedSlice(a);
+}
+
+/// Topic names and other names, one row each: `id` of the row, `topic_id` of
+/// its topic, `text` as stored, and whether the topic is `hidden`.
+const TopicNameRows = struct {
+    allocator: std.mem.Allocator,
+    rows: std.ArrayList(Row) = .empty,
+    failed: bool = false,
+
+    const Row = struct {
+        id: i64 = 0,
+        topic_id: i64 = 0,
+        hidden: i64 = 0,
+        text: []u8 = &.{},
+    };
+
+    fn init(allocator: std.mem.Allocator) TopicNameRows {
+        return .{ .allocator = allocator };
+    }
+
+    fn deinit(self: *TopicNameRows) void {
+        for (self.rows.items) |row| {
+            if (row.text.len > 0) self.allocator.free(row.text);
+        }
+        self.rows.deinit(self.allocator);
+    }
+
+    fn collect(context: *anyopaque, bytes: []const u8) void {
+        const self: *TopicNameRows = @ptrCast(@alignCast(context));
+        self.appendPage(bytes) catch {
+            self.failed = true;
+        };
+    }
+
+    fn appendPage(self: *TopicNameRows, bytes: []const u8) !void {
+        var at: usize = 0;
+        const column_count = try readU32(bytes, &at);
+        const row_count = try readU32(bytes, &at);
+        var names: [8][]const u8 = undefined;
+        if (column_count > names.len) return error.TooManyColumns;
+        for (0..column_count) |index| {
+            names[index] = try readBytes(bytes, &at);
+        }
+        for (0..row_count) |_| {
+            var row: Row = .{};
+            errdefer if (row.text.len > 0) self.allocator.free(row.text);
+            for (0..column_count) |index| {
+                const cell = try readCell(bytes, &at);
+                const name = names[index];
+                if (std.mem.eql(u8, name, "id")) {
+                    row.id = cellInteger(cell);
+                } else if (std.mem.eql(u8, name, "topic_id")) {
+                    row.topic_id = cellInteger(cell);
+                } else if (std.mem.eql(u8, name, "hidden")) {
+                    row.hidden = cellInteger(cell);
+                } else if (std.mem.eql(u8, name, "text")) {
+                    row.text = try dupeCell(self.allocator, cell);
+                }
+            }
+            try self.rows.append(self.allocator, row);
+        }
+    }
+};
 
 const DreamPendingRows = struct {
     allocator: std.mem.Allocator,
@@ -6841,6 +7313,7 @@ const DreamPendingRows = struct {
             var source: ?DreamSource = null;
             var id: i64 = 0;
             var needs_memory_extraction = false;
+            var needs_names = false;
             for (0..column_count) |index| {
                 const cell = try readCell(bytes, &at);
                 const name = names[index];
@@ -6854,6 +7327,8 @@ const DreamPendingRows = struct {
                     id = cellInteger(cell);
                 } else if (std.mem.eql(u8, name, "needs_memory_extraction")) {
                     needs_memory_extraction = cellInteger(cell) != 0;
+                } else if (std.mem.eql(u8, name, "needs_names")) {
+                    needs_names = cellInteger(cell) != 0;
                 }
             }
             if (source) |kind| {
@@ -6861,6 +7336,7 @@ const DreamPendingRows = struct {
                     .source = kind,
                     .id = id,
                     .needs_memory_extraction = needs_memory_extraction,
+                    .needs_names = needs_names,
                 });
             }
         }
@@ -7182,6 +7658,9 @@ const ChatEventRows = struct {
         conversation_id: i64 = 0,
         seq: i64 = 0,
         event: []u8 = &.{},
+        /// Only a query that selects `saved_at` fills this. It is empty for an
+        /// event saved before `saved_at` existed.
+        saved_at: []u8 = &.{},
     };
 
     fn init(allocator: std.mem.Allocator) ChatEventRows {
@@ -7191,6 +7670,7 @@ const ChatEventRows = struct {
     fn deinit(self: *ChatEventRows) void {
         for (self.rows.items) |row| {
             if (row.event.len > 0) self.allocator.free(row.event);
+            if (row.saved_at.len > 0) self.allocator.free(row.saved_at);
         }
         self.rows.deinit(self.allocator);
     }
@@ -7215,6 +7695,7 @@ const ChatEventRows = struct {
             var row: Row = .{};
             errdefer {
                 if (row.event.len > 0) self.allocator.free(row.event);
+                if (row.saved_at.len > 0) self.allocator.free(row.saved_at);
             }
             for (0..column_count) |index| {
                 const cell = try readCell(bytes, &at);
@@ -7225,6 +7706,8 @@ const ChatEventRows = struct {
                     row.seq = cellInteger(cell);
                 } else if (std.mem.eql(u8, name, "event")) {
                     row.event = try dupeCell(self.allocator, cell);
+                } else if (std.mem.eql(u8, name, "saved_at")) {
+                    row.saved_at = try dupeCell(self.allocator, cell);
                 }
             }
             try self.rows.append(self.allocator, row);
@@ -8459,7 +8942,7 @@ test "deleteEmbeddings removes only the four journal and chat indexes" {
         try store.dataCounts(&output),
     );
 
-    const pending = try store.listPendingDream();
+    const pending = try store.listPendingDream(false);
     defer store.allocator.free(pending);
     var found_index_only_entry = false;
     for (pending) |item| {
@@ -9827,7 +10310,7 @@ test "memory mode reset removes chats and memories but preserves journal indexes
     try std.testing.expect(!(try store.entryEmbeddingsStale(1)));
     try std.testing.expect(!(try store.entrySummaryStale(1)));
 
-    const pending_before_enable = try store.listPendingDream();
+    const pending_before_enable = try store.listPendingDream(false);
     defer store.allocator.free(pending_before_enable);
     for (pending_before_enable) |item| {
         try std.testing.expect(!(item.source == .entry and item.id == 1));
@@ -9835,7 +10318,7 @@ test "memory mode reset removes chats and memories but preserves journal indexes
     }
 
     try store.refreshMemoryExtractions();
-    const pending_after_enable = try store.listPendingDream();
+    const pending_after_enable = try store.listPendingDream(true);
     defer store.allocator.free(pending_after_enable);
     try std.testing.expectEqual(@as(usize, 3), pending_after_enable.len);
     try std.testing.expect(!(try store.entryEmbeddingsStale(1)));
@@ -10183,7 +10666,7 @@ test "encrypted replaceSummary stores ciphertext" {
 test "listPendingDream includes seed entries and skips after indexes and Dream are current" {
     var store = try testStore();
     defer store.deinit();
-    const pending = try store.listPendingDream();
+    const pending = try store.listPendingDream(false);
     defer store.allocator.free(pending);
     try std.testing.expectEqual(@as(usize, 3), pending.len);
     try std.testing.expect(try store.entryEmbeddingsStale(1));
@@ -10201,7 +10684,7 @@ test "listPendingDream includes seed entries and skips after indexes and Dream a
     try store.replaceSummary(1, "A morning walk.", &vector, "qwen3:8b", "nomic-embed-text:v1.5");
     try store.markDreamed(.entry, 1);
 
-    const after = try store.listPendingDream();
+    const after = try store.listPendingDream(false);
     defer store.allocator.free(after);
     try std.testing.expectEqual(@as(usize, 2), after.len);
     for (after) |item| {
@@ -10212,13 +10695,13 @@ test "listPendingDream includes seed entries and skips after indexes and Dream a
 test "countPendingDream matches listPendingDream" {
     var store = try testStore();
     defer store.deinit();
-    const pending = try store.listPendingDream();
+    const pending = try store.listPendingDream(false);
     defer store.allocator.free(pending);
-    try std.testing.expectEqual(pending.len, try store.countPendingDream());
+    try std.testing.expectEqual(pending.len, try store.countPendingDream(false));
     try store.markDreamed(.entry, 1);
-    const after = try store.listPendingDream();
+    const after = try store.listPendingDream(false);
     defer store.allocator.free(after);
-    try std.testing.expectEqual(after.len, try store.countPendingDream());
+    try std.testing.expectEqual(after.len, try store.countPendingDream(false));
 }
 
 test "listPendingDream still answers when more sources are pending than the store returns" {
@@ -10234,10 +10717,10 @@ test "listPendingDream still answers when more sources are pending than the stor
     }) == .ok);
 
     // The count reads every pending source, so the Dream dot stays on.
-    try std.testing.expectEqual(@as(usize, 8203), try store.countPendingDream());
+    try std.testing.expectEqual(@as(usize, 8203), try store.countPendingDream(false));
 
     // A batch is capped, with entries first and then chats by id.
-    const first = try store.listPendingDream();
+    const first = try store.listPendingDream(false);
     defer store.allocator.free(first);
     try std.testing.expectEqual(dream_pending_limit, first.len);
     for (first[0..3]) |item| try std.testing.expectEqual(DreamSource.entry, item.source);
@@ -10246,14 +10729,14 @@ test "listPendingDream still answers when more sources are pending than the stor
     try std.testing.expectEqual(@as(i64, 4093), first[first.len - 1].id);
 
     // Each next batch starts after the last source of the one before.
-    const second = try store.listPendingDreamAfter(first[first.len - 1]);
+    const second = try store.listPendingDreamAfter(first[first.len - 1], false);
     defer store.allocator.free(second);
     try std.testing.expectEqual(dream_pending_limit, second.len);
     try std.testing.expectEqual(@as(i64, 4094), second[0].id);
-    const third = try store.listPendingDreamAfter(second[second.len - 1]);
+    const third = try store.listPendingDreamAfter(second[second.len - 1], false);
     defer store.allocator.free(third);
     try std.testing.expectEqual(@as(usize, 8203 - 2 * dream_pending_limit), third.len);
-    const last = try store.listPendingDreamAfter(third[third.len - 1]);
+    const last = try store.listPendingDreamAfter(third[third.len - 1], false);
     defer store.allocator.free(last);
     try std.testing.expectEqual(@as(usize, 0), last.len);
 }
@@ -10262,16 +10745,16 @@ test "listPendingDreamAfter lists entries before chats whatever their ids" {
     var store = try testStore();
     defer store.deinit();
     _ = try saveChatEvents(&store, "Chat", two_turn_chat);
-    const all = try store.listPendingDream();
+    const all = try store.listPendingDream(false);
     defer store.allocator.free(all);
     try std.testing.expectEqual(@as(usize, 4), all.len);
     try std.testing.expectEqual(DreamSource.entry, all[2].source);
     try std.testing.expectEqual(DreamSource.conversation, all[3].source);
 
-    const after_entry = try store.listPendingDreamAfter(all[0]);
+    const after_entry = try store.listPendingDreamAfter(all[0], false);
     defer store.allocator.free(after_entry);
     try std.testing.expectEqual(@as(usize, 3), after_entry.len);
-    const after_last_entry = try store.listPendingDreamAfter(all[2]);
+    const after_last_entry = try store.listPendingDreamAfter(all[2], false);
     defer store.allocator.free(after_last_entry);
     try std.testing.expectEqual(@as(usize, 1), after_last_entry.len);
     try std.testing.expectEqual(DreamSource.conversation, after_last_entry[0].source);
@@ -10289,7 +10772,7 @@ test "listPendingDream schedules stale chat indexes in every build" {
     var output: [256]u8 = undefined;
     _ = try store.deleteEmbeddings(&output);
 
-    const pending = try store.listPendingDream();
+    const pending = try store.listPendingDream(false);
     defer store.allocator.free(pending);
     var found_chat = false;
     for (pending) |item| {
@@ -10313,7 +10796,7 @@ test "listPendingDream skips index-only entries without text" {
     var output: [256]u8 = undefined;
     _ = try store.deleteEmbeddings(&output);
 
-    const pending = try store.listPendingDream();
+    const pending = try store.listPendingDream(false);
     defer store.allocator.free(pending);
     for (pending) |item| {
         try std.testing.expect(!(item.source == .entry and item.id == 4));
@@ -10419,7 +10902,7 @@ test "commitDreamMemory replaces the same source instead of appending" {
     try std.testing.expect(std.mem.indexOf(u8, event_writer.buffered(), "Sat down") != null);
     try std.testing.expect(std.mem.indexOf(u8, event_writer.buffered(), "Walked") == null);
 
-    const pending = try store.listPendingDream();
+    const pending = try store.listPendingDream(false);
     defer store.allocator.free(pending);
     var found_index_only_entry = false;
     for (pending) |item| {
@@ -10833,6 +11316,7 @@ test "loadConversationText keeps user and assistant text" {
     const loaded = try store.loadConversationText(1);
     defer {
         store.allocator.free(loaded.date);
+        store.allocator.free(loaded.mentioned_on);
         store.allocator.free(loaded.text);
         store.allocator.free(loaded.user_text);
         store.allocator.free(loaded.recent);
@@ -10856,6 +11340,7 @@ test "loadConversationText keeps each User message and no Sage message in user_t
     const loaded = try store.loadConversationText(id);
     defer {
         store.allocator.free(loaded.date);
+        store.allocator.free(loaded.mentioned_on);
         store.allocator.free(loaded.text);
         store.allocator.free(loaded.user_text);
         store.allocator.free(loaded.recent);
@@ -10882,6 +11367,7 @@ test "loadConversationText gives no user_text for a chat of Sage lines alone" {
     const loaded = try store.loadConversationText(id);
     defer {
         store.allocator.free(loaded.date);
+        store.allocator.free(loaded.mentioned_on);
         store.allocator.free(loaded.text);
         store.allocator.free(loaded.user_text);
         store.allocator.free(loaded.recent);
@@ -10935,6 +11421,7 @@ test "loadConversationText recent keeps the last four messages" {
     const loaded = try store.loadConversationText(1);
     defer {
         store.allocator.free(loaded.date);
+        store.allocator.free(loaded.mentioned_on);
         store.allocator.free(loaded.text);
         store.allocator.free(loaded.user_text);
         store.allocator.free(loaded.recent);
@@ -11454,6 +11941,7 @@ test "search, get_chat, and Dream read eve 1.0 events" {
     const loaded = try store.loadConversationText(id);
     defer {
         store.allocator.free(loaded.date);
+        store.allocator.free(loaded.mentioned_on);
         store.allocator.free(loaded.text);
         store.allocator.free(loaded.user_text);
         store.allocator.free(loaded.recent);
@@ -12030,7 +12518,7 @@ test "deleteAllData wipes dreamed memory tables" {
     var writer = std.Io.Writer.fixed(&profile_out);
     try store.listProfile(200, &writer);
     try std.testing.expectEqualStrings("{\"facts\":[]}", writer.buffered());
-    const pending = try store.listPendingDream();
+    const pending = try store.listPendingDream(false);
     defer store.allocator.free(pending);
     try std.testing.expectEqual(@as(usize, 0), pending.len);
 }
@@ -13084,7 +13572,7 @@ test "embeddings.pending lists a summary from an older version and Dream does no
     try std.testing.expect(std.mem.indexOf(u8, json, "\"summaryIds\":[2]") != null);
     // The text is current, so neither a summary nor Dream is due for it.
     try std.testing.expect(!(try store.entrySummaryStale(2)));
-    const pending = try store.listPendingDream();
+    const pending = try store.listPendingDream(false);
     defer store.allocator.free(pending);
     for (pending) |item| try std.testing.expect(!(item.source == .entry and item.id == 2));
     try std.testing.expectEqual(@as(usize, 2), pending.len);
@@ -13381,6 +13869,7 @@ test "loadConversationText names the day the chat was created" {
     const loaded = try store.loadConversationText(id);
     defer {
         store.allocator.free(loaded.date);
+        store.allocator.free(loaded.mentioned_on);
         store.allocator.free(loaded.text);
         store.allocator.free(loaded.user_text);
         store.allocator.free(loaded.recent);
@@ -14107,5 +14596,634 @@ test "search-bench: one search of 5,000 entries and 2,000 chat messages with enc
     std.debug.print("\n{s}", .{report.items});
     if (std.testing.environ.getPosix("SAGE_SEARCH_BENCH_OUT")) |path| {
         try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = report.items });
+    }
+}
+
+// --- Topics, other names, and mentions ---
+
+fn namedTopic(name: []const u8, kind: topics_mod.Kind, also: []const []const u8) topics_mod.FoundName {
+    return .{ .name = name, .kind = kind, .also = also };
+}
+
+/// An entry with no counted words, so it has no embedding or summary work and
+/// the only Dream work it can have is the names step. `updated_at` is long ago.
+fn insertWordlessEntry(store: *Store, id: i64, body: []const u8) !void {
+    const outcome = store.db.exec(&.{.{
+        .sql = "INSERT INTO journal_entry (id, entry_date, title, body, word_count, updated_at) VALUES (?1, '2026-09-01', 'Entry', ?2, 0, '2026-09-01T10:00:00.000Z');",
+        .params = &.{ .{ .integer = id }, .{ .text = body } },
+    }});
+    if (outcome != .ok) return error.SqliteWriteFailed;
+}
+
+fn insertBareChat(store: *Store, id: i64) !void {
+    const outcome = store.db.exec(&.{.{
+        .sql = "INSERT INTO chat_conversation (id, title, events, created_at, updated_at) VALUES (?1, 'Chat', '', '2026-09-01T10:00:00.000Z', '2026-09-01T10:00:00.000Z');",
+        .params = &.{.{ .integer = id }},
+    }});
+    if (outcome != .ok) return error.SqliteWriteFailed;
+}
+
+/// What a Dream job does with its names: read the source's time, then write.
+fn writeNamesFor(store: *Store, source: DreamSource, id: i64, day: []const u8, names: []const topics_mod.FoundName) !MentionWrite {
+    const stamp = try store.sourceUpdatedAt(source, id);
+    defer store.allocator.free(stamp);
+    return store.replaceMentions(source, id, stamp, day, names);
+}
+
+fn countMentions(store: *Store, source: []const u8, id: i64) !i64 {
+    return countSourceRows(store, "SELECT count(*) AS n FROM topic_mention WHERE source_type = ?1 AND source_id = ?2;", source, id);
+}
+
+fn scanVersionOf(store: *Store, source: []const u8, id: i64) !i64 {
+    return countSourceRows(store, "SELECT COALESCE(MAX(scan_version), -1) AS n FROM dream_state WHERE source_type = ?1 AND source_id = ?2;", source, id);
+}
+
+test "migration 28 adds the topic tables and a scan version to the Dream state that exists" {
+    var store = try upgradedStoreFrom(27, &.{
+        "INSERT INTO dream_state (source_type, source_id, dreamed_at) VALUES ('entry', 1, '2026-09-01T00:00:00.000Z');",
+    });
+    defer store.deinit();
+
+    // The Dream state a journal already has is unread by the names step.
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM dream_state WHERE scan_version = 0;"));
+    for ([_][]const u8{ "topic", "topic_alias", "topic_mention", "topic_id_counter" }) |table| {
+        var sql_buf: [128]u8 = undefined;
+        const sql = try std.fmt.bufPrint(&sql_buf, "SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = '{s}';", .{table});
+        try std.testing.expectEqual(@as(i64, 1), try store.countDataRows(sql));
+    }
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM sqlite_master WHERE type = 'index' AND name = 'topic_mention_source';"));
+    try std.testing.expectEqual(@as(i64, 0), try store.topicLastId());
+
+    // A topic id is never given out twice, whatever happens to the topic.
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "INSERT INTO topic (id, kind, name, origin) VALUES (1, 'person', 'Priya', 'dream');" }}) == .ok);
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "INSERT INTO topic (id, kind, name, origin) VALUES (7, 'place', 'Austin', 'dream');" }}) == .ok);
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "DELETE FROM topic;" }}) == .ok);
+    try std.testing.expectEqual(@as(i64, 7), try store.topicLastId());
+    // The new columns have the defaults the code relies on.
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "INSERT INTO topic (kind, name, origin) VALUES ('pet', 'Biscuit', 'user');" }}) == .ok);
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM topic WHERE pinned = 0 AND hidden = 0 AND version = 0 AND changed_at IS NOT NULL AND created_at IS NOT NULL;"));
+}
+
+test "a topic's other names and mentions leave with the topic" {
+    var store = try upgradedStoreFrom(27, &.{});
+    defer store.deinit();
+    try std.testing.expect(store.db.exec(&.{
+        .{ .sql = "INSERT INTO topic (id, kind, name, origin) VALUES (1, 'person', 'Daniel', 'dream');" },
+        .{ .sql = "INSERT INTO topic_alias (id, topic_id, alias, origin) VALUES (1, 1, 'Danny', 'dream');" },
+        .{ .sql = "INSERT INTO topic_mention (topic_id, source_type, source_id, mentioned_on) VALUES (1, 'entry', 4, '2026-09-01');" },
+    }) == .ok);
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "DELETE FROM topic WHERE id = 1;" }}) == .ok);
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM topic_alias;"));
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM topic_mention;"));
+}
+
+test "in a memory build a source the names step has not read is pending for names alone" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertWordlessEntry(&store, 1, "Lunch with Priya.");
+    try insertBareChat(&store, 1);
+    try store.markDreamed(.entry, 1);
+    try store.markDreamed(.conversation, 1);
+
+    // A build with memory off has no names to read, so nothing is pending and
+    // the sidebar dot is clear.
+    const off = try store.listPendingDream(false);
+    defer store.allocator.free(off);
+    try std.testing.expectEqual(@as(usize, 0), off.len);
+    try std.testing.expectEqual(@as(usize, 0), try store.countPendingDream(false));
+
+    // A memory build lists both, for the names step only. Their memories are
+    // not extracted again.
+    const on = try store.listPendingDream(true);
+    defer store.allocator.free(on);
+    try std.testing.expectEqual(@as(usize, 2), on.len);
+    for (on) |item| {
+        try std.testing.expect(item.needs_names);
+        try std.testing.expect(!item.needs_memory_extraction);
+    }
+    try std.testing.expectEqual(@as(usize, 2), try store.countPendingDream(true));
+
+    // Reading the names takes a source off the list, in either build.
+    try std.testing.expectEqual(MentionWrite.written, try writeNamesFor(&store, .entry, 1, "2026-09-01", &.{namedTopic("Priya", .person, &.{})}));
+    try std.testing.expectEqual(@as(i64, 1), try scanVersionOf(&store, "entry", 1));
+    try std.testing.expectEqual(@as(usize, 1), try store.countPendingDream(true));
+    try std.testing.expectEqual(MentionWrite.written, try writeNamesFor(&store, .conversation, 1, "2026-09-01", &.{}));
+    try std.testing.expectEqual(@as(usize, 0), try store.countPendingDream(true));
+    const done = try store.listPendingDream(true);
+    defer store.allocator.free(done);
+    try std.testing.expectEqual(@as(usize, 0), done.len);
+}
+
+test "a source that an edit changed gets its names read again along with its extraction" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertWordlessEntry(&store, 1, "Lunch with Priya.");
+    try store.markDreamed(.entry, 1);
+    try std.testing.expectEqual(MentionWrite.written, try writeNamesFor(&store, .entry, 1, "2026-09-01", &.{}));
+    try std.testing.expectEqual(@as(usize, 0), try store.countPendingDream(true));
+
+    // An edit moves updated_at past the Dream time.
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE journal_entry SET updated_at = '2999-01-01T00:00:00.000Z' WHERE id = 1;" }}) == .ok);
+    const on = try store.listPendingDream(true);
+    defer store.allocator.free(on);
+    try std.testing.expectEqual(@as(usize, 1), on.len);
+    try std.testing.expect(on[0].needs_memory_extraction);
+    try std.testing.expect(on[0].needs_names);
+
+    // Without memory the edit is pending as before, and no names are due.
+    const off = try store.listPendingDream(false);
+    defer store.allocator.free(off);
+    try std.testing.expectEqual(@as(usize, 1), off.len);
+    try std.testing.expect(off[0].needs_memory_extraction);
+    try std.testing.expect(!off[0].needs_names);
+}
+
+test "a source never dreamed needs its names too, and a memory-off Dream leaves the names unread" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertWordlessEntry(&store, 1, "Lunch with Priya.");
+    const never = try store.listPendingDream(true);
+    defer store.allocator.free(never);
+    try std.testing.expectEqual(@as(usize, 1), never.len);
+    try std.testing.expect(never[0].needs_memory_extraction);
+    try std.testing.expect(never[0].needs_names);
+
+    // A build with memory off marks the source dreamed and leaves scan_version.
+    try store.markDreamed(.entry, 1);
+    try std.testing.expectEqual(@as(i64, 0), try scanVersionOf(&store, "entry", 1));
+    try std.testing.expectEqual(@as(usize, 0), try store.countPendingDream(false));
+    // So a build that turns memory on without refreshing, as one that finds no
+    // saved mode does, still finds the source and reads its names alone.
+    const on = try store.listPendingDream(true);
+    defer store.allocator.free(on);
+    try std.testing.expectEqual(@as(usize, 1), on.len);
+    try std.testing.expect(!on[0].needs_memory_extraction);
+    try std.testing.expect(on[0].needs_names);
+}
+
+test "a memory refresh and Delete all memories put every source back to unread" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertWordlessEntry(&store, 1, "Lunch with Priya.");
+    try store.markDreamed(.entry, 1);
+    _ = try writeNamesFor(&store, .entry, 1, "2026-09-01", &.{namedTopic("Priya", .person, &.{})});
+    try std.testing.expectEqual(@as(i64, 1), try scanVersionOf(&store, "entry", 1));
+
+    try store.refreshMemoryExtractions();
+    try std.testing.expectEqual(@as(i64, -1), try scanVersionOf(&store, "entry", 1));
+    try std.testing.expectEqual(@as(usize, 1), try store.countPendingDream(true));
+
+    // The row comes back as 0 when the source is dreamed again.
+    try store.markDreamed(.entry, 1);
+    try std.testing.expectEqual(@as(i64, 0), try scanVersionOf(&store, "entry", 1));
+    _ = try writeNamesFor(&store, .entry, 1, "2026-09-01", &.{});
+    var output: [64]u8 = undefined;
+    _ = try store.deleteMemories(&output);
+    try std.testing.expectEqual(@as(i64, -1), try scanVersionOf(&store, "entry", 1));
+}
+
+test "replaceMentions makes a topic for each new name and records what the source mentions" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertWordlessEntry(&store, 1, "Lunch with Priya.");
+    const names = [_]topics_mod.FoundName{
+        namedTopic("Priya", .person, &.{}),
+        namedTopic("Daniel", .person, &.{"Danny"}),
+        namedTopic("Austin", .place, &.{}),
+        namedTopic("Biscuit", .pet, &.{}),
+        namedTopic("Garden Shed", .project, &.{}),
+    };
+    try std.testing.expectEqual(MentionWrite.written, try writeNamesFor(&store, .entry, 1, "2026-09-01", &names));
+
+    try std.testing.expectEqual(@as(i64, 5), try store.countDataRows("SELECT count(*) AS n FROM topic WHERE origin = 'dream' AND pinned = 0 AND hidden = 0;"));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM topic WHERE id = 1 AND name = 'Priya' AND kind = 'person';"));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM topic WHERE id = 3 AND name = 'Austin' AND kind = 'place';"));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM topic WHERE id = 4 AND name = 'Biscuit' AND kind = 'pet';"));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM topic WHERE id = 5 AND name = 'Garden Shed' AND kind = 'project';"));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM topic_alias WHERE topic_id = 2 AND alias = 'Danny' AND origin = 'dream';"));
+    try std.testing.expectEqual(@as(i64, 5), try countMentions(&store, "entry", 1));
+    try std.testing.expectEqual(@as(i64, 5), try store.countDataRows("SELECT count(*) AS n FROM topic_mention WHERE mentioned_on = '2026-09-01';"));
+    try std.testing.expectEqual(@as(i64, 5), try store.topicLastId());
+    try std.testing.expectEqual(@as(i64, 1), try scanVersionOf(&store, "entry", 1));
+    // The write dropped what it read.
+    try std.testing.expect(store.topic_names == null);
+}
+
+test "a name that a topic has by its name or another name is that topic, however it is cased" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertWordlessEntry(&store, 1, "Called Mom.");
+    try insertWordlessEntry(&store, 2, "Mother's day.");
+    try insertWordlessEntry(&store, 3, "Tea with priya.");
+    _ = try writeNamesFor(&store, .entry, 1, "2026-09-01", &.{ namedTopic("Mom", .person, &.{"Mother"}), namedTopic("Priya", .person, &.{}) });
+    try std.testing.expectEqual(@as(i64, 2), try store.countDataRows("SELECT count(*) AS n FROM topic;"));
+
+    // "Mother's" is an other name of Mom, and "priya" is Priya in lower case.
+    _ = try writeNamesFor(&store, .entry, 2, "2026-09-02", &.{namedTopic("Mother's", .person, &.{})});
+    _ = try writeNamesFor(&store, .entry, 3, "2026-09-03", &.{namedTopic("priya", .person, &.{})});
+    try std.testing.expectEqual(@as(i64, 2), try store.countDataRows("SELECT count(*) AS n FROM topic;"));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM topic_mention WHERE topic_id = 1 AND source_id = 2;"));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM topic_mention WHERE topic_id = 2 AND source_id = 3;"));
+    // A name that a topic has as another name stands for that topic even when
+    // the text names the person by something new, and the old topic stays alone.
+    try insertWordlessEntry(&store, 4, "Mom, also Mama.");
+    _ = try writeNamesFor(&store, .entry, 4, "2026-09-04", &.{namedTopic("Mama", .person, &.{"Mother"})});
+    try std.testing.expectEqual(@as(i64, 2), try store.countDataRows("SELECT count(*) AS n FROM topic;"));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM topic_mention WHERE topic_id = 1 AND source_id = 4;"));
+}
+
+test "a hidden topic is not made again and its mention is not recorded" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertWordlessEntry(&store, 1, "Sam came. Priya too.");
+    try std.testing.expect(store.db.exec(&.{
+        .{ .sql = "INSERT INTO topic (id, kind, name, origin, hidden) VALUES (1, 'person', 'Sam', 'dream', 1);" },
+        .{ .sql = "INSERT INTO topic_alias (id, topic_id, alias, origin) VALUES (1, 1, 'Samuel', 'dream');" },
+    }) == .ok);
+
+    const names = [_]topics_mod.FoundName{
+        namedTopic("Sam", .person, &.{}),
+        namedTopic("Samuel", .person, &.{}),
+        namedTopic("Sammy", .person, &.{"Samuel"}),
+        namedTopic("Priya", .person, &.{}),
+    };
+    try std.testing.expectEqual(MentionWrite.written, try writeNamesFor(&store, .entry, 1, "2026-09-01", &names));
+    // Only Priya is new, and only Priya is mentioned. The hidden topic stays.
+    try std.testing.expectEqual(@as(i64, 2), try store.countDataRows("SELECT count(*) AS n FROM topic;"));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM topic WHERE id = 1 AND hidden = 1;"));
+    try std.testing.expectEqual(@as(i64, 1), try countMentions(&store, "entry", 1));
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM topic_mention WHERE topic_id = 1;"));
+    try std.testing.expectEqual(@as(i64, 1), try scanVersionOf(&store, "entry", 1));
+}
+
+test "reading a source again replaces its mentions and deletes the Dream topics nothing mentions" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertWordlessEntry(&store, 1, "Priya and Sam.");
+    try insertWordlessEntry(&store, 2, "Priya again.");
+    _ = try writeNamesFor(&store, .entry, 1, "2026-09-01", &.{ namedTopic("Priya", .person, &.{}), namedTopic("Sam", .person, &.{"Sammy"}) });
+    _ = try writeNamesFor(&store, .entry, 2, "2026-09-02", &.{namedTopic("Priya", .person, &.{})});
+    try std.testing.expectEqual(@as(i64, 2), try store.countDataRows("SELECT count(*) AS n FROM topic;"));
+
+    // The entry is edited, and now names only Priya.
+    _ = try writeNamesFor(&store, .entry, 1, "2026-09-01", &.{namedTopic("Priya", .person, &.{})});
+    try std.testing.expectEqual(@as(i64, 1), try countMentions(&store, "entry", 1));
+    // Sam, whose only mention went, is deleted with his other name.
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM topic;"));
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM topic_alias;"));
+    // Priya keeps her topic and her other source's mention.
+    try std.testing.expectEqual(@as(i64, 2), try store.countDataRows("SELECT count(*) AS n FROM topic_mention WHERE topic_id = 1;"));
+
+    // Naming Sam again makes a new topic, because his id is gone for good.
+    _ = try writeNamesFor(&store, .entry, 1, "2026-09-01", &.{namedTopic("Sam", .person, &.{})});
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM topic WHERE id = 3 AND name = 'Sam';"));
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM topic WHERE id = 2;"));
+}
+
+test "a topic that is pinned, hidden, or a person's own stays when nothing mentions it" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertWordlessEntry(&store, 1, "Words.");
+    try std.testing.expect(store.db.exec(&.{
+        .{ .sql = "INSERT INTO topic (id, kind, name, origin) VALUES (1, 'person', 'Gone', 'dream');" },
+        .{ .sql = "INSERT INTO topic_alias (id, topic_id, alias, origin) VALUES (1, 1, 'Goner', 'dream');" },
+        .{ .sql = "INSERT INTO topic (id, kind, name, origin, pinned) VALUES (2, 'person', 'Pinned', 'dream', 1);" },
+        .{ .sql = "INSERT INTO topic (id, kind, name, origin, hidden) VALUES (3, 'person', 'Hidden', 'dream', 1);" },
+        .{ .sql = "INSERT INTO topic (id, kind, name, origin) VALUES (4, 'person', 'Mine', 'user');" },
+        .{ .sql = "INSERT INTO topic_mention (topic_id, source_type, source_id, mentioned_on) VALUES (1, 'entry', 1, '2026-09-01'), (2, 'entry', 1, '2026-09-01'), (3, 'entry', 1, '2026-09-01'), (4, 'entry', 1, '2026-09-01');" },
+    }) == .ok);
+
+    _ = try writeNamesFor(&store, .entry, 1, "2026-09-01", &.{});
+    try std.testing.expectEqual(@as(i64, 3), try store.countDataRows("SELECT count(*) AS n FROM topic;"));
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM topic WHERE id = 1;"));
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM topic_alias;"));
+    try std.testing.expectEqual(@as(i64, 0), try countMentions(&store, "entry", 1));
+}
+
+test "a stale result is dropped and the source stays pending" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertWordlessEntry(&store, 1, "Priya.");
+    try store.markDreamed(.entry, 1);
+    const started = try store.sourceUpdatedAt(.entry, 1);
+    defer store.allocator.free(started);
+
+    // A save moves updated_at after the job read it.
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE journal_entry SET updated_at = '2999-01-01T00:00:00.000Z' WHERE id = 1;" }}) == .ok);
+    const names = [_]topics_mod.FoundName{namedTopic("Priya", .person, &.{})};
+    try std.testing.expectEqual(MentionWrite.stale, try store.replaceMentions(.entry, 1, started, "2026-09-01", &names));
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM topic;"));
+    try std.testing.expectEqual(@as(i64, 0), try countMentions(&store, "entry", 1));
+    try std.testing.expectEqual(@as(i64, 0), try scanVersionOf(&store, "entry", 1));
+    try std.testing.expectEqual(@as(i64, 0), try store.topicLastId());
+
+    // With the new time the write goes through. A source that is gone has
+    // nothing to write to.
+    try std.testing.expectEqual(MentionWrite.written, try writeNamesFor(&store, .entry, 1, "2026-09-01", &names));
+    try std.testing.expectEqual(MentionWrite.stale, try store.replaceMentions(.entry, 99, started, "2026-09-01", &names));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM topic;"));
+}
+
+test "a stale result leaves the mentions the source already had" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertWordlessEntry(&store, 1, "Priya.");
+    _ = try writeNamesFor(&store, .entry, 1, "2026-09-01", &.{namedTopic("Priya", .person, &.{})});
+    const started = try store.sourceUpdatedAt(.entry, 1);
+    defer store.allocator.free(started);
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE journal_entry SET updated_at = '2999-01-01T00:00:00.000Z' WHERE id = 1;" }}) == .ok);
+    try std.testing.expectEqual(MentionWrite.stale, try store.replaceMentions(.entry, 1, started, "2026-09-01", &.{}));
+    try std.testing.expectEqual(@as(i64, 1), try countMentions(&store, "entry", 1));
+    try std.testing.expectEqual(@as(i64, 1), try scanVersionOf(&store, "entry", 1));
+    // The caller puts the source back to unread, and it is pending again.
+    try store.resetScan(.entry, 1);
+    try std.testing.expectEqual(@as(i64, 0), try scanVersionOf(&store, "entry", 1));
+}
+
+test "one write holds a source that names as many topics as it may" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertWordlessEntry(&store, 1, "Many names.");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var names = std.ArrayList(topics_mod.FoundName).empty;
+    for (0..topics_mod.max_names + 10) |index| {
+        const name = try std.fmt.allocPrint(a, "Person{d}", .{index});
+        const also = try a.alloc([]const u8, 3);
+        for (also, 0..) |*alias, alias_index| alias.* = try std.fmt.allocPrint(a, "Nick{d}x{d}", .{ index, alias_index });
+        try names.append(a, namedTopic(name, .person, also));
+    }
+    try std.testing.expectEqual(MentionWrite.written, try writeNamesFor(&store, .entry, 1, "2026-09-01", names.items));
+    // The cap is 64 topics, each with its three other names, in one exec.
+    try std.testing.expectEqual(@as(i64, topics_mod.max_names), try store.countDataRows("SELECT count(*) AS n FROM topic;"));
+    try std.testing.expectEqual(@as(i64, topics_mod.max_names * 3), try store.countDataRows("SELECT count(*) AS n FROM topic_alias;"));
+    try std.testing.expectEqual(@as(i64, topics_mod.max_names), try countMentions(&store, "entry", 1));
+}
+
+test "the name cache holds every topic, hidden ones too, and is dropped on a write, a delete, and a wipe" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertWordlessEntry(&store, 1, "Priya.");
+    try std.testing.expect(store.db.exec(&.{
+        .{ .sql = "INSERT INTO topic (id, kind, name, origin, hidden) VALUES (1, 'person', 'Sam', 'dream', 1);" },
+        .{ .sql = "INSERT INTO topic_alias (id, topic_id, alias, origin) VALUES (1, 1, 'Sammy', 'dream');" },
+        .{ .sql = "INSERT INTO topic (id, kind, name, origin) VALUES (2, 'person', 'Priya', 'dream');" },
+    }) == .ok);
+    const cache = try store.topicNames();
+    try std.testing.expect(cache.find("sam").?.hidden);
+    try std.testing.expectEqual(@as(i64, 1), cache.find("sammy").?.id);
+    try std.testing.expect(!cache.find("priya").?.hidden);
+    try std.testing.expect(cache.find("nobody") == null);
+    try std.testing.expect(store.topic_names != null);
+
+    store.clearTopicNames();
+    try std.testing.expect(store.topic_names == null);
+
+    _ = try store.topicNames();
+    _ = try writeNamesFor(&store, .entry, 1, "2026-09-01", &.{});
+    try std.testing.expect(store.topic_names == null);
+
+    _ = try store.topicNames();
+    var output: [64]u8 = undefined;
+    _ = try store.delete("{\"id\":1}", &output);
+    try std.testing.expect(store.topic_names == null);
+
+    _ = try store.topicNames();
+    _ = try store.deleteMemories(&output);
+    try std.testing.expect(store.topic_names == null);
+}
+
+fn insertTopicSources(store: *Store) !void {
+    // Priya is in entry 1 and chat 1. Sam is in entry 1 only. Biscuit is in
+    // chat 1 only. A pinned topic, Mine, is in both.
+    try insertWordlessEntry(store, 1, "Words.");
+    try insertWordlessEntry(store, 2, "More words.");
+    try insertBareChat(store, 1);
+    try std.testing.expect(store.db.exec(&.{
+        .{ .sql = "INSERT INTO topic (id, kind, name, origin, pinned) VALUES (50, 'person', 'Mine', 'user', 1);" },
+        .{ .sql = "INSERT INTO topic_mention (topic_id, source_type, source_id, mentioned_on) VALUES (50, 'entry', 1, '2026-09-01'), (50, 'conversation', 1, '2026-09-01');" },
+    }) == .ok);
+    _ = try writeNamesFor(store, .entry, 1, "2026-09-01", &.{ namedTopic("Priya", .person, &.{"Pri"}), namedTopic("Sam", .person, &.{}) });
+    _ = try writeNamesFor(store, .conversation, 1, "2026-09-02", &.{ namedTopic("Priya", .person, &.{}), namedTopic("Biscuit", .pet, &.{}) });
+    // Mine was written over by the two writes above, so put its mentions back.
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "INSERT OR IGNORE INTO topic_mention (topic_id, source_type, source_id, mentioned_on) VALUES (50, 'entry', 1, '2026-09-01'), (50, 'conversation', 1, '2026-09-02');" }}) == .ok);
+}
+
+test "deleting an entry deletes its mentions and the Dream topics only it named" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertTopicSources(&store);
+    try std.testing.expectEqual(@as(i64, 4), try store.countDataRows("SELECT count(*) AS n FROM topic;"));
+
+    var output: [64]u8 = undefined;
+    _ = try store.delete("{\"id\":1}", &output);
+    try std.testing.expectEqual(@as(i64, 0), try countMentions(&store, "entry", 1));
+    // Sam, whom only entry 1 named, is gone. Priya is still in chat 1, Biscuit
+    // is untouched, and the pinned topic stays.
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM topic WHERE name = 'Sam';"));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM topic WHERE name = 'Priya';"));
+    try std.testing.expectEqual(@as(i64, 3), try store.countDataRows("SELECT count(*) AS n FROM topic;"));
+    try std.testing.expectEqual(@as(i64, 3), try countMentions(&store, "conversation", 1));
+}
+
+test "deleting a chat deletes its mentions and the Dream topics only it named" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertTopicSources(&store);
+
+    var output: [128]u8 = undefined;
+    var session: [64]u8 = undefined;
+    _ = try store.chatDelete("{\"id\":1}", &output, &session, false);
+    try std.testing.expectEqual(@as(i64, 0), try countMentions(&store, "conversation", 1));
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM topic WHERE name = 'Biscuit';"));
+    // Priya is still in entry 1, and Sam and the pinned topic are untouched.
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM topic WHERE name = 'Priya';"));
+    try std.testing.expectEqual(@as(i64, 3), try store.countDataRows("SELECT count(*) AS n FROM topic;"));
+    try std.testing.expectEqual(@as(i64, 3), try countMentions(&store, "entry", 1));
+    try std.testing.expect(store.topic_names == null);
+}
+
+test "deleting all entries or all chats deletes those mentions and the Dream topics left empty" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertTopicSources(&store);
+
+    var output: [64]u8 = undefined;
+    _ = try store.deleteEntries(&output);
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM topic_mention WHERE source_type = 'entry';"));
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM topic WHERE name = 'Sam';"));
+    try std.testing.expectEqual(@as(i64, 3), try store.countDataRows("SELECT count(*) AS n FROM topic;"));
+    try std.testing.expectEqual(@as(i64, 3), try store.countDataRows("SELECT count(*) AS n FROM topic_mention WHERE source_type = 'conversation';"));
+
+    _ = try store.deleteConversations(&output);
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM topic_mention;"));
+    // Only the pinned topic is left.
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM topic WHERE name = 'Mine';"));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM topic;"));
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM topic_alias;"));
+}
+
+test "every bulk delete that takes memories clears the topic tables and keeps the id counter" {
+    const wipes = [_]enum { memories, all_data, memory_off }{ .memories, .all_data, .memory_off };
+    for (wipes) |wipe| {
+        var store = try testEmptyStore();
+        defer store.deinit();
+        try insertTopicSources(&store);
+        const last_id = try store.topicLastId();
+        try std.testing.expect(last_id >= 50);
+        try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM topic_alias;"));
+
+        var output: [64]u8 = undefined;
+        switch (wipe) {
+            .memories => _ = try store.deleteMemories(&output),
+            .all_data => _ = try store.deleteAllData(&output),
+            .memory_off => try store.disableMemoriesAndChats(),
+        }
+        // Pinned and hidden topics go too: Delete all memories means all of them.
+        try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM topic;"));
+        try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM topic_alias;"));
+        try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM topic_mention;"));
+        try std.testing.expect(store.topic_names == null);
+        // A topic id is never used again, even after a wipe.
+        try std.testing.expectEqual(last_id, try store.topicLastId());
+    }
+}
+
+test "dataCounts counts visible topics as memories" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try std.testing.expect(store.db.exec(&.{
+        .{ .sql = "INSERT INTO topic (id, kind, name, origin) VALUES (1, 'person', 'Priya', 'dream');" },
+        .{ .sql = "INSERT INTO topic (id, kind, name, origin, hidden) VALUES (2, 'person', 'Sam', 'dream', 1);" },
+    }) == .ok);
+    var output: [256]u8 = undefined;
+    try std.testing.expectEqualStrings(
+        "{\"entries\":0,\"conversations\":0,\"embeddings\":0,\"memories\":1}",
+        try store.dataCounts(&output),
+    );
+}
+
+test "topic names and other names are stored as ciphertext, matched when decrypted, and walked" {
+    var rig: EncRig = undefined;
+    try rig.init("correct horse");
+    defer rig.deinit();
+    const store = &rig.store;
+
+    _ = try writeNamesFor(store, .entry, 1, "2026-08-28", &.{
+        namedTopic("Priya", .person, &.{"Pri"}),
+        namedTopic("Daniel", .person, &.{}),
+    });
+    // The name and the other name are ciphertext on disk, and each opens only
+    // under the label of its own row.
+    {
+        var rows = TopicNameRows.init(std.testing.allocator);
+        defer rows.deinit();
+        try std.testing.expect(store.db.query("SELECT id, id AS topic_id, name AS text, hidden FROM topic ORDER BY id;", &.{}, &rows, TopicNameRows.collect) == .ok);
+        try std.testing.expectEqual(@as(usize, 2), rows.rows.items.len);
+        for (rows.rows.items) |row| {
+            try std.testing.expect(vault_mod.Vault.isEncryptedField(row.text));
+            try std.testing.expect(std.mem.indexOf(u8, row.text, "Priya") == null);
+        }
+        var aad_buf: [80]u8 = undefined;
+        const opened = try rig.vault.decryptField(std.testing.allocator, vault_mod.aadTopicName(&aad_buf, rows.rows.items[0].id), rows.rows.items[0].text);
+        defer std.testing.allocator.free(opened);
+        try std.testing.expectEqualStrings("Priya", opened);
+        var other_buf: [80]u8 = undefined;
+        try std.testing.expectError(error.CorruptField, rig.vault.decryptField(std.testing.allocator, vault_mod.aadTopicName(&other_buf, rows.rows.items[1].id), rows.rows.items[0].text));
+        try std.testing.expectError(error.CorruptField, rig.vault.decryptField(std.testing.allocator, vault_mod.aadTopicAlias(&other_buf, rows.rows.items[0].id), rows.rows.items[0].text));
+    }
+    {
+        var rows = TopicNameRows.init(std.testing.allocator);
+        defer rows.deinit();
+        try std.testing.expect(store.db.query("SELECT id, topic_id, alias AS text, 0 AS hidden FROM topic_alias ORDER BY id;", &.{}, &rows, TopicNameRows.collect) == .ok);
+        try std.testing.expectEqual(@as(usize, 1), rows.rows.items.len);
+        try std.testing.expect(vault_mod.Vault.isEncryptedField(rows.rows.items[0].text));
+    }
+
+    // A later source names the same people. They match through the decrypted
+    // names, so no topic is added.
+    _ = try writeNamesFor(store, .entry, 2, "2026-08-29", &.{ namedTopic("priya", .person, &.{}), namedTopic("Pri", .person, &.{}) });
+    try std.testing.expectEqual(@as(i64, 2), try store.countDataRows("SELECT count(*) AS n FROM topic;"));
+    try std.testing.expectEqual(@as(i64, 1), try countMentions(store, "entry", 2));
+
+    // The walk takes every topic and other name out of encryption and back in.
+    try store.setRowsEncrypted(false);
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM topic WHERE name = 'Priya';"));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM topic_alias WHERE alias = 'Pri';"));
+    try std.testing.expect(try store.hasPlaintextProtectedFields());
+    try store.setRowsEncrypted(true);
+    try std.testing.expect(!(try store.hasPlaintextProtectedFields()));
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM topic WHERE name = 'Priya';"));
+    store.clearTopicNames();
+    const cache = try store.topicNames();
+    try std.testing.expect(cache.find("priya") != null);
+    try std.testing.expect(cache.find("pri") != null);
+}
+
+test "a topic name left in plaintext is found by the encryption check and then encrypted" {
+    var rig: EncRig = undefined;
+    try rig.init("correct horse");
+    defer rig.deinit();
+    const store = &rig.store;
+    try store.setRowsEncrypted(true);
+    try std.testing.expect(!(try store.hasPlaintextProtectedFields()));
+
+    // A name, and then an other name, written in plaintext.
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "INSERT INTO topic (id, kind, name, origin) VALUES (1, 'person', 'Priya', 'dream');" }}) == .ok);
+    try std.testing.expect(try store.hasPlaintextProtectedFields());
+    try store.setRowsEncrypted(true);
+    try std.testing.expect(!(try store.hasPlaintextProtectedFields()));
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "INSERT INTO topic_alias (id, topic_id, alias, origin) VALUES (1, 1, 'Pri', 'dream');" }}) == .ok);
+    try std.testing.expect(try store.hasPlaintextProtectedFields());
+    try store.setRowsEncrypted(true);
+    try std.testing.expect(!(try store.hasPlaintextProtectedFields()));
+    const cache = try store.topicNames();
+    try std.testing.expectEqual(@as(i64, 1), cache.find("pri").?.id);
+}
+
+test "a chat's mentions are dated by its newest User message, or by the day it began" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    const events =
+        \\[{"type":"message.received","data":{"message":"First."}},{"type":"message.completed","data":{"message":"A reply."}},{"type":"message.received","data":{"message":"Second."}},{"type":"message.completed","data":{"message":"Another reply."}}]
+    ;
+    const id = try saveChatEvents(&store, "Dated", events);
+    try std.testing.expect(store.db.exec(&.{
+        .{ .sql = "UPDATE chat_conversation SET created_at = '2026-06-15T12:00:00.000Z' WHERE id = 1;" },
+        .{ .sql = "UPDATE chat_event SET saved_at = '2026-06-15T12:00:00.000Z' WHERE seq = 0;" },
+        .{ .sql = "UPDATE chat_event SET saved_at = '2026-06-15T12:00:05.000Z' WHERE seq = 1;" },
+        .{ .sql = "UPDATE chat_event SET saved_at = '2026-09-02T12:00:00.000Z' WHERE seq = 2;" },
+        // Sage's last reply came later still, and does not count.
+        .{ .sql = "UPDATE chat_event SET saved_at = '2026-09-20T12:00:00.000Z' WHERE seq = 3;" },
+    }) == .ok);
+    {
+        const loaded = try store.loadConversationText(id);
+        defer {
+            store.allocator.free(loaded.date);
+            store.allocator.free(loaded.mentioned_on);
+            store.allocator.free(loaded.text);
+            store.allocator.free(loaded.user_text);
+            store.allocator.free(loaded.recent);
+        }
+        var buf: [10]u8 = undefined;
+        try std.testing.expectEqualStrings(localDayOfInstant("2026-09-02T12:00:00.000Z", &buf), loaded.mentioned_on);
+        var created: [10]u8 = undefined;
+        try std.testing.expectEqualStrings(localDayOfInstant("2026-06-15T12:00:00.000Z", &created), loaded.date);
+    }
+
+    // Messages with no time, as a chat from before saved_at holds, fall back to
+    // the day the chat began.
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE chat_event SET saved_at = NULL;" }}) == .ok);
+    {
+        const loaded = try store.loadConversationText(id);
+        defer {
+            store.allocator.free(loaded.date);
+            store.allocator.free(loaded.mentioned_on);
+            store.allocator.free(loaded.text);
+            store.allocator.free(loaded.user_text);
+            store.allocator.free(loaded.recent);
+        }
+        try std.testing.expectEqualStrings(loaded.date, loaded.mentioned_on);
     }
 }

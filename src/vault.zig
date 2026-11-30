@@ -87,6 +87,14 @@ pub fn aadEpisodicOrigin(buf: []u8, id: i64) []u8 {
     return std.fmt.bufPrint(buf, "episodic_event:origin:{d}", .{id}) catch unreachable;
 }
 
+pub fn aadTopicName(buf: []u8, id: i64) []u8 {
+    return std.fmt.bufPrint(buf, "topic:name:{d}", .{id}) catch unreachable;
+}
+
+pub fn aadTopicAlias(buf: []u8, id: i64) []u8 {
+    return std.fmt.bufPrint(buf, "topic_alias:alias:{d}", .{id}) catch unreachable;
+}
+
 const enabled_key = "enc.enabled";
 const rewrite_pending_key = "enc.rewrite_pending";
 const disable_pending_key = "enc.disable_pending";

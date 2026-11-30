@@ -235,21 +235,23 @@ On launch, Sage deletes run folders in `.eve/.workflow-data` that no saved chat 
 
 ## Deleting data
 
-Settings > Data counts journal entries, conversations, index rows, and visible memories. Each action stays off until the counts load, and a count of zero turns that action off. Every action asks you to type `delete` in lowercase.
+Settings > Data counts journal entries, conversations, index rows, and visible memories. Topics that are not hidden count as memories. Each action stays off until the counts load, and a count of zero turns that action off. Every action asks you to type `delete` in lowercase.
 
 | Action | Command | Deletes | Keeps |
 | --- | --- | --- | --- |
-| Journal entries | `data.deleteEntries` | Every entry, its embeddings and summary, and the memories Dream wrote from it, including pinned and hidden rows | Memories you added, and all conversations |
-| Conversations | `data.deleteConversations` | Every conversation, its transcript, embeddings, and summary, and the memories Dream wrote from it | Memories you added, and journal entries |
+| Journal entries | `data.deleteEntries` | Every entry, its embeddings and summary, and the memories and topic mentions Dream wrote from it, including pinned and hidden rows | Memories you added, topics you pinned, hid, or made, and all conversations |
+| Conversations | `data.deleteConversations` | Every conversation, its transcript, embeddings, and summary, and the memories and topic mentions Dream wrote from it | Memories you added, topics you pinned, hid, or made, and journal entries |
 | Embeddings | `data.deleteEmbeddings` | `entry_embedding`, `entry_summary`, `chat_embedding`, and `chat_summary` | Entries, conversations, memories, and memory embeddings |
-| Memories | `data.deleteMemories` | Every profile sentence, fact, and event, including rows you added and hidden rows, plus Dream times | Entries and conversations |
-| Delete all data | `data.deleteAll` | Every entry, conversation, embedding, summary, and memory | The lock password, Touch ID, encryption settings, and Chat instructions |
+| Memories | `data.deleteMemories` | Every profile sentence, fact, and event, and every topic with its other names and mentions, including rows you added and hidden rows, plus Dream times | Entries and conversations |
+| Delete all data | `data.deleteAll` | Every entry, conversation, embedding, summary, memory, and topic | The lock password, Touch ID, encryption settings, and Chat instructions |
 
 After the Embeddings wipe, Sage embeds entries and indexes chat messages again, and the next Dream rebuilds summaries. The confirmation closes once the entries are embedded, and the chats are indexed in the background after them.
 
 Dream times stay, so Dream does not extract memories again. If Ollama is down, Sage embeds the entries and indexes the chats once Ollama is back.
 
 The Memories count includes visible rows only. If only hidden rows remain, the count is zero and the action stays off.
+
+No action lowers the highest topic id, so an id that Chat has seen never names a new topic. `topic_id_counter` holds it.
 
 All five actions refuse while Sage is locked or while a rewrite or file rebuild is running. Each one cancels a running Dream and marks older Dream work as stale, so it cannot write deleted rows back. Each one then rebuilds the SQLite file, and a failed rebuild still reports success because the rows are already gone.
 
