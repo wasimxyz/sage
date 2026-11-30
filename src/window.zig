@@ -31,7 +31,7 @@ const default_button_pitch: f64 = 20;
 /// while Sage is not the active app, which happens at launch when focus moves
 /// away or the Touch ID prompt is up. Looking the window up by its web view
 /// works either way. The window lives until Sage quits, so keep it.
-fn appWindow(api: objc.Api) ?*anyopaque {
+pub fn appWindow(api: objc.Api) ?*anyopaque {
     if (app_window) |window| return window;
     const ns_app_class = api.get_class("NSApplication") orelse return null;
     const app = objc.msg(api, ns_app_class, objc.sel(api, "sharedApplication")) orelse return null;

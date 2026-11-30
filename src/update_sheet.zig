@@ -1,23 +1,29 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const objc = @import("objc.zig");
+const window_chrome = @import("window.zig");
 
 /// The Native SDK's macOS host shows the update sheets, and Sage gets no
-/// say in them. Two things go wrong while an update downloads:
+/// say in them. Three things go wrong while an update downloads:
 ///
 /// - The download sheet never shows. When the user clicks Install Update,
 ///   the "A new version" sheet is still the key window, so the host's
 ///   `updatePresentationWindow` picks that closing sheet. The download sheet
 ///   goes on top of it and closes with it. The window stays grey until the
 ///   download finishes, and Sage looks frozen.
+/// - With Sage's window minimized, the host finds no window and shows each
+///   sheet as a modal panel. It does that inside a main-queue block, and
+///   the download's completion waits on the main queue, so the download
+///   panel never closes and the update never installs. Only Cancel ends it.
 /// - The sheet has an indeterminate bar, so it shows no progress.
 ///
 /// Sage replaces the host's private `updatePresentationWindow` method. The
 /// host calls it after it builds the download sheet and before it shows it,
-/// so the replacement fixes both. It walks from the host's choice up to the
-/// window the sheet is attached to. It also gives the download sheet Sage's
-/// text and a progress circle, and a timer fills the circle from the
-/// download's byte count.
+/// so the replacement fixes all three. It walks from the host's choice up to
+/// the window the sheet is attached to. When there is none, it brings Sage's
+/// window back and uses that. It also gives the download sheet Sage's text
+/// and a progress circle, and a timer fills the circle from the download's
+/// byte count.
 ///
 /// The host's names are private and can change in any SDK release. Each
 /// method is checked by name and type before the swap. If one is missing
@@ -86,17 +92,33 @@ fn presentationWindowImp(self: ?*anyopaque, cmd: *anyopaque) callconv(.c) ?*anyo
     const chosen = original(self, cmd);
     const api = objc.load() orelse return chosen;
     restyleDownloadSheet(api, self);
-    return attachedWindow(api, chosen);
+    return attachedWindow(api, chosen) orelse shownAppWindow(api);
 }
 
-/// The window at the bottom of the sheet chain. A sheet with no parent is
-/// closing, so the host gets nil, and shows the sheet as a free-standing
-/// modal panel instead.
+/// The window at the bottom of the sheet chain, or null when the host found
+/// no window or only a sheet with no parent, which is closing.
 fn attachedWindow(api: objc.Api, chosen: ?*anyopaque) ?*anyopaque {
     var window = chosen orelse return null;
     const parent_sel = objc.sel(api, "sheetParent");
     while (objc.msg(api, window, parent_sel)) |parent| window = parent;
     if (objc.msgReturnsBool(api, window, objc.sel(api, "isSheet"))) return null;
+    return window;
+}
+
+/// Sage's window, unhidden, out of the Dock, and in front, so the sheet has
+/// somewhere to go. Null only if Sage has no window, and then the host
+/// shows a modal panel as before.
+fn shownAppWindow(api: objc.Api) ?*anyopaque {
+    const window = window_chrome.appWindow(api) orelse return null;
+    const ns_app_class = api.get_class("NSApplication") orelse return null;
+    const app = objc.msg(api, ns_app_class, objc.sel(api, "sharedApplication")) orelse return null;
+    if (objc.msgReturnsBool(api, app, objc.sel(api, "isHidden"))) {
+        _ = objc.msg1(api, app, objc.sel(api, "unhide:"), null);
+    }
+    if (objc.msgReturnsBool(api, window, objc.sel(api, "isMiniaturized"))) {
+        _ = objc.msg1(api, window, objc.sel(api, "deminiaturize:"), null);
+    }
+    _ = objc.msg1(api, window, objc.sel(api, "makeKeyAndOrderFront:"), null);
     return window;
 }
 
@@ -108,9 +130,14 @@ fn restyleDownloadSheet(api: objc.Api, host: ?*anyopaque) void {
     const window = objc.msg(api, alert, objc.sel(api, "window")) orelse return;
     if (objc.msgReturnsBool(api, window, objc.sel(api, "isVisible"))) return;
 
+    // The alert copies the strings and keeps the circle, so Sage lets go of
+    // its own references at the end.
     const title = objc.nsString(api, title_text) orelse return;
+    defer release(api, title);
     const message = objc.nsString(api, message_text) orelse return;
+    defer release(api, message);
     const circle = progressCircle(api, archiveBytes(api, host)) orelse return;
+    defer release(api, circle);
     _ = objc.msg1(api, alert, objc.sel(api, "setMessageText:"), title);
     _ = objc.msg1(api, alert, objc.sel(api, "setInformativeText:"), message);
     _ = objc.msg1(api, alert, objc.sel(api, "setAccessoryView:"), circle);
@@ -118,8 +145,13 @@ fn restyleDownloadSheet(api: objc.Api, host: ?*anyopaque) void {
     stopTracking(api);
     tracked_host = host;
     tracked_alert = objc.msg(api, alert, objc.sel(api, "retain"));
+    // The retained alert keeps the circle alive while Sage tracks it.
     tracked_circle = circle;
     startTimer(api);
+}
+
+fn release(api: objc.Api, object: *anyopaque) void {
+    objc.msgVoid(api, object, objc.sel(api, "release"));
 }
 
 fn archiveBytes(api: objc.Api, host: ?*anyopaque) u64 {
@@ -153,16 +185,17 @@ fn circleRange(total_bytes: u64) ?f64 {
     return @floatFromInt(total_bytes);
 }
 
-/// How full the circle is. The host cancels a download that grows past
-/// the signed size, so this never passes the maximum, but clamp anyway.
+/// How full the circle is. The host checks the byte count against the
+/// signed size only every 0.1 seconds, so the count can pass the maximum
+/// before the host cancels the download. Clamp it.
 fn circleValue(received_bytes: i64, total_bytes: u64) f64 {
     if (received_bytes <= 0) return 0;
     const received: u64 = @intCast(received_bytes);
     return @floatFromInt(@min(received, total_bytes));
 }
 
-/// The timer runs in the common modes, so it also fills the circle when
-/// the host shows the sheet as a modal panel.
+/// The timer runs in the common modes, so it also fills the circle if the
+/// host still shows the sheet as a modal panel, when Sage has no window.
 fn startTimer(api: objc.Api) void {
     if (timer != null) return;
     const timer_class = api.get_class("NSTimer") orelse return;
@@ -179,6 +212,7 @@ fn startTimer(api: objc.Api) void {
     const run_loop_class = api.get_class("NSRunLoop") orelse return;
     const run_loop = objc.msg(api, run_loop_class, objc.sel(api, "mainRunLoop")) orelse return;
     const common_modes = objc.nsString(api, "kCFRunLoopCommonModes") orelse return;
+    defer release(api, common_modes);
     _ = objc.msg2(api, run_loop, objc.sel(api, "addTimer:forMode:"), next, common_modes);
     timer = next;
 }
@@ -227,12 +261,16 @@ test "the pinned SDK host still has every method Sage replaces or calls" {
     try std.testing.expect(std.mem.indexOf(u8, source, "@property(nonatomic, assign) uint64_t updateExpectedArchiveBytes;") != null);
 }
 
-test "the pinned SDK sets the download sheet before it asks for a window" {
+fn sdkDownloadMethod() ![]const u8 {
     const source = @embedFile("sdk_appkit_host");
     const start = std.mem.indexOf(u8, source, "- (void)downloadUpdateVersion:(NSString *)version archiveURL:(NSString *)archiveURL archiveBytes:(uint64_t)archiveBytes sha256:(NSString *)sha256 releaseNotes:(NSString *)releaseNotes {") orelse return error.TestExpectedEqual;
     const body = source[start..];
     const end = std.mem.indexOf(u8, body, "\n}\n") orelse return error.TestExpectedEqual;
-    const method = body[0..end];
+    return body[0..end];
+}
+
+test "the pinned SDK sets the download sheet before it asks for a window" {
+    const method = try sdkDownloadMethod();
     const alert_set = std.mem.indexOf(u8, method, "self.updateDownloadAlert = progress;") orelse return error.TestExpectedEqual;
     const bytes_set = std.mem.indexOf(u8, method, "self.updateExpectedArchiveBytes = archiveBytes;") orelse return error.TestExpectedEqual;
     const window_asked = std.mem.indexOf(u8, method, "[self updatePresentationWindow]") orelse return error.TestExpectedEqual;
@@ -240,4 +278,11 @@ test "the pinned SDK sets the download sheet before it asks for a window" {
     try std.testing.expect(alert_set < window_asked);
     try std.testing.expect(bytes_set < window_asked);
     try std.testing.expect(window_asked < sheet_shown);
+}
+
+test "the pinned SDK lets go of the download sheet when the download ends, which stops Sage's timer" {
+    const method = try sdkDownloadMethod();
+    const completion = std.mem.indexOf(u8, method, "downloadTaskWithURL:url completionHandler:") orelse return error.TestExpectedEqual;
+    const cleared = std.mem.indexOf(u8, method[completion..], "strongSelf.updateDownloadAlert = nil;");
+    try std.testing.expect(cleared != null);
 }

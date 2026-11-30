@@ -2,8 +2,8 @@ const std = @import("std");
 const builtin = @import("builtin");
 
 /// Minimal Objective-C runtime access, loaded lazily from libobjc. Shared by
-/// window.zig, menu.zig, update_sheet.zig, and touchid.zig for the small
-/// AppKit and LocalAuthentication calls the Native SDK does not expose.
+/// the Zig files in src/ that make the small AppKit, Security, and other
+/// system calls the Native SDK does not expose.
 pub const Api = struct {
     get_class: *const fn (name: [*:0]const u8) callconv(.c) ?*anyopaque,
     sel_register: *const fn (name: [*:0]const u8) callconv(.c) *anyopaque,
