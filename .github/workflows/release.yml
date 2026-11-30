@@ -128,19 +128,11 @@ jobs:
         with:
           name: app
           path: ${{ runner.temp }}/app
-      # The build job ran npm code, so its tar is not trusted. Take only
-      # Sage.app, into zig-out/package, so nothing in the tar can replace a
-      # file this job runs. tar itself refuses `..` and writing through a
-      # symlink.
+      # The build job ran npm code, so its tar is not trusted. This takes only
+      # Sage.app, and stops if a link in it points outside the app, because
+      # codesign writes through links while the key is loaded.
       - name: Unpack the app
-        run: |
-          archive="$RUNNER_TEMP/app/Sage.app.tar"
-          if tar -tf "$archive" | grep -Evq '^Sage\.app(/|$)'; then
-            echo "The app archive holds files outside Sage.app." >&2
-            exit 1
-          fi
-          mkdir -p zig-out/package
-          tar -xf "$archive" -C zig-out/package
+        run: sh scripts/unpack-app.sh "$RUNNER_TEMP/app/Sage.app.tar" zig-out/package
       - name: Import the signing certificate
         env:
           MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}

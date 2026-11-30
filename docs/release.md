@@ -144,7 +144,7 @@ The `build` job:
 
 The `sign` job:
 
-8. Downloads the tar, stops if it holds anything but `Sage.app`, and unpacks the app.
+8. Downloads the tar and unpacks it with `scripts/unpack-app.sh`, which stops if the tar holds anything but `Sage.app` or a link in the app points outside it.
 9. Puts the certificate in a temporary keychain with `scripts/import-signing-certificate.sh`.
 10. Runs `make release-archive`, which signs and notarizes the app and the DMG, builds the update ZIP from the notarized app, and checks that Gatekeeper accepts all three.
 11. Deletes the temporary keychain and the `.p8`, even when an earlier step failed.
@@ -156,9 +156,9 @@ The `publish` job:
 14. Signs the ZIP into `native-update.json`. The signer also checks that the ZIP holds an arm64 app with the right bundle ID and version.
 15. Copies the DMG to `Sage.dmg`, creates a draft release with the four files, then publishes it. Publishing last means “latest” never points at a release that is missing its ZIP or `Sage.dmg`.
 
-The signing key is only ever on the sign job’s runner, which installs no npm package. A runner gets every secret its job uses when the job starts, and a process on it can read them from the runner’s memory. So the build job, which runs npm install scripts, gets no secret and a token that can only read, and the check in step 1 has a job of its own.
+Only the `check-secrets` job and the sign job get the signing secrets, and neither installs an npm package. A runner gets every secret its job uses when the job starts, and a process on it can read them from the runner’s memory. So the build job, which runs npm install scripts, gets no secret and a token that can only read.
 
-The build job still makes the app that the sign job signs, so npm code there could change the app. The publish job installs the Native SDK CLI, an npm package, and gets only the update key and a token that can write to the repository.
+The build job still makes the app that the sign job signs, so npm code there could change the app. `codesign` writes through links, so step 8 stops on a link that could make it change files on the sign job’s runner. The publish job installs the Native SDK CLI, an npm package, and gets only the update key and a token that can write to the repository.
 
 GitHub writes the release notes. The feed’s own notes are empty, so the update dialog says only that the version is ready to install.
 

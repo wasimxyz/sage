@@ -121,6 +121,22 @@ test("Developer ID signing uses the hardened runtime and never --deep", () => {
 
 type Job = { id: string; header: string; steps: string[] };
 
+// Text with its comment lines dropped.
+function dropComments(text: string): string {
+  return text
+    .split("\n")
+    .filter((line) => !line.trim().startsWith("#"))
+    .join("\n");
+}
+
+// release.yml's text before `jobs:`. Its `env` reaches every job.
+function releaseTop(): string {
+  const workflow = read(".github/workflows/release.yml");
+  const jobs = workflow.indexOf("\njobs:\n");
+  assert.ok(jobs >= 0, "release.yml has no jobs: line.");
+  return dropComments(workflow.slice(0, jobs));
+}
+
 // release.yml's jobs in order. The header is the job's text before its first
 // step, and each step is its text from the line that starts with `-`.
 function releaseJobs(): Job[] {
@@ -149,11 +165,7 @@ function stepIndex(job: Job, name: string): number {
 
 // A job's text with its comments dropped.
 function code(job: Job): string {
-  return [job.header, ...job.steps]
-    .join("\n")
-    .split("\n")
-    .filter((line) => !line.trim().startsWith("#"))
-    .join("\n");
+  return dropComments([job.header, ...job.steps].join("\n"));
 }
 
 const signingSecret = /secrets\.(MACOS_CERTIFICATE|NOTARY_API)/;
@@ -187,6 +199,11 @@ test("the signing key is on a runner that installs no npm package", () => {
   // A runner gets every secret its job uses when the job starts, so a
   // process left running by npm code could read them from its memory.
   assert.doesNotMatch(
+    releaseTop(),
+    /\bsecrets\b/,
+    "release.yml gives a secret to every job, so the build job, which runs npm install scripts, gets it too."
+  );
+  assert.doesNotMatch(
     [build.header, ...build.steps].join("\n"),
     /secrets\./,
     "The build job runs npm install scripts, so it must not use any secret."
@@ -218,8 +235,8 @@ test("the signing key is on a runner that installs no npm package", () => {
   );
   assert.match(
     sign.steps[unpack],
-    /grep -Evq '\^Sage\\\.app\(\/\|\$\)'/,
-    "The Unpack the app step must refuse a tar that holds anything but Sage.app, because the build job that made it ran npm code."
+    /run: sh scripts\/unpack-app\.sh "\$RUNNER_TEMP\/app\/Sage\.app\.tar" zig-out\/package$/m,
+    "The Unpack the app step must run unpack-app.sh, which refuses a tar with anything but Sage.app or a link out of it, because the build job that made it ran npm code."
   );
   assert.match(sign.steps[importCert], /import-signing-certificate\.sh/);
   assert.match(sign.steps[archive], /run: make release-archive/);
