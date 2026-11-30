@@ -90,6 +90,7 @@ test-scripts:
 	$(HOLD) sh scripts/private-keywords.test.sh
 	$(HOLD) sh scripts/sign-app.test.sh
 	$(HOLD) sh scripts/unpack-app.test.sh
+	$(HOLD) sh scripts/notarize.test.sh
 
 test-security:
 	$(HOLD) node --test --experimental-strip-types security-tests/*.test.ts

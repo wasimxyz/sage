@@ -43,16 +43,44 @@ case "$target" in
     # exits with an error on warnings too, and it warns about every file of
     # code in Contents/Resources, where Sage keeps Node.js and Ollama
     # (scripts/README.md). So only a finding worse than a warning stops here.
+    #
+    # GitHub's macOS runners also give a Fatal "Internal Xprotect Error" for
+    # any app, even a tiny signed one, and a Mac does not. That is the check
+    # failing, not a finding, and the notary service runs its own malware
+    # scan, so it does not stop here either.
     precheck="$work/precheck.json"
     if ! syspolicy_check notary-submission "$target" --json >"$precheck" 2>"$work/precheck.err"; then
-      levels="$(grep -o '"SyspolicyCheckErrorLevel" *: *"[^"]*"' "$precheck" || true)"
-      if [ -z "$levels" ] || printf '%s\n' "$levels" | grep -qv '"Warning"'; then
+      count="$(plutil -extract output raw "$precheck" 2>/dev/null || true)"
+      case "$count" in
+        '' | *[!0-9]*) count=0 ;;
+      esac
+      warnings="$work/precheck-warnings.txt"
+      : >"$warnings"
+      blocking=false
+      xprotect=false
+      i=0
+      while [ "$i" -lt "$count" ]; do
+        level="$(plutil -extract "output.$i.SyspolicyCheckErrorLevel" raw "$precheck" 2>/dev/null || true)"
+        short="$(plutil -extract "output.$i.SyspolicyCheckShortError" raw "$precheck" 2>/dev/null || true)"
+        if [ "$short" = "Internal Xprotect Error" ]; then
+          xprotect=true
+        elif [ "$level" = Warning ]; then
+          plutil -extract "output.$i.SyspolicyCheckLongError" raw "$precheck" >>"$warnings" 2>/dev/null || true
+        else
+          blocking=true
+        fi
+        i=$((i + 1))
+      done
+      if [ "$count" -eq 0 ] || [ "$blocking" = true ]; then
         cat "$precheck" "$work/precheck.err" >&2
         echo "notarize: syspolicy_check found a problem the notary service would reject" >&2
         exit 1
       fi
       echo "syspolicy_check gave only warnings:"
-      sed -n 's/.*"SyspolicyCheckLongError" *: *"\(.*\)",*$/\1/p' "$precheck" | sort | uniq -c
+      sort "$warnings" | uniq -c
+      if [ "$xprotect" = true ]; then
+        echo "It also gave an Internal Xprotect Error, which GitHub's macOS runners give for any app. The notary service runs its own malware scan."
+      fi
     fi
     # Apple cannot staple a ZIP, so send a ZIP and staple the app itself.
     upload="$work/$(basename "$target" .app).zip"
