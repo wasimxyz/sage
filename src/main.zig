@@ -9,6 +9,7 @@ const export_mod = @import("export.zig");
 const keychain = @import("keychain.zig");
 const lock_mod = @import("lock.zig");
 const menu = @import("menu.zig");
+const update_sheet = @import("update_sheet.zig");
 const microphone = @import("microphone.zig");
 const session_lock = @import("session_lock.zig");
 const ollama = @import("ollama.zig");
@@ -492,6 +493,7 @@ const App = struct {
             .on_settings = onOpenSettings,
             .on_lock = onSessionLock,
         });
+        update_sheet.install();
         self.syncLockMenu();
         session_lock.install(self.io, self, .{
             .on_lock = onSessionLock,
@@ -3788,6 +3790,7 @@ test {
     _ = lock_mod;
     _ = onboarding_mod;
     _ = menu;
+    _ = update_sheet;
     _ = session_lock;
     _ = touchid;
     _ = vault_mod;

@@ -2,8 +2,8 @@ const std = @import("std");
 const builtin = @import("builtin");
 
 /// Minimal Objective-C runtime access, loaded lazily from libobjc. Shared by
-/// window.zig, menu.zig, and touchid.zig for the small AppKit and
-/// LocalAuthentication calls the Native SDK does not expose.
+/// window.zig, menu.zig, update_sheet.zig, and touchid.zig for the small
+/// AppKit and LocalAuthentication calls the Native SDK does not expose.
 pub const Api = struct {
     get_class: *const fn (name: [*:0]const u8) callconv(.c) ?*anyopaque,
     sel_register: *const fn (name: [*:0]const u8) callconv(.c) *anyopaque,
@@ -11,6 +11,9 @@ pub const Api = struct {
     allocate_class_pair: *const fn (superclass: ?*anyopaque, name: [*:0]const u8, extra_bytes: usize) callconv(.c) ?*anyopaque,
     add_method: *const fn (cls: ?*anyopaque, name: *anyopaque, imp: *const anyopaque, types: [*:0]const u8) callconv(.c) bool,
     register_class_pair: *const fn (cls: ?*anyopaque) callconv(.c) void,
+    get_instance_method: *const fn (cls: ?*anyopaque, name: *anyopaque) callconv(.c) ?*anyopaque,
+    method_type_encoding: *const fn (method: *anyopaque) callconv(.c) ?[*:0]const u8,
+    method_set_implementation: *const fn (method: *anyopaque, imp: *const anyopaque) callconv(.c) ?*const anyopaque,
 };
 
 var objc_lib: ?std.DynLib = null;
@@ -44,6 +47,18 @@ pub fn load() ?Api {
         lib.close();
         return null;
     };
+    const get_instance_method = lib.lookup(*const fn (cls: ?*anyopaque, name: *anyopaque) callconv(.c) ?*anyopaque, "class_getInstanceMethod") orelse {
+        lib.close();
+        return null;
+    };
+    const method_type_encoding = lib.lookup(*const fn (method: *anyopaque) callconv(.c) ?[*:0]const u8, "method_getTypeEncoding") orelse {
+        lib.close();
+        return null;
+    };
+    const method_set_implementation = lib.lookup(*const fn (method: *anyopaque, imp: *const anyopaque) callconv(.c) ?*const anyopaque, "method_setImplementation") orelse {
+        lib.close();
+        return null;
+    };
     objc_lib = lib;
     const api: Api = .{
         .get_class = get_class,
@@ -52,6 +67,9 @@ pub fn load() ?Api {
         .allocate_class_pair = allocate_class_pair,
         .add_method = add_method,
         .register_class_pair = register_class_pair,
+        .get_instance_method = get_instance_method,
+        .method_type_encoding = method_type_encoding,
+        .method_set_implementation = method_set_implementation,
     };
     objc_api = api;
     return api;
@@ -94,6 +112,13 @@ pub fn msgBytesLen(api: Api, object: ?*anyopaque, selector: *anyopaque, bytes: ?
 pub fn msgBool(api: Api, object: ?*anyopaque, selector: *anyopaque, value: bool) ?*anyopaque {
     const send: *const fn (?*anyopaque, *anyopaque, bool) callconv(.c) ?*anyopaque = @ptrCast(api.msg_send);
     return send(object, selector, value);
+}
+
+/// A message that takes no arguments and returns a BOOL, such as
+/// `isVisible`.
+pub fn msgReturnsBool(api: Api, object: ?*anyopaque, selector: *anyopaque) bool {
+    const send: *const fn (?*anyopaque, *anyopaque) callconv(.c) bool = @ptrCast(api.msg_send);
+    return send(object, selector);
 }
 
 pub fn msgInt(api: Api, object: ?*anyopaque, selector: *anyopaque) i64 {
@@ -231,6 +256,22 @@ pub fn msgVoidIdSelId(
 ) void {
     const send: *const fn (?*anyopaque, *anyopaque, ?*anyopaque, *anyopaque, ?*anyopaque) callconv(.c) void = @ptrCast(api.msg_send);
     send(object, selector, target, sel_arg, arg);
+}
+
+/// timerWithTimeInterval:target:selector:userInfo:repeats: — object,
+/// selector, then (NSTimeInterval, id, SEL, id, BOOL).
+pub fn msgF64IdSelIdBool(
+    api: Api,
+    object: ?*anyopaque,
+    selector: *anyopaque,
+    interval: f64,
+    target: ?*anyopaque,
+    sel_arg: *anyopaque,
+    arg: ?*anyopaque,
+    repeats: bool,
+) ?*anyopaque {
+    const send: *const fn (?*anyopaque, *anyopaque, f64, ?*anyopaque, *anyopaque, ?*anyopaque, bool) callconv(.c) ?*anyopaque = @ptrCast(api.msg_send);
+    return send(object, selector, interval, target, sel_arg, arg, repeats);
 }
 
 /// evaluatePolicy:localizedReason:reply: — object, selector, then

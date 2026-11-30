@@ -141,6 +141,7 @@ pub fn build(b: *std.Build) void {
     app_mod.addImport("build_options", options_mod);
     app_mod.addImport("runner", runner_mod);
     app_mod.addImport("agent_instructions", agent_instructions_mod);
+    addSdkHostSource(b, app_mod, native_sdk_path);
     if (app_config.sqlite_capability) addSqliteEngine(b, app_mod, native_sdk_path);
     addMacosInfoPlist(b, app_mod, target, app_config);
     const exe = b.addExecutable(.{
@@ -313,6 +314,7 @@ pub fn build(b: *std.Build) void {
         test_mod.addImport("build_options", test_options_mod);
         test_mod.addImport("runner", test_runner_mod);
         test_mod.addImport("agent_instructions", agent_instructions_mod);
+        addSdkHostSource(b, test_mod, native_sdk_path);
         if (app_config.sqlite_capability) addSqliteEngine(b, test_mod, native_sdk_path);
         break :test_mods .{ .app = test_mod, .runner = test_runner_mod };
     };
@@ -516,6 +518,12 @@ fn agentInstructionsModule(b: *std.Build) *std.Build.Module {
     );
     const generated = b.addWriteFiles().add("agent_instructions.zig", source);
     return b.createModule(.{ .root_source_file = generated });
+}
+
+/// The SDK's macOS host source, for the tests in src/update_sheet.zig that
+/// pin the private host methods Sage replaces. Only those tests read it.
+fn addSdkHostSource(b: *std.Build, module: *std.Build.Module, native_sdk_path: []const u8) void {
+    module.addAnonymousImport("sdk_appkit_host", .{ .root_source_file = nativeSdkPath(b, native_sdk_path, "src/platform/macos/appkit_host.m") });
 }
 
 fn localModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, path: []const u8) *std.Build.Module {
