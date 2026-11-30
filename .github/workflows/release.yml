@@ -38,17 +38,35 @@ jobs:
             exit 1
           fi
           sh scripts/release-version.sh "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
-      - uses: vercel-labs/setup-zig@v1
+      # Fail before the long build when a signing secret is missing.
+      - name: Check the signing secrets
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          NOTARY_API_KEY: ${{ secrets.NOTARY_API_KEY }}
+          NOTARY_API_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
+          NOTARY_API_ISSUER_ID: ${{ secrets.NOTARY_API_ISSUER_ID }}
+        run: |
+          missing=""
+          [ -n "$MACOS_CERTIFICATE_P12" ] || missing="$missing MACOS_CERTIFICATE_P12"
+          [ -n "$MACOS_CERTIFICATE_PASSWORD" ] || missing="$missing MACOS_CERTIFICATE_PASSWORD"
+          [ -n "$NOTARY_API_KEY" ] || missing="$missing NOTARY_API_KEY"
+          [ -n "$NOTARY_API_KEY_ID" ] || missing="$missing NOTARY_API_KEY_ID"
+          [ -n "$NOTARY_API_ISSUER_ID" ] || missing="$missing NOTARY_API_ISSUER_ID"
+          if [ -n "$missing" ]; then
+            echo "These secrets are not set:$missing. docs/release.md explains each one." >&2
+            exit 1
+          fi
+      # Pinned to a commit, because a tag can be moved to other code, and this
+      # job later holds the signing key.
+      - uses: vercel-labs/setup-zig@83c1594f26b86da8a9a8ddd9b5ee5f3af0f96943 # v1.0.2
         with:
           version: 0.16.0
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-          cache: npm
-          cache-dependency-path: |
-            frontend/package-lock.json
-            agent/package-lock.json
-            eval-viewer/package-lock.json
+          # No npm cache: this job later holds the signing key, and a cache
+          # entry can come from another workflow run.
       - name: Install the pinned Native SDK CLI
         # Same as ci.yml: skip the CLI's scriptc postinstall, which downloads
         # from GitHub releases. Packaging and `native update sign` never use
@@ -63,9 +81,34 @@ jobs:
       - run: make check
       - run: make test
       # Tests need the agent's dev modules. `make package` installs it again
-      # with --omit=dev, so it must run after them.
+      # with --omit=dev, so it must run after them. It runs npm install scripts,
+      # so it runs before the signing key is on the runner.
       - name: Package the app
-        run: make package-archive
+        run: make package
+      - name: Import the signing certificate
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          NOTARY_API_KEY: ${{ secrets.NOTARY_API_KEY }}
+        run: sh scripts/import-signing-certificate.sh
+      # Signs the app with the Developer ID, notarizes the app and the DMG,
+      # builds the update ZIP from the stapled app, and checks all three.
+      - name: Sign, notarize, and archive
+        env:
+          SAGE_NOTARY_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
+          SAGE_NOTARY_ISSUER: ${{ secrets.NOTARY_API_ISSUER_ID }}
+        run: make release-archive
+      # Remove the key as soon as signing is done, so no later step can sign
+      # with it or read the notary key. The path is fixed, so this also cleans
+      # up after an import that failed partway.
+      - name: Remove the signing certificate
+        if: always()
+        run: |
+          keychain="$RUNNER_TEMP/sage-signing.keychain-db"
+          if [ -e "$keychain" ]; then
+            security delete-keychain "$keychain"
+          fi
+          rm -f "$RUNNER_TEMP/sage-notary.p8" "$RUNNER_TEMP/sage-signing.p12"
       - name: Sign the update feed
         env:
           UPDATE_PRIVATE_KEY: ${{ secrets.UPDATE_PRIVATE_KEY }}

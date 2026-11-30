@@ -66,7 +66,7 @@ Each build has its own ports, so Sage, Sage Local, and `make dev` can run at onc
 | `make package` | Build the real Mac `.app` bundle with the Chat agent, Node.js, and Ollama inside. Its app opens your own journal, so use `make package-local` to try changes. It refuses `SAGE_MEMORY=true`. The first run downloads Node.js into `third_party/node/` and Ollama into `third_party/ollama/`, and reuses both after that. |
 | `make package-local` | Build Sage Local in `zig-out/local/Sage Local.app`. It has its own journal, Keychain item, web storage, and ports, so it runs beside your installed Sage and `make dev`. It takes `SAGE_MEMORY=true`. |
 | `make seed-local` | Replace Sage Local’s journal with a copy of the dev journal that `make seed-dev` wrote. Quit Sage Local first. |
-| `make package-archive` | Package the `.app`, then build a `.dmg` and the update `.zip` from it |
+| `make package-archive` | Package the `.app`, then build a `.dmg` and the update `.zip` from it. With `SAGE_SIGN_IDENTITY` set, sign the app and the `.dmg` with that Developer ID and notarize both, as [Releasing Sage](docs/release.md#signing-and-notarization) explains. |
 
 ## Project structure
 
