@@ -114,7 +114,7 @@ const check = (tier, checkId, passed, extra = {}) => ({ name: tier + ":" + check
 if (args[0] === "dev") {
   const server = http.createServer((req, res) => res.end(req.url === "/eve/v1/health" ? '{"ok":true}' : "{}"));
   server.listen(0, "127.0.0.1", () => {
-    console.log("[DEV] server listening at http://127.0.0.1:" + server.address().port + "/");
+    console.log("[DEV] ready at http://127.0.0.1:" + server.address().port + "/");
     log({ kind: "dev", cwd: process.cwd(), token: process.env.EVE_EVAL_AUTH_TOKEN ?? null, gateway: process.env.AI_GATEWAY_API_KEY ?? null, discovery: process.env.SAGE_DISCOVERY_FILE, dreamPrompts: process.env.SAGE_EVAL_DREAM_PROMPTS ?? null, today: process.env.SAGE_TODAY, ollama: process.env.OLLAMA_BASE_URL, port: server.address().port });
   });
   process.on("SIGTERM", () => server.close(() => process.exit(0)));

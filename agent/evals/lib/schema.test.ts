@@ -284,7 +284,7 @@ test("an empty sweep file gets today's single run", () => {
   assert.deepEqual(sweep.chatModels, ["qwen3.5:9b"]);
   assert.deepEqual(sweep.dreamPrompts, ["baseline"]);
   assert.deepEqual(sweep.prompts, ["baseline"]);
-  assert.deepEqual(sweep.thinking, ["off"]);
+  assert.deepEqual(sweep.thinking, ["on"]);
   assert.deepEqual(sweep.contextLengths, [32_768]);
   assert.deepEqual(sweep.memory, ["off"]);
   assert.deepEqual(sweep.tests, ["person", "facts"]);

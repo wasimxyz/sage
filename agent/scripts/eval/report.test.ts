@@ -1460,3 +1460,23 @@ test("an item with no row that names a kind has none", () => {
   assert.equal(item?.expect, undefined);
   assert.equal(item?.turns[1]?.expect, undefined);
 });
+
+test("the sweep summary keeps only the estimate's hours and dollars, whatever else the runner passes", () => {
+  // The runner hands over its whole estimate, lines and Dream misses included.
+  const estimate = {
+    costUsd: 1.47,
+    dreamMissCount: 1,
+    hours: 0.6,
+    lines: ["Estimate: about 0.6 hours"],
+  };
+  const summary = assembleSweepSummary({
+    actual: { costUsd: 0.5, hours: 0.25 },
+    estimate,
+    judgeCheck: { misses: [], passed: true },
+    reports: [],
+    sweep: parseSweepFile({}),
+    sweepFile: "smoke.yaml",
+    sweepId: "2026-11-30T082600Z-smoke",
+  });
+  assert.deepEqual(summary.estimate, { costUsd: 1.47, hours: 0.6 });
+});

@@ -659,10 +659,10 @@ const replyWordsSchema = z
     "The first number must not exceed the second."
   );
 
-// Today's single run: the default models, the shipped prompt, thinking off,
+// Today's single run: the default models, the shipped prompt, thinking on and
 // memory off like a shipped build, and the checks `make eval` ran before.
 const defaultMemory = (): Memory[] => ["off"];
-const defaultThinking = (): Thinking[] => ["off"];
+const defaultThinking = (): Thinking[] => ["on"];
 const defaultTests = (): TestKind[] => ["person", "facts"];
 const defaultReplyWords = (): [number, number] => [20, 180];
 
