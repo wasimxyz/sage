@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { recallText } from "../agent/lib/memory-text.ts";
+import { recallInput } from "../agent/lib/memory-text.ts";
 
 function user(text: string) {
   return { content: text, role: "user" };
@@ -17,37 +17,50 @@ function roundTrip(text: string): string {
 }
 
 function recall(messages: unknown[], input: unknown = messages.slice(-1)) {
-  return recallText({ messages, turn: { input } });
+  return recallInput({ messages, turn: { input } });
 }
 
 const subject = "I had lunch with my sister Maya and we talked about the move";
 
 test("a message of enough words is searched on its own", () => {
-  const text = recall([
+  const input = recall([
     user(subject),
     assistant("That sounds nice."),
     user("Maya is staying with us until the end of June"),
   ]);
-  assert.equal(text, "Maya is staying with us until the end of June");
+  assert.deepEqual(input, {
+    latest: "Maya is staying with us until the end of June",
+    texts: ["Maya is staying with us until the end of June"],
+  });
 });
 
-test("a short message brings the user message before it", () => {
-  const text = recall([
+test("a short message brings the user message before it and Sage's last reply", () => {
+  const input = recall([
     user(subject),
     assistant("That sounds nice. How did it go?"),
     user("what about her?"),
   ]);
-  assert.equal(text, `${subject}\nwhat about her?`);
+  assert.deepEqual(input, {
+    latest: "what about her?",
+    texts: [subject, "That sounds nice. How did it go?", "what about her?"],
+  });
 });
 
-test("only the user's messages count, not Sage's replies", () => {
-  const text = recall([
+test("only the last reply counts, and only the user message just before the newest", () => {
+  const input = recall([
+    user("first message about Priya"),
+    assistant("An old reply."),
     user(subject),
-    assistant("Maya sounds close to you. Tell me more about the move."),
+    assistant("Maya sounds close to you."),
+    assistant("Tell me more about the move."),
     user("ok"),
   ]);
-  assert.equal(text, `${subject}\nok`);
-  assert.equal(text.includes("sounds close"), false);
+  assert.deepEqual(input?.texts, [
+    subject,
+    "Tell me more about the move.",
+    "ok",
+  ]);
+  assert.equal(input?.latest, "ok");
 });
 
 test("five words is short and six is not", () => {
@@ -56,48 +69,67 @@ test("five words is short and six is not", () => {
     assistant("Go on."),
     user("and then what happened next"),
   ]);
-  assert.equal(five, `${subject}\nand then what happened next`);
+  assert.deepEqual(five?.texts, [
+    subject,
+    "Go on.",
+    "and then what happened next",
+  ]);
   const six = recall([
     user(subject),
     assistant("Go on."),
     user("and then what happened next time"),
   ]);
-  assert.equal(six, "and then what happened next time");
+  assert.deepEqual(six?.texts, ["and then what happened next time"]);
 });
 
 test("a short first message has nothing before it to add", () => {
-  assert.equal(recall([user("hi")]), "hi");
+  assert.deepEqual(recall([user("hi")]), { latest: "hi", texts: ["hi"] });
 });
 
-test("a long older message keeps its end, and the whole text stays about 1,000 characters", () => {
+test("a short message with no reply before it adds the user message alone", () => {
+  assert.deepEqual(recall([user(subject), user("why?")])?.texts, [
+    subject,
+    "why?",
+  ]);
+});
+
+test("a long older message keeps its end, and a long reply too", () => {
   const older = `${"first sentence. ".repeat(200)}the last thing I said before`;
-  const text = recall([user(older), assistant("Hm."), user("why?")]);
-  assert.ok(text.length <= 1000, `length ${text.length}`);
-  assert.ok(text.endsWith("the last thing I said before\nwhy?"));
-  assert.ok(text.length > 900);
+  const reply = `${"a reply. ".repeat(400)}and the end of the reply`;
+  const input = recall([user(older), assistant(reply), user("why?")]);
+  const [first, second, newest] = input?.texts ?? [];
+  assert.ok((first?.length ?? 0) <= 1000);
+  assert.ok(first?.endsWith("the last thing I said before"));
+  assert.ok((second?.length ?? 0) <= 1000);
+  assert.ok(second?.endsWith("and the end of the reply"));
+  assert.equal(newest, "why?");
 });
 
 test("a long newest message is cut and nothing is added to it", () => {
-  const long = "word ".repeat(600);
-  const text = recall([user(subject), assistant("Go on."), user(long)]);
-  assert.ok(text.length <= 1000);
-  assert.equal(text.includes("Maya"), false);
-  assert.ok(text.startsWith("word word"));
+  const long = "word ".repeat(2000);
+  const input = recall([user(subject), assistant("Go on."), user(long)]);
+  assert.equal(input?.texts.length, 1);
+  assert.ok((input?.latest.length ?? 0) <= 4000);
+  assert.equal(input?.texts[0], input?.latest);
+  assert.equal(input?.latest.includes("Maya"), false);
+  assert.ok(input?.latest.startsWith("word word"));
 });
 
 test("a cut never splits an emoji", () => {
   const older = "🎉".repeat(700);
-  const text = recall([user(older), assistant("Hm."), user("why?")]);
-  assert.ok(text.length <= 1000);
-  // A lone surrogate would make the request body invalid text.
-  assert.equal(roundTrip(text), text);
-  const long = recall([user("🎉".repeat(700))]);
-  assert.equal(roundTrip(long), long);
-  assert.ok(long.length <= 1000);
+  const input = recall([user(older), assistant("Hm."), user("why?")]);
+  for (const text of input?.texts ?? []) {
+    // A lone surrogate would make the request body invalid text.
+    assert.equal(roundTrip(text), text);
+  }
+  assert.ok((input?.texts[0]?.length ?? 0) <= 1000);
+  const long = recall([user("🎉".repeat(5000))]);
+  assert.equal(roundTrip(long?.latest ?? ""), long?.latest);
+  assert.ok((long?.latest.length ?? 0) <= 4000);
 });
 
 test("message content in parts is read, and other roles and empty text are skipped", () => {
-  const text = recall([
+  const input = recall([
     {
       content: [
         { text: "I walked ", type: "text" },
@@ -110,23 +142,48 @@ test("message content in parts is read, and other roles and empty text are skipp
     { content: "tool output", role: "tool" },
     user("and then?"),
   ]);
-  assert.equal(text, "I walked the creek trail\nand then?");
+  assert.deepEqual(input?.texts, [
+    "I walked the creek trail",
+    "Nice.",
+    "and then?",
+  ]);
+});
+
+test("a reply's reasoning and tool calls are not what Sage said", () => {
+  const input = recall([
+    user(subject),
+    {
+      content: [
+        { text: "Thinking about Maya's move.", type: "reasoning" },
+        { toolCallId: "1", toolName: "search_journal", type: "tool-call" },
+        { text: "Maya sounds close to you.", type: "text" },
+      ],
+      role: "assistant",
+    },
+    user("ok"),
+  ]);
+  assert.deepEqual(input?.texts, [subject, "Maya sounds close to you.", "ok"]);
 });
 
 test("the turn's own input is used when the conversation has no user message", () => {
-  assert.equal(
-    recallText({ messages: [], turn: { input: "How is Maya?" } }),
-    "How is Maya?"
+  assert.deepEqual(
+    recallInput({ messages: [], turn: { input: "How is Maya?" } }),
+    { latest: "How is Maya?", texts: ["How is Maya?"] }
   );
-  assert.equal(
-    recallText({
+  assert.deepEqual(
+    recallInput({
       messages: undefined,
       turn: { input: [user("How is Maya?")] },
     }),
-    "How is Maya?"
+    { latest: "How is Maya?", texts: ["How is Maya?"] }
   );
-  assert.equal(recallText({ messages: [], turn: { input: [] } }), "");
-  assert.equal(recallText({ messages: [], turn: { input: undefined } }), "");
+  assert.equal(recallInput({ messages: [], turn: { input: [] } }), null);
+  assert.equal(recallInput({ messages: [], turn: { input: undefined } }), null);
+  // A conversation of Sage's replies alone has no newest user message.
+  assert.equal(
+    recallInput({ messages: [assistant("Hello.")], turn: { input: [] } }),
+    null
+  );
 });
 
 // eve keeps its own notes in the history as user-role messages with a `kind`
@@ -143,10 +200,11 @@ test("eve's own user-role notes are not taken for the user's messages", () => {
     role: "assistant",
   };
   const followUp = { content: "what about her?", kind: "user", role: "user" };
-  assert.equal(
-    recall([checkpoint, summary, followUp], [followUp]),
-    "what about her?"
-  );
+  // The summary a compaction leaves is the last reply, and names who it was about.
+  assert.deepEqual(recall([checkpoint, summary, followUp], [followUp]), {
+    latest: "what about her?",
+    texts: ["The user talked about Maya and the move.", "what about her?"],
+  });
 
   const continuation = {
     content: "Continue.",
@@ -154,7 +212,7 @@ test("eve's own user-role notes are not taken for the user's messages", () => {
     role: "user",
   };
   const subjectMessage = { content: subject, kind: "user", role: "user" };
-  assert.equal(
+  assert.deepEqual(
     recall(
       [
         subjectMessage,
@@ -164,7 +222,12 @@ test("eve's own user-role notes are not taken for the user's messages", () => {
         followUp,
       ],
       [followUp]
-    ),
-    `${subject}\nwhat about her?`
+    )?.texts,
+    [subject, "Hm.", "what about her?"]
+  );
+  // A note of eve's after the user's message is not the newest message.
+  assert.equal(
+    recall([user(subject), assistant("Go on."), checkpoint])?.latest,
+    subject
   );
 });

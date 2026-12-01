@@ -21,7 +21,7 @@ How the agent gets the token depends on how it started:
 
 ## Routes
 
-In a build with memory off, the memory routes return `404`, including `GET /memory/about` and `POST /memory/topics/search`.
+In a build with memory off, the memory routes return `404`, including `GET /memory/about`, `POST /memory/topics/search`, and `POST /memory/recall`.
 
 - `GET /health`: confirms the server is up. It still needs the token.
 - `GET /features`: reports whether this build has memory on
@@ -42,18 +42,27 @@ In a build with memory off, the memory routes return `404`, including `GET /memo
   - A bad time, an `exclude` that isn’t an id, or a `query` that isn’t text is a 400.
 - `GET /chats/{id}`: part of one decrypted chat: its title, times, and summary, and its last 5 User and Sage messages. `?message={seq}` returns that message and up to 2 on each side instead. An unknown chat is a 404 with `{ "error": "not_found" }`. A `message` that is not a User or Sage message of the chat is a 404 with `{ "error": "message_not_found" }`, so the agent can tell the two apart. Message numbers are event positions and have gaps, so only a number Sage has shown is sure to work.
 - `GET /agent/instructions`: the extra Chat instructions saved in Settings > Agent, as `{ "user" }`. Missing text is an empty string.
-- `GET /memory/profile`: the newest profile facts, up to 50. Each fact includes `sourceType` and `sourceId`.
+- `GET /memory/profile`: the newest profile facts, up to 50. Each fact includes `sourceType` and `sourceId`. Chat no longer calls this route, and it goes away with the old facts.
 - `POST /memory/facts/search`: ranked search over facts, with the same body as journal search. Each result includes `sourceType` and `sourceId`. Facts that score under 0.52 are left out and counted in `belowCutoff`, and the query carries no prefix. Facts are found by meaning only, so this route answers `503` when Ollama cannot embed the query.
-- `POST /memory/events/search`: ranked search over dated events, with the same body as journal search. Each result includes `sourceType` and `sourceId`. Events that score under 0.52 are left out and counted in `belowCutoff`, and the query carries no prefix.
-
+- `POST /memory/events/search`: ranked search over dated events, with the same body as journal search. Each result includes `sourceType` and `sourceId`. Events that score under 0.52 are left out and counted in `belowCutoff`, and the query carries no prefix. Chat calls neither this route nor the one before it any more, and both go away with the old facts and events.
 - `GET /memory/about`: the About you page, as `{ "text" }`. The text is built in code from the lines that 2 or more sources say, the lines you wrote or pinned, and your note, as [Memories](../agent/memories.md#the-text-of-a-page) explains. It is an empty string when the page has nothing.
 - `POST /memory/topics/search`: the pages of the topics a query names or is close to. The body is `{ "query", "limit" }`, with the same optional `embedding` as journal search, which must carry the query prefix. The answer is `{ "results": [{ "topicId", "name", "kind", "pageText", "score" }], "belowCutoff", "keywordOnly" }`, best first.
   - A topic matches when its name or one of its other names is in the query as a whole word. A name that starts with a capital must match the capitals, so Will is not the verb in “I will”. Its `score` is 1.
   - A topic also matches by meaning. Its best line is compared with the query, and a line that scores under 0.52 is left out and counted in `belowCutoff`. The `score` is that cosine. The floor is a starting value, and it has not been measured on lines.
   - A hidden topic and a hidden line never match.
   - When Ollama cannot embed the query, the route still answers 200 with the topics found by name, and adds `"keywordOnly":true`.
+- `POST /memory/recall`: what Chat adds to its context before a turn. The agent calls it once per turn, and each page and source it returns becomes one record that stays for the rest of the session. The body is `{ "texts", "latest", "excludeChat", "known", "wantAbout", "from", "to", "chatFrom", "chatTo" }`, and only `texts` and `latest` are needed. The answer is `{ "about", "topics": [{ "id", "name", "kind", "pageText" }], "sources": [{ "id", "date", "title", "text" }], "keywordOnly" }`.
+  - `texts` is the conversation that names are matched in, and `latest` is the newest message. `known` lists the record ids the session holds, such as `topic-7`, `entry-12`, and `chat-4`, and Sage leaves those out. `excludeChat` is the chat being answered, and it must be an id.
+  - A body that is not JSON, has text of the wrong type, or is over 64 KiB is a 400.
+  - **Topics**: a topic comes back when its name or one of its other names is in `texts` as a whole word, as for topic search. It needs a page, so a hidden topic never comes back. This step uses no model.
+  - Topics are ranked by whether `latest` names them, then by how many sources mention them. At most 3 come back, and a page with no text is left out.
+  - **Sources**: Sage searches only when `latest` has at least 6 words or names a topic. One query embedding then scores entry summaries, entry passages, and chat messages against the cutoffs in [How a search ranks](../agent/eve-app.md#how-a-search-ranks). Words never add a source here.
+  - At most 3 entries and chats, taken together, come back, best first, leaving out `excludeChat` and the ids in `known`. A source’s `text` is its summary, or the first 600 bytes of its text when it has none. A chat’s `date` is the day it began.
+  - `from` and `to` (`YYYY-MM-DD`) keep the entries to a span, and `chatFrom` and `chatTo` (ISO UTC times) keep the chats to one, as the journal and chat searches take them. Each pair needs both ends, or the route returns 400.
+  - **About you**: `about` is the About you page when `wantAbout` is true, or null when the page is empty or was not asked for.
+  - When Ollama cannot embed `latest`, the route still answers 200 with no sources and `"keywordOnly":true`. The topics and About you come anyway. Sage waits 10 seconds for the embedding, so a slow one costs a turn its sources and no more.
 
-While Sage is locked, the search, fetch, chat, memory, and instruction routes return `409` with `{ "error": "locked" }`. The agent then asks you to unlock Sage.
+While Sage is locked, the search, fetch, chat, memory, recall, and instruction routes return `409` with `{ "error": "locked" }`. The agent then asks you to unlock Sage.
 
 ## Limits and threads
 

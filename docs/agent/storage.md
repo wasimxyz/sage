@@ -247,7 +247,7 @@ Settings > Data counts journal entries, conversations, index rows, and visible m
 
 After the Embeddings wipe, Sage embeds entries and indexes chat messages again, and the next Dream rebuilds summaries. The confirmation closes once the entries are embedded, and the chats are indexed in the background after them.
 
-Dream times stay, so Dream does not extract memories again. If Ollama is down, Sage embeds the entries and indexes the chats once Ollama is back.
+Dream times stay, so Dream does not read the names and lines of every source again. If Ollama is down, Sage embeds the entries and indexes the chats once Ollama is back.
 
 The Memories count includes visible rows only. If only hidden rows remain, the count is zero and the action stays off.
 

@@ -1,6 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const journal = @import("journal.zig");
+const recall = @import("recall.zig");
 
 const max_request_bytes: usize = 256 * 1024;
 const token_bytes: usize = 32;
@@ -61,10 +62,10 @@ pub const Job = struct {
     model_name: []const u8 = &.{},
     err: ?anyerror = null,
     target: SearchTarget = .journal,
-    /// Journal searches only: keeps the search, or the listing, to entries
+    /// Journal searches and recalls: keeps the search, or the listing, to entries
     /// dated inside it.
     range: ?journal.DateRange = null,
-    /// Chat searches only: keeps the search, or the listing, to messages
+    /// Chat searches and recalls: keeps the search, or the listing, to messages
     /// saved inside it.
     chat_range: ?journal.InstantRange = null,
     /// Chat searches only: a chat to leave out, or 0.
@@ -72,8 +73,13 @@ pub const Job = struct {
     /// `get_chat` only: the chat id, and the message to read around.
     chat_id: i64 = 0,
     message: ?i64 = null,
+    /// `memory_recall` only: what the turn asks for. Freed with the job.
+    recall: ?*recall.Request = null,
 
-    pub const Kind = enum { get_entry, get_chat, search, search_ready, journal_range, chat_range, memory_profile, memory_about, agent_instructions };
+    /// `memory_recall` reads the request on the loop thread and, when the newest
+    /// message needs a search of sources, hands the query to an embedding worker.
+    /// The worker sets `memory_recall_ready`, and the loop thread answers.
+    pub const Kind = enum { get_entry, get_chat, search, search_ready, journal_range, chat_range, memory_profile, memory_about, memory_recall, memory_recall_ready, agent_instructions };
 };
 
 pub const Queue = struct {
@@ -245,6 +251,10 @@ pub fn closeJob(allocator: std.mem.Allocator, io: std.Io, job: *Job) void {
     if (job.model_name.len > 0) allocator.free(job.model_name);
     for (job.vectors) |vec| allocator.free(vec);
     if (job.vectors.len > 0) allocator.free(job.vectors);
+    if (job.recall) |request| {
+        request.deinit(allocator);
+        allocator.destroy(request);
+    }
     allocator.destroy(job);
 }
 
@@ -451,6 +461,16 @@ fn handleConnection(self: *Server, stream: std.Io.net.Stream) void {
         return;
     }
 
+    if (std.mem.eql(u8, parsed.method, "POST") and std.mem.eql(u8, parsed.path, "/memory/recall")) {
+        if (!self.memory_enabled) {
+            replyJson(self.io, stream, 404, "Not Found", "{\"error\":\"not_found\"}");
+            stream.close(self.io);
+            return;
+        }
+        enqueueRecall(self, stream, parsed.body);
+        return;
+    }
+
     if (std.mem.eql(u8, parsed.method, "GET") and std.mem.eql(u8, parsed.path, "/agent/instructions")) {
         enqueue(self, stream, .{ .kind = .agent_instructions, .stream = stream }) catch {
             replyJson(self.io, stream, 500, "Internal Server Error", "{\"error\":\"internal\"}");
@@ -514,6 +534,72 @@ fn planSearch(body: []const u8, target: SearchTarget, string_buf: []u8) SearchPl
         return .{ .list = .{ .range = bounded, .limit = limit } };
     }
     return .{ .rank = .{ .query = query, .range = range, .limit = limit } };
+}
+
+/// What a recall request asks for, with its date ranges checked.
+const RecallPlan = struct {
+    request: recall.Request,
+    range: ?journal.DateRange,
+    chat_range: ?journal.InstantRange,
+};
+
+/// Read a `POST /memory/recall` body: `texts`, `latest`, and the optional
+/// `excludeChat`, `known`, `wantAbout`, and date ranges. `from` and `to` are days
+/// that bound the entries, and `chatFrom` and `chatTo` are instants that bound
+/// the chats, as `/journal/search` and `/chats/search` take them. A range needs
+/// both of its ends. Null when the body is not a request. The request lives in
+/// `allocator`.
+fn planRecall(allocator: std.mem.Allocator, body: []const u8) !?RecallPlan {
+    var parsed = std.json.parseFromSlice(recall.Wire, allocator, body, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    defer parsed.deinit();
+    const wire = parsed.value;
+
+    var range: ?journal.DateRange = null;
+    if (wire.from != null or wire.to != null) {
+        range = journal.DateRange.parse(wire.from orelse return null, wire.to orelse return null) orelse return null;
+    }
+    var chat_range: ?journal.InstantRange = null;
+    if (wire.chatFrom != null or wire.chatTo != null) {
+        chat_range = journal.InstantRange.parse(wire.chatFrom orelse return null, wire.chatTo orelse return null) orelse return null;
+    }
+    const request = (try recall.fromWire(allocator, wire)) orelse return null;
+    return .{ .request = request, .range = range, .chat_range = chat_range };
+}
+
+fn enqueueRecall(self: *Server, stream: std.Io.net.Stream, body: []const u8) void {
+    const plan = planRecall(self.allocator, body) catch {
+        replyJson(self.io, stream, 500, "Internal Server Error", "{\"error\":\"internal\"}");
+        stream.close(self.io);
+        return;
+    } orelse {
+        replyJson(self.io, stream, 400, "Bad Request", "{\"error\":\"bad_request\"}");
+        stream.close(self.io);
+        return;
+    };
+    const request = self.allocator.create(recall.Request) catch {
+        var owned = plan.request;
+        owned.deinit(self.allocator);
+        replyJson(self.io, stream, 500, "Internal Server Error", "{\"error\":\"internal\"}");
+        stream.close(self.io);
+        return;
+    };
+    request.* = plan.request;
+    // The job frees the request with the rest.
+    enqueue(self, stream, .{
+        .kind = .memory_recall,
+        .stream = stream,
+        .recall = request,
+        .range = plan.range,
+        .chat_range = plan.chat_range,
+    }) catch {
+        request.deinit(self.allocator);
+        self.allocator.destroy(request);
+        replyJson(self.io, stream, 500, "Internal Server Error", "{\"error\":\"internal\"}");
+        stream.close(self.io);
+    };
 }
 
 /// What a chat search request asks for. Its times are instants, not days.
@@ -1521,7 +1607,7 @@ fn sendRoute(io: std.Io, server: *Server, method: []const u8, path: []const u8, 
     const address = try std.Io.net.UnixAddress.init(server.socket_path);
     const stream = try address.connect(io);
     errdefer stream.close(io);
-    var request_buf: [512]u8 = undefined;
+    var request_buf: [1024]u8 = undefined;
     const request = try std.fmt.bufPrint(
         &request_buf,
         "{s} {s} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {s}\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}",
@@ -1534,7 +1620,11 @@ fn sendRoute(io: std.Io, server: *Server, method: []const u8, path: []const u8, 
     return stream;
 }
 
-test "the About you and topic search routes are 404 in a build without memory" {
+const recall_body = "{\"texts\":[\"I saw Priya.\",\"What did she say?\"],\"latest\":\"What did she say?\",\"excludeChat\":4," ++
+    "\"known\":[\"topic-1\",\"entry-2\",\"chat-3\"],\"wantAbout\":true,\"from\":\"2026-03-01\",\"to\":\"2026-03-31\"," ++
+    "\"chatFrom\":\"2026-03-01T08:00:00.000Z\",\"chatTo\":\"2026-04-01T07:00:00.000Z\"}";
+
+test "the About you, topic search, and recall routes are 404 in a build without memory" {
     if (builtin.os.tag == .linux) return error.SkipZigTest;
 
     const io = std.testing.io;
@@ -1554,6 +1644,7 @@ test "the About you and topic search routes are 404 in a build without memory" {
     for ([_]struct { method: []const u8, path: []const u8, body: []const u8 }{
         .{ .method = "GET", .path = "/memory/about", .body = "" },
         .{ .method = "POST", .path = "/memory/topics/search", .body = "{\"query\":\"Priya\",\"limit\":3}" },
+        .{ .method = "POST", .path = "/memory/recall", .body = recall_body },
     }) |route| {
         const stream = try sendRoute(io, &server, route.method, route.path, route.body);
         defer stream.close(io);
@@ -1569,7 +1660,7 @@ test "the About you and topic search routes are 404 in a build without memory" {
     try std.testing.expectEqual(@as(usize, 0), queued.len);
 }
 
-test "the About you and topic search routes queue a job in a memory build" {
+test "the About you, topic search, and recall routes queue a job in a memory build" {
     if (builtin.os.tag == .linux) return error.SkipZigTest;
 
     const io = std.testing.io;
@@ -1589,6 +1680,7 @@ test "the About you and topic search routes queue a job in a memory build" {
     for ([_]struct { method: []const u8, path: []const u8, body: []const u8 }{
         .{ .method = "GET", .path = "/memory/about", .body = "" },
         .{ .method = "POST", .path = "/memory/topics/search", .body = "{\"query\":\"Priya\",\"limit\":3}" },
+        .{ .method = "POST", .path = "/memory/recall", .body = recall_body },
     }, 0..) |route, index| {
         const stream = try sendRoute(io, &server, route.method, route.path, route.body);
         defer stream.close(io);
@@ -1605,11 +1697,21 @@ test "the About you and topic search routes queue a job in a memory build" {
         const job = jobs[0];
         if (index == 0) {
             try std.testing.expect(job.kind == .memory_about);
-        } else {
+        } else if (index == 1) {
             try std.testing.expect(job.kind == .search);
             try std.testing.expect(job.target == .topics);
             try std.testing.expectEqualStrings("Priya", job.query);
             try std.testing.expectEqual(@as(i64, 3), job.limit);
+        } else {
+            try std.testing.expect(job.kind == .memory_recall);
+            const request = job.recall.?;
+            try std.testing.expectEqualStrings("I saw Priya.\nWhat did she say?", request.text);
+            try std.testing.expectEqualStrings("What did she say?", request.latest);
+            try std.testing.expectEqual(@as(i64, 4), request.exclude_chat);
+            try std.testing.expect(request.want_about);
+            try std.testing.expect(request.known.hasTopic(1) and request.known.hasEntry(2) and request.known.hasChat(3));
+            try std.testing.expectEqualStrings("2026-03-01", &job.range.?.from);
+            try std.testing.expectEqualStrings("2026-04-01T07:00:00.000Z", &job.chat_range.?.to);
         }
         // Answer it, as the loop thread would, so the client's read ends.
         replyJson(server.io, job.stream, 200, "OK", "{}");
@@ -1618,5 +1720,51 @@ test "the About you and topic search routes queue a job in a memory build" {
         defer response.deinit(std.testing.allocator);
         try readResponse(io, stream, 2000, &response);
         try std.testing.expect(std.mem.indexOf(u8, response.items, "HTTP/1.1 200") != null);
+    }
+}
+
+test "a recall body is read into a request and its ranges" {
+    var plan = (try planRecall(std.testing.allocator, recall_body)).?;
+    defer plan.request.deinit(std.testing.allocator);
+    try std.testing.expectEqualStrings("What did she say?", plan.request.latest);
+    try std.testing.expectEqualStrings("2026-03-31", &plan.range.?.to);
+    try std.testing.expectEqualStrings("2026-03-01T08:00:00.000Z", &plan.chat_range.?.from);
+
+    // Every field but the text is optional, and a field it does not know is ignored.
+    var bare = (try planRecall(std.testing.allocator, "{\"texts\":[\"hi\"],\"latest\":\"hi\",\"other\":1}")).?;
+    defer bare.request.deinit(std.testing.allocator);
+    try std.testing.expect(bare.range == null and bare.chat_range == null);
+    try std.testing.expectEqual(@as(i64, 0), bare.request.exclude_chat);
+    try std.testing.expect(!bare.request.want_about);
+    var empty = (try planRecall(std.testing.allocator, "{}")).?;
+    defer empty.request.deinit(std.testing.allocator);
+}
+
+test "a recall body that is not a request is refused" {
+    for ([_][]const u8{
+        "",
+        "not json",
+        "[]",
+        "{\"texts\":\"hi\"}",
+        "{\"texts\":[1]}",
+        "{\"latest\":3}",
+        "{\"excludeChat\":0}",
+        "{\"excludeChat\":\"four\"}",
+        "{\"known\":\"entry-1\"}",
+        "{\"wantAbout\":\"yes\"}",
+        // A range needs both ends, real days, and the earlier one first.
+        "{\"from\":\"2026-03-01\"}",
+        "{\"to\":\"2026-03-01\"}",
+        "{\"from\":\"2026-03-31\",\"to\":\"2026-03-01\"}",
+        "{\"from\":\"March\",\"to\":\"2026-03-01\"}",
+        "{\"chatFrom\":\"2026-03-01T08:00:00.000Z\"}",
+        "{\"chatFrom\":\"2026-03-01\",\"chatTo\":\"2026-03-02\"}",
+    }) |body| {
+        if (try planRecall(std.testing.allocator, body)) |found| {
+            var plan = found;
+            plan.request.deinit(std.testing.allocator);
+            std.debug.print("accepted: {s}\n", .{body});
+            return error.TestUnexpectedResult;
+        }
     }
 }

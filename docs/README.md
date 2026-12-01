@@ -6,7 +6,7 @@ These pages explain how Sage works once you are past the [README](../README.md).
 
 - [Architecture](architecture.md): the Zig core, the web view, the bridge, the builds and their ports, SQLite, threads, Ollama, and the eve agent
 - [The journal](journal.md): the sidebar and the Journal tab, and writing, saving, importing, exporting, and searching entries
-- [Dream](dream.md): the job that summarizes entries and chats, titles chats, and extracts memories
+- [Dream](dream.md): the job that summarizes entries and chats, titles chats, and writes topic pages and About you
 - [Dictation](dictation.md): speaking into an entry or a Chat message, the speech engine, the microphone permission, and Tidy
 - [Models](models.md): Settings > Models, recommended models, and the Ollama server Sage runs
 - [First-launch setup](onboarding.md): the setup screens, the rows they save, and the reminders to protect your journal

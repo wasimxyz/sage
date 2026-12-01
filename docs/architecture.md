@@ -77,7 +77,7 @@ Word search keeps nothing. Sage builds no keyword index, writes no table or file
 Ollama is the local model server that runs the models. Sage ships a pinned copy, starts it at launch on the Ollama port in [Builds](#builds), and stops it on quit. Sage uses it for these jobs:
 
 - **Embeddings**: `nomic-embed-text` turns entries, chat messages, summaries, and memories into vectors, so Chat can find them by meaning. Chat also matches the words of a query against the text itself, as [Searching](#searching) explains. Any pulled tag works, and `SAGE_EMBED_MODEL` changes the name Sage looks for.
-- **Dream**: the summary model writes entry and chat summaries and chat titles, and in a memory build it extracts memories. The default is `qwen3.5:9b`, and `SAGE_SUMMARY_MODEL` changes it.
+- **Dream**: the summary model writes entry and chat summaries and chat titles, and in a memory build it reads the names and the lines for topic pages and About you. The default is `qwen3.5:9b`, and `SAGE_SUMMARY_MODEL` changes it.
 - **Tidy**: the same summary model cleans up dictated or selected text through `POST /api/generate`. It waits behind Dream, because Ollama answers requests for one model in turn.
 - **Chat**: the eve agent calls the chat model you pick. The Chat screen lists pulled chat models through `ollama.models`.
 - **Model management**: Settings > Models downloads and deletes models, as [Models](models.md) explains.

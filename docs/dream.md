@@ -16,8 +16,6 @@ In every build, Dream:
 
 In a memory build, Dream also:
 
-- Extracts up to 8 profile sentences, 12 facts, and 12 events from each changed entry and chat, as [Extracting memories](#extracting-memories) explains
-- Embeds each new fact and event, with no prefix. Profile sentences are not embedded.
 - Lists the people, places, pets, and projects that each changed entry or chat names, and records which sources mention which topic, as [Reading names](#reading-names) explains
 - Lists what each changed entry or chat says about you, as [About you](#about-you) explains
 - Turns each mention of a topic that has a page into lines, as [Writing lines](#writing-lines) explains
@@ -29,22 +27,17 @@ In a memory build, Dream also:
 - `search_document: ` for an entry chunk, an entry summary, a chat message, and a chat summary
 - `search_query: ` for the query of a search of entries or chats
 
-Another embedding model gets no prefix, and neither do fact and event vectors or the queries that search them. Both go away with the old memory types.
+Another embedding model gets no prefix. The vectors of old facts and events carry none either, and Dream no longer writes them.
 
 A change to the prefixes means embedding everything again. Migration `0027_embed_prefixes.sql` did that for the first ones: it cleared the chunk and chat message vectors, and set each stored summary’s `embed_version` to 0.
 
 The pass that runs when Sage loads your entries embeds them again, with no model but the embedding model. A summary keeps its text, and only its vector is made again, so Dream does not summarize the entry again. Until then, search skips that summary and counts it as one it can’t compare.
 
-## Extracting memories
+## No more extraction
 
-In a memory build, each extraction call tells the model what it needs to read the text well:
+Dream used to ask the summary model for profile sentences, facts, and events from each changed source. It no longer does. Entries and chats are the record of what happened, and a line earns its place when several of them say it, as [Memories](agent/memories.md#what-sage-remembers) explains.
 
-- **The day**: the prompt says “The text is dated YYYY-MM-DD; resolve relative dates from it.” For an entry, that is the entry’s date. For a chat, it is the day the chat started on this Mac’s clock, so a chat begun at 11 pm is not dated the next day. An event with no date of its own gets that day too.
-- **What the user said**: an entry is read whole. A chat is read from its User messages only, so a fact that Sage repeated from memory is not saved again with the chat as its source.
-- **The shape of the answer**: Sage sends the JSON schema in the request’s `format`, and the prompt shows the same schema and two short examples, one of them empty.
-- **Steady settings**: temperature 0, a fixed seed, and a cap of 2,048 tokens on the reply.
-
-Summaries and titles keep Ollama’s own settings.
+The facts and events a journal already holds are not read again. The ones you pinned, edited, or added move into your notes once, and the rest are deleted, as [Memories](agent/memories.md#your-old-facts-and-events) explains.
 
 ## Reading names
 
@@ -127,14 +120,14 @@ An entry or chat is pending when its `updated_at` is newer than the time Dream l
 - Saving a chat bumps its `updated_at` only when the transcript changes. Reopening a chat or changing its model does not.
 - A chat with no User or Sage text is skipped until its transcript changes.
 
-Dream also repairs sources whose embeddings or summaries are missing, for example after Settings > Data deletes them. That repair does not extract memories again.
+Dream also repairs sources whose embeddings or summaries are missing, for example after Settings > Data deletes them. That repair does not read names or lines again.
 
 In a memory build, a source is pending for names too, in two cases:
 
-- Its text changed, so Dream extracts it again and reads its names again.
+- Its text changed, so Dream reads its names again.
 - No Dream has read its names, or one read them with an older version of the names step. `dream_state.scan_version` records the version.
 
-The second case reads the names alone and leaves the source’s facts and events as they are. It is how a journal that already had memories gets its topics. A build with memory off lists no names work, so the sidebar dot clears in it.
+The second case is how a journal that already had entries gets its topics. A build with memory off lists no names work, so the sidebar dot clears in it.
 
 The About you step is pending in the same two cases, and its version is `dream_state.about_version`.
 
@@ -153,23 +146,23 @@ The line work runs even when no source is pending.
 
 Sage lists at most 4,096 sources at a time, and at most 4,096 mentions at a time, because the store refuses a longer list. When a batch runs out, it lists the next one after the last item of the batch, so one run reaches every pending item. An item that fails stays pending for the next Dream.
 
-The summary model is `qwen3.5:9b` unless `SAGE_SUMMARY_MODEL` names another one. Each call has its own time limit: 10 seconds for the status check, 2 minutes for an embedding or a title, and 5 minutes for a summary, an extraction, one window of names, or one call for lines.
+The summary model is `qwen3.5:9b` unless `SAGE_SUMMARY_MODEL` names another one. Each call has its own time limit: 10 seconds for the status check, 2 minutes for an embedding or a title, and 5 minutes for a summary, one window of names, or one call for lines.
 
 ## Swapping the prompts in eval builds
 
-Dream’s prompts are seven constants in `src/ollama.zig`: the entry summary, the chat summary, the chat title, the memory extraction, the names, the lines of a topic, and the lines of About you. A build compiled with `-Dautomation=true`, like the one `make eval` runs, can replace them. Packaged builds and `make dev` cannot.
+Dream’s prompts are six constants in `src/ollama.zig`: the entry summary, the chat summary, the chat title, the names, the lines of a topic, and the lines of About you. A seventh, the old memory extraction, stays in the file for now and Dream never uses it. A build compiled with `-Dautomation=true`, like the one `make eval` runs, can replace them. Packaged builds and `make dev` cannot.
 
 `SAGE_EVAL_DREAM_PROMPTS` names a folder. It may hold any of these files:
 
 - `summary.md`: the entry summary prompt
 - `chat-summary.md`: the chat summary prompt
 - `chat-title.md`: the chat title prompt
-- `extract.md`: the memory extraction prompt
+- `extract.md`: the old memory extraction prompt. Dream no longer runs it, so a file changes nothing.
 - `names.md`: the names prompt
 - `lines.md`: the prompt for a topic’s lines
 - `about.md`: the prompt for the lines of About you
 
-Each file replaces the matching prompt, and a missing file keeps the built-in one. `extract.md` replaces the prompt text only. The JSON schema in `format` stays fixed, and Sage still adds the line that names the day the text is dated, so a file cannot leave either out. `names.md` works the same way: the schema stays fixed, and Sage still adds the `Text:` and `JSON:` labels. So do `lines.md` and `about.md`, which also keep the line that names the day and, for a topic, the `Topic:` line. Sage reads the folder once, at startup, so the prompts hold for the whole run.
+Each file replaces the matching prompt, and a missing file keeps the built-in one. `names.md` replaces the prompt text only. The JSON schema in `format` stays fixed, and Sage still adds the `Text:` and `JSON:` labels, so a file cannot leave them out. So do `lines.md` and `about.md`, which also keep the line that names the day the text is dated and, for a topic, the `Topic:` line. Sage reads the folder once, at startup, so the prompts hold for the whole run.
 
 Sage cuts any spaces and newlines off the end of a file and adds one blank line, as the built-in prompts end. A file with or without a final newline gives the same prompt.
 

@@ -524,6 +524,7 @@ const App = struct {
             syncMemoryFeatureMode(self) catch |err| {
                 std.log.err("memory feature transition failed: {s}", .{@errorName(err)});
             };
+            moveOldMemories(self);
             memory_mode_ready = self.memory_mode_ready;
         }
         self.memory_mode_ready = memory_mode_ready;
@@ -1560,9 +1561,28 @@ fn startEveSidecarAfterUnlock(self: *App) void {
         self.eve.setUnavailable("Chat is unavailable because Sage could not reset old memory sessions.");
         return;
     };
+    moveOldMemories(self);
     if (self.agent.started) agent_server.setAvailable(&self.agent, true);
     syncEveWorldKey(self);
     self.eve.startNow();
+}
+
+/// Move the facts and events a person kept into Your notes, once, as
+/// `Store.moveMemoriesIntoNotes` says. It runs on the loop thread after the
+/// memory mode is settled, only in a memory build, and only while the journal is
+/// unlocked and not securing, because it reads and writes encrypted rows. A
+/// failure is logged and tried again at the next unlock or launch, and the old
+/// rows stay until a run finishes.
+fn moveOldMemories(self: *App) void {
+    if (!build_options.memory_enabled) return;
+    if (!self.lock.unlocked or isSecuring(self) or !self.memory_mode_ready) return;
+    const moved = self.store.moveMemoriesIntoNotes() catch |err| {
+        std.log.err("moving old memories into notes failed: {s}", .{@errorName(err)});
+        return;
+    };
+    if (moved.notes > 0 or moved.deleted > 0) {
+        std.log.info("moved {d} lines into {d} notes and deleted {d} old memories", .{ moved.lines, moved.notes, moved.deleted });
+    }
 }
 
 fn stopAndWipeEveSidecar(self: *App) void {
@@ -2238,6 +2258,10 @@ fn finishEncryptionDisable(self: *App) !void {
 const status_timeout_ms = ollama.status_timeout_ms;
 /// Model load plus inference on a long entry can legitimately take a while.
 const generate_timeout_ms = 120_000;
+/// A recall waits this long for its query to be embedded. Chat holds the turn
+/// until the recall answers, so a slow embedding costs the turn its sources and
+/// no more.
+const recall_embed_timeout_ms = 10_000;
 /// An entry's chunks go to Ollama this many at a time.
 const embed_chunks_per_call = 32;
 /// Tidy can wait behind a Dream request for the same model, then generate.
@@ -3401,6 +3425,59 @@ fn completeAgentJob(self: *App, job: *agent_server.Job) void {
             };
             agent_server.replyJson(io, job.stream, 200, "OK", body.written());
         },
+        .memory_recall => {
+            if (journalAccessBlocked(self)) {
+                agent_server.replyLocked(io, job.stream);
+                agent_server.closeJob(allocator, io, job);
+                return;
+            }
+            if (!build_options.memory_enabled) {
+                agent_server.replyJson(io, job.stream, 404, "Not Found", "{\"error\":\"not_found\"}");
+                agent_server.closeJob(allocator, io, job);
+                return;
+            }
+            const request = job.recall orelse {
+                agent_server.replyJson(io, job.stream, 500, "Internal Server Error", "{\"error\":\"internal\"}");
+                agent_server.closeJob(allocator, io, job);
+                return;
+            };
+            const needs_sources = self.store.recallNeedsSources(request) catch {
+                agent_server.replyJson(io, job.stream, 500, "Internal Server Error", "{\"error\":\"internal\"}");
+                agent_server.closeJob(allocator, io, job);
+                return;
+            };
+            if (!needs_sources) {
+                finishRecall(self, job, .skipped);
+                return;
+            }
+            // The newest message is embedded like the query of a search of entries.
+            // The worker hands the job back as `memory_recall_ready`.
+            job.query = allocator.dupe(u8, request.query()) catch {
+                agent_server.replyJson(io, job.stream, 500, "Internal Server Error", "{\"error\":\"internal\"}");
+                agent_server.closeJob(allocator, io, job);
+                return;
+            };
+            startSearchEmbed(self, job);
+        },
+        .memory_recall_ready => {
+            if (journalAccessBlocked(self)) {
+                agent_server.replyLocked(io, job.stream);
+                agent_server.closeJob(allocator, io, job);
+                return;
+            }
+            if (!build_options.memory_enabled) {
+                agent_server.replyJson(io, job.stream, 404, "Not Found", "{\"error\":\"not_found\"}");
+                agent_server.closeJob(allocator, io, job);
+                return;
+            }
+            // A query that could not be embedded is not an error. The answer has
+            // no sources and says so.
+            const sources: journal.RecallSources = if (job.err == null and job.vectors.len > 0)
+                .{ .vector = job.vectors[0] }
+            else
+                .failed;
+            finishRecall(self, job, sources);
+        },
         .agent_instructions => {
             defer agent_server.closeJob(allocator, io, job);
             if (journalAccessBlocked(self)) {
@@ -3418,6 +3495,25 @@ fn completeAgentJob(self: *App, job: *agent_server.Job) void {
     }
 }
 
+/// Answer a recall request and close its job. `sources` says whether the newest
+/// message needed a search of sources, and how its query went.
+fn finishRecall(self: *App, job: *agent_server.Job, sources: journal.RecallSources) void {
+    const allocator = self.store.allocator;
+    const io = self.agent.io;
+    defer agent_server.closeJob(allocator, io, job);
+    const request = job.recall orelse {
+        agent_server.replyJson(io, job.stream, 500, "Internal Server Error", "{\"error\":\"internal\"}");
+        return;
+    };
+    var body = std.Io.Writer.Allocating.init(allocator);
+    defer body.deinit();
+    self.store.recall(request, job.range, job.chat_range, sources, &body.writer) catch {
+        agent_server.replyJson(io, job.stream, 500, "Internal Server Error", "{\"error\":\"internal\"}");
+        return;
+    };
+    agent_server.replyJson(io, job.stream, 200, "OK", body.written());
+}
+
 fn startSearchEmbed(self: *App, job: *agent_server.Job) void {
     const io = self.agent.io;
     const services = self.services orelse {
@@ -3433,6 +3529,12 @@ fn startSearchEmbed(self: *App, job: *agent_server.Job) void {
     thread.detach();
 }
 
+/// What an embedding worker hands its job back as: a recall goes on to its own
+/// answer, and a search to the search.
+fn embeddedKind(kind: agent_server.Job.Kind) agent_server.Job.Kind {
+    return if (kind == .memory_recall) .memory_recall_ready else .search_ready;
+}
+
 fn runSearchEmbed(
     io: std.Io,
     allocator: std.mem.Allocator,
@@ -3442,7 +3544,7 @@ fn runSearchEmbed(
     models: ollama.ModelPrefixes,
 ) void {
     var abort: ollama.Abort = .{ .io = io };
-    const watchdog = ollama.startWatchdog(&abort, generate_timeout_ms);
+    const watchdog = ollama.startWatchdog(&abort, if (job.kind == .memory_recall) recall_embed_timeout_ms else generate_timeout_ms);
     const status = ollama.checkStatus(io, allocator, &abort, models);
     if (!status.running) {
         job.err = error.OllamaNotRunning;
@@ -3454,8 +3556,9 @@ fn runSearchEmbed(
         job.model_name = status.model_name;
         const chunks = [_][]const u8{job.query};
         // A search for entries, chats, or topics is a query, and the model reads
-        // it as one. A topic's lines are stored as passages. Fact and event
-        // vectors carry no prefix, so those searches send none.
+        // it as one, and so is a recall's newest message. A topic's lines are
+        // stored as passages. Fact and event vectors carry no prefix, so those
+        // searches send none.
         const task: ?ollama.EmbedTask = switch (job.target) {
             .journal, .chats, .topics => .query,
             .facts, .events => null,
@@ -3467,7 +3570,7 @@ fn runSearchEmbed(
         }
     }
     ollama.finishWatchdog(&abort, watchdog);
-    job.kind = .search_ready;
+    job.kind = embeddedKind(job.kind);
     queue.push(job);
     services.wake() catch {};
 }
@@ -3990,6 +4093,7 @@ test {
     _ = @import("dream.zig");
     _ = @import("search.zig");
     _ = @import("topics.zig");
+    _ = @import("recall.zig");
     _ = dictation_mod;
     _ = display_awake;
     _ = microphone;
@@ -7369,5 +7473,146 @@ test "GET /memory/about and POST /memory/topics/search are for memory builds and
     for ([_][]const u8{ locked_about, locked_search }) |reply| {
         try std.testing.expect(std.mem.indexOf(u8, reply, "409") != null);
         try std.testing.expect(std.mem.indexOf(u8, reply, "\"error\":\"locked\"") != null);
+    }
+}
+
+const recall_mod = @import("recall.zig");
+
+/// A recall job for `wire`, which the job owns.
+fn recallJob(kind: agent_server.Job.Kind, wire: recall_mod.Wire) !agent_server.Job {
+    const request = try std.testing.allocator.create(recall_mod.Request);
+    errdefer std.testing.allocator.destroy(request);
+    request.* = (try recall_mod.fromWire(std.testing.allocator, wire)).?;
+    return .{ .kind = kind, .stream = undefined, .recall = request };
+}
+
+/// A page for Priya, who is pinned, and a summary for entry 1.
+fn insertRecallFixture(app: *App) !void {
+    try std.testing.expect(app.store.db.exec(&.{
+        .{ .sql = "INSERT INTO topic (id, kind, name, origin, pinned) VALUES (1, 'person', 'Priya', 'dream', 1);" },
+        .{ .sql = "INSERT INTO topic_line (topic_id, text, origin, pinned) VALUES (1, 'Priya bakes bread.', 'user', 1);" },
+    }) == .ok);
+    try app.store.replaceSummary(1, "Walked without headphones.", &.{ 1, 0, 0 }, "qwen3:8b", "nomic-embed-text:v1.5");
+}
+
+test "an embedding worker hands a recall back to its own answer" {
+    try std.testing.expectEqual(agent_server.Job.Kind.memory_recall_ready, embeddedKind(.memory_recall));
+    try std.testing.expectEqual(agent_server.Job.Kind.search_ready, embeddedKind(.search));
+}
+
+test "POST /memory/recall answers a short message with the pages the conversation names and no search of sources" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    try insertRecallFixture(&rig.app);
+
+    const reply = try agentReply(&rig.app, try recallJob(.memory_recall, .{
+        .texts = &.{ "I saw Priya.", "what about her?" },
+        .latest = "what about her?",
+        .wantAbout = true,
+    }));
+    defer std.testing.allocator.free(reply);
+    if (!build_options.memory_enabled) {
+        try std.testing.expect(std.mem.indexOf(u8, reply, "404") != null);
+        return;
+    }
+    try std.testing.expect(std.mem.indexOf(u8, reply, "200 OK") != null);
+    try std.testing.expect(std.mem.indexOf(u8, reply, "\"about\":null,\"topics\":[{\"id\":1,\"name\":\"Priya\",\"kind\":\"person\",\"pageText\":\"written ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, reply, "by you: Priya bakes bread.") != null);
+    try std.testing.expect(std.mem.indexOf(u8, reply, "\"sources\":[],\"keywordOnly\":false}") != null);
+    // Nothing was handed to an embedding worker: the job is answered where it began.
+    try std.testing.expectEqual(@as(u32, 0), rig.probe.wakes.load(.monotonic));
+
+    // The session holds the page already, so it is not sent again.
+    const held = try agentReply(&rig.app, try recallJob(.memory_recall, .{
+        .texts = &.{ "I saw Priya.", "what about her?" },
+        .latest = "what about her?",
+        .known = &.{"topic-1"},
+    }));
+    defer std.testing.allocator.free(held);
+    try std.testing.expect(std.mem.indexOf(u8, held, "\"topics\":[],\"sources\":[],\"keywordOnly\":false}") != null);
+}
+
+test "POST /memory/recall adds sources once its query is embedded, and answers without them when it could not be" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    try insertRecallFixture(&rig.app);
+
+    var found = try recallJob(.memory_recall_ready, .{ .texts = &.{"What did I write about my morning walk"}, .latest = "What did I write about my morning walk" });
+    const vectors = try std.testing.allocator.alloc([]f32, 1);
+    vectors[0] = try std.testing.allocator.dupe(f32, &.{ 1, 0, 0 });
+    found.vectors = vectors;
+    const reply = try agentReply(&rig.app, found);
+    defer std.testing.allocator.free(reply);
+
+    var failed = try recallJob(.memory_recall_ready, .{ .texts = &.{"What did I write about my morning walk"}, .latest = "What did I write about my morning walk" });
+    failed.err = error.OllamaNotRunning;
+    const failure = try agentReply(&rig.app, failed);
+    defer std.testing.allocator.free(failure);
+
+    if (!build_options.memory_enabled) {
+        try std.testing.expect(std.mem.indexOf(u8, reply, "404") != null);
+        try std.testing.expect(std.mem.indexOf(u8, failure, "404") != null);
+        return;
+    }
+    try std.testing.expect(std.mem.indexOf(u8, reply, "200 OK") != null);
+    try std.testing.expect(std.mem.indexOf(u8, reply, "\"sources\":[{\"id\":\"entry-1\",\"date\":\"2026-08-28\",\"title\":\"Morning walk\",\"text\":\"Walked without headphones.\"}],\"keywordOnly\":false}") != null);
+    // A query that could not be embedded is not an error.
+    try std.testing.expect(std.mem.indexOf(u8, failure, "200 OK") != null);
+    try std.testing.expect(std.mem.indexOf(u8, failure, "\"sources\":[],\"keywordOnly\":true}") != null);
+    try std.testing.expect(std.mem.indexOf(u8, failure, "embed_failed") == null);
+}
+
+test "POST /memory/recall refuses while locked" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    var output: [8192]u8 = undefined;
+    _ = try rig.app.lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
+    try markScrubPending(&rig.app, true);
+    for ([_]agent_server.Job.Kind{ .memory_recall, .memory_recall_ready }) |kind| {
+        const reply = try agentReply(&rig.app, try recallJob(kind, .{ .texts = &.{"hello"}, .latest = "hello" }));
+        defer std.testing.allocator.free(reply);
+        try std.testing.expect(std.mem.indexOf(u8, reply, "409") != null);
+        try std.testing.expect(std.mem.indexOf(u8, reply, "\"error\":\"locked\"") != null);
+    }
+}
+
+test "the move into Your notes runs in a memory build once Sage is unlocked, settled, and not securing" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    _ = try rig.app.store.saveMemory(.{ .kind = .profile, .fact = "Is vegetarian", .model_name = "user" });
+    const old_rows = "SELECT count(*) AS n FROM semantic_fact;";
+
+    rig.app.lock.unlocked = false;
+    moveOldMemories(&rig.app);
+    try std.testing.expectEqual(@as(i64, 1), try rig.app.store.countDataRows(old_rows));
+    rig.app.lock.unlocked = true;
+
+    // A rewrite, a rebuild without encryption, and a scrub each mean it is securing.
+    for ([_]*bool{ &rig.app.rewrite_pending, &rig.app.disable_pending, &rig.app.scrub_pending }) |flag| {
+        flag.* = true;
+        moveOldMemories(&rig.app);
+        try std.testing.expectEqual(@as(i64, 1), try rig.app.store.countDataRows(old_rows));
+        flag.* = false;
+    }
+
+    // The memory mode has not settled, so an old memory reset may still be coming.
+    rig.app.memory_mode_ready = false;
+    moveOldMemories(&rig.app);
+    try std.testing.expectEqual(@as(i64, 1), try rig.app.store.countDataRows(old_rows));
+    rig.app.memory_mode_ready = true;
+
+    moveOldMemories(&rig.app);
+    if (build_options.memory_enabled) {
+        try std.testing.expectEqual(@as(i64, 0), try rig.app.store.countDataRows(old_rows));
+        try std.testing.expectEqual(@as(i64, 1), try rig.app.store.countDataRows("SELECT count(*) AS n FROM topic_note WHERE topic_id = 0;"));
+        try std.testing.expectEqual(@as(i64, 1), try rig.app.store.countDataRows("SELECT count(*) AS n FROM app_setting WHERE key = 'memory.moved_to_notes' AND value = 'done';"));
+    } else {
+        // A build without memory deletes the old rows when it resets, and never moves them.
+        try std.testing.expectEqual(@as(i64, 1), try rig.app.store.countDataRows(old_rows));
+        try std.testing.expectEqual(@as(i64, 0), try rig.app.store.countDataRows("SELECT count(*) AS n FROM topic_note;"));
     }
 }

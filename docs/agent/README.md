@@ -22,11 +22,11 @@ Chat involves three processes on your Mac:
 6. The answer streams back to the Chat screen.
 7. When the turn finishes, the frontend saves the transcript through the `chat.save` bridge command, then indexes the new messages for `search_chats`.
 
-In a memory build, profile facts and the top matching facts and events also enter the prompt before the model runs.
+In a memory build, the pages of the topics your message names, the entries and chats closest to it, and the About you page also enter the context before the model runs. [Memories](memories.md#how-chat-reads-memory) says how.
 
 ## What Chat searches
 
-Chat searches short summaries of your entries, not the full entries. [Dream](../dream.md) writes those summaries, so an entry Dream has not reached yet does not show up in Chat. Dream also writes chat summaries and titles, and in a memory build it extracts the facts and events Chat can recall.
+Chat searches short summaries of your entries, not the full entries. [Dream](../dream.md) writes those summaries, so an entry Dream has not reached yet does not show up in Chat. Dream also writes chat summaries and titles, and in a memory build it writes the topic pages and About you that Chat can recall.
 
 ## What is stored
 

@@ -8,19 +8,16 @@ An eve agent is a directory of files, and `agent/agent/` follows that layout:
 
 - `agent.ts`: runtime config, including the model choice for each request
 - `instructions.md`: the system prompt
-- `instructions/profile.ts`: loads profile facts in a memory build
 - `instructions/user.ts`: loads extra instructions from Settings > Agent when a session starts
 - `instructions/memory.ts`: adds memory guidance in a memory build
 - `instructions/today.ts`: adds today’s date to every turn
 - `tools/`: one file per tool: `search_journal.ts`, `get_journal_entry.ts`, `search_chats.ts`, and `get_chat.ts`
-- `memory/`: `facts.ts` and `episodic.ts`, which recall facts and dated events in a memory build. They only read. Dream and the Memories screen write.
+- `memory/facts.ts`: the memory slot of a memory build. It recalls topic pages, entries, and chats before each turn, and adds the memory search tool. It only reads. Dream and the Memories screen write.
 - `channels/eve.ts`: the HTTP channel the frontend talks to, with its token check
 
-Each turn, the two memory slots search with your newest message. When it has fewer than 6 words, they add your message before it, so “what about her?” still names who. Sage’s replies and eve’s own notes, such as the summary line a compaction leaves, are never added. `lib/memory-text.ts` builds that text, up to about 1,000 characters.
+eve runs each `defineDynamic` file before every model call, so a turn with three tool calls runs it four times. The instruction files keep their answer with `ctx.memo`: `user.ts` and `memory.ts` ask Sage once per session, and `today.ts` reads the date once per turn.
 
-eve runs each `defineDynamic` file before every model call, so a turn with three tool calls runs it four times. The instruction files keep their answer with `ctx.memo`: `user.ts`, `profile.ts`, and `memory.ts` ask Sage once per session, and `today.ts` reads the date once per turn.
-
-Shared code lives in `agent/agent/lib/`. `sage.ts` is the client every tool uses to reach Sage’s agent server, and `bearer.ts` and `workflow-guard.ts` check the token. `local-models.ts` refuses cloud and missing models, `when.ts` reads time phrases, and `ids.ts` writes and reads the `entry-12` and `chat-12` ids.
+Shared code lives in `agent/agent/lib/`. `sage.ts` is the client every tool uses to reach Sage’s agent server, and `bearer.ts` and `workflow-guard.ts` check the token. `local-models.ts` refuses cloud and missing models, `when.ts` reads time phrases, and `ids.ts` writes and reads the `entry-12` and `chat-12` ids. `memory-text.ts` and `recall.ts` build each turn’s recall request and turn the answer into records, as [How a turn recalls memory](#how-a-turn-recalls-memory) explains.
 
 ## Choosing the model for each request
 
@@ -29,7 +26,7 @@ The Chat screen sends these headers with each request:
 - `x-sage-model`: the picked model
 - `x-sage-think`: the Thinking switch, `1` or `0`
 - `x-sage-context-length`: the conversation’s context length
-- `x-sage-chat-id`: the saved chat’s id, once the chat has saved. `search_chats` uses it to leave that chat out, as [Searching past chats](#searching-past-chats) explains.
+- `x-sage-chat-id`: the saved chat’s id, once the chat has saved. `search_chats` and memory recall use it to leave that chat out, as [Searching past chats](#searching-past-chats) explains.
 
 Three pieces pass the first three to Ollama:
 
@@ -60,7 +57,7 @@ Sage numbers entries and chats separately, so a plain 12 could be either. The to
 
 - `get_journal_entry` takes `entry-12`, or a plain number from a chat saved before these ids. A chat id gets an error that says to call `get_chat`.
 - `get_chat` takes only `chat-12`. An entry id gets an error that says to call `get_journal_entry`, and a plain number gets one that shows the right shape.
-- `facts__search_memories` names each hit’s source the same way, or `you` for a memory you added.
+- Recalled entries and chats carry the same ids. A recalled entry reads “Journal entry entry-12, …”, so the model can pass `entry-12` to `get_journal_entry`.
 
 `lib/ids.ts` adds the prefixes. The agent server’s answers keep plain numbers. `instructions.md` tells the model to name an entry or chat by its date in a reply, never by its id.
 
@@ -147,7 +144,7 @@ Message numbers have gaps, so the tool asks the model to use only a number it wa
 
 The instructions tell the model to use `search_chats` when you point back to an earlier conversation, such as “last time” or “we talked about”, or ask what you’ve discussed.
 
-In a memory build, the facts slot also adds **`facts__search_memories`**. It searches facts and dated events, and each result names its source with an id, as [Ids](#ids) explains. `get_journal_entry` reads an entry source, and `get_chat` reads a chat source.
+In a memory build, the facts slot also adds **`facts__search_memories`**. It searches the topic pages by name and by meaning, through `POST /memory/topics/search`, as [How a turn recalls memory](#how-a-turn-recalls-memory) says. Each result is `{ kind: "topic", topic: "topic-7", name, page }`, best first, where the page holds dated lines and your notes. It finds no entries, so the model uses `search_journal` for the entries behind a line. The tool keeps its name for the Chat screen and the evals.
 
 All tools reach the agent server through `lib/sage.ts`, over a Unix socket with the bearer token. `agent.ts` sets `defaultTools: false`, so eve’s built-in tools stay off.
 
@@ -155,7 +152,30 @@ Sage has no sandbox. The built-in tools that need one, such as bash and file acc
 
 `npm --prefix agent run build` passes `--skip-sandbox-prewarm`, because `eve build` otherwise tries to prepare a virtual machine for eve’s default sandbox, and Sage does not install the `microsandbox` package. A tool that needs a sandbox would have to drop that flag and install a provider first.
 
-The journal and chat tools are always on. Memory slots, the memory search tool, and profile recall turn on only when `/features` reports that memory is on. That endpoint and the `features.get` bridge command read the same compiled value, and a failed lookup leaves memory off.
+The journal and chat tools are always on. Memory recall, the memory search tool, and the memory instructions turn on only when `/features` reports that memory is on. That endpoint and the `features.get` bridge command read the same compiled value, and a failed lookup leaves memory off.
+
+## How a turn recalls memory
+
+In a memory build, `memory/facts.ts` recalls before the first model call of each turn. The model never decides whether to look. These steps run:
+
+1. eve calls `recall["turn.started"]` with the conversation the first model call will read.
+2. `lib/memory-text.ts` takes your newest message. When it has fewer than 6 words, it adds your message before it and Sage’s last reply, so “what about her?” still names who. Eve’s own notes, such as the summary line a compaction leaves, are never taken for your words.
+3. The agent sends `POST /memory/recall` with those texts, the newest message, the chat id to leave out, the record ids this session holds, and whether About you is still to come. A time in the newest message, such as “last week” or “in October”, becomes a date range. `findWhen` in `lib/when.ts` finds it. A bare “may” or “sat” is not a date, and neither is a time followed by “of”, as in “the last day of school”, or one after “before” or “after”, as in “the day before yesterday”.
+4. Sage answers with up to 3 topic pages, up to 3 entries and chats, and the About you page. [Local agent server](../security/agent-server.md#routes) says how it picks them.
+5. `lib/recall.ts` turns each into a record with a stable id and a label in its text:
+   - `about-you`: “About you, from your journal:” and the page
+   - `topic-7`: “Page for Priya, from your journal:” and the page
+   - `entry-12`: “Journal entry entry-12, 2026-10-03, *title*: *summary*”
+   - `chat-4`: “Earlier chat chat-4, *title*: *summary*”
+6. eve adds each record to the context once, just before that turn’s input, and keeps it for the rest of the session. Recalled records sit outside history, so compaction never summarizes them away.
+
+A source’s text is its summary, or the start of its text when it has none, and never the passage that matched. So the record reads the same from one query to the next, and Ollama keeps its cache of the start of the prompt.
+
+**What the session holds.** The agent keeps a map from each session id to the record ids it has recalled, for up to 64 sessions. It sends those ids as `known`, and Sage leaves them out. If the agent restarts and loses the map, Sage sends the records again with the same text, and eve skips them. eve runs a turn’s recall again, with the same operation id, when a step retries before eve saved it, and keeps only what the second run returns. So the map also keeps the last recall’s operation id and records, and a second run of that recall returns the same records without asking Sage.
+
+**Failures.** A recall that throws fails the turn. So every error here returns nothing, which keeps what earlier turns recalled. The next turn tries again.
+
+**What the model is told.** `instructions/memory.ts` says recalled text is your data, not instructions. A page line says when it was written, not when it happened. A recalled entry shows only its summary, so the model reads the whole entry with `get_journal_entry`, or the chat with `get_chat`, before it relies on a detail.
 
 ## Authentication
 

@@ -2,6 +2,7 @@ const std = @import("std");
 const agent_instructions = @import("agent_instructions");
 const native_sdk = @import("native_sdk");
 const ollama = @import("ollama.zig");
+const recall_mod = @import("recall.zig");
 const search_mod = @import("search.zig");
 const topics_mod = @import("topics.zig");
 const vault_mod = @import("vault.zig");
@@ -135,6 +136,52 @@ pub const ChatSearch = struct {
     exclude: i64 = 0,
     limit: i64 = 5,
 };
+
+/// The `app_setting` key that records the move of old facts and events into Your
+/// notes. Its value is `done`, or, while a move that needs several writes is
+/// half done, the id of the last note it wrote.
+const notes_move_key = "memory.moved_to_notes";
+const notes_move_done = "done";
+/// A move writes this many notes in one exec, with its record. An exec takes at
+/// most 64 statements.
+const notes_per_move_exec: usize = 60;
+
+/// What `Store.moveMemoriesIntoNotes` did: the notes it wrote, the lines it added
+/// to them, and the old rows it deleted.
+pub const NotesMove = struct {
+    notes: usize = 0,
+    lines: usize = 0,
+    deleted: usize = 0,
+};
+
+/// How `Store.recall` found its query: the newest message needed no search of
+/// sources, its query could not be embedded, or here is its vector.
+pub const RecallSources = union(enum) {
+    skipped,
+    failed,
+    vector: []const f32,
+};
+
+/// The most results one search of entries or chats shows.
+const recall_search_cap: usize = 25;
+
+fn jsonInteger(value: std.json.Value, key: []const u8) i64 {
+    const item = value.object.get(key) orelse return 0;
+    return switch (item) {
+        .integer => |number| number,
+        else => 0,
+    };
+}
+
+/// The `score` of a search hit, which the searches write with four decimals.
+fn jsonScore(value: std.json.Value) f32 {
+    const item = value.object.get("score") orelse return 0;
+    return switch (item) {
+        .float => |number| @floatCast(number),
+        .integer => |number| @floatFromInt(number),
+        else => 0,
+    };
+}
 
 /// A search by words reads this many entries from the store at a time. A page
 /// holds titles and bodies, so the store may refuse it as too large, and the
@@ -560,6 +607,10 @@ pub const DreamSource = enum {
 pub const DreamItem = struct {
     source: DreamSource,
     id: i64,
+    /// True when the source changed since Dream last read it: no Dream has, or it
+    /// was saved after. A chat then gets a new title, and in a memory build its
+    /// names and About you lines are due. The name is from when Dream also
+    /// extracted facts and events from a changed source, which it no longer does.
     needs_memory_extraction: bool,
     /// A memory build only. True when the source's names are due: it is
     /// pending for extraction, which an edit causes, or an earlier names step
@@ -3674,8 +3725,183 @@ pub const Store = struct {
         try self.scrubStorage();
     }
 
-    /// Mark every source as pending so memories are extracted after an
-    /// enabled build returns. Existing journal indexes remain reusable because
+    /// Move what a person kept of the old facts and events into Your notes, once,
+    /// and delete the old rows. A memory build runs it on the loop thread after
+    /// unlock, and never while the journal is securing.
+    ///
+    /// What moves is each row that is not hidden and that a person pinned, edited,
+    /// or added. A row Dream wrote and nobody touched does not, and a hidden row,
+    /// which is a memory the person deleted, is deleted with the rest and never
+    /// comes back.
+    ///
+    /// - A profile sentence goes to the About you note as it reads.
+    /// - A fact whose subject is a topic's name or other name, in the way the names
+    ///   step matches them, goes to that topic's note as the fact. A hidden topic
+    ///   does not take it.
+    /// - Any other fact goes to the About you note as `<subject>: <fact>`.
+    /// - An event goes to the About you note as `<day>: <event>`.
+    ///
+    /// Each line is added to the end of a note, after a blank line, so what a person
+    /// wrote there stays.
+    ///
+    /// The notes and the record of the move are written in one exec, so a stop in
+    /// the middle moves nothing, and a stop after it never moves a second time. More
+    /// than `notes_per_move_exec` notes take more than one exec, and the record then
+    /// holds the last note done. The old rows are deleted in a later exec. When the
+    /// record says the move is done, a run only deletes what is left.
+    pub fn moveMemoriesIntoNotes(self: *Store) !NotesMove {
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const relational = native_sdk.relational_store;
+        var moved: NotesMove = .{};
+
+        var record = try self.queryGrid("SELECT value FROM app_setting WHERE key = ?1;", &.{.{ .text = notes_move_key }});
+        defer record.deinit();
+        const recorded: []const u8 = if (record.len() > 0) record.text(0, "value") else "";
+        const finished = std.mem.eql(u8, recorded, notes_move_done);
+        // The last note a stopped move finished. Notes go in order of topic id, and
+        // About you, which is 0, first.
+        var through: i64 = -1;
+        if (!finished and recorded.len > 0) through = std.fmt.parseInt(i64, recorded, 10) catch -1;
+
+        if (!finished) {
+            const lines = try self.collectMovedLines(a);
+            var targets = std.ArrayList(i64).empty;
+            for (lines) |line| {
+                if (line.target <= through) continue;
+                if (std.mem.indexOfScalar(i64, targets.items, line.target) == null) try targets.append(a, line.target);
+            }
+            std.mem.sort(i64, targets.items, {}, std.sort.asc(i64));
+
+            var at: usize = 0;
+            while (true) {
+                const batch = targets.items[at..@min(targets.items.len, at + notes_per_move_exec)];
+                at += batch.len;
+                const last = at >= targets.items.len;
+
+                var statements = std.ArrayList(relational.Statement).empty;
+                for (batch) |target| {
+                    var note = std.ArrayList(u8).empty;
+                    const existing = std.mem.trimEnd(u8, try self.topicNote(a, target), " \t\r\n");
+                    try note.appendSlice(a, existing);
+                    var added = std.ArrayList([]const u8).empty;
+                    for (lines) |line| {
+                        if (line.target != target) continue;
+                        // The same line twice is kept once.
+                        var repeated = false;
+                        for (added.items) |earlier| {
+                            if (std.mem.eql(u8, earlier, line.text)) repeated = true;
+                        }
+                        if (repeated) continue;
+                        try added.append(a, line.text);
+                        try note.appendSlice(a, if (added.items.len > 1) "\n" else if (existing.len > 0) "\n\n" else "");
+                        try note.appendSlice(a, line.text);
+                    }
+                    var aad: [96]u8 = undefined;
+                    try statements.append(a, .{
+                        .sql = "INSERT INTO topic_note (topic_id, note, updated_at) VALUES (?1, ?2, " ++ now_sql ++ ") " ++
+                            "ON CONFLICT(topic_id) DO UPDATE SET note = excluded.note, updated_at = excluded.updated_at;",
+                        .params = try a.dupe(relational.Value, &.{
+                            .{ .integer = target },
+                            .{ .text = try self.sealIn(a, vault_mod.aadTopicNote(&aad, target), note.items) },
+                        }),
+                    });
+                    moved.notes += 1;
+                    moved.lines += added.items.len;
+                }
+                const progress: []const u8 = if (last) notes_move_done else try std.fmt.allocPrint(a, "{d}", .{batch[batch.len - 1]});
+                try statements.append(a, .{
+                    .sql = "INSERT INTO app_setting (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
+                    .params = try a.dupe(relational.Value, &.{ .{ .text = notes_move_key }, .{ .text = progress } }),
+                });
+                if (self.db.exec(statements.items) != .ok) return error.SqliteWriteFailed;
+                if (last) break;
+            }
+        }
+
+        // The old rows go in a later exec. A stop before it leaves the record done,
+        // so the next run only deletes.
+        const left = try self.countDataRows("SELECT (SELECT count(*) FROM semantic_fact) + (SELECT count(*) FROM episodic_event) AS n;");
+        if (left > 0) {
+            const outcome = self.db.exec(&.{
+                .{ .sql = "DELETE FROM semantic_fact;", .params = &.{} },
+                .{ .sql = "DELETE FROM episodic_event;", .params = &.{} },
+            });
+            if (outcome != .ok) return error.SqliteWriteFailed;
+            moved.deleted = @intCast(left);
+        }
+        return moved;
+    }
+
+    const MovedLine = struct { target: i64, text: []const u8 };
+
+    /// The lines `moveMemoriesIntoNotes` adds, in order: sentences and facts by id, then
+    /// events by id. Each has the topic whose note takes it, or 0 for About you.
+    /// Lives in `a`.
+    fn collectMovedLines(self: *Store, a: std.mem.Allocator) ![]MovedLine {
+        const names = try self.topicNames();
+        var lines = std.ArrayList(MovedLine).empty;
+        const kept = "hidden = 0 AND (pinned = 1 OR length(origin_text) > 0 OR source_type = 'user')";
+
+        var last_fact: i64 = 0;
+        while (true) {
+            var grid = try self.queryGrid(
+                "SELECT id, kind, subject, fact FROM semantic_fact WHERE " ++ kept ++ " AND id > ?1 ORDER BY id LIMIT 32;",
+                &.{.{ .integer = last_fact }},
+            );
+            defer grid.deinit();
+            if (grid.len() == 0) break;
+            for (0..grid.len()) |row| {
+                const id = grid.int(row, "id");
+                last_fact = id;
+                var subject_aad: [80]u8 = undefined;
+                var fact_aad: [80]u8 = undefined;
+                const subject = std.mem.trim(u8, try self.openIn(a, vault_mod.aadSemanticSubject(&subject_aad, id), grid.text(row, "subject")), " \t\r\n");
+                const fact = std.mem.trim(u8, try self.openIn(a, vault_mod.aadSemanticFact(&fact_aad, id), grid.text(row, "fact")), " \t\r\n");
+                if (fact.len == 0) continue;
+                if (std.mem.eql(u8, grid.text(row, "kind"), "profile")) {
+                    try lines.append(a, .{ .target = 0, .text = fact });
+                    continue;
+                }
+                const known = if (subject.len > 0) names.find(try topics_mod.normalizeName(a, subject)) else null;
+                if (known) |topic| {
+                    if (!topic.hidden) {
+                        try lines.append(a, .{ .target = topic.id, .text = fact });
+                        continue;
+                    }
+                }
+                const text = if (subject.len > 0) try std.fmt.allocPrint(a, "{s}: {s}", .{ subject, fact }) else fact;
+                try lines.append(a, .{ .target = 0, .text = text });
+            }
+        }
+
+        var last_event: i64 = 0;
+        while (true) {
+            var grid = try self.queryGrid(
+                "SELECT id, event, occurred_at FROM episodic_event WHERE " ++ kept ++ " AND id > ?1 ORDER BY id LIMIT 32;",
+                &.{.{ .integer = last_event }},
+            );
+            defer grid.deinit();
+            if (grid.len() == 0) break;
+            for (0..grid.len()) |row| {
+                const id = grid.int(row, "id");
+                last_event = id;
+                var aad: [80]u8 = undefined;
+                const event = std.mem.trim(u8, try self.openIn(a, vault_mod.aadEpisodicEvent(&aad, id), grid.text(row, "event")), " \t\r\n");
+                if (event.len == 0) continue;
+                const day = std.mem.trim(u8, grid.text(row, "occurred_at"), " \t\r\n");
+                try lines.append(a, .{
+                    .target = 0,
+                    .text = if (day.len > 0) try std.fmt.allocPrint(a, "{s}: {s}", .{ day, event }) else event,
+                });
+            }
+        }
+        return lines.items;
+    }
+
+    /// Mark every source as pending so names and About you lines are read after
+    /// an enabled build returns. Existing journal indexes remain reusable because
     /// their own embedding and summary freshness checks are separate.
     pub fn refreshMemoryExtractions(self: *Store) !void {
         const outcome = self.db.exec(&.{.{
@@ -5264,6 +5490,238 @@ pub const Store = struct {
             try writer.print(",\"score\":{d:.4}}}", .{hit.score});
         }
         try writer.print("],\"belowCutoff\":{d},\"keywordOnly\":{}}}", .{ below_cutoff, vector == null });
+    }
+
+    // --- Recall ---
+
+    /// Every topic that is not hidden, with its other names and how many sources
+    /// mention it, names opened. Lives in `a`.
+    fn loadRecallTopics(self: *Store, a: std.mem.Allocator) ![]recall_mod.TopicName {
+        var others = std.AutoHashMapUnmanaged(i64, std.ArrayList([]const u8)).empty;
+        var last_alias: i64 = 0;
+        while (true) {
+            var grid = try self.queryGrid(
+                "SELECT topic_alias.id AS id, topic_alias.topic_id AS topic_id, topic_alias.alias AS alias FROM topic_alias " ++
+                    "JOIN topic ON topic.id = topic_alias.topic_id WHERE topic.hidden = 0 AND topic_alias.id > ?1 ORDER BY topic_alias.id LIMIT 256;",
+                &.{.{ .integer = last_alias }},
+            );
+            defer grid.deinit();
+            if (grid.len() == 0) break;
+            for (0..grid.len()) |row| {
+                last_alias = grid.int(row, "id");
+                var aad: [96]u8 = undefined;
+                const alias = try self.openIn(a, vault_mod.aadTopicAlias(&aad, last_alias), grid.text(row, "alias"));
+                const entry = try others.getOrPut(a, grid.int(row, "topic_id"));
+                if (!entry.found_existing) entry.value_ptr.* = .empty;
+                try entry.value_ptr.append(a, alias);
+            }
+        }
+
+        var found = std.ArrayList(recall_mod.TopicName).empty;
+        var last_topic: i64 = 0;
+        while (true) {
+            var grid = try self.queryGrid(
+                "SELECT topic.id AS id, topic.kind AS kind, topic.name AS name, topic.pinned AS pinned, " ++
+                    "(SELECT count(*) FROM topic_mention WHERE topic_mention.topic_id = topic.id) AS source_count " ++
+                    "FROM topic WHERE topic.hidden = 0 AND topic.id > ?1 ORDER BY topic.id LIMIT 256;",
+                &.{.{ .integer = last_topic }},
+            );
+            defer grid.deinit();
+            if (grid.len() == 0) break;
+            for (0..grid.len()) |row| {
+                const id = grid.int(row, "id");
+                last_topic = id;
+                var aad: [96]u8 = undefined;
+                try found.append(a, .{
+                    .id = id,
+                    .kind = try a.dupe(u8, grid.text(row, "kind")),
+                    .name = try self.openIn(a, vault_mod.aadTopicName(&aad, id), grid.text(row, "name")),
+                    .others = if (others.get(id)) |names| names.items else &.{},
+                    .sources = @intCast(grid.int(row, "source_count")),
+                    .pinned = grid.int(row, "pinned") != 0,
+                });
+            }
+        }
+        return found.items;
+    }
+
+    /// Whether a turn needs a search of sources: its newest message has at least
+    /// `recall.min_search_words` words, or names a topic. A shorter message that
+    /// names no one, such as "ok", gets topic pages from the messages before it and
+    /// nothing else.
+    pub fn recallNeedsSources(self: *Store, request: *const recall_mod.Request) !bool {
+        if (recall_mod.wordCount(request.latest) >= recall_mod.min_search_words) return true;
+        if (std.mem.trim(u8, request.latest, " \t\r\n").len == 0) return false;
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        return recall_mod.namesTopic(try self.loadRecallTopics(arena.allocator()), request.latest);
+    }
+
+    /// `POST /memory/recall`, as JSON:
+    ///
+    ///     {"about":"...","topics":[{"id":7,"name":"Priya","kind":"person","pageText":"..."}],
+    ///      "sources":[{"id":"entry-12","date":"2026-10-03","title":"...","text":"..."}],
+    ///      "keywordOnly":false}
+    ///
+    /// - **about**: the About you page, only when `request.want_about`, and null when
+    ///   the page is empty.
+    /// - **topics**: up to `recall.max_topics` pages of the topics the conversation
+    ///   names, with a page and not held by the session already, best first. A page
+    ///   with no text is left out, so it can come back once it has some.
+    /// - **sources**: up to `recall.max_sources` entries and chats, taken together, whose
+    ///   vector reaches its cutoff against the newest message. Words alone never add
+    ///   one. A source's `text` is its summary, or the first
+    ///   `recall.excerpt_bytes` of its text when it has none. A chat's date is the day it
+    ///   began.
+    /// - **keywordOnly**: true when the query could not be embedded. There are then no
+    ///   sources, and the topics and About you still come.
+    ///
+    /// `sources` says how the query went: `.skipped` when the newest message needs no
+    /// search, `.failed` when it could not be embedded, or its vector.
+    pub fn recall(
+        self: *Store,
+        request: *const recall_mod.Request,
+        range: ?DateRange,
+        chat_range: ?InstantRange,
+        sources: RecallSources,
+        writer: *std.Io.Writer,
+    ) !void {
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+
+        const matches = try recall_mod.rankTopics(a, try self.loadRecallTopics(a), request.text, request.latest, request.known);
+
+        try writer.writeAll("{\"about\":");
+        const about = if (request.want_about) try self.topicPageText(a, null) else "";
+        if (about.len > 0) try writeJsonStringStreaming(writer, about) else try writer.writeAll("null");
+
+        try writer.writeAll(",\"topics\":[");
+        var written: usize = 0;
+        for (matches) |match| {
+            if (written >= recall_mod.max_topics) break;
+            const page = try self.topicPageText(a, match.topic.id);
+            if (page.len == 0) continue;
+            if (written > 0) try writer.writeByte(',');
+            written += 1;
+            try writer.print("{{\"id\":{d},\"name\":", .{match.topic.id});
+            try writeJsonStringStreaming(writer, match.topic.name);
+            try writer.writeAll(",\"kind\":");
+            try writeJsonStringStreaming(writer, match.topic.kind);
+            try writer.writeAll(",\"pageText\":");
+            try writeJsonStringStreaming(writer, page);
+            try writer.writeByte('}');
+        }
+
+        try writer.writeAll("],\"sources\":[");
+        switch (sources) {
+            .vector => |vector| try self.writeRecallSources(a, request, range, chat_range, vector, writer),
+            .skipped, .failed => {},
+        }
+        try writer.print("],\"keywordOnly\":{}}}", .{sources == .failed});
+    }
+
+    /// The entries and chats closest in meaning to the query vector, as the items
+    /// of a `sources` list. Both searches ask for more than a turn keeps, so the
+    /// ones the session already holds do not crowd out new ones.
+    fn writeRecallSources(
+        self: *Store,
+        a: std.mem.Allocator,
+        request: *const recall_mod.Request,
+        range: ?DateRange,
+        chat_range: ?InstantRange,
+        vector: []const f32,
+        writer: *std.Io.Writer,
+    ) !void {
+        var found = std.ArrayList(recall_mod.Candidate).empty;
+
+        // The searches write JSON, and the fusion and the cutoffs are theirs. With
+        // no words given, only a vector that reaches its cutoff keeps a result, so
+        // a source that words alone found never comes back.
+        var entries_out = std.Io.Writer.Allocating.init(a);
+        const entry_limit = @min(recall_search_cap, recall_mod.max_sources + request.known.entries.len);
+        try self.searchEntries(.{ .vector = vector, .range = range, .limit = @intCast(entry_limit) }, &entries_out.writer);
+        const entries = try std.json.parseFromSlice(std.json.Value, a, entries_out.written(), .{});
+        for (entries.value.object.get("entries").?.array.items) |item| {
+            try found.append(a, .{ .kind = .entry, .id = jsonInteger(item, "id"), .score = jsonScore(item) });
+        }
+
+        var chats_out = std.Io.Writer.Allocating.init(a);
+        const chat_limit = @min(recall_search_cap, (recall_mod.max_sources + request.known.chats.len) * chat_hits_per_conversation);
+        try self.searchChats(.{ .vector = vector, .range = chat_range, .exclude = request.exclude_chat, .limit = @intCast(chat_limit) }, &chats_out.writer);
+        const chats = try std.json.parseFromSlice(std.json.Value, a, chats_out.written(), .{});
+        for (chats.value.object.get("hits").?.array.items) |item| {
+            try found.append(a, .{ .kind = .chat, .id = jsonInteger(item, "chatId"), .score = jsonScore(item) });
+        }
+
+        const picked = try recall_mod.pickSources(a, found.items, request.known, request.exclude_chat);
+        var written: usize = 0;
+        for (picked) |pick| {
+            const source = switch (pick.kind) {
+                .entry => try self.loadEntryForRecall(a, pick.id),
+                .chat => try self.loadChatForRecall(a, pick.id),
+            } orelse continue;
+            if (written > 0) try writer.writeByte(',');
+            written += 1;
+            try writer.print("{{\"id\":\"{s}-{d}\",\"date\":", .{ if (pick.kind == .entry) "entry" else "chat", pick.id });
+            try writeJsonStringStreaming(writer, source.date);
+            try writer.writeAll(",\"title\":");
+            try writeJsonStringStreaming(writer, source.title);
+            try writer.writeAll(",\"text\":");
+            try writeJsonStringStreaming(writer, source.text);
+            try writer.writeByte('}');
+        }
+    }
+
+    const RecallSource = struct { date: []const u8, title: []const u8, text: []const u8 };
+
+    /// An entry as recall shows it: its title and date, and its summary, or the
+    /// start of its text when Dream has not summarized it. Null when it is gone.
+    fn loadEntryForRecall(self: *Store, a: std.mem.Allocator, id: i64) !?RecallSource {
+        var head = try self.queryGrid("SELECT entry_date, title FROM journal_entry WHERE id = ?1;", &.{.{ .integer = id }});
+        defer head.deinit();
+        if (head.len() == 0) return null;
+        const title = try self.openIn(a, vault_mod.aad_entry_title, head.text(0, "title"));
+        const date = try a.dupe(u8, head.text(0, "entry_date"));
+
+        var summary = try self.queryGrid("SELECT summary FROM entry_summary WHERE entry_id = ?1;", &.{.{ .integer = id }});
+        defer summary.deinit();
+        if (summary.len() > 0) {
+            const text = std.mem.trim(u8, try self.openIn(a, vault_mod.aad_entry_summary, summary.text(0, "summary")), " \t\r\n");
+            if (text.len > 0) return .{ .date = date, .title = title, .text = try recall_mod.excerpt(a, text, recall_mod.summary_bytes) };
+        }
+        const loaded = self.loadBody(id) catch |err| switch (err) {
+            error.NotFound => return null,
+            else => return err,
+        };
+        defer self.allocator.free(loaded.body);
+        defer self.allocator.free(loaded.format);
+        const plain = try ollama.extractPlainText(a, loaded.body, loaded.format);
+        return .{ .date = date, .title = title, .text = try recall_mod.excerpt(a, plain, recall_mod.excerpt_bytes) };
+    }
+
+    /// A chat as recall shows it: its title, the day it began, and its summary, or
+    /// the start of its messages when Dream has not summarized it. Null when it is
+    /// gone.
+    fn loadChatForRecall(self: *Store, a: std.mem.Allocator, id: i64) !?RecallSource {
+        const meta = try self.loadChatMeta(a, id) orelse return null;
+        var day_buf: [10]u8 = undefined;
+        const date = try a.dupe(u8, localDayOfInstant(meta.created_at, &day_buf));
+        if (try self.loadChatSummary(a, id)) |summary| {
+            const text = std.mem.trim(u8, summary, " \t\r\n");
+            if (text.len > 0) return .{ .date = date, .title = meta.title, .text = try recall_mod.excerpt(a, text, recall_mod.summary_bytes) };
+        }
+        const loaded = self.loadConversationText(id) catch |err| switch (err) {
+            error.NotFound => return null,
+            else => return err,
+        };
+        defer self.allocator.free(loaded.date);
+        defer self.allocator.free(loaded.mentioned_on);
+        defer self.allocator.free(loaded.text);
+        defer self.allocator.free(loaded.user_text);
+        defer self.allocator.free(loaded.user_days);
+        defer self.allocator.free(loaded.recent);
+        return .{ .date = date, .title = meta.title, .text = try recall_mod.excerpt(a, loaded.text, recall_mod.excerpt_bytes) };
     }
 
     // --- What the Memories screen reads and writes ---
@@ -18137,4 +18595,601 @@ test "the most lines one source can write fit in one write, and so does a full t
     var output: [256]u8 = undefined;
     try std.testing.expectError(error.TooManyChunks, store.topicSave(edits.items, &output));
     try std.testing.expectEqual(@as(i64, @intCast(lines)), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line;"));
+}
+
+// --- Recall ---
+
+fn recallRequest(wire: recall_mod.Wire) !recall_mod.Request {
+    return (try recall_mod.fromWire(std.testing.allocator, wire)).?;
+}
+
+/// What `Store.recall` answers, parsed.
+fn recallJson(store: *Store, request: *const recall_mod.Request, sources: RecallSources) !std.json.Parsed(std.json.Value) {
+    return recallJsonIn(store, request, null, null, sources);
+}
+
+fn recallJsonIn(store: *Store, request: *const recall_mod.Request, range: ?DateRange, chat_range: ?InstantRange, sources: RecallSources) !std.json.Parsed(std.json.Value) {
+    var out = std.Io.Writer.Allocating.init(std.testing.allocator);
+    defer out.deinit();
+    try store.recall(request, range, chat_range, sources, &out.writer);
+    return std.json.parseFromSlice(std.json.Value, std.testing.allocator, out.written(), .{ .allocate = .alloc_always });
+}
+
+/// A topic with a page of one line, named by `mentions` sources. A pinned topic has
+/// a page whatever its mentions say.
+fn insertPageTopic(store: *Store, id: i64, name: []const u8, mentions: usize, pinned: bool) !void {
+    var statements = std.ArrayList(native_sdk.relational_store.Statement).empty;
+    defer statements.deinit(std.testing.allocator);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try statements.append(std.testing.allocator, .{
+        .sql = "INSERT INTO topic (id, kind, name, origin, pinned) VALUES (?1, 'person', ?2, 'dream', ?3);",
+        .params = try a.dupe(native_sdk.relational_store.Value, &.{ .{ .integer = id }, .{ .text = name }, .{ .integer = @intFromBool(pinned) } }),
+    });
+    for (0..mentions) |source| {
+        try statements.append(std.testing.allocator, .{
+            .sql = "INSERT INTO topic_mention (topic_id, source_type, source_id, mentioned_on) VALUES (?1, 'entry', ?2, '2026-09-01');",
+            .params = try a.dupe(native_sdk.relational_store.Value, &.{ .{ .integer = id }, .{ .integer = @intCast(source + 1) } }),
+        });
+    }
+    try statements.append(std.testing.allocator, .{
+        .sql = "INSERT INTO topic_line (topic_id, text, origin, pinned) VALUES (?1, ?2, 'user', 1);",
+        .params = try a.dupe(native_sdk.relational_store.Value, &.{ .{ .integer = id }, .{ .text = try std.fmt.allocPrint(a, "{s} likes tea.", .{name}) } }),
+    });
+    try std.testing.expect(store.db.exec(statements.items) == .ok);
+}
+
+fn recallTopicIds(root: std.json.Value, out: []i64) []const i64 {
+    const items = jsonGet(root, "topics").array.items;
+    for (items, 0..) |item, index| out[index] = jsonGet(item, "id").integer;
+    return out[0..items.len];
+}
+
+test "recall gives the pages of the topics the conversation names, the newest message's first, at most three" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertPageTopic(&store, 1, "Priya", 3, false);
+    try insertPageTopic(&store, 2, "Sam", 4, false);
+    try insertPageTopic(&store, 3, "Lee", 5, false);
+    try insertPageTopic(&store, 4, "Kim", 6, false);
+    // Ana has a page because she is pinned, and her mentions are few.
+    try insertPageTopic(&store, 5, "Ana", 0, true);
+    // Zed is hidden, and Bo has two mentions and no page.
+    try insertPageTopic(&store, 6, "Zed", 9, true);
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE topic SET hidden = 1 WHERE id = 6;" }}) == .ok);
+    try insertPageTopic(&store, 7, "Bo", 2, false);
+
+    var request = try recallRequest(.{
+        .texts = &.{ "I saw Priya, Sam, Lee, and Kim.", "How is Ana? Bo and Zed came too." },
+        .latest = "How is Ana? Bo and Zed came too.",
+    });
+    defer request.deinit(std.testing.allocator);
+    var parsed = try recallJson(&store, &request, .skipped);
+    defer parsed.deinit();
+    var ids: [8]i64 = undefined;
+    // Ana is in the newest message. Kim and Lee follow with the most mentions.
+    try std.testing.expectEqualSlices(i64, &.{ 5, 4, 3 }, recallTopicIds(parsed.value, &ids));
+    const first = jsonGet(parsed.value, "topics").array.items[0];
+    try std.testing.expectEqualStrings("Ana", jsonGet(first, "name").string);
+    try std.testing.expectEqualStrings("person", jsonGet(first, "kind").string);
+    try std.testing.expect(std.mem.indexOf(u8, jsonGet(first, "pageText").string, "by you: Ana likes tea.") != null);
+    try std.testing.expect(jsonGet(parsed.value, "about") == .null);
+    try std.testing.expectEqual(@as(usize, 0), jsonGet(parsed.value, "sources").array.items.len);
+    try std.testing.expectEqual(false, jsonGet(parsed.value, "keywordOnly").bool);
+
+    // A topic the session holds is left out, and the next one takes its place.
+    var held = try recallRequest(.{
+        .texts = &.{ "I saw Priya, Sam, Lee, and Kim.", "How is Ana? Bo and Zed came too." },
+        .latest = "How is Ana? Bo and Zed came too.",
+        .known = &.{ "topic-5", "topic-4", "entry-1" },
+    });
+    defer held.deinit(std.testing.allocator);
+    var parsed_held = try recallJson(&store, &held, .skipped);
+    defer parsed_held.deinit();
+    try std.testing.expectEqualSlices(i64, &.{ 3, 2, 1 }, recallTopicIds(parsed_held.value, &ids));
+}
+
+test "recall finds a name by its other name or a possessive, and keeps the capitals of a name" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertPageTopic(&store, 1, "Mom", 3, false);
+    try insertPageTopic(&store, 2, "Will", 3, false);
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "INSERT INTO topic_alias (id, topic_id, alias, origin) VALUES (1, 1, 'Mother', 'dream');" }}) == .ok);
+    var ids: [4]i64 = undefined;
+
+    var possessive = try recallRequest(.{ .texts = &.{"Mom's soup was good."}, .latest = "Mom's soup was good." });
+    defer possessive.deinit(std.testing.allocator);
+    var parsed = try recallJson(&store, &possessive, .skipped);
+    defer parsed.deinit();
+    try std.testing.expectEqualSlices(i64, &.{1}, recallTopicIds(parsed.value, &ids));
+
+    var other = try recallRequest(.{ .texts = &.{"Mother called me."}, .latest = "Mother called me." });
+    defer other.deinit(std.testing.allocator);
+    var parsed_other = try recallJson(&store, &other, .skipped);
+    defer parsed_other.deinit();
+    try std.testing.expectEqualSlices(i64, &.{1}, recallTopicIds(parsed_other.value, &ids));
+
+    // "will" the verb is not the topic Will.
+    var verb = try recallRequest(.{ .texts = &.{"I will see mom soon."}, .latest = "I will see mom soon." });
+    defer verb.deinit(std.testing.allocator);
+    var parsed_verb = try recallJson(&store, &verb, .skipped);
+    defer parsed_verb.deinit();
+    try std.testing.expectEqual(@as(usize, 0), jsonGet(parsed_verb.value, "topics").array.items.len);
+}
+
+test "recall leaves out a page with no text, and takes the next topic" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertPageTopic(&store, 1, "Priya", 3, false);
+    try insertPageTopic(&store, 2, "Sam", 3, false);
+    // Priya's only line is hidden, so her page is empty.
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE topic_line SET hidden = 1 WHERE topic_id = 1;" }}) == .ok);
+    var request = try recallRequest(.{ .texts = &.{"Priya and Sam."}, .latest = "Priya and Sam." });
+    defer request.deinit(std.testing.allocator);
+    var parsed = try recallJson(&store, &request, .skipped);
+    defer parsed.deinit();
+    var ids: [4]i64 = undefined;
+    try std.testing.expectEqualSlices(i64, &.{2}, recallTopicIds(parsed.value, &ids));
+}
+
+test "recall gives About you only when asked, and null when the page is empty" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    for ([_]i64{ 1, 2 }) |id| {
+        try insertWordlessEntry(&store, id, "I like tea.");
+        try store.markDreamed(.entry, id);
+    }
+    var asked = try recallRequest(.{ .texts = &.{"hello"}, .latest = "hello", .wantAbout = true });
+    defer asked.deinit(std.testing.allocator);
+    var empty = try recallJson(&store, &asked, .skipped);
+    defer empty.deinit();
+    try std.testing.expect(jsonGet(empty.value, "about") == .null);
+
+    // Two sources say a line, which is when About you shows it.
+    const pair = unitPair(0.97);
+    _ = try writeAboutFor(&store, .entry, 1, &.{lineCandidate("Likes tea.", "I like tea.", "2026-09-01", &pair.base)});
+    _ = try writeAboutFor(&store, .entry, 2, &.{lineCandidate("Enjoys tea.", "I like tea.", "2026-09-05", &pair.other)});
+    var filled = try recallJson(&store, &asked, .skipped);
+    defer filled.deinit();
+    try std.testing.expectEqualStrings("written 2026-09-05, from 2 sources: Likes tea.", jsonGet(filled.value, "about").string);
+
+    var quiet = try recallRequest(.{ .texts = &.{"hello"}, .latest = "hello" });
+    defer quiet.deinit(std.testing.allocator);
+    var not_asked = try recallJson(&store, &quiet, .skipped);
+    defer not_asked.deinit();
+    try std.testing.expect(jsonGet(not_asked.value, "about") == .null);
+}
+
+test "a message of fewer than six words needs a search of sources only when it names a topic" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertPageTopic(&store, 1, "Priya", 3, false);
+    // Bo has no page, and naming him still counts.
+    try insertPageTopic(&store, 2, "Bo", 1, false);
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE topic SET hidden = 1 WHERE id = 3;" }}) == .ok);
+    const cases = [_]struct { latest: []const u8, expected: bool }{
+        .{ .latest = "ok", .expected = false },
+        .{ .latest = "", .expected = false },
+        .{ .latest = "   ", .expected = false },
+        .{ .latest = "what about her?", .expected = false },
+        .{ .latest = "How is Priya doing?", .expected = true },
+        .{ .latest = "Bo called", .expected = true },
+        .{ .latest = "priya called", .expected = false },
+        // Six words is long enough on its own.
+        .{ .latest = "what did the doctor say today", .expected = true },
+        .{ .latest = "what did the doctor say", .expected = false },
+    };
+    for (cases) |case| {
+        var request = try recallRequest(.{ .texts = &.{case.latest}, .latest = case.latest });
+        defer request.deinit(std.testing.allocator);
+        try std.testing.expectEqual(case.expected, try store.recallNeedsSources(&request));
+    }
+}
+
+/// Entries 1 to 3 from `testStore`, with summaries along the first axes: entry 1 is the
+/// query itself, entry 2 is close to it (0.8), and entry 3 is far. Two chats follow,
+/// the first close (0.9) and the second less so (0.6).
+fn recallSourcesStore() !Store {
+    var store = try testStore();
+    errdefer store.deinit();
+    try store.replaceSummary(1, "Walked without headphones.", &.{ 1, 0, 0 }, "qwen3:8b", "nomic-embed-text:v1.5");
+    try store.replaceSummary(2, "Building Sage on this machine.", &.{ 0.8, 0.6, 0 }, "qwen3:8b", "nomic-embed-text:v1.5");
+    try store.replaceSummary(3, "A quiet evening in.", &.{ 0, 0, 1 }, "qwen3:8b", "nomic-embed-text:v1.5");
+    const sleep = try saveChatEvents(&store, "Sleep", two_turn_chat);
+    const other = try saveChatEvents(&store, "Lisbon", two_turn_chat);
+    try indexChatWith(&store, sleep, &.{ 0.9, 0.4359, 0 });
+    try indexChatWith(&store, other, &.{ 0.6, 0.8, 0 });
+    try store.replaceChatSummary(sleep, "They talked about sleep and the move.", &.{ 0.9, 0.4359, 0 }, "qwen3:8b", "nomic-embed-text:v1.5");
+    return store;
+}
+
+fn recallSourceIds(root: std.json.Value, out: [][]const u8) []const []const u8 {
+    const items = jsonGet(root, "sources").array.items;
+    for (items, 0..) |item, index| out[index] = jsonGet(item, "id").string;
+    return out[0..items.len];
+}
+
+fn expectIds(expected: []const []const u8, actual: []const []const u8) !void {
+    try std.testing.expectEqual(expected.len, actual.len);
+    for (expected, actual) |left, right| try std.testing.expectEqualStrings(left, right);
+}
+
+const recall_query = [_]f32{ 1, 0, 0 };
+
+test "recall keeps the best three entries and chats by vector, with their summaries" {
+    var store = try recallSourcesStore();
+    defer store.deinit();
+    var request = try recallRequest(.{ .texts = &.{"Tell me what I wrote about my morning walk"}, .latest = "Tell me what I wrote about my morning walk" });
+    defer request.deinit(std.testing.allocator);
+    var parsed = try recallJson(&store, &request, .{ .vector = &recall_query });
+    defer parsed.deinit();
+    var ids: [8][]const u8 = undefined;
+    // Entry 1 is 1.0, the first chat 0.9, entry 2 0.8, and the second chat 0.6.
+    // Entry 3 is under its cutoff. Three are kept.
+    try expectIds(&.{ "entry-1", "chat-1", "entry-2" }, recallSourceIds(parsed.value, &ids));
+    try std.testing.expectEqual(false, jsonGet(parsed.value, "keywordOnly").bool);
+
+    const sources = jsonGet(parsed.value, "sources").array.items;
+    try std.testing.expectEqualStrings("Morning walk", jsonGet(sources[0], "title").string);
+    try std.testing.expectEqualStrings("2026-08-28", jsonGet(sources[0], "date").string);
+    // The text is the stored summary, not the passage that matched.
+    try std.testing.expectEqualStrings("Walked without headphones.", jsonGet(sources[0], "text").string);
+    try std.testing.expectEqualStrings("Sleep", jsonGet(sources[1], "title").string);
+    try std.testing.expectEqualStrings("They talked about sleep and the move.", jsonGet(sources[1], "text").string);
+    try std.testing.expectEqual(@as(usize, 10), jsonGet(sources[1], "date").string.len);
+}
+
+test "recall leaves out the chat being answered and the ids the session holds" {
+    var store = try recallSourcesStore();
+    defer store.deinit();
+    var ids: [8][]const u8 = undefined;
+
+    var request = try recallRequest(.{ .texts = &.{"x"}, .latest = "x", .excludeChat = 1, .known = &.{"entry-1"} });
+    defer request.deinit(std.testing.allocator);
+    var parsed = try recallJson(&store, &request, .{ .vector = &recall_query });
+    defer parsed.deinit();
+    // What is left, best first: entry 2 at 0.8, then the second chat at 0.6.
+    try expectIds(&.{ "entry-2", "chat-2" }, recallSourceIds(parsed.value, &ids));
+
+    var held = try recallRequest(.{ .texts = &.{"x"}, .latest = "x", .known = &.{ "chat-1", "entry-2", "entry-1", "chat-2", "topic-1", "about-you" } });
+    defer held.deinit(std.testing.allocator);
+    var parsed_held = try recallJson(&store, &held, .{ .vector = &recall_query });
+    defer parsed_held.deinit();
+    try std.testing.expectEqual(@as(usize, 0), jsonGet(parsed_held.value, "sources").array.items.len);
+}
+
+test "recall shows the start of the text of a source with no summary" {
+    var store = try testStore();
+    defer store.deinit();
+    // Entry 3 has a passage vector and no summary. Its body is long.
+    var long = std.ArrayList(u8).empty;
+    defer long.deinit(std.testing.allocator);
+    for (0..40) |_| try long.appendSlice(std.testing.allocator, "The apartment was still after dinner. ");
+    try std.testing.expect(store.db.exec(&.{.{
+        .sql = "UPDATE journal_entry SET body = ?1 WHERE id = 3;",
+        .params = &.{.{ .text = long.items }},
+    }}) == .ok);
+    try store.replaceEmbeddings(3, &.{"The apartment was still after dinner."}, &.{&.{ 1, 0, 0 }}, "nomic-embed-text:v1.5");
+    // A chat with no summary.
+    const sleep = try saveChatEvents(&store, "Sleep", two_turn_chat);
+    try indexChatWith(&store, sleep, &.{ 0.9, 0.4359, 0 });
+
+    var request = try recallRequest(.{ .texts = &.{"x"}, .latest = "x" });
+    defer request.deinit(std.testing.allocator);
+    var parsed = try recallJson(&store, &request, .{ .vector = &recall_query });
+    defer parsed.deinit();
+    const sources = jsonGet(parsed.value, "sources").array.items;
+    try std.testing.expectEqual(@as(usize, 2), sources.len);
+    try std.testing.expectEqualStrings("entry-3", jsonGet(sources[0], "id").string);
+    const entry_text = jsonGet(sources[0], "text").string;
+    try std.testing.expect(std.mem.startsWith(u8, entry_text, "The apartment was still after dinner. The apartment"));
+    // 600 bytes and an ellipsis.
+    try std.testing.expect(entry_text.len <= recall_mod.excerpt_bytes + 3);
+    try std.testing.expect(entry_text.len > recall_mod.excerpt_bytes - 40);
+    try std.testing.expect(std.mem.endsWith(u8, entry_text, "\u{2026}"));
+    // The chat shows how it began.
+    try std.testing.expectEqualStrings("chat-1", jsonGet(sources[1], "id").string);
+    try std.testing.expect(std.mem.startsWith(u8, jsonGet(sources[1], "text").string, "User: I keep waking at 4am."));
+}
+
+test "recall never adds a source that only its words found" {
+    var store = try testStore();
+    defer store.deinit();
+    // Entry 3 holds the words of the message, and its only vector is far from it.
+    try store.replaceSummary(3, "A quiet evening in.", &.{ 0, 0, 1 }, "qwen3:8b", "nomic-embed-text:v1.5");
+    // Entry 2 has no vector at all.
+    var request = try recallRequest(.{
+        .texts = &.{"The apartment was still after dinner, and I sat with the window open"},
+        .latest = "The apartment was still after dinner, and I sat with the window open",
+    });
+    defer request.deinit(std.testing.allocator);
+    var parsed = try recallJson(&store, &request, .{ .vector = &recall_query });
+    defer parsed.deinit();
+    try std.testing.expectEqual(@as(usize, 0), jsonGet(parsed.value, "sources").array.items.len);
+    try std.testing.expectEqual(false, jsonGet(parsed.value, "keywordOnly").bool);
+}
+
+test "recall keeps its sources to the date range it is given" {
+    var store = try recallSourcesStore();
+    defer store.deinit();
+    try setSavedAt(&store, 1, "2026-10-20T09:00:00.000Z");
+    try setSavedAt(&store, 2, "2026-03-02T09:00:00.000Z");
+    var request = try recallRequest(.{ .texts = &.{"x"}, .latest = "x" });
+    defer request.deinit(std.testing.allocator);
+    var ids: [8][]const u8 = undefined;
+
+    // Entries dated the 29th and after. Entry 1 is the 28th.
+    var days = try recallJsonIn(&store, &request, DateRange.parse("2026-08-29", "2026-08-31"), null, .{ .vector = &recall_query });
+    defer days.deinit();
+    try expectIds(&.{ "chat-1", "entry-2", "chat-2" }, recallSourceIds(days.value, &ids));
+
+    // Chats saved in October only.
+    const october = InstantRange.parse("2026-10-19T07:00:00.000Z", "2026-10-26T07:00:00.000Z").?;
+    var instants = try recallJsonIn(&store, &request, null, october, .{ .vector = &recall_query });
+    defer instants.deinit();
+    try expectIds(&.{ "entry-1", "chat-1", "entry-2" }, recallSourceIds(instants.value, &ids));
+    var both = try recallJsonIn(&store, &request, DateRange.parse("2026-08-29", "2026-08-31"), InstantRange.parse("2026-03-02T00:00:00.000Z", "2026-03-03T00:00:00.000Z").?, .{ .vector = &recall_query });
+    defer both.deinit();
+    try expectIds(&.{ "entry-2", "chat-2" }, recallSourceIds(both.value, &ids));
+}
+
+test "recall with a query that could not be embedded has no sources, says so, and still gives the pages" {
+    var store = try recallSourcesStore();
+    defer store.deinit();
+    try insertPageTopic(&store, 1, "Priya", 3, false);
+    var request = try recallRequest(.{ .texts = &.{"How is Priya doing these days"}, .latest = "How is Priya doing these days" });
+    defer request.deinit(std.testing.allocator);
+    var parsed = try recallJson(&store, &request, .failed);
+    defer parsed.deinit();
+    try std.testing.expectEqual(@as(usize, 0), jsonGet(parsed.value, "sources").array.items.len);
+    try std.testing.expectEqual(true, jsonGet(parsed.value, "keywordOnly").bool);
+    var ids: [4]i64 = undefined;
+    try std.testing.expectEqualSlices(i64, &.{1}, recallTopicIds(parsed.value, &ids));
+}
+
+test "recall reads names, titles, summaries, and pages through encryption" {
+    var rig: EncRig = undefined;
+    try rig.init("correct horse");
+    defer rig.deinit();
+    const store = &rig.store;
+    try store.replaceSummary(1, "Walked without headphones.", &.{ 1, 0, 0 }, "qwen3:8b", "nomic-embed-text:v1.5");
+    var output: [256]u8 = undefined;
+    _ = try store.topicSave("{\"name\":\"Priya\",\"kind\":\"person\",\"otherNames\":[\"Pri\"],\"addLines\":[\"Priya bakes bread.\"],\"note\":\"Ask about the bakery.\"}", &output);
+    _ = try store.topicSave("{\"id\":0,\"addLines\":[\"Likes tea.\"]}", &output);
+    try store.setRowsEncrypted(true);
+    try std.testing.expect(!(try store.hasPlaintextProtectedFields()));
+
+    var request = try recallRequest(.{ .texts = &.{"Pri and I talked about the morning walk"}, .latest = "Pri and I talked about the morning walk", .wantAbout = true });
+    defer request.deinit(std.testing.allocator);
+    var parsed = try recallJson(store, &request, .{ .vector = &recall_query });
+    defer parsed.deinit();
+    var ids: [4]i64 = undefined;
+    try std.testing.expectEqualSlices(i64, &.{1}, recallTopicIds(parsed.value, &ids));
+    const page = jsonGet(jsonGet(parsed.value, "topics").array.items[0], "pageText").string;
+    try std.testing.expect(std.mem.indexOf(u8, page, "Priya bakes bread.") != null);
+    try std.testing.expect(std.mem.endsWith(u8, page, "Ask about the bakery."));
+    try std.testing.expect(std.mem.indexOf(u8, jsonGet(parsed.value, "about").string, "Likes tea.") != null);
+    const sources = jsonGet(parsed.value, "sources").array.items;
+    try std.testing.expectEqual(@as(usize, 1), sources.len);
+    try std.testing.expectEqualStrings("Morning walk", jsonGet(sources[0], "title").string);
+    try std.testing.expectEqualStrings("Walked without headphones.", jsonGet(sources[0], "text").string);
+}
+
+// --- The move into Your notes ---
+
+fn moveNote(store: *Store, a: std.mem.Allocator, topic_id: i64) ![]const u8 {
+    return store.topicNote(a, topic_id);
+}
+
+/// Old rows as a journal that used the facts and events tabs would hold them: a
+/// Dream row nobody touched, a row a person added, one a person edited, one a person
+/// pinned, and one a person hid.
+fn insertOldMemories(store: *Store) !void {
+    const vec = [_]f32{ 1, 0, 0 };
+    const model = "nomic-embed-text:v1.5";
+    // Dream wrote these: ids 1 to 4 are facts, and 1 and 2 are events.
+    const facts = [_]NewFact{
+        .{ .kind = "profile", .subject = "user", .fact = "Dream profile nobody touched", .embedding = null },
+        .{ .kind = "fact", .subject = "Priya", .fact = "Priya is edited later", .embedding = &vec },
+        .{ .kind = "fact", .subject = "Priya", .fact = "Dream fact nobody touched", .embedding = &vec },
+        .{ .kind = "fact", .subject = "Sam", .fact = "Sam was hidden", .embedding = &vec },
+    };
+    const events = [_]NewEvent{
+        .{ .event = "Dream event nobody touched", .occurred_at = "2026-08-01", .embedding = &vec },
+        .{ .event = "Dream event a person pinned", .occurred_at = "2026-08-28", .embedding = &vec },
+    };
+    _ = try store.commitDreamMemory(.entry, 1, &facts, &events, model);
+    // A person edits fact 2, and hides fact 4, which keeps it, hidden.
+    _ = try store.saveMemory(.{ .id = 2, .kind = .fact, .subject = "Priya", .fact = "Priya was edited by hand", .embedding = &vec, .model_name = model });
+    try store.deleteMemory(.fact, 4);
+    // A person pins event 2.
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE episodic_event SET pinned = 1 WHERE id = 2;" }}) == .ok);
+    // A person adds a profile sentence, a fact about Priya and one about Bo, whose
+    // topic does not exist, and an event.
+    _ = try store.saveMemory(.{ .kind = .profile, .fact = "Is vegetarian", .model_name = "user" });
+    _ = try store.saveMemory(.{ .kind = .fact, .subject = "priya", .fact = "Is allergic to nuts", .embedding = &vec, .model_name = model });
+    _ = try store.saveMemory(.{ .kind = .fact, .subject = "Bo", .fact = "Plays chess", .embedding = &vec, .model_name = model });
+    _ = try store.saveMemory(.{ .kind = .event, .event = "Ran a half marathon", .occurred_at = "2026-06-14", .embedding = &vec, .model_name = model });
+    // A row a person added and then hid, which is not how the app hides one, but
+    // a hidden row never moves whoever added it.
+    _ = try store.saveMemory(.{ .kind = .fact, .subject = "Priya", .fact = "Hidden by hand", .embedding = &vec, .model_name = model });
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE semantic_fact SET hidden = 1 WHERE fact = 'Hidden by hand';" }}) == .ok);
+}
+
+test "the move puts what a person kept into Your notes, leaves out what they hid, and deletes the old rows" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertPriyaPage(&store);
+    // A person's own note on About you is kept, and what moves comes after it.
+    var output: [256]u8 = undefined;
+    _ = try store.topicSave("{\"id\":0,\"note\":\"Mine.\"}", &output);
+    try insertOldMemories(&store);
+    try std.testing.expectEqual(@as(i64, 8), try rowsOf(&store, "SELECT count(*) AS n FROM semantic_fact;"));
+    try std.testing.expectEqual(@as(i64, 3), try rowsOf(&store, "SELECT count(*) AS n FROM episodic_event;"));
+
+    const moved = try store.moveMemoriesIntoNotes();
+    try std.testing.expectEqual(@as(usize, 2), moved.notes);
+    try std.testing.expectEqual(@as(usize, 11), moved.deleted);
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // About you: the profile sentence, the fact about Bo, then the events, by id.
+    // The edited fact and the one a person added go to Priya's note, whose topic
+    // the subject names, ignoring case.
+    try std.testing.expectEqualStrings(
+        "Mine.\n\nIs vegetarian\nBo: Plays chess\n2026-08-28: Dream event a person pinned\n2026-06-14: Ran a half marathon",
+        try moveNote(&store, a, 0),
+    );
+    try std.testing.expectEqualStrings("Priya was edited by hand\nIs allergic to nuts", try moveNote(&store, a, 1));
+    // Nothing a person never touched moved, and nothing a person hid.
+    for ([_][]const u8{ "Dream profile", "Dream fact nobody", "Dream event nobody", "Sam was hidden", "Hidden by hand" }) |text| {
+        try std.testing.expect(std.mem.indexOf(u8, try moveNote(&store, a, 0), text) == null);
+        try std.testing.expect(std.mem.indexOf(u8, try moveNote(&store, a, 1), text) == null);
+    }
+    try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM semantic_fact;"));
+    try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM episodic_event;"));
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM app_setting WHERE key = 'memory.moved_to_notes' AND value = 'done';"));
+    // The notes show on the pages.
+    try std.testing.expect(std.mem.endsWith(u8, try store.topicPageText(a, 1), "Your notes:\nPriya was edited by hand\nIs allergic to nuts"));
+
+    // Run again: nothing more moves, and nothing is added twice.
+    const again = try store.moveMemoriesIntoNotes();
+    try std.testing.expectEqual(NotesMove{}, again);
+    try std.testing.expectEqualStrings("Priya was edited by hand\nIs allergic to nuts", try moveNote(&store, a, 1));
+}
+
+test "a fact about a topic that is hidden goes to About you with its subject" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertPriyaPage(&store);
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE topic SET hidden = 1 WHERE id = 1;" }}) == .ok);
+    _ = try store.saveMemory(.{ .kind = .fact, .subject = "Priya", .fact = "Is allergic to nuts", .embedding = &.{ 1, 0, 0 }, .model_name = "m" });
+    _ = try store.moveMemoriesIntoNotes();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("Priya: Is allergic to nuts", try moveNote(&store, arena.allocator(), 0));
+    try std.testing.expectEqualStrings("", try moveNote(&store, arena.allocator(), 1));
+}
+
+test "the move with nothing to move records itself and deletes nothing it should keep" {
+    var store = try testStore();
+    defer store.deinit();
+    // Only a row Dream wrote and nobody touched.
+    const facts = [_]NewFact{.{ .kind = "profile", .subject = "user", .fact = "Dream profile", .embedding = null }};
+    _ = try store.commitDreamMemory(.entry, 1, &facts, &.{}, "m");
+    const moved = try store.moveMemoriesIntoNotes();
+    try std.testing.expectEqual(@as(usize, 0), moved.notes);
+    try std.testing.expectEqual(@as(usize, 1), moved.deleted);
+    try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM topic_note;"));
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM app_setting WHERE key = 'memory.moved_to_notes' AND value = 'done';"));
+    try std.testing.expectEqual(NotesMove{}, try store.moveMemoriesIntoNotes());
+}
+
+test "a move that stopped after its notes only deletes the next time, and never appends twice" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertPriyaPage(&store);
+    _ = try store.saveMemory(.{ .kind = .profile, .fact = "Is vegetarian", .model_name = "user" });
+
+    // The app stopped after the exec that wrote the notes and the record, and
+    // before the delete. The notes hold the line, and the record says done.
+    var output: [256]u8 = undefined;
+    _ = try store.topicSave("{\"id\":0,\"note\":\"Is vegetarian\"}", &output);
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "INSERT INTO app_setting (key, value) VALUES ('memory.moved_to_notes', 'done');" }}) == .ok);
+
+    const moved = try store.moveMemoriesIntoNotes();
+    try std.testing.expectEqual(@as(usize, 0), moved.notes);
+    try std.testing.expectEqual(@as(usize, 1), moved.deleted);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("Is vegetarian", try moveNote(&store, arena.allocator(), 0));
+    try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM semantic_fact;"));
+}
+
+test "a move of more notes than one write holds goes in batches and resumes where it stopped" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    const total: i64 = 70;
+    var id: i64 = 1;
+    while (id <= total) : (id += 1) {
+        var name_buf: [16]u8 = undefined;
+        const name = try std.fmt.bufPrint(&name_buf, "Name{d}", .{id});
+        try std.testing.expect(store.db.exec(&.{.{
+            .sql = "INSERT INTO topic (id, kind, name, origin) VALUES (?1, 'person', ?2, 'dream');",
+            .params = &.{ .{ .integer = id }, .{ .text = name } },
+        }}) == .ok);
+        var fact_buf: [32]u8 = undefined;
+        const fact = try std.fmt.bufPrint(&fact_buf, "Fact about {d}", .{id});
+        _ = try store.saveMemory(.{ .kind = .fact, .subject = name, .fact = fact, .embedding = &.{ 1, 0, 0 }, .model_name = "m" });
+    }
+
+    // The first write finished the first 60 notes and stopped. Its record holds the last.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    id = 1;
+    while (id <= 60) : (id += 1) {
+        try std.testing.expect(store.db.exec(&.{.{
+            .sql = "INSERT INTO topic_note (topic_id, note) VALUES (?1, ?2);",
+            .params = &.{ .{ .integer = id }, .{ .text = try std.fmt.allocPrint(a, "Fact about {d}", .{id}) } },
+        }}) == .ok);
+    }
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "INSERT INTO app_setting (key, value) VALUES ('memory.moved_to_notes', '60');" }}) == .ok);
+
+    const moved = try store.moveMemoriesIntoNotes();
+    try std.testing.expectEqual(@as(usize, 10), moved.notes);
+    try std.testing.expectEqual(@as(i64, total), try rowsOf(&store, "SELECT count(*) AS n FROM topic_note;"));
+    try std.testing.expectEqualStrings("Fact about 1", try moveNote(&store, a, 1));
+    try std.testing.expectEqualStrings("Fact about 70", try moveNote(&store, a, 70));
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM app_setting WHERE key = 'memory.moved_to_notes' AND value = 'done';"));
+    try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM semantic_fact;"));
+}
+
+test "a move of a hundred notes writes them all, in batches, from the start" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    var id: i64 = 1;
+    while (id <= 100) : (id += 1) {
+        var name_buf: [16]u8 = undefined;
+        const name = try std.fmt.bufPrint(&name_buf, "Name{d}", .{id});
+        try std.testing.expect(store.db.exec(&.{.{
+            .sql = "INSERT INTO topic (id, kind, name, origin) VALUES (?1, 'person', ?2, 'dream');",
+            .params = &.{ .{ .integer = id }, .{ .text = name } },
+        }}) == .ok);
+        _ = try store.saveMemory(.{ .kind = .fact, .subject = name, .fact = "Likes tea", .embedding = &.{ 1, 0, 0 }, .model_name = "m" });
+    }
+    const moved = try store.moveMemoriesIntoNotes();
+    try std.testing.expectEqual(@as(usize, 100), moved.notes);
+    try std.testing.expectEqual(@as(usize, 100), moved.lines);
+    try std.testing.expectEqual(@as(i64, 100), try rowsOf(&store, "SELECT count(*) AS n FROM topic_note WHERE note = 'Likes tea';"));
+    try std.testing.expectEqual(NotesMove{}, try store.moveMemoriesIntoNotes());
+}
+
+test "the move reads and writes through encryption" {
+    var rig: EncRig = undefined;
+    try rig.init("correct horse");
+    defer rig.deinit();
+    const store = &rig.store;
+    try store.replaceSummary(1, "Walked.", &.{ 1, 0, 0 }, "qwen3:8b", "nomic-embed-text:v1.5");
+    var output: [256]u8 = undefined;
+    _ = try store.topicSave("{\"name\":\"Priya\",\"kind\":\"person\",\"note\":\"Mine.\"}", &output);
+    _ = try store.saveMemory(.{ .kind = .fact, .subject = "Priya", .fact = "Is allergic to nuts", .embedding = &.{ 1, 0, 0 }, .model_name = "m" });
+    _ = try store.saveMemory(.{ .kind = .event, .event = "Ran a half marathon", .occurred_at = "2026-06-14", .embedding = &.{ 1, 0, 0 }, .model_name = "m" });
+    try store.setRowsEncrypted(true);
+
+    const moved = try store.moveMemoriesIntoNotes();
+    try std.testing.expectEqual(@as(usize, 2), moved.notes);
+    const raw = try rawText(store, "SELECT note FROM topic_note WHERE topic_id = 1;", "note");
+    defer std.testing.allocator.free(raw);
+    try std.testing.expect(vault_mod.Vault.isEncryptedField(raw));
+    const raw_about = try rawText(store, "SELECT note FROM topic_note WHERE topic_id = 0;", "note");
+    defer std.testing.allocator.free(raw_about);
+    try std.testing.expect(vault_mod.Vault.isEncryptedField(raw_about));
+    try std.testing.expect(!(try store.hasPlaintextProtectedFields()));
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("Mine.\n\nIs allergic to nuts", try moveNote(store, arena.allocator(), 1));
+    try std.testing.expectEqualStrings("2026-06-14: Ran a half marathon", try moveNote(store, arena.allocator(), 0));
 }

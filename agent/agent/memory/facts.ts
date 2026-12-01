@@ -3,47 +3,35 @@ import { byPrincipal } from "eve/memory/scope";
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 
-import { sourceLabel } from "../lib/ids";
 import { memoryFeatureEnabled } from "../lib/memory-feature";
-import { recallText } from "../lib/memory-text";
+import { heldSessions, recallForTurn, topicHits } from "../lib/recall";
 import { readSageJson, sageFetch } from "../lib/sage";
+import { todayFromEnv } from "../lib/when";
 
 const defaultSearchLimit = 5;
 
+// What each chat session holds, so a turn only asks for what is new.
+const held = heldSessions();
+
 const provider = defineMemoryProvider({
   recall: {
-    async "turn.started"(ctx) {
-      if (!(await memoryFeatureEnabled())) {
-        return null;
-      }
-      try {
-        const query = recallText(ctx);
-        if (query.length === 0) {
-          return null;
-        }
-        const response = await sageFetch("/memory/facts/search", {
-          body: JSON.stringify({ limit: defaultSearchLimit, query }),
-          headers: { "content-type": "application/json" },
-          method: "POST",
-        });
-        if (!response.ok) {
-          return null;
-        }
-        const payload: unknown = await response.json();
-        const rows = searchFacts(payload);
-        if (rows.length === 0) {
-          return null;
-        }
-        return {
-          messages: rows.map((row) => ({
-            content: `${row.subject}: ${row.fact}`,
-            id: `fact-${row.id}`,
-          })),
-        };
-      } catch {
-        return null;
-      }
-    },
+    // Before the first model call of each turn, Sage names the topic pages the
+    // conversation mentions and the entries and chats close to the newest
+    // message, and eve adds each as a record that stays for the rest of the
+    // session. `recallForTurn` returns null on any failure, because a recall
+    // that throws fails the turn.
+    "turn.started": (ctx) =>
+      recallForTurn(ctx, {
+        enabled: memoryFeatureEnabled,
+        fetchRecall: (body) =>
+          sageFetch("/memory/recall", {
+            body,
+            headers: { "content-type": "application/json" },
+            method: "POST",
+          }),
+        held,
+        today: todayFromEnv,
+      }),
   },
   async tools() {
     if (!(await memoryFeatureEnabled())) {
@@ -52,46 +40,19 @@ const provider = defineMemoryProvider({
     return {
       search_memories: defineTool({
         description:
-          'Search durable facts and dated events by meaning. Each result names its source: an entry id such as entry-12, a chat id such as chat-12, or "you" for a memory the user added. Call get_journal_entry with an entry id to read the full entry, or get_chat with a chat id to read that chat.',
+          "Search the pages the journal keeps on people, places, pets, and projects, by name or by meaning. Each result has a topic id such as topic-7, the name, and the page: dated lines, each saying when it was written and how many entries say it, then the user's own notes. A line's date is when it was written, not when it happened. To read the entries behind a line, use search_journal.",
         async execute({ query, limit }) {
           if (!(await memoryFeatureEnabled())) {
             return [];
           }
-          const take = limit ?? defaultSearchLimit;
-          const body = JSON.stringify({ limit: take, query });
-          const headers = { "content-type": "application/json" };
-          const [factsResponse, eventsResponse] = await Promise.all([
-            sageFetch("/memory/facts/search", {
-              body,
-              headers,
-              method: "POST",
-            }),
-            sageFetch("/memory/events/search", {
-              body,
-              headers,
-              method: "POST",
-            }),
-          ]);
-          const factHits = searchFacts(await readSageJson(factsResponse));
-          const eventHits = searchEvents(await readSageJson(eventsResponse));
-          const merged: MemorySearchHit[] = [
-            ...factHits.map((row) => ({
-              fact: row.fact,
-              kind: "fact" as const,
-              score: row.score,
-              source: sourceLabel(row.sourceType, row.sourceId),
-              subject: row.subject,
-            })),
-            ...eventHits.map((row) => ({
-              event: row.event,
-              kind: "event" as const,
-              occurredAt: row.occurredAt,
-              score: row.score,
-              source: sourceLabel(row.sourceType, row.sourceId),
-            })),
-          ];
-          merged.sort(byScoreDescending);
-          return merged.slice(0, take);
+          const response = await sageFetch("/memory/topics/search", {
+            body: JSON.stringify({ limit: limit ?? defaultSearchLimit, query }),
+            headers: { "content-type": "application/json" },
+            method: "POST",
+          });
+          return topicHits(
+            await readSageJson(response, "Memories are not available.")
+          );
         },
         inputSchema: z.object({
           limit: z.number().int().min(1).max(25).optional(),
@@ -104,134 +65,7 @@ const provider = defineMemoryProvider({
 
 export default defineMemory({
   description:
-    "Durable facts about people and relationships from the journal and past chats.",
+    "Pages about the people, places, pets, and projects in the journal, and the entries and chats close to what the user says.",
   provider,
   scope: byPrincipal,
 });
-
-interface FactHit {
-  fact: string;
-  id: number;
-  score: number;
-  sourceId: number;
-  sourceType: string;
-  subject: string;
-}
-
-interface EventHit {
-  event: string;
-  id: number;
-  occurredAt: string;
-  score: number;
-  sourceId: number;
-  sourceType: string;
-}
-
-type MemorySearchHit =
-  | {
-      fact: string;
-      kind: "fact";
-      score: number;
-      source: string;
-      subject: string;
-    }
-  | {
-      event: string;
-      kind: "event";
-      occurredAt: string;
-      score: number;
-      source: string;
-    };
-
-function byScoreDescending(
-  left: MemorySearchHit,
-  right: MemorySearchHit
-): number {
-  return right.score - left.score;
-}
-
-function searchFacts(payload: unknown): FactHit[] {
-  if (
-    payload === null ||
-    typeof payload !== "object" ||
-    !("results" in payload) ||
-    !Array.isArray(payload.results)
-  ) {
-    return [];
-  }
-  const rows: FactHit[] = [];
-  for (const item of payload.results) {
-    if (
-      item !== null &&
-      typeof item === "object" &&
-      "id" in item &&
-      "fact" in item &&
-      "subject" in item &&
-      typeof item.id === "number" &&
-      typeof item.fact === "string" &&
-      typeof item.subject === "string"
-    ) {
-      const source = sourceOf(item);
-      rows.push({
-        fact: item.fact,
-        id: item.id,
-        score: scoreOf(item),
-        sourceId: source.sourceId,
-        sourceType: source.sourceType,
-        subject: item.subject,
-      });
-    }
-  }
-  return rows;
-}
-
-function searchEvents(payload: unknown): EventHit[] {
-  if (
-    payload === null ||
-    typeof payload !== "object" ||
-    !("results" in payload) ||
-    !Array.isArray(payload.results)
-  ) {
-    return [];
-  }
-  const rows: EventHit[] = [];
-  for (const item of payload.results) {
-    if (
-      item !== null &&
-      typeof item === "object" &&
-      "id" in item &&
-      "event" in item &&
-      typeof item.id === "number" &&
-      typeof item.event === "string"
-    ) {
-      const source = sourceOf(item);
-      const occurredAt =
-        "occurredAt" in item && typeof item.occurredAt === "string"
-          ? item.occurredAt
-          : "";
-      rows.push({
-        event: item.event,
-        id: item.id,
-        occurredAt,
-        score: scoreOf(item),
-        sourceId: source.sourceId,
-        sourceType: source.sourceType,
-      });
-    }
-  }
-  return rows;
-}
-
-function scoreOf(item: object): number {
-  return "score" in item && typeof item.score === "number" ? item.score : 0;
-}
-
-function sourceOf(item: object): { sourceId: number; sourceType: string } {
-  const sourceType =
-    "sourceType" in item && typeof item.sourceType === "string"
-      ? item.sourceType
-      : "";
-  const sourceId =
-    "sourceId" in item && typeof item.sourceId === "number" ? item.sourceId : 0;
-  return { sourceId, sourceType };
-}
