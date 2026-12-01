@@ -247,72 +247,72 @@ const names_prompt_prefix =
     "Text: Tired today. Not much happened. I think I will rest.\n" ++
     "JSON: {\"names\":[]}\n\n";
 
-/// The most lines one call may list. The schema holds it, and `topics.zig`
+/// The most quotes one call may list. The schema holds it, and `topics.zig`
 /// holds the same cap on what it keeps.
-pub const lines_per_call: usize = 6;
+pub const quotes_per_call: usize = 3;
 
-/// The shape of a lines reply, for a topic's lines and for About you. It is sent
-/// as the request's `format` and written into the prompt, as `names_schema` is.
-/// A `lines.md` or `about.md` override replaces the prompt text and never this.
-const lines_schema =
-    "{\"type\":\"object\",\"properties\":{\"lines\":{\"type\":\"array\",\"maxItems\":" ++
-    std.fmt.comptimePrint("{d}", .{lines_per_call}) ++
-    ",\"items\":{\"type\":\"object\",\"properties\":{" ++
-    "\"text\":{\"type\":\"string\"}," ++
-    "\"quote\":{\"type\":\"string\"}" ++
-    "},\"required\":[\"text\",\"quote\"]}}},\"required\":[\"lines\"]}";
+/// The shape of a lines reply, for a topic's lines and for About you. The model
+/// only picks sentences, by quoting them, and code turns each quote into a line
+/// of the user's own words. It is sent as the request's `format` and written into
+/// the prompt, as `names_schema` is. A `lines.md` or `about.md` override replaces
+/// the prompt text and never this.
+const quotes_schema =
+    "{\"type\":\"object\",\"properties\":{\"quotes\":{\"type\":\"array\",\"maxItems\":" ++
+    std.fmt.comptimePrint("{d}", .{quotes_per_call}) ++
+    ",\"items\":{\"type\":\"string\"}}},\"required\":[\"quotes\"]}";
 
-/// Listing lines is as repeatable as the model allows, like naming. A full
-/// reply of 6 lines with their quotes runs about 600 tokens.
-const lines_options: GenerateOptions = .{
-    .format = lines_schema,
+/// Picking sentences is as repeatable as the model allows, like naming. A full
+/// reply of 3 sentences runs about 300 tokens.
+const quotes_options: GenerateOptions = .{
+    .format = quotes_schema,
     .temperature = 0,
     .seed = 42,
-    .num_predict = 1024,
+    .num_predict = 512,
 };
 
 const lines_prompt_prefix =
-    "List what the text below says about the topic. The text is what one person wrote. " ++
+    "Pick the sentences in the text below that say something lasting about the topic: who they are, what they do, how they relate to the writer, their plans, or a change in their life. " ++
+    "Skip what happened in one moment. " ++
+    "The text is what one person wrote. " ++
     "Reply with JSON only: no markdown, no commentary, no code fences. " ++
-    "The JSON must fit this schema: " ++ lines_schema ++ "\n" ++
-    "text is one short sentence about the topic, in the third person. Start it with the topic's name or a verb. " ++
-    "quote is the words from the text that say it. Copy the quote exactly, letter for letter. " ++
-    "Keep the text's own time words, such as last summer or next week, and never write a date. " ++
-    "Write only what the quote says, and keep a not, never, maybe, might, or if. " ++
-    "Write only about the topic, not about anyone else. " ++
+    "The JSON must fit this schema: " ++ quotes_schema ++ "\n" ++
+    "quotes holds the sentences, copied from the text word for word. " ++
+    "Copy each one exactly, letter for letter. Do not change it, shorten it, or join two. " ++
+    "Pick only a sentence that uses the topic's name. " ++
+    "A line may start with a label such as User:, which is not part of the sentence. " ++
     "Do not invent. An empty list is a fine answer. At most " ++
-    std.fmt.comptimePrint("{d}", .{lines_per_call}) ++ " lines.\n\n" ++
+    std.fmt.comptimePrint("{d}", .{quotes_per_call}) ++ " quotes.\n\n" ++
     "Example. The text is dated 2026-03-14.\n" ++
     "Topic: Priya\n" ++
-    "Text: Lunch with Priya today. She is moving to Austin in June. I might visit her in the fall.\n" ++
-    "JSON: {\"lines\":[{\"text\":\"Priya is moving to Austin in June.\",\"quote\":\"She is moving to Austin in June.\"},{\"text\":\"Priya might get a visit in the fall.\",\"quote\":\"I might visit her in the fall.\"}]}\n\n" ++
+    "Text: Lunch with Priya today. Priya is moving to Austin in June. Priya spilled her coffee on my notebook.\n" ++
+    "JSON: {\"quotes\":[\"Priya is moving to Austin in June.\"]}\n\n" ++
     "Example. The text is dated 2026-04-02.\n" ++
     "Topic: Biscuit\n" ++
-    "Text: Biscuit needs a vet visit next week. Not sure Biscuit likes the new food.\n" ++
-    "JSON: {\"lines\":[{\"text\":\"Biscuit needs a vet visit next week.\",\"quote\":\"Biscuit needs a vet visit next week.\"}]}\n\n" ++
+    "Text: Biscuit threw up on the rug this morning. I adopted Biscuit from a shelter in 2021, and he sleeps at the foot of my bed.\n" ++
+    "JSON: {\"quotes\":[\"I adopted Biscuit from a shelter in 2021, and he sleeps at the foot of my bed.\"]}\n\n" ++
     "Example. The text is dated 2026-05-09.\n" ++
     "Topic: Priya\n" ++
     "Text: Priya called. We talked.\n" ++
-    "JSON: {\"lines\":[]}\n\n";
+    "JSON: {\"quotes\":[]}\n\n";
 
 const about_prompt_prefix =
-    "List what the text below says about the person who wrote it: who they are, what they like and dislike, what they do, and what they plan. " ++
+    "Pick the sentences in the text below where the writer says something lasting about themselves: their work, where they live, people close to them, what they care about, their plans, or a change in their life. " ++
+    "Skip what happened in one moment. " ++
+    "The text is what one person wrote. " ++
     "Reply with JSON only: no markdown, no commentary, no code fences. " ++
-    "The JSON must fit this schema: " ++ lines_schema ++ "\n" ++
-    "text is one short sentence about the writer, with no subject, such as Has been vegetarian since 2020. " ++
-    "quote is the words from the text that say it. Copy the quote exactly, letter for letter. " ++
-    "Keep the text's own time words, such as last summer or next week, and never write a date. " ++
-    "Write only what the quote says, and keep a not, never, maybe, might, or if. " ++
-    "Skip passing moods and one-day events. " ++
-    "A line may start with a label such as User:, which is not part of what they wrote. " ++
+    "The JSON must fit this schema: " ++ quotes_schema ++ "\n" ++
+    "quotes holds the sentences, copied from the text word for word. " ++
+    "Copy each one exactly, letter for letter. Do not change it, shorten it, or join two. " ++
+    "Pick only a sentence in which the writer says I, me, or my. " ++
+    "A line may start with a label such as User:, which is not part of the sentence. " ++
     "Do not invent. An empty list is a fine answer. At most " ++
-    std.fmt.comptimePrint("{d}", .{lines_per_call}) ++ " lines.\n\n" ++
+    std.fmt.comptimePrint("{d}", .{quotes_per_call}) ++ " quotes.\n\n" ++
     "Example. The text is dated 2026-03-14.\n" ++
-    "Text: Lunch with Priya today. I have been vegetarian since 2020, so I ordered the salad. I might move to Austin someday.\n" ++
-    "JSON: {\"lines\":[{\"text\":\"Has been vegetarian since 2020.\",\"quote\":\"I have been vegetarian since 2020\"},{\"text\":\"Might move to Austin someday.\",\"quote\":\"I might move to Austin someday.\"}]}\n\n" ++
+    "Text: Lunch with Priya today. I have been vegetarian since 2020. I ordered the salad and spilled soup on my shirt. I might move to Austin someday.\n" ++
+    "JSON: {\"quotes\":[\"I have been vegetarian since 2020.\",\"I might move to Austin someday.\"]}\n\n" ++
     "Example. The text is dated 2026-04-02.\n" ++
     "Text: Tired today. Not much happened.\n" ++
-    "JSON: {\"lines\":[]}\n\n";
+    "JSON: {\"quotes\":[]}\n\n";
 
 /// The seven prompt prefixes Dream puts in front of its input. Each ends with
 /// `\n\n`, and so does every prefix an override file produces.
@@ -1625,11 +1625,12 @@ pub fn listNames(
     return try allocator.dupe(u8, reply);
 }
 
-/// Ask the summary model what `input` says about one topic. `topic` names it:
-/// its name, and its other names in brackets. `source_date` is the local day the
-/// text was written, as `YYYY-MM-DD`, which the prompt names so the model reads
-/// "last summer" against it. Returns the model's reply, which `topics.parseLines`
-/// reads. Caller owns the result via `allocator`. An empty input has no reply.
+/// Ask the summary model which sentences of `input` say something lasting about
+/// one topic. `topic` names it: its name, and its other names in brackets. The
+/// model quotes sentences and writes nothing of its own. `source_date` is the
+/// local day the text was written, as `YYYY-MM-DD`. Returns the model's reply,
+/// which `topics.parseQuotes` reads. Caller owns the result via `allocator`. An
+/// empty input has no reply.
 pub fn listTopicLines(
     io: std.Io,
     allocator: std.mem.Allocator,
@@ -1647,13 +1648,13 @@ pub fn listTopicLines(
     const a = arena.allocator();
 
     const prompt = try buildLinesPrompt(a, dream_prompts.lines, topic, source_date, trimmed);
-    const reply = try generateText(io, a, prompt, model_name, lines_options, abort);
+    const reply = try generateText(io, a, prompt, model_name, quotes_options, abort);
     return try allocator.dupe(u8, reply);
 }
 
-/// Ask the summary model what `window` says about the person who wrote it. The
-/// reply is read by `topics.parseLines`, as a topic's is. Caller owns the result
-/// via `allocator`.
+/// Ask the summary model which sentences of `window` say something lasting about
+/// the person who wrote it. The reply is read by `topics.parseQuotes`, as a
+/// topic's is. Caller owns the result via `allocator`.
 pub fn listAboutLines(
     io: std.Io,
     allocator: std.mem.Allocator,
@@ -1670,7 +1671,7 @@ pub fn listAboutLines(
     const a = arena.allocator();
 
     const prompt = try buildLinesPrompt(a, dream_prompts.about, "", source_date, trimmed);
-    const reply = try generateText(io, a, prompt, model_name, lines_options, abort);
+    const reply = try generateText(io, a, prompt, model_name, quotes_options, abort);
     return try allocator.dupe(u8, reply);
 }
 
@@ -2689,7 +2690,7 @@ test "a names prompt labels the text and cues the reply, even with a prompt file
 
 test "listing lines asks for its schema, no randomness, a fixed seed, and a capped reply" {
     const allocator = std.testing.allocator;
-    const body = try buildGenerateRequestBody(allocator, "qwen3.5:9b", "prompt", lines_options);
+    const body = try buildGenerateRequestBody(allocator, "qwen3.5:9b", "prompt", quotes_options);
     defer allocator.free(body);
 
     var parsed = try std.json.parseFromSlice(std.json.Value, allocator, body, .{ .allocate = .alloc_always });
@@ -2697,29 +2698,39 @@ test "listing lines asks for its schema, no randomness, a fixed seed, and a capp
     const root = parsed.value.object;
     const schema = root.get("format").?.object;
     try std.testing.expectEqualStrings("object", schema.get("type").?.string);
-    const lines = schema.get("properties").?.object.get("lines").?.object;
-    try std.testing.expectEqual(@as(i64, lines_per_call), lines.get("maxItems").?.integer);
-    const item = lines.get("items").?.object;
-    const fields = item.get("properties").?.object;
-    try std.testing.expect(fields.get("text") != null);
-    try std.testing.expect(fields.get("quote") != null);
-    try std.testing.expectEqual(@as(usize, 2), item.get("required").?.array.items.len);
+    // The model lists quotes, which are plain strings. It writes no line of its own.
+    const quotes = schema.get("properties").?.object.get("quotes").?.object;
+    try std.testing.expectEqualStrings("array", quotes.get("type").?.string);
+    try std.testing.expectEqual(@as(i64, quotes_per_call), quotes.get("maxItems").?.integer);
+    try std.testing.expectEqual(@as(i64, 3), quotes.get("maxItems").?.integer);
+    try std.testing.expectEqualStrings("string", quotes.get("items").?.object.get("type").?.string);
+    try std.testing.expectEqual(@as(usize, 1), schema.get("required").?.array.items.len);
+    try std.testing.expectEqualStrings("quotes", schema.get("required").?.array.items[0].string);
     try std.testing.expectEqual(false, root.get("think").?.bool);
     const options = root.get("options").?.object;
     try std.testing.expectEqual(@as(f64, 0), jsonNumber(options.get("temperature").?));
     try std.testing.expectEqual(@as(i64, 42), options.get("seed").?.integer);
-    try std.testing.expectEqual(@as(i64, 1024), options.get("num_predict").?.integer);
+    try std.testing.expectEqual(@as(i64, 512), options.get("num_predict").?.integer);
 }
 
 test "the built-in lines and About you prompts show the schema, an empty example, and the rules" {
     for ([_][]const u8{ lines_prompt_prefix, about_prompt_prefix }) |prefix| {
-        try std.testing.expect(std.mem.indexOf(u8, prefix, lines_schema) != null);
-        try std.testing.expect(std.mem.indexOf(u8, prefix, "JSON: {\"lines\":[]}") != null);
-        try std.testing.expect(std.mem.indexOf(u8, prefix, "Copy the quote exactly") != null);
-        try std.testing.expect(std.mem.indexOf(u8, prefix, "time words") != null);
+        try std.testing.expect(std.mem.indexOf(u8, prefix, quotes_schema) != null);
+        try std.testing.expect(std.mem.indexOf(u8, prefix, "JSON: {\"quotes\":[]}") != null);
+        try std.testing.expect(std.mem.indexOf(u8, prefix, "word for word") != null);
+        try std.testing.expect(std.mem.indexOf(u8, prefix, "Skip what happened in one moment") != null);
         try std.testing.expect(std.mem.indexOf(u8, prefix, "An empty list is a fine answer") != null);
+        // The model picks sentences. Nothing asks it to write a line.
+        try std.testing.expect(std.mem.indexOf(u8, prefix, "third person") == null);
         try std.testing.expect(std.mem.endsWith(u8, prefix, "\n\n"));
     }
+    // The topic prompt says what is lasting about a topic, and the About you
+    // prompt says what is lasting about the writer.
+    try std.testing.expect(std.mem.indexOf(u8, lines_prompt_prefix, "who they are, what they do, how they relate to the writer, their plans, or a change in their life") != null);
+    try std.testing.expect(std.mem.indexOf(u8, about_prompt_prefix, "their work, where they live, people close to them, what they care about, their plans, or a change in their life") != null);
+    // Each has an example that skips a sentence about one moment.
+    try std.testing.expect(std.mem.indexOf(u8, lines_prompt_prefix, "spilled her coffee") != null);
+    try std.testing.expect(std.mem.indexOf(u8, about_prompt_prefix, "spilled soup") != null);
 }
 
 test "a lines prompt names the day and the topic, labels the text, and cues the reply, even with a prompt file" {

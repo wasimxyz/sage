@@ -127,7 +127,10 @@ function aboutRecord(payload: Record<string, unknown>): RecallRecord | null {
   const text = textOf(payload.about);
   return text.length === 0
     ? null
-    : { content: `About you, from your journal:\n${text}`, id: aboutYouId };
+    : {
+        content: `About you, what the user chose to tell Sage ("I" means the user):\n${text}`,
+        id: aboutYouId,
+      };
 }
 
 function topicRecord(item: unknown): RecallRecord | null {
@@ -147,7 +150,7 @@ function topicRecord(item: unknown): RecallRecord | null {
     return null;
   }
   return {
-    content: `Page for ${name}, from your journal:\n${page}`,
+    content: `Page for ${name}, the user's own sentences from their journal ("I" means the user):\n${page}`,
     id: `topic-${id}`,
   };
 }

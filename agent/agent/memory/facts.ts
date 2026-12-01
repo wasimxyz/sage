@@ -40,7 +40,7 @@ const provider = defineMemoryProvider({
     return {
       search_memories: defineTool({
         description:
-          "Search the pages the journal keeps on people, places, pets, and projects, by name or by meaning. Each result has a topic id such as topic-7, the name, and the page: dated lines, each saying when it was written and how many entries say it, then the user's own notes. A line's date is when it was written, not when it happened. To read the entries behind a line, use search_journal.",
+          "Search the pages the journal keeps on people, places, pets, and projects, by name or by meaning. Each result has a topic id such as topic-7, the name, and the page: the user's own sentences, each saying when it was written and, when more than one entry has it, how many, then the user's own notes. I and my in a line mean the user. A line's date is when it was written, not when it happened. To read the entries behind a line, use search_journal.",
         async execute({ query, limit }) {
           if (!(await memoryFeatureEnabled())) {
             return [];

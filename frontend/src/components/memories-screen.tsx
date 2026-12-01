@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
 
+import { renderAboutPage } from "@/components/about-page";
 import { onTitlebarPointerDown } from "@/components/app-titlebar";
 import { useMemories } from "@/components/memories-provider";
 import { AddTopicButton } from "@/components/topic-dialogs";
@@ -14,6 +15,7 @@ import {
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { aboutIntro } from "@/lib/about-lines";
 import { pageColumnClass } from "@/lib/page-column";
 import { isMemoriesTab } from "@/lib/route";
 import { cn } from "@/lib/utils";
@@ -152,11 +154,13 @@ function AboutPanel() {
   } = useMemories();
   return (
     <div className="flex flex-col gap-6">
-      <p className="text-muted-foreground px-3 text-sm">
-        What Sage knows about you. Chat uses a line once two entries or chats
-        say it, or once you add or edit it.
-      </p>
-      <PageBody detail={detail} failed={detailFailed} label="About you" />
+      <p className="text-muted-foreground px-3 text-sm">{aboutIntro}</p>
+      <PageBody
+        detail={detail}
+        failed={detailFailed}
+        label="About you"
+        page={renderAboutPage}
+      />
     </div>
   );
 }

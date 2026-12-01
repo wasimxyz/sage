@@ -5041,14 +5041,13 @@ pub const Store = struct {
     }
 
     /// Every line of a topic, or of About you when `topic_id` is null, hidden ones
-    /// too, with its text opened and its vector decoded, a page at a time. Lives in
-    /// `a`.
+    /// too, with its text opened, a page at a time. Lives in `a`.
     fn loadExistingLines(self: *Store, a: std.mem.Allocator, topic_id: ?i64) ![]topics_mod.ExistingLine {
         var out = std.ArrayList(topics_mod.ExistingLine).empty;
         var last_id: i64 = 0;
         while (true) {
             var grid = try self.queryGrid(
-                "SELECT id, text, origin, pinned, origin_text, embedding, hidden FROM topic_line WHERE topic_id IS ?1 AND id > ?2 ORDER BY id LIMIT 32;",
+                "SELECT id, text, origin, pinned, origin_text, hidden FROM topic_line WHERE topic_id IS ?1 AND id > ?2 ORDER BY id LIMIT 32;",
                 &.{ topicParam(topic_id), .{ .integer = last_id } },
             );
             defer grid.deinit();
@@ -5064,14 +5063,11 @@ pub const Store = struct {
                     var origin_aad: [96]u8 = undefined;
                     origin = try self.openIn(a, vault_mod.aadTopicLineOrigin(&origin_aad, id), stored_origin);
                 }
-                const blob = grid.text(row, "embedding");
-                const vector: ?[]const f32 = if (blob.len >= 4) (decodeVectorAlloc(a, blob) catch null) else null;
                 try out.append(a, .{
                     .id = id,
                     .hidden = grid.int(row, "hidden") != 0,
                     .text = text,
                     .origin_text = origin,
-                    .vector = vector,
                     .plain = std.mem.eql(u8, grid.text(row, "origin"), "dream") and grid.int(row, "pinned") == 0,
                 });
             }
@@ -5080,22 +5076,24 @@ pub const Store = struct {
     }
 
     /// Replace what one source says on a topic's page, or on About you, with
-    /// `candidates`, which have passed `topics.parseLines` and carry their vectors.
-    /// In one write, this:
+    /// `candidates`, which have passed `topics.parseQuotes`: the user's own
+    /// sentences, word for word, with their vectors. In one write, this:
     ///
     /// - deletes the source's support for the scope's lines,
-    /// - adds the source, its day, and its quote as support to each existing line
-    ///   a candidate matches under `topics.planMerge`, and inserts the rest as new
-    ///   lines with this source as their only support,
+    /// - adds the source and its day as support to each existing line whose
+    ///   sentence a candidate repeats, under `topics.planMerge`, and inserts the
+    ///   rest as new lines with this source as their only support. The sentence
+    ///   is also stored as the quote of the support, so the two are the same,
     /// - drops a candidate that repeats a hidden line,
     /// - deletes each Dream line left with no support, unless it is pinned or
     ///   hidden, and
     /// - marks the mention, or the source's About you step, as read.
     ///
-    /// Nothing is written, and the answer is `.stale`, when the source was saved or
-    /// deleted since `expected_updated_at`, or the topic was edited (its `version`
-    /// moved), hidden, deleted, or no longer mentioned by the source. Only the loop
-    /// thread calls this.
+    /// A new About you line is a suggestion, which Chat does not read until a
+    /// person adds it. Nothing is written, and the answer is `.stale`, when the
+    /// source was saved or deleted since `expected_updated_at`, or the topic was
+    /// edited (its `version` moved), hidden, deleted, or no longer mentioned by
+    /// the source. Only the loop thread calls this.
     pub fn replaceLines(
         self: *Store,
         scope: LineScope,
@@ -5139,8 +5137,8 @@ pub const Store = struct {
         };
 
         const existing = try self.loadExistingLines(a, topic_id);
-        const fresh = try a.alloc(topics_mod.NewLine, candidates.len);
-        for (candidates, fresh) |candidate, *slot| slot.* = .{ .text = candidate.text, .vector = candidate.vector };
+        const fresh = try a.alloc([]const u8, candidates.len);
+        for (candidates, fresh) |candidate, *slot| slot.* = candidate.text;
         const actions = try topics_mod.planMerge(a, existing, fresh);
 
         var statements = std.ArrayList(relational.Statement).empty;
@@ -5184,7 +5182,7 @@ pub const Store = struct {
                     .{ .text = source_name },
                     .{ .integer = source_id },
                     .{ .text = candidate.said_on },
-                    .{ .text = try self.sealIn(a, vault_mod.aadTopicLineQuote(&quote_aad, line_id, source_name, source_id), candidate.quote) },
+                    .{ .text = try self.sealIn(a, vault_mod.aadTopicLineQuote(&quote_aad, line_id, source_name, source_id), candidate.text) },
                 }),
             });
         }
@@ -5307,7 +5305,8 @@ pub const Store = struct {
 
     /// The text of a topic's page, or of About you when `topic_id` is null, built
     /// in code from its lines and the person's note, with no model. Hidden lines
-    /// never show. See `topics.pageText` for the shape. Lives in `a`.
+    /// never show. About you holds only the lines a person wrote, edited, or added
+    /// from the suggestions. See `topics.pageText` for the shape. Lives in `a`.
     pub fn topicPageText(self: *Store, a: std.mem.Allocator, topic_id: ?i64) ![]const u8 {
         var lines = std.ArrayList(topics_mod.PageLine).empty;
         var last_id: i64 = 0;
@@ -5811,10 +5810,14 @@ pub const Store = struct {
     }
 
     /// `memory.topic`: one topic with its lines, hidden ones too, each with the
-    /// sources that say it, plus its note and the page text. Id 0 is About you.
-    /// A topic's lines stop at 300, and a line's sources at 20, newest first. The
-    /// lines also stop before the answer would not fit, and it then says
-    /// `truncated`. Null when there is no such topic.
+    /// sources that say it, plus its note and the page text. Each line says
+    /// `edited` when it is Dream's and a person changed its words, which pinning
+    /// alone does not. Id 0 is About you, whose lines each say `suggested`:
+    /// Dream's sentence that nobody has added, pinned or hidden. A topic's lines stop at 300, and a line's sources at 20,
+    /// newest first. About you lists the lines Chat reads first, then the
+    /// suggestions, then the hidden ones, so a long list of suggestions cuts only
+    /// the oldest of them. The lines also stop before the answer would not fit,
+    /// and it then says `truncated`. Null when there is no such topic.
     pub fn topicDetail(self: *Store, payload: []const u8, output: []u8) ![]const u8 {
         const id = jsonI64(payload, "id") orelse return error.InvalidRequest;
         if (id < 0) return error.InvalidRequest;
@@ -5863,10 +5866,13 @@ pub const Store = struct {
         var piece = std.Io.Writer.Allocating.init(a);
         var lines = try self.queryGrid(
             "SELECT l.id AS id, l.text AS text, l.pinned AS pinned, l.hidden AS hidden, l.origin AS origin, " ++
+                "(l.origin = 'dream' AND l.pinned = 0 AND l.hidden = 0) AS suggested, " ++
+                "(l.origin = 'dream' AND COALESCE(length(l.origin_text), 0) > 0) AS edited, " ++
                 "(SELECT count(*) FROM topic_line_source s WHERE s.line_id = l.id) AS source_count " ++
                 "FROM topic_line l WHERE l.topic_id IS ?1 " ++
-                "ORDER BY COALESCE((SELECT max(s.said_on) FROM topic_line_source s WHERE s.line_id = l.id), substr(l.updated_at, 1, 10)) DESC, l.id DESC LIMIT 300;",
-            &.{topicParam(topic_scope)},
+                "ORDER BY (CASE WHEN ?2 <> 0 THEN 0 WHEN l.hidden = 1 THEN 2 WHEN l.origin = 'dream' AND l.pinned = 0 THEN 1 ELSE 0 END), " ++
+                "COALESCE((SELECT max(s.said_on) FROM topic_line_source s WHERE s.line_id = l.id), substr(l.updated_at, 1, 10)) DESC, l.id DESC LIMIT 300;",
+            &.{ topicParam(topic_scope), .{ .integer = id } },
         );
         defer lines.deinit();
         for (0..lines.len()) |row| {
@@ -5879,10 +5885,12 @@ pub const Store = struct {
             try writeJsonStringStreaming(w, text);
             try w.print(",\"pinned\":{},\"hidden\":{},\"origin\":", .{ lines.int(row, "pinned") != 0, lines.int(row, "hidden") != 0 });
             try writeJsonStringStreaming(w, lines.text(row, "origin"));
+            try w.print(",\"edited\":{}", .{lines.int(row, "edited") != 0});
+            if (id == 0) try w.print(",\"suggested\":{}", .{lines.int(row, "suggested") != 0});
             try w.print(",\"sourceCount\":{d},\"sources\":[", .{lines.int(row, "source_count")});
 
             var sources = try self.queryGrid(
-                "SELECT s.source_type AS source_type, s.source_id AS source_id, s.said_on AS said_on, s.quote AS quote, " ++
+                "SELECT s.source_type AS source_type, s.source_id AS source_id, s.said_on AS said_on, " ++
                     "e.title AS entry_title, c.title AS chat_title FROM topic_line_source s " ++
                     "LEFT JOIN journal_entry e ON s.source_type = 'entry' AND e.id = s.source_id " ++
                     "LEFT JOIN chat_conversation c ON s.source_type = 'conversation' AND c.id = s.source_id " ++
@@ -5894,15 +5902,11 @@ pub const Store = struct {
                 if (index > 0) try w.writeByte(',');
                 const source_type = sources.text(index, "source_type");
                 const source_id = sources.int(index, "source_id");
-                var quote_aad: [160]u8 = undefined;
-                const quote = try self.openIn(a, vault_mod.aadTopicLineQuote(&quote_aad, line_id, source_type, source_id), sources.text(index, "quote"));
                 const is_entry = std.mem.eql(u8, source_type, "entry");
                 const stored_title = if (is_entry) sources.text(index, "entry_title") else sources.text(index, "chat_title");
                 const title = if (stored_title.len == 0) "" else try self.openIn(a, if (is_entry) vault_mod.aad_entry_title else vault_mod.aad_chat_title, stored_title);
                 try w.print("{{\"type\":\"{s}\",\"id\":{d},\"saidOn\":", .{ if (is_entry) "entry" else "chat", source_id });
                 try writeJsonStringStreaming(w, sources.text(index, "said_on"));
-                try w.writeAll(",\"quote\":");
-                try writeJsonStringStreaming(w, quote);
                 try w.writeAll(",\"title\":");
                 try writeJsonStringStreaming(w, title);
                 try w.writeByte('}');
@@ -5933,7 +5937,13 @@ pub const Store = struct {
     /// - `lineEdits` `[{id, text}]`: the line takes the text and is pinned, and a
     ///   Dream line keeps Dream's wording in `origin_text`
     /// - `hideLines` `[id]` and `showLines` `[id]`: a Dream line is hidden or
-    ///   shown, and a line you wrote is deleted by `hideLines`
+    ///   shown, and a line you wrote is deleted by `hideLines`. Hiding a suggestion
+    ///   on About you dismisses it, and a dismissed sentence does not come back
+    /// - `pinLines` `[id]` and `unpinLines` `[id]`: a Dream line is pinned or
+    ///   unpinned. On About you, pinning adds a suggestion, so Chat reads it, and
+    ///   unpinning takes it back to the suggestions, with Dream's sentence if you
+    ///   had edited it. A line you wrote has no Dream sentence to go back to, so
+    ///   neither changes it
     /// - `addLines` `[text]`: new lines, yours and pinned
     ///
     /// A name or other name that another topic has is refused with
@@ -6151,6 +6161,53 @@ pub const Store = struct {
                 });
             }
         }
+        if (root.get("pinLines")) |value| {
+            if (value != .array) return error.InvalidRequest;
+            for (value.array.items) |item| {
+                const line_id = switch (item) {
+                    .integer => |number| number,
+                    else => return error.InvalidRequest,
+                };
+                try statements.append(a, .{
+                    .sql = "UPDATE topic_line SET pinned = 1, updated_at = " ++ now_sql ++ " WHERE id = ?1 AND topic_id IS ?2 AND origin = 'dream' AND hidden = 0;",
+                    .params = try a.dupe(relational.Value, &.{ .{ .integer = line_id }, topicParam(topic_scope) }),
+                });
+            }
+        }
+        if (root.get("unpinLines")) |value| {
+            if (value != .array) return error.InvalidRequest;
+            for (value.array.items) |item| {
+                const line_id = switch (item) {
+                    .integer => |number| number,
+                    else => return error.InvalidRequest,
+                };
+                var old = try self.queryGrid(
+                    "SELECT origin_text FROM topic_line WHERE id = ?1 AND topic_id IS ?2 AND origin = 'dream';",
+                    &.{ .{ .integer = line_id }, topicParam(topic_scope) },
+                );
+                defer old.deinit();
+                if (old.len() == 0) continue;
+                if (old.text(0, "origin_text").len > 0) {
+                    // A line you edited goes back to Dream's sentence, which is the
+                    // user's own, and the edit is gone.
+                    var origin_aad: [96]u8 = undefined;
+                    const sentence = try self.openIn(a, vault_mod.aadTopicLineOrigin(&origin_aad, line_id), old.text(0, "origin_text"));
+                    var text_aad: [96]u8 = undefined;
+                    try statements.append(a, .{
+                        .sql = "UPDATE topic_line SET text = ?2, origin_text = NULL, pinned = 0, updated_at = " ++ now_sql ++ " WHERE id = ?1;",
+                        .params = try a.dupe(relational.Value, &.{
+                            .{ .integer = line_id },
+                            .{ .text = try self.sealIn(a, vault_mod.aadTopicLineText(&text_aad, line_id), sentence) },
+                        }),
+                    });
+                } else {
+                    try statements.append(a, .{
+                        .sql = "UPDATE topic_line SET pinned = 0, updated_at = " ++ now_sql ++ " WHERE id = ?1;",
+                        .params = try a.dupe(relational.Value, &.{.{ .integer = line_id }}),
+                    });
+                }
+            }
+        }
         if (root.get("addLines")) |value| {
             if (value != .array) return error.InvalidRequest;
             var next_line = try self.maxTableId("topic_line") + 1;
@@ -6195,9 +6252,10 @@ pub const Store = struct {
     ///   read for lines again when either was not yet,
     /// - `from`'s other names, and `from`'s name as one more, unless `into` already
     ///   goes by it,
-    /// - `from`'s lines with their support. A plain Dream line that says what a
-    ///   line of `into` says gives its support to that line and is deleted, and
-    ///   the rest move as they are, pinned and hidden ones included, and
+    /// - `from`'s lines with their support. A plain Dream line that is the same
+    ///   sentence as a line of `into`, ignoring case, spacing, and punctuation,
+    ///   gives its support to that line and is deleted, and the rest move as they
+    ///   are, pinned and hidden ones included, and
     /// - `from`'s note, after its own.
     ///
     /// `into`'s `version` goes up, and `from`'s id is never given out again.
@@ -6234,9 +6292,10 @@ pub const Store = struct {
             .params = ids,
         });
 
-        // The lines. A plain Dream line of `from` that says what a line of `into`
-        // says gives its support to that line and goes. A quote's label names
-        // its line, so each quote that moves is sealed again for its new line.
+        // The lines. A plain Dream line of `from` that is the same sentence as a
+        // line of `into` gives its support to that line and goes. A quote's label
+        // names its line, so each quote that moves is sealed again for its new
+        // line.
         const into_lines = try self.loadExistingLines(a, into);
         const from_lines = try self.loadExistingLines(a, from);
         var folded = std.ArrayList(i64).empty;
@@ -6248,13 +6307,7 @@ pub const Store = struct {
             var keep: ?i64 = null;
             for (into_lines) |other| {
                 if (other.hidden != line.hidden) continue;
-                // An edited line's vector is of Dream's first wording.
-                const wording = if (other.origin_text.len > 0) other.origin_text else other.text;
-                const similar = if (other.vector != null and line.vector != null)
-                    (try topics_mod.vectorSimilarity(a, wording, other.vector.?, line.text, line.vector.?)) != null
-                else
-                    false;
-                if (similar or try topics_mod.sameIdea(a, other.text, line.text)) {
+                if (try topics_mod.lineSays(a, other, line.text)) {
                     keep = other.id;
                     break;
                 }
@@ -9036,10 +9089,11 @@ pub const LineScope = union(enum) {
     topic: struct { id: i64, version: i64 },
 };
 
-/// A line that passed `topics.parseLines`, with its vector.
+/// A sentence that passed `topics.parseQuotes`, with its vector. The sentence is
+/// the user's own, word for word, and it is both the line and the quote kept with
+/// its source.
 pub const LineCandidate = struct {
     text: []const u8,
-    quote: []const u8,
     /// The local day the source said it, set by code.
     said_on: []const u8,
     vector: []const f32,
@@ -17371,15 +17425,9 @@ test "a chat's mentions are dated by its newest User message, or by the day it b
 
 // --- Lines on topic pages and About you ---
 
-/// Two unit vectors whose cosine similarity is `similarity`.
-fn unitPair(similarity: f32) struct { base: [4]f32, other: [4]f32 } {
-    return .{ .base = .{ 1, 0, 0, 0 }, .other = .{ similarity, @sqrt(1 - similarity * similarity), 0, 0 } };
-}
-
 const axes = [4][4]f32{ .{ 1, 0, 0, 0 }, .{ 0, 1, 0, 0 }, .{ 0, 0, 1, 0 }, .{ 0, 0, 0, 1 } };
 
-/// A unit vector along one axis. Two of them have no similarity at all, and none
-/// is close to `unitPair`'s vectors but the first axis.
+/// A unit vector along one axis.
 fn axis(n: usize) []const f32 {
     return &axes[n];
 }
@@ -17405,8 +17453,8 @@ fn writeAboutFor(store: *Store, source: DreamSource, id: i64, candidates: []cons
     return store.replaceLines(.about, source, id, stamp, candidates);
 }
 
-fn lineCandidate(text: []const u8, quote: []const u8, day: []const u8, vector: []const f32) LineCandidate {
-    return .{ .text = text, .quote = quote, .said_on = day, .vector = vector };
+fn lineCandidate(text: []const u8, day: []const u8, vector: []const f32) LineCandidate {
+    return .{ .text = text, .said_on = day, .vector = vector };
 }
 
 fn rowsOf(store: *Store, sql: []const u8) !i64 {
@@ -17579,42 +17627,44 @@ test "a source nothing has read for About you is pending for it, and its write m
     try std.testing.expect(edited[0].needs_about and edited[0].needs_names);
 }
 
-test "a new line is written with its source, its day, and its quote, and a close one adds a source" {
+test "a new line is written with its source and its day, and the same sentence again adds a source" {
     var store = try testEmptyStore();
     defer store.deinit();
     try insertPriyaPage(&store);
-    const near = unitPair(topics_mod.merge_similarity + 0.01);
-    const far = unitPair(topics_mod.merge_similarity - 0.02);
 
-    const first = try writeLinesFor(&store, 1, .entry, 1, &.{lineCandidate("Priya is moving to Austin in June.", "She is moving to Austin in June.", "2026-09-01", &near.base)});
+    const first = try writeLinesFor(&store, 1, .entry, 1, &.{lineCandidate("Priya is moving to Austin in June.", "2026-09-01", axis(0))});
     try std.testing.expectEqual(@as(usize, 1), first.inserted);
     try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE topic_id = 1 AND origin = 'dream' AND pinned = 0 AND hidden = 0 AND embedding IS NOT NULL;"));
-    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line_source WHERE line_id = 1 AND source_type = 'entry' AND source_id = 1 AND said_on = '2026-09-01' AND quote = 'She is moving to Austin in June.';"));
+    // The sentence is the line and the quote kept with its source, the same words.
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line, topic_line_source WHERE topic_line.id = 1 AND topic_line.text = topic_line_source.quote AND topic_line_source.line_id = 1 AND source_type = 'entry' AND source_id = 1 AND said_on = '2026-09-01' AND quote = 'Priya is moving to Austin in June.';"));
     try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_mention WHERE topic_id = 1 AND source_id = 1 AND lines_at IS NOT NULL;"));
 
-    // The second source says it in other words, at the merge value: one line, two
-    // sources, each with its own day and quote.
-    const second = try writeLinesFor(&store, 1, .entry, 2, &.{lineCandidate("Priya will live in Austin from June.", "She'll be in Austin from June.", "2026-09-02", &near.other)});
+    // A second source writes the same sentence, in other letters and marks: one
+    // line, two sources, each with its own day.
+    const second = try writeLinesFor(&store, 1, .entry, 2, &.{lineCandidate("priya is MOVING to Austin in June", "2026-09-02", axis(1))});
     try std.testing.expectEqual(@as(usize, 0), second.inserted);
     try std.testing.expectEqual(@as(usize, 1), second.supported);
     try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line;"));
     try std.testing.expectEqual(@as(i64, 2), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line_source WHERE line_id = 1;"));
     try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line_source WHERE line_id = 1 AND source_id = 2 AND said_on = '2026-09-02';"));
+    // The line keeps the first sentence as it was written.
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE id = 1 AND text = 'Priya is moving to Austin in June.';"));
 
-    // The third is under the value, so it is a line of its own.
-    const third = try writeLinesFor(&store, 1, .entry, 3, &.{lineCandidate("Priya moved last year.", "Priya moved last year.", "2026-09-03", &far.other)});
+    // A sentence that says it in other words is a line of its own, however close
+    // its vector is.
+    const third = try writeLinesFor(&store, 1, .entry, 3, &.{lineCandidate("Priya will live in Austin from June.", "2026-09-03", axis(0))});
     try std.testing.expectEqual(@as(usize, 1), third.inserted);
+    try std.testing.expectEqual(@as(usize, 0), third.supported);
     try std.testing.expectEqual(@as(i64, 2), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line;"));
 }
 
-test "a line that repeats a hidden line or an edited line's first wording is not written" {
+test "a sentence that repeats a hidden line or an edited line's first sentence is not written" {
     var store = try testEmptyStore();
     defer store.deinit();
     try insertPriyaPage(&store);
-    const pair = unitPair(0.95);
     _ = try writeLinesFor(&store, 1, .entry, 1, &.{
-        lineCandidate("Priya hates cilantro.", "I hate cilantro, says Priya.", "2026-09-01", &pair.base),
-        lineCandidate("Priya runs a bakery.", "Priya runs a bakery.", "2026-09-01", axis(2)),
+        lineCandidate("Priya hates cilantro.", "2026-09-01", axis(1)),
+        lineCandidate("Priya runs a bakery.", "2026-09-01", axis(2)),
     });
     // The person hides the first line, and edits the second.
     try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE topic_line SET hidden = 1 WHERE id = 1;" }}) == .ok);
@@ -17622,18 +17672,20 @@ test "a line that repeats a hidden line or an edited line's first wording is not
     _ = try store.topicSave("{\"id\":1,\"lineEdits\":[{\"id\":2,\"text\":\"Priya owns the corner bakery.\"}]}", &output);
     try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE id = 2 AND pinned = 1 AND origin = 'dream' AND origin_text IS NOT NULL;"));
 
-    // Another source says the first again, in other words, and the second in
-    // Dream's own first words.
+    // Another source writes the first again, in other letters, and the second in
+    // Dream's own first words. A sentence that only means the same is new.
     const written = try writeLinesFor(&store, 1, .entry, 2, &.{
-        lineCandidate("Priya dislikes cilantro.", "Priya dislikes cilantro.", "2026-09-02", &pair.other),
-        lineCandidate("Priya runs a bakery.", "Priya runs a bakery.", "2026-09-02", axis(2)),
+        lineCandidate("PRIYA hates cilantro", "2026-09-02", axis(1)),
+        lineCandidate("Priya runs a bakery!", "2026-09-02", axis(2)),
+        lineCandidate("Priya dislikes cilantro.", "2026-09-02", axis(1)),
     });
-    try std.testing.expectEqual(@as(usize, 0), written.inserted);
+    try std.testing.expectEqual(@as(usize, 1), written.inserted);
     // The edited line takes the second source as support. The hidden one gets none.
     try std.testing.expectEqual(@as(usize, 1), written.supported);
-    try std.testing.expectEqual(@as(i64, 2), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line;"));
+    try std.testing.expectEqual(@as(i64, 3), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line;"));
     try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line_source WHERE line_id = 1 AND source_id = 2;"));
     try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line_source WHERE line_id = 2 AND source_id = 2;"));
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE id = 3 AND text = 'Priya dislikes cilantro.';"));
 }
 
 test "writing a source's lines again replaces its support and deletes the lines nothing supports" {
@@ -17641,11 +17693,11 @@ test "writing a source's lines again replaces its support and deletes the lines 
     defer store.deinit();
     try insertPriyaPage(&store);
     _ = try writeLinesFor(&store, 1, .entry, 1, &.{
-        lineCandidate("Priya runs a bakery.", "Priya runs a bakery.", "2026-09-01", axis(2)),
-        lineCandidate("Priya lives in Austin.", "Priya lives in Austin.", "2026-09-01", axis(1)),
+        lineCandidate("Priya runs a bakery.", "2026-09-01", axis(2)),
+        lineCandidate("Priya lives in Austin.", "2026-09-01", axis(1)),
     });
     // Reading the source again says only one of them.
-    const second = try writeLinesFor(&store, 1, .entry, 1, &.{lineCandidate("Priya lives in Austin.", "Priya lives in Austin.", "2026-09-01", axis(1))});
+    const second = try writeLinesFor(&store, 1, .entry, 1, &.{lineCandidate("Priya lives in Austin.", "2026-09-01", axis(1))});
     try std.testing.expectEqual(@as(usize, 0), second.inserted);
     try std.testing.expectEqual(@as(usize, 1), second.supported);
     try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line;"));
@@ -17684,7 +17736,7 @@ test "a lines write is dropped when the source, the topic, or the mention change
     var store = try testEmptyStore();
     defer store.deinit();
     try insertPriyaPage(&store);
-    const candidates = [_]LineCandidate{lineCandidate("Priya runs a bakery.", "Priya runs a bakery.", "2026-09-01", axis(2))};
+    const candidates = [_]LineCandidate{lineCandidate("Priya runs a bakery.", "2026-09-01", axis(2))};
 
     const stamp = try store.sourceUpdatedAt(.entry, 1);
     defer store.allocator.free(stamp);
@@ -17721,60 +17773,71 @@ test "a lines write is dropped when the source, the topic, or the mention change
     try std.testing.expectEqual(LineWrite{ .outcome = .stale }, try store.replaceLines(.about, .entry, 1, stamp, &candidates));
 }
 
-test "About you lines are written under no topic, with their support, and show on the page at two sources" {
+test "About you lines are written under no topic as suggestions, and reach the page only once added" {
     var store = try testEmptyStore();
     defer store.deinit();
     for ([_]i64{ 1, 2 }) |id| {
         try insertWordlessEntry(&store, id, "I like tea.");
         try store.markDreamed(.entry, id);
     }
-    const pair = unitPair(0.97);
     const first = try writeAboutFor(&store, .entry, 1, &.{
-        lineCandidate("Likes tea.", "I like tea.", "2026-09-01", &pair.base),
-        lineCandidate("Runs in the morning.", "I run every morning.", "2026-09-01", axis(2)),
+        lineCandidate("I like tea.", "2026-09-01", axis(0)),
+        lineCandidate("I run every morning.", "2026-09-01", axis(2)),
     });
     try std.testing.expectEqual(@as(usize, 2), first.inserted);
-    try std.testing.expectEqual(@as(i64, 2), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE topic_id IS NULL;"));
+    try std.testing.expectEqual(@as(i64, 2), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE topic_id IS NULL AND origin = 'dream' AND pinned = 0 AND hidden = 0;"));
     try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT about_version AS n FROM dream_state WHERE source_id = 1;"));
 
-    // One source is not enough for the page.
+    // A suggestion nobody added is not on the page, however many sources say it.
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     try std.testing.expectEqual(@as(usize, 0), (try store.topicPageText(arena.allocator(), null)).len);
-
-    // A second source says the first line again, and it shows.
-    const second = try writeAboutFor(&store, .entry, 2, &.{lineCandidate("Enjoys tea.", "I like tea.", "2026-09-05", &pair.other)});
+    const second = try writeAboutFor(&store, .entry, 2, &.{lineCandidate("I like tea!", "2026-09-05", axis(0))});
     try std.testing.expectEqual(@as(usize, 0), second.inserted);
-    const page = try store.topicPageText(arena.allocator(), null);
-    try std.testing.expectEqualStrings("written 2026-09-05, from 2 sources: Likes tea.", page);
+    try std.testing.expectEqual(@as(usize, 1), second.supported);
+    try std.testing.expectEqual(@as(usize, 0), (try store.topicPageText(arena.allocator(), null)).len);
 
     var output: [4096]u8 = undefined;
     var writer = std.Io.Writer.fixed(&output);
     try store.writeAboutJson(&writer);
-    try std.testing.expectEqualStrings("{\"text\":\"written 2026-09-05, from 2 sources: Likes tea.\"}", writer.buffered());
+    try std.testing.expectEqualStrings("{\"text\":\"\"}", writer.buffered());
+
+    // Adding the first suggestion puts it on the page, with the day it was written
+    // and how many sources say it.
+    _ = try store.topicSave("{\"id\":0,\"pinLines\":[1]}", &output);
+    const page = try store.topicPageText(arena.allocator(), null);
+    try std.testing.expectEqualStrings("written 2026-09-05: I like tea. (in 2 sources)", page);
+    writer = std.Io.Writer.fixed(&output);
+    try store.writeAboutJson(&writer);
+    try std.testing.expectEqualStrings("{\"text\":\"written 2026-09-05: I like tea. (in 2 sources)\"}", writer.buffered());
 }
 
 test "a topic's page text is built from its lines, newest first, and ends with your note" {
     var store = try testEmptyStore();
     defer store.deinit();
     try insertPriyaPage(&store);
-    _ = try writeLinesFor(&store, 1, .entry, 1, &.{lineCandidate("Priya runs a bakery.", "Priya runs a bakery.", "2026-09-01", axis(2))});
-    _ = try writeLinesFor(&store, 1, .entry, 3, &.{lineCandidate("Priya moved to Austin last summer.", "Priya moved to Austin last summer.", "2026-09-03", axis(3))});
+    _ = try writeLinesFor(&store, 1, .entry, 1, &.{lineCandidate("Priya runs a bakery.", "2026-09-01", axis(2))});
+    _ = try writeLinesFor(&store, 1, .entry, 3, &.{lineCandidate("Priya moved to Austin last summer.", "2026-09-03", axis(3))});
     var output: [1024]u8 = undefined;
     _ = try store.topicSave("{\"id\":1,\"note\":\"Ask about the bakery.\",\"addLines\":[\"Her birthday is in May.\"]}", &output);
-    // A hidden line never shows.
-    _ = try writeLinesFor(&store, 1, .entry, 2, &.{lineCandidate("Priya hates cilantro.", "Priya hates cilantro.", "2026-09-02", axis(1))});
+    // A hidden line never shows, and a sentence that two sources say shows that.
+    _ = try writeLinesFor(&store, 1, .entry, 2, &.{lineCandidate("Priya hates cilantro.", "2026-09-02", axis(1))});
     try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE topic_line SET hidden = 1 WHERE text = 'Priya hates cilantro.';" }}) == .ok);
+    _ = try writeLinesFor(&store, 1, .entry, 3, &.{
+        lineCandidate("Priya moved to Austin last summer.", "2026-09-03", axis(3)),
+        lineCandidate("Priya runs a bakery!", "2026-09-03", axis(2)),
+    });
 
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const page = try store.topicPageText(arena.allocator(), 1);
     // The line you wrote is dated by the day it was saved, which is today, so it
     // is first. The text only needs its own wording.
-    try std.testing.expect(std.mem.indexOf(u8, page, ", by you: Her birthday is in May.") != null);
-    const austin = std.mem.indexOf(u8, page, "written 2026-09-03, from 1 source: Priya moved to Austin last summer.").?;
-    const bakery = std.mem.indexOf(u8, page, "written 2026-09-01, from 1 source: Priya runs a bakery.").?;
-    try std.testing.expect(austin < bakery);
+    try std.testing.expect(std.mem.indexOf(u8, page, ": Her birthday is in May.") != null);
+    try std.testing.expect(std.mem.indexOf(u8, page, "by you") == null);
+    const austin = std.mem.indexOf(u8, page, "written 2026-09-03: Priya moved to Austin last summer.\n").?;
+    const bakery = std.mem.indexOf(u8, page, "written 2026-09-03: Priya runs a bakery. (in 2 sources)").?;
+    try std.testing.expect(bakery < austin);
     try std.testing.expect(std.mem.indexOf(u8, page, "cilantro") == null);
     try std.testing.expect(std.mem.endsWith(u8, page, "\n\nYour notes:\nAsk about the bakery."));
 }
@@ -17969,7 +18032,7 @@ test "memory.topics lists every topic, hidden ones too, with what the screen nee
     var store = try testEmptyStore();
     defer store.deinit();
     try insertPriyaPage(&store);
-    _ = try writeLinesFor(&store, 1, .entry, 1, &.{lineCandidate("Priya runs a bakery.", "Priya runs a bakery.", "2026-09-01", axis(1))});
+    _ = try writeLinesFor(&store, 1, .entry, 1, &.{lineCandidate("Priya runs a bakery.", "2026-09-01", axis(1))});
     try std.testing.expect(store.db.exec(&.{
         .{ .sql = "INSERT INTO topic (id, kind, name, origin, hidden) VALUES (7, 'place', 'Austin', 'dream', 1);" },
         .{ .sql = "INSERT INTO topic_alias (id, topic_id, alias, origin) VALUES (1, 1, 'Pri', 'dream');" },
@@ -18004,7 +18067,7 @@ test "memory.topics lists every topic, hidden ones too, with what the screen nee
     try std.testing.expectEqual(@as(i64, 1), jsonGet(jsonGet(parsed.value, "topics").array.items[0], "id").integer);
 
     // The newest line is the first line, by the day a source said it.
-    _ = try writeLinesFor(&store, 1, .entry, 3, &.{lineCandidate("Priya moved to Austin.", "Priya moved to Austin.", "2026-09-03", axis(2))});
+    _ = try writeLinesFor(&store, 1, .entry, 3, &.{lineCandidate("Priya moved to Austin.", "2026-09-03", axis(2))});
     const again = try store.topicsList(&output);
     var parsed_again = try parseJson(again);
     defer parsed_again.deinit();
@@ -18022,8 +18085,8 @@ test "memory.topic gives a topic's lines with the sources that say them, its not
     var store = try testEmptyStore();
     defer store.deinit();
     try insertPriyaPage(&store);
-    _ = try writeLinesFor(&store, 1, .entry, 1, &.{lineCandidate("Priya runs a bakery.", "Priya runs a bakery.", "2026-09-01", axis(1))});
-    _ = try writeLinesFor(&store, 1, .entry, 2, &.{lineCandidate("Priya owns a bakery.", "Priya owns a bakery.", "2026-09-02", axis(1))});
+    _ = try writeLinesFor(&store, 1, .entry, 1, &.{lineCandidate("Priya runs a bakery.", "2026-09-01", axis(1))});
+    _ = try writeLinesFor(&store, 1, .entry, 2, &.{lineCandidate("Priya runs a bakery!", "2026-09-02", axis(1))});
     var output: [8192]u8 = undefined;
     _ = try store.topicSave("{\"id\":1,\"note\":\"Ask about it.\",\"pinned\":true}", &output);
 
@@ -18049,9 +18112,12 @@ test "memory.topic gives a topic's lines with the sources that say them, its not
     try std.testing.expectEqualStrings("entry", jsonGet(sources[0], "type").string);
     try std.testing.expectEqual(@as(i64, 2), jsonGet(sources[0], "id").integer);
     try std.testing.expectEqualStrings("2026-09-02", jsonGet(sources[0], "saidOn").string);
-    try std.testing.expectEqualStrings("Priya owns a bakery.", jsonGet(sources[0], "quote").string);
+    // The line is the sentence, so a source has no quote of its own to show.
+    try std.testing.expect(sources[0].object.get("quote") == null);
     try std.testing.expectEqualStrings("Entry", jsonGet(sources[0], "title").string);
-    try std.testing.expect(std.mem.indexOf(u8, jsonGet(root, "pageText").string, "written 2026-09-02, from 2 sources: Priya runs a bakery.") != null);
+    // Only About you says which lines are suggestions.
+    try std.testing.expect(line.object.get("suggested") == null);
+    try std.testing.expect(std.mem.indexOf(u8, jsonGet(root, "pageText").string, "written 2026-09-02: Priya runs a bakery. (in 2 sources)") != null);
     try std.testing.expect(std.mem.endsWith(u8, jsonGet(root, "pageText").string, "Your notes:\nAsk about it."));
 
     // A chat source says `chat`, with the chat's title.
@@ -18070,13 +18136,19 @@ test "memory.topic gives a topic's lines with the sources that say them, its not
     try std.testing.expectError(error.InvalidRequest, store.topicDetail("{}", &output));
 }
 
-test "memory.topic with id 0 is About you, with no kind" {
+test "memory.topic with id 0 is About you, with no kind, and marks each suggestion" {
     var store = try testEmptyStore();
     defer store.deinit();
     try insertWordlessEntry(&store, 1, "I like tea.");
-    _ = try writeAboutFor(&store, .entry, 1, &.{lineCandidate("Likes tea.", "I like tea.", "2026-09-01", axis(1))});
-    var output: [4096]u8 = undefined;
-    _ = try store.topicSave("{\"id\":0,\"note\":\"Mine.\",\"addLines\":[\"Plays the cello.\"],\"name\":\"ignored\"}", &output);
+    _ = try writeAboutFor(&store, .entry, 1, &.{
+        lineCandidate("I like tea.", "2026-09-01", axis(1)),
+        lineCandidate("I run every morning.", "2026-09-01", axis(2)),
+        lineCandidate("I live in Lisbon.", "2026-09-01", axis(3)),
+        lineCandidate("I hate coffee.", "2026-09-01", axis(0)),
+    });
+    var output: [8192]u8 = undefined;
+    // Line 2 is added, line 3 is dismissed, and one line is yours.
+    _ = try store.topicSave("{\"id\":0,\"note\":\"Mine.\",\"addLines\":[\"Plays the cello.\"],\"pinLines\":[2],\"hideLines\":[3],\"name\":\"ignored\"}", &output);
     const json = try store.topicDetail("{\"id\":0}", &output);
     var parsed = try parseJson(json);
     defer parsed.deinit();
@@ -18085,28 +18157,47 @@ test "memory.topic with id 0 is About you, with no kind" {
     try std.testing.expect(jsonGet(root, "kind") == .null);
     try std.testing.expectEqualStrings("About you", jsonGet(root, "name").string);
     try std.testing.expectEqualStrings("Mine.", jsonGet(root, "note").string);
-    try std.testing.expectEqual(@as(usize, 2), jsonGet(root, "lines").array.items.len);
-    // Only the line you wrote shows in the page text, since one source is not
-    // enough for the other.
+    const lines = jsonGet(root, "lines").array.items;
+    try std.testing.expectEqual(@as(usize, 5), lines.len);
+    for (lines) |line| {
+        const text = jsonGet(line, "text").string;
+        const suggested = jsonGet(line, "suggested").bool;
+        // A suggestion is Dream's, not added, and not dismissed.
+        const expected = std.mem.eql(u8, text, "I like tea.") or std.mem.eql(u8, text, "I hate coffee.");
+        try std.testing.expectEqual(expected, suggested);
+    }
+    // The lines Chat reads come first, then the suggestions, then what was dismissed.
+    try std.testing.expectEqual(false, jsonGet(lines[0], "suggested").bool);
+    try std.testing.expectEqual(false, jsonGet(lines[1], "suggested").bool);
+    try std.testing.expectEqual(true, jsonGet(lines[2], "suggested").bool);
+    try std.testing.expectEqual(true, jsonGet(lines[3], "suggested").bool);
+    try std.testing.expectEqual(true, jsonGet(lines[4], "hidden").bool);
+    // Chat reads only the line you wrote and the one you added.
     const page = jsonGet(root, "pageText").string;
     try std.testing.expect(std.mem.indexOf(u8, page, "Plays the cello.") != null);
-    try std.testing.expect(std.mem.indexOf(u8, page, "Likes tea.") == null);
+    try std.testing.expect(std.mem.indexOf(u8, page, "I run every morning.") != null);
+    try std.testing.expect(std.mem.indexOf(u8, page, "I like tea.") == null);
+    try std.testing.expect(std.mem.indexOf(u8, page, "I hate coffee.") == null);
+    try std.testing.expect(std.mem.indexOf(u8, page, "I live in Lisbon.") == null);
     try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM topic;"));
 }
 
-test "memory.topic stops before a page with many long quotes would not fit in one answer" {
+test "memory.topic stops before a page with many long source titles would not fit in one answer" {
     var store = try testEmptyStore();
     defer store.deinit();
-    // 300 lines, each with 20 sources and a quote of 300 bytes: about 2 MB of
-    // quotes, which a bridge answer of 1 MiB cannot hold.
+    // 300 lines, each with 20 sources whose titles are 300 bytes: about 2 MB of
+    // titles, which a bridge answer of 1 MiB cannot hold.
     try std.testing.expect(store.db.exec(&.{
         .{ .sql = "INSERT INTO topic (id, kind, name, origin, pinned) VALUES (1, 'person', 'Priya', 'user', 1);" },
+        .{ .sql = "WITH RECURSIVE m(j) AS (SELECT 1 UNION ALL SELECT j + 1 FROM m WHERE j < 20) " ++
+            "INSERT INTO journal_entry (id, entry_date, title, body, word_count, updated_at) " ++
+            "SELECT j, '2026-09-01', replace(hex(zeroblob(150)), '00', 'ab'), 'Body.', 0, '2026-09-01T10:00:00.000Z' FROM m;" },
         .{ .sql = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300) " ++
             "INSERT INTO topic_line (id, topic_id, text, origin) SELECT i, 1, 'Priya said a thing ' || i || '.', 'dream' FROM n;" },
         .{ .sql = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300), " ++
             "m(j) AS (SELECT 1 UNION ALL SELECT j + 1 FROM m WHERE j < 20) " ++
             "INSERT INTO topic_line_source (line_id, source_type, source_id, said_on, quote) " ++
-            "SELECT i, 'entry', j, '2026-09-' || printf('%02d', 1 + (i % 28)), replace(hex(zeroblob(150)), '00', 'ab') FROM n, m;" },
+            "SELECT i, 'entry', j, '2026-09-' || printf('%02d', 1 + (i % 28)), 'Priya said a thing.' FROM n, m;" },
     }) == .ok);
     const output = try std.testing.allocator.alloc(u8, 1024 * 1024);
     defer std.testing.allocator.free(output);
@@ -18190,8 +18281,8 @@ test "memory.topicSave edits, hides, shows, and adds lines" {
     defer store.deinit();
     try insertPriyaPage(&store);
     _ = try writeLinesFor(&store, 1, .entry, 1, &.{
-        lineCandidate("Priya runs a bakery.", "Priya runs a bakery.", "2026-09-01", axis(1)),
-        lineCandidate("Priya hates cilantro.", "Priya hates cilantro.", "2026-09-01", axis(2)),
+        lineCandidate("Priya runs a bakery.", "2026-09-01", axis(1)),
+        lineCandidate("Priya hates cilantro.", "2026-09-01", axis(2)),
     });
     var output: [256]u8 = undefined;
 
@@ -18221,6 +18312,132 @@ test "memory.topicSave edits, hides, shows, and adds lines" {
     try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE id = 2 AND hidden = 0;"));
 }
 
+test "memory.topicSave pins, unpins, hides, and shows the suggestions on About you" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertWordlessEntry(&store, 1, "I like tea.");
+    _ = try writeAboutFor(&store, .entry, 1, &.{
+        lineCandidate("I like tea.", "2026-09-01", axis(0)),
+        lineCandidate("I run every morning.", "2026-09-02", axis(1)),
+        lineCandidate("I live in Lisbon.", "2026-09-03", axis(2)),
+    });
+    var output: [256]u8 = undefined;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqual(@as(usize, 0), (try store.topicPageText(a, null)).len);
+
+    // Add pins a suggestion, and Chat reads it from then on. Nothing else changes.
+    _ = try store.topicSave("{\"id\":0,\"pinLines\":[2]}", &output);
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE id = 2 AND pinned = 1 AND hidden = 0 AND origin = 'dream';"));
+    try std.testing.expectEqual(@as(i64, 2), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE pinned = 0 AND hidden = 0;"));
+    try std.testing.expectEqualStrings("written 2026-09-02: I run every morning.", try store.topicPageText(a, null));
+
+    // Remove on an added suggestion takes it back to the suggestions, so Chat no
+    // longer reads it.
+    _ = try store.topicSave("{\"id\":0,\"unpinLines\":[2]}", &output);
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE id = 2 AND pinned = 0 AND hidden = 0;"));
+    try std.testing.expectEqual(@as(usize, 0), (try store.topicPageText(a, null)).len);
+
+    // Dismiss hides a suggestion, and reading the source again does not bring it
+    // back.
+    _ = try store.topicSave("{\"id\":0,\"hideLines\":[3]}", &output);
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE id = 3 AND hidden = 1;"));
+    const again = try writeAboutFor(&store, .entry, 1, &.{
+        lineCandidate("I like tea.", "2026-09-01", axis(0)),
+        lineCandidate("I run every morning.", "2026-09-02", axis(1)),
+        lineCandidate("I live in Lisbon!", "2026-09-03", axis(2)),
+    });
+    try std.testing.expectEqual(@as(usize, 0), again.inserted);
+    try std.testing.expectEqual(@as(i64, 3), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line;"));
+    try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line_source WHERE line_id = 3;"));
+    // Show brings it back among the suggestions.
+    _ = try store.topicSave("{\"id\":0,\"showLines\":[3]}", &output);
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE id = 3 AND hidden = 0 AND pinned = 0;"));
+
+    // Pinning a hidden line, or a line you wrote, or one that is not there, changes
+    // nothing, and a payload with a value that is not an id is refused.
+    _ = try store.topicSave("{\"id\":0,\"hideLines\":[1],\"addLines\":[\"I play the cello.\"]}", &output);
+    _ = try store.topicSave("{\"id\":0,\"pinLines\":[1,4,99],\"unpinLines\":[4,99]}", &output);
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE id = 1 AND pinned = 0 AND hidden = 1;"));
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE id = 4 AND origin = 'user' AND pinned = 1;"));
+    try std.testing.expectError(error.InvalidRequest, store.topicSave("{\"id\":0,\"pinLines\":[\"2\"]}", &output));
+    try std.testing.expectError(error.InvalidRequest, store.topicSave("{\"id\":0,\"unpinLines\":\"2\"}", &output));
+
+    // The cap on what one save holds still counts them.
+    var many = std.ArrayList(u8).empty;
+    try many.appendSlice(a, "{\"id\":0,\"pinLines\":[");
+    for (0..70) |index| {
+        if (index > 0) try many.append(a, ',');
+        try many.print(a, "{d}", .{index + 1});
+    }
+    try many.appendSlice(a, "]}");
+    try std.testing.expectError(error.TooManyChunks, store.topicSave(many.items, &output));
+}
+
+test "memory.topicSave pins a topic's line, which bumps its version, and About you cannot pin it" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertPriyaPage(&store);
+    _ = try writeLinesFor(&store, 1, .entry, 1, &.{lineCandidate("Priya runs a bakery.", "2026-09-01", axis(1))});
+    var output: [256]u8 = undefined;
+    // A line of a topic is not About you's to pin.
+    _ = try store.topicSave("{\"id\":0,\"pinLines\":[1]}", &output);
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE id = 1 AND pinned = 0;"));
+    const version = try topicVersionOf(&store, 1);
+    _ = try store.topicSave("{\"id\":1,\"pinLines\":[1]}", &output);
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE id = 1 AND pinned = 1;"));
+    try std.testing.expectEqual(version + 1, try topicVersionOf(&store, 1));
+    _ = try store.topicSave("{\"id\":1,\"unpinLines\":[1]}", &output);
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE id = 1 AND pinned = 0;"));
+    try std.testing.expectEqual(version + 2, try topicVersionOf(&store, 1));
+}
+
+test "memory.topic says a line is edited only when you changed its words, not when you added it" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertWordlessEntry(&store, 1, "I like tea.");
+    _ = try writeAboutFor(&store, .entry, 1, &.{
+        lineCandidate("I like tea.", "2026-09-01", axis(0)),
+        lineCandidate("I run every morning.", "2026-09-01", axis(1)),
+    });
+    var output: [4096]u8 = undefined;
+    // Line 1 is added, and line 2 is added and then edited. One line is yours.
+    _ = try store.topicSave("{\"id\":0,\"pinLines\":[1,2],\"addLines\":[\"I play the cello.\"]}", &output);
+    _ = try store.topicSave("{\"id\":0,\"lineEdits\":[{\"id\":2,\"text\":\"I run most mornings.\"}]}", &output);
+    const json = try store.topicDetail("{\"id\":0}", &output);
+    var parsed = try parseJson(json);
+    defer parsed.deinit();
+    const lines = jsonGet(parsed.value, "lines").array.items;
+    try std.testing.expectEqual(@as(usize, 3), lines.len);
+    for (lines) |line| {
+        const id = jsonGet(line, "id").integer;
+        try std.testing.expectEqual(true, jsonGet(line, "pinned").bool);
+        try std.testing.expectEqual(id == 2, jsonGet(line, "edited").bool);
+    }
+}
+
+test "removing an added suggestion that you had edited takes it back to Dream's own sentence" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try insertWordlessEntry(&store, 1, "I like tea.");
+    _ = try writeAboutFor(&store, .entry, 1, &.{lineCandidate("I like tea.", "2026-09-01", axis(0))});
+    var output: [256]u8 = undefined;
+    _ = try store.topicSave("{\"id\":0,\"pinLines\":[1]}", &output);
+    _ = try store.topicSave("{\"id\":0,\"lineEdits\":[{\"id\":1,\"text\":\"I love green tea.\"}]}", &output);
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE id = 1 AND text = 'I love green tea.' AND origin_text = 'I like tea.' AND pinned = 1;"));
+
+    _ = try store.topicSave("{\"id\":0,\"unpinLines\":[1]}", &output);
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE id = 1 AND text = 'I like tea.' AND origin_text IS NULL AND pinned = 0 AND hidden = 0;"));
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqual(@as(usize, 0), (try store.topicPageText(arena.allocator(), null)).len);
+    // Reading the source again finds the sentence on the line, not a second one.
+    const again = try writeAboutFor(&store, .entry, 1, &.{lineCandidate("I like tea.", "2026-09-01", axis(0))});
+    try std.testing.expectEqual(@as(usize, 0), again.inserted);
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line;"));
+}
+
 test "memory.topicMerge folds one topic into another and deletes it" {
     var store = try testEmptyStore();
     defer store.deinit();
@@ -18232,11 +18449,14 @@ test "memory.topicMerge folds one topic into another and deletes it" {
         .{ .sql = "INSERT INTO topic_mention (topic_id, source_type, source_id, mentioned_on, lines_at) VALUES " ++
             "(1, 'entry', 1, '2026-09-01', '2026-09-10T00:00:00.000Z'), (1, 'entry', 2, '2026-09-02', '2026-09-10T00:00:00.000Z'), (1, 'entry', 3, '2026-09-03', '2026-09-10T00:00:00.000Z'), " ++
             "(2, 'entry', 3, '2026-09-03', NULL), (2, 'entry', 4, '2026-09-04', '2026-09-10T00:00:00.000Z');" },
-        // Line 1 and line 2 say the same thing. Line 3 was edited, and line 4 is hidden.
+        // Line 1 and line 2 are the same sentence, up to its mark. Line 3 was
+        // edited, and line 4 is hidden. Line 5 means the same as line 1 in other
+        // words, which is not the same sentence.
         .{ .sql = "INSERT INTO topic_line (id, topic_id, text, embedding, origin, pinned, hidden) VALUES " ++
             "(1, 1, 'Mom is moving to Austin.', " ++ unit ++ ", 'dream', 0, 0), " ++
-            "(2, 2, 'Mama is moving to Austin.', " ++ unit ++ ", 'dream', 0, 0), " ++
-            "(3, 2, 'Mama knits.', NULL, 'dream', 1, 0), (4, 2, 'Mama sings.', NULL, 'dream', 0, 1);" },
+            "(2, 2, 'mom is moving to austin', " ++ unit ++ ", 'dream', 0, 0), " ++
+            "(3, 2, 'Mama knits.', NULL, 'dream', 1, 0), (4, 2, 'Mama sings.', NULL, 'dream', 0, 1), " ++
+            "(5, 2, 'Mom will live in Austin.', " ++ unit ++ ", 'dream', 0, 0);" },
         .{ .sql = "INSERT INTO topic_line_source (line_id, source_type, source_id, said_on, quote) VALUES " ++
             "(1, 'entry', 1, '2026-09-01', 'q1'), (2, 'entry', 3, '2026-09-03', 'q3'), (2, 'entry', 4, '2026-09-04', 'q4'), (3, 'entry', 4, '2026-09-04', 'q5');" },
         .{ .sql = "INSERT INTO topic_note (topic_id, note) VALUES (1, 'One.'), (2, 'Two.');" },
@@ -18262,9 +18482,11 @@ test "memory.topicMerge folds one topic into another and deletes it" {
     const cache = try store.topicNames();
     try std.testing.expectEqual(@as(i64, 1), cache.find("mama").?.id);
     try std.testing.expectEqual(@as(i64, 1), cache.find("mummy").?.id);
-    // The line that said the same thing gave its support and went. The edited line
-    // and the hidden one moved with their flags.
-    try std.testing.expectEqual(@as(i64, 3), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE topic_id = 1;"));
+    // The line that was the same sentence gave its support and went. The edited
+    // line, the hidden one, and the one that only means the same moved as they
+    // were.
+    try std.testing.expectEqual(@as(i64, 4), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE topic_id = 1;"));
+    try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE id = 5 AND topic_id = 1;"));
     try std.testing.expectEqual(@as(i64, 0), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE id = 2;"));
     try std.testing.expectEqual(@as(i64, 3), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line_source WHERE line_id = 1;"));
     try std.testing.expectEqual(@as(i64, 1), try rowsOf(&store, "SELECT count(*) AS n FROM topic_line WHERE id = 3 AND pinned = 1;"));
@@ -18332,7 +18554,7 @@ test "searching topics finds a name in the query, and the closest lines by meani
         .{ .sql = "INSERT INTO topic (id, kind, name, origin) VALUES (5, 'pet', 'Biscuit', 'dream'), (6, 'place', 'Austin', 'dream');" },
         .{ .sql = "INSERT INTO topic_alias (id, topic_id, alias, origin) VALUES (1, 5, 'Bisc', 'dream');" },
     }) == .ok);
-    _ = try writeLinesFor(&store, 1, .entry, 1, &.{lineCandidate("Priya runs a bakery.", "Priya runs a bakery.", "2026-09-01", axis(1))});
+    _ = try writeLinesFor(&store, 1, .entry, 1, &.{lineCandidate("Priya runs a bakery.", "2026-09-01", axis(1))});
     // Biscuit and Austin have lines of their own, which no source said, so they
     // are written by hand here with their vectors.
     try std.testing.expect(store.db.exec(&.{.{ .sql = "INSERT INTO topic_line (id, topic_id, text, embedding, origin) VALUES " ++
@@ -18422,7 +18644,7 @@ test "line text, first wording, quotes, and notes are ciphertext on disk, and re
         const day = try std.fmt.bufPrint(&buf, "2026-09-0{d}", .{id});
         _ = try writeNamesFor(store, .entry, id, day, &.{namedTopic("Fog", .place, &.{})});
     }
-    _ = try writeLinesFor(store, 1, .entry, 1, &.{lineCandidate("Fog sits low on the trail.", "The fog sat low over the trail.", "2026-08-28", axis(1))});
+    _ = try writeLinesFor(store, 1, .entry, 1, &.{lineCandidate("Fog sits low on the trail.", "2026-08-28", axis(1))});
     var output: [4096]u8 = undefined;
     _ = try store.topicSave("{\"id\":1,\"lineEdits\":[{\"id\":1,\"text\":\"Fog is thick.\"}],\"note\":\"Ask the ranger.\"}", &output);
     _ = try store.topicSave("{\"id\":0,\"note\":\"About me.\"}", &output);
@@ -18445,7 +18667,6 @@ test "line text, first wording, quotes, and notes are ciphertext on disk, and re
     // Through the store they read as text.
     const json = try store.topicDetail("{\"id\":1}", &output);
     try std.testing.expect(std.mem.indexOf(u8, json, "Fog is thick.") != null);
-    try std.testing.expect(std.mem.indexOf(u8, json, "The fog sat low over the trail.") != null);
     try std.testing.expect(std.mem.indexOf(u8, json, "Ask the ranger.") != null);
 
     // Turning encryption off and on again walks each column, and a plaintext row
@@ -18456,7 +18677,8 @@ test "line text, first wording, quotes, and notes are ciphertext on disk, and re
     try std.testing.expectEqualStrings("Fog is thick.", plain);
     const plain_quote = try rawText(store, "SELECT quote FROM topic_line_source WHERE line_id = 1;", "quote");
     defer std.testing.allocator.free(plain_quote);
-    try std.testing.expectEqualStrings("The fog sat low over the trail.", plain_quote);
+    // The quote kept with a source is the sentence itself.
+    try std.testing.expectEqualStrings("Fog sits low on the trail.", plain_quote);
     try std.testing.expect(try store.hasPlaintextProtectedFields());
     try store.setRowsEncrypted(true);
     try std.testing.expect(!(try store.hasPlaintextProtectedFields()));
@@ -18489,8 +18711,8 @@ test "a ciphertext moved to another line does not open" {
         _ = try writeNamesFor(store, .entry, id, day, &.{namedTopic("Fog", .place, &.{})});
     }
     _ = try writeLinesFor(store, 1, .entry, 1, &.{
-        lineCandidate("Fog sits low.", "The fog sat low.", "2026-08-28", axis(1)),
-        lineCandidate("The creek is glass.", "The water looked like glass.", "2026-08-28", axis(2)),
+        lineCandidate("Fog sits low.", "2026-08-28", axis(1)),
+        lineCandidate("The creek is glass.", "2026-08-28", axis(2)),
     });
     try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE topic_line SET text = (SELECT text FROM topic_line WHERE id = 1) WHERE id = 2;" }}) == .ok);
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -18509,13 +18731,13 @@ test "a merge that moves a quote to another line keeps it readable in an encrypt
         const day = try std.fmt.bufPrint(&buf, "2026-09-0{d}", .{id});
         _ = try writeNamesFor(store, .entry, id, day, &.{ namedTopic("Fog", .place, &.{}), namedTopic("Mist", .place, &.{}) });
     }
-    // One line on each page says the same thing, from a different entry.
-    _ = try writeLinesFor(store, 1, .entry, 1, &.{lineCandidate("Fog sits low on the trail.", "The fog sat low over the trail.", "2026-08-28", axis(0))});
-    _ = try writeLinesFor(store, 2, .entry, 2, &.{lineCandidate("Mist sits low on the trail.", "Sage should keep every page.", "2026-08-29", axis(0))});
+    // One line on each page is the same sentence, from a different entry.
+    _ = try writeLinesFor(store, 1, .entry, 1, &.{lineCandidate("The fog sits low on the trail.", "2026-08-28", axis(0))});
+    _ = try writeLinesFor(store, 2, .entry, 2, &.{lineCandidate("the fog sits low on the trail!", "2026-08-29", axis(0))});
 
     var output: [8192]u8 = undefined;
     _ = try store.topicMerge("{\"into\":1,\"from\":2}", &output);
-    // Mist's line gave its support to Fog's line, which now has both quotes.
+    // Mist's line gave its support to Fog's line, which now has both sources.
     try std.testing.expectEqual(@as(i64, 1), try rowsOf(store, "SELECT count(*) AS n FROM topic_line;"));
     try std.testing.expectEqual(@as(i64, 2), try rowsOf(store, "SELECT count(*) AS n FROM topic_line_source WHERE line_id = 1;"));
     const quote = try rawText(store, "SELECT quote FROM topic_line_source WHERE line_id = 1 AND source_id = 2;", "quote");
@@ -18523,13 +18745,13 @@ test "a merge that moves a quote to another line keeps it readable in an encrypt
     try std.testing.expect(vault_mod.Vault.isEncryptedField(quote));
 
     const json = try store.topicDetail("{\"id\":1}", &output);
-    try std.testing.expect(std.mem.indexOf(u8, json, "The fog sat low over the trail.") != null);
-    try std.testing.expect(std.mem.indexOf(u8, json, "Sage should keep every page.") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "The fog sits low on the trail.") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"sourceCount\":2") != null);
     // The walk that turns encryption off opens every quote too.
     try store.setRowsEncrypted(false);
     const plain = try rawText(store, "SELECT quote FROM topic_line_source WHERE line_id = 1 AND source_id = 2;", "quote");
     defer std.testing.allocator.free(plain);
-    try std.testing.expectEqualStrings("Sage should keep every page.", plain);
+    try std.testing.expectEqualStrings("the fog sits low on the trail!", plain);
 }
 
 test "a topic that first reaches three sources makes all its mentions pending, the old ones too" {
@@ -18572,7 +18794,7 @@ test "the most lines one source can write fit in one write, and so does a full t
         @memset(&vectors[index], 0);
         vectors[index][index] = 1;
         const text = try std.fmt.bufPrint(&texts[index], "Likes thing number {d}.", .{index});
-        candidates[index] = lineCandidate(text, "I like many things.", "2026-09-01", &vectors[index]);
+        candidates[index] = lineCandidate(text, "2026-09-01", &vectors[index]);
     }
     const written = try writeAboutFor(&store, .entry, 1, &candidates);
     try std.testing.expectEqual(lines, written.inserted);
@@ -18673,7 +18895,7 @@ test "recall gives the pages of the topics the conversation names, the newest me
     const first = jsonGet(parsed.value, "topics").array.items[0];
     try std.testing.expectEqualStrings("Ana", jsonGet(first, "name").string);
     try std.testing.expectEqualStrings("person", jsonGet(first, "kind").string);
-    try std.testing.expect(std.mem.indexOf(u8, jsonGet(first, "pageText").string, "by you: Ana likes tea.") != null);
+    try std.testing.expect(std.mem.indexOf(u8, jsonGet(first, "pageText").string, ": Ana likes tea.") != null);
     try std.testing.expect(jsonGet(parsed.value, "about") == .null);
     try std.testing.expectEqual(@as(usize, 0), jsonGet(parsed.value, "sources").array.items.len);
     try std.testing.expectEqual(false, jsonGet(parsed.value, "keywordOnly").bool);
@@ -18746,13 +18968,18 @@ test "recall gives About you only when asked, and null when the page is empty" {
     defer empty.deinit();
     try std.testing.expect(jsonGet(empty.value, "about") == .null);
 
-    // Two sources say a line, which is when About you shows it.
-    const pair = unitPair(0.97);
-    _ = try writeAboutFor(&store, .entry, 1, &.{lineCandidate("Likes tea.", "I like tea.", "2026-09-01", &pair.base)});
-    _ = try writeAboutFor(&store, .entry, 2, &.{lineCandidate("Enjoys tea.", "I like tea.", "2026-09-05", &pair.other)});
+    // Dream suggests a sentence from two entries. Chat reads nothing of it until
+    // the person adds it.
+    _ = try writeAboutFor(&store, .entry, 1, &.{lineCandidate("I like tea.", "2026-09-01", axis(0))});
+    _ = try writeAboutFor(&store, .entry, 2, &.{lineCandidate("I like tea!", "2026-09-05", axis(0))});
+    var suggested = try recallJson(&store, &asked, .skipped);
+    defer suggested.deinit();
+    try std.testing.expect(jsonGet(suggested.value, "about") == .null);
+    var output: [256]u8 = undefined;
+    _ = try store.topicSave("{\"id\":0,\"pinLines\":[1]}", &output);
     var filled = try recallJson(&store, &asked, .skipped);
     defer filled.deinit();
-    try std.testing.expectEqualStrings("written 2026-09-05, from 2 sources: Likes tea.", jsonGet(filled.value, "about").string);
+    try std.testing.expectEqualStrings("written 2026-09-05: I like tea. (in 2 sources)", jsonGet(filled.value, "about").string);
 
     var quiet = try recallRequest(.{ .texts = &.{"hello"}, .latest = "hello" });
     defer quiet.deinit(std.testing.allocator);

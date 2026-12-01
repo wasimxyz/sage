@@ -802,16 +802,23 @@ export interface TopicList {
 
 export interface TopicLineSource {
   id: number;
-  /** The words Dream copied from the source. */
-  quote: string;
-  /** The local day the source said it, `YYYY-MM-DD`. */
+  /** The local day the source wrote it, `YYYY-MM-DD`. */
   saidOn: string;
   /** The entry or chat title, or empty when the source is gone. */
   title: string;
   type: "chat" | "entry";
 }
 
+/**
+ * A line is one of your own sentences, word for word. Dream only picks it. A
+ * line you wrote is the one exception.
+ */
 export interface TopicLine {
+  /**
+   * A Dream line whose words you changed. Adding a suggestion pins it and
+   * leaves this false.
+   */
+  edited: boolean;
   hidden: boolean;
   id: number;
   origin: TopicOrigin;
@@ -819,6 +826,11 @@ export interface TopicLine {
   /** How many sources say it. `sources` lists the newest 20. */
   sourceCount: number;
   sources: TopicLineSource[];
+  /**
+   * On About you: a sentence Dream picked that nobody has added or dismissed.
+   * Chat does not read it. Always false on a topic's page.
+   */
+  suggested: boolean;
   text: string;
 }
 
@@ -844,7 +856,10 @@ export interface TopicSaveInput {
   /** Whole text of new lines of yours. */
   addLines?: string[];
   hidden?: boolean;
-  /** Hides Dream lines, and deletes lines you wrote. */
+  /**
+   * Hides Dream lines, and deletes lines you wrote. On About you, hiding a
+   * suggestion dismisses it, and it does not come back.
+   */
   hideLines?: number[];
   /** The topic to change. Leave it out to make a topic, with `name` and `kind`. */
   id?: number;
@@ -856,9 +871,18 @@ export interface TopicSaveInput {
   note?: string;
   /** The whole list of other names. */
   otherNames?: string[];
+  /**
+   * Pins Dream lines. On About you, this adds a suggestion, so Chat reads it.
+   */
+  pinLines?: number[];
   pinned?: boolean;
   /** Shows hidden Dream lines again. */
   showLines?: number[];
+  /**
+   * Unpins Dream lines. On About you, a line you added goes back to the
+   * suggestions. A line you wrote is left as it is.
+   */
+  unpinLines?: number[];
 }
 
 function asTopicKind(value: NativeSdkJson | undefined): TopicKind {
@@ -905,7 +929,6 @@ function topicLineSourceFrom(item: NativeSdkJson): TopicLineSource {
   const row = asRecord(item);
   return {
     id: asNumber(row.id),
-    quote: asString(row.quote),
     saidOn: asString(row.saidOn),
     title: asString(row.title),
     type: row.type === "chat" ? "chat" : "entry",
@@ -915,12 +938,14 @@ function topicLineSourceFrom(item: NativeSdkJson): TopicLineSource {
 function topicLineFrom(item: NativeSdkJson): TopicLine {
   const row = asRecord(item);
   return {
+    edited: row.edited === true,
     hidden: asBoolean(row.hidden),
     id: asNumber(row.id),
     origin: asTopicOrigin(row.origin),
     pinned: asBoolean(row.pinned),
     sourceCount: asNumber(row.sourceCount),
     sources: asJsonArray(row.sources).map(topicLineSourceFrom),
+    suggested: row.suggested === true,
     text: asString(row.text),
   };
 }
@@ -991,6 +1016,12 @@ export async function saveTopic(input: TopicSaveInput): Promise<number> {
   }
   if (input.showLines !== undefined) {
     payload.showLines = input.showLines;
+  }
+  if (input.pinLines !== undefined) {
+    payload.pinLines = input.pinLines;
+  }
+  if (input.unpinLines !== undefined) {
+    payload.unpinLines = input.unpinLines;
   }
   if (input.addLines !== undefined) {
     payload.addLines = input.addLines;

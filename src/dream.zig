@@ -569,16 +569,16 @@ fn writeLines(store: *journal.Store, job: *Job) !usize {
     return written.inserted;
 }
 
-/// The lines that passed the checks, with their vectors, as the store writes
-/// them. A line with no vector, which a reply of the wrong length leaves, is left
-/// out. Caller frees the slice.
+/// The sentences that passed the checks, with their vectors, as the store writes
+/// them. A sentence with no vector, which a reply of the wrong length leaves, is
+/// left out. Caller frees the slice.
 fn lineCandidates(allocator: std.mem.Allocator, found: []const topics.FoundLine, vectors: []const []f32) ![]journal.LineCandidate {
     const candidates = try allocator.alloc(journal.LineCandidate, found.len);
     var count: usize = 0;
     errdefer allocator.free(candidates);
     for (found, 0..) |line, index| {
         if (index >= vectors.len) break;
-        candidates[count] = .{ .text = line.text, .quote = line.quote, .said_on = line.said_on, .vector = vectors[index] };
+        candidates[count] = .{ .text = line.text, .said_on = line.said_on, .vector = vectors[index] };
         count += 1;
     }
     return allocator.realloc(candidates, count);
@@ -1805,7 +1805,7 @@ fn linesJobFor(store: *journal.Store, topic_id: i64, source_id: i64) !*Job {
     var arena = std.heap.ArenaAllocator.init(allocator);
     const a = arena.allocator();
     const found = try a.alloc(topics.FoundLine, 1);
-    found[0] = .{ .text = "Priya runs a bakery.", .quote = "Priya runs a bakery.", .said_on = "2026-09-01" };
+    found[0] = .{ .text = "Priya runs a bakery.", .said_on = "2026-09-01" };
     const vectors = try a.alloc([]f32, 1);
     vectors[0] = try a.dupe(f32, &.{ 0, 1, 0, 0 });
     const version = try store.countDataRows("SELECT version AS n FROM topic WHERE id = 1;");

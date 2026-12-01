@@ -20,7 +20,7 @@ function held(ids: string[] = [], aboutDone = false) {
 }
 
 const answer = {
-  about: "written 2026-03-10, from 2 sources: Likes tea.",
+  about: "written 2026-03-10: I like tea. (in 2 sources)",
   keywordOnly: false,
   sources: [
     {
@@ -41,7 +41,7 @@ const answer = {
       id: 7,
       kind: "person",
       name: "Priya",
-      pageText: "written 2026-10-03, from 3 sources: Moving to Austin.",
+      pageText: "written 2026-10-03: Priya is moving to Austin. (in 3 sources)",
     },
   ],
 };
@@ -111,12 +111,12 @@ test("each part of the answer becomes a record with a stable id and a label", ()
   assert.deepEqual(records, [
     {
       content:
-        "About you, from your journal:\nwritten 2026-03-10, from 2 sources: Likes tea.",
+        'About you, what the user chose to tell Sage ("I" means the user):\nwritten 2026-03-10: I like tea. (in 2 sources)',
       id: "about-you",
     },
     {
       content:
-        "Page for Priya, from your journal:\nwritten 2026-10-03, from 3 sources: Moving to Austin.",
+        'Page for Priya, the user\'s own sentences from their journal ("I" means the user):\nwritten 2026-10-03: Priya is moving to Austin. (in 3 sources)',
       id: "topic-7",
     },
     {

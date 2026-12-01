@@ -11,7 +11,7 @@ With encryption on, these fields are stored as ciphertext:
 - Chat titles, each chat event, chat summaries, and the text next to each chat embedding
 - Facts, events, and each memory’s `origin_text`
 - Each topic’s name and other names, which Dream finds in entries and chats
-- Each line on a topic’s page or on About you, the wording Dream wrote before you edited it, the quote that backs it from each source, and your notes
+- Each line on a topic’s page or on About you, the sentence Dream picked before you edited it, the copy of the sentence kept with each source, and your notes
 - Chat instructions from Settings > Agent
 
 The file stays unreadable until you unlock Sage with the same password or Touch ID as the app lock, or with a recovery key if you made one. In a packaged app, Chat’s session files under `.eve/.workflow-data` are encrypted too, as [Chat workflow files](#chat-workflow-files) explains.

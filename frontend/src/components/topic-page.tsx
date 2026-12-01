@@ -2,6 +2,7 @@ import {
   type ChangeEvent,
   type FormEvent,
   type KeyboardEvent,
+  type ReactNode,
   useCallback,
   useId,
   useMemo,
@@ -29,6 +30,12 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  aboutHeadings,
+  knownEmptyText,
+  removeKnownLine,
+  toasts,
+} from "@/lib/about-lines";
 import { formatShortEntryDate } from "@/lib/format-date";
 import { deleteLineConfirmation } from "@/lib/topic-actions";
 import {
@@ -57,7 +64,7 @@ import {
  * Saves one change. A failure shows as a toast, and the answer says whether
  * the change went through, so the caller can close what it opened.
  */
-function useSaveChange() {
+export function useSaveChange() {
   const {
     actions: { save },
   } = useMemories();
@@ -77,25 +84,32 @@ function useSaveChange() {
 
 const skeletonRows = [0, 1, 2];
 
+function renderTopicPage(detail: TopicDetail): ReactNode {
+  return <TopicPage detail={detail} key={detail.id} />;
+}
+
 /**
  * The page on show: the page itself, a way to try again when it would not
  * open, or placeholders while it loads. `label` names it for the screen
- * reader, such as "topic" or "About you".
+ * reader, such as "topic" or "About you". `page` draws the page once it is
+ * read, and defaults to a topic's page.
  */
 export function PageBody({
   detail,
   failed,
   label,
+  page = renderTopicPage,
 }: {
   detail: TopicDetail | null;
   failed: boolean;
   label: string;
+  page?: (detail: TopicDetail) => ReactNode;
 }) {
   const {
     actions: { retryDetail },
   } = useMemories();
   if (detail !== null) {
-    return <TopicPage detail={detail} key={detail.id} />;
+    return page(detail);
   }
   if (failed) {
     return (
@@ -126,8 +140,8 @@ export function PageBody({
 }
 
 /**
- * What a page holds: its lines, a way to add one, the lines you hid, and
- * your notes. About you and every topic share it.
+ * What a topic's page holds: its lines, a way to add one, the lines you hid,
+ * and your notes. About you has its own page, in `about-page.tsx`.
  */
 export function TopicPage({ detail }: { detail: TopicDetail }) {
   const { hidden, visible } = useMemo(
@@ -136,7 +150,7 @@ export function TopicPage({ detail }: { detail: TopicDetail }) {
   );
   return (
     <div className="flex flex-col gap-8">
-      <LinesSection detail={detail} lines={visible} />
+      <LinesSection detail={detail} lines={visible} mode="topic" />
       {hidden.length > 0 ? (
         <HiddenLines lines={hidden} topicId={detail.id} />
       ) : null}
@@ -145,7 +159,13 @@ export function TopicPage({ detail }: { detail: TopicDetail }) {
   );
 }
 
-function SectionHeading({ children, id }: { children: string; id: string }) {
+export function SectionHeading({
+  children,
+  id,
+}: {
+  children: string;
+  id: string;
+}) {
   return (
     <h3 className="px-3 text-sm font-medium" id={id}>
       {children}
@@ -153,36 +173,36 @@ function SectionHeading({ children, id }: { children: string; id: string }) {
   );
 }
 
-function LinesSection({
-  detail,
-  lines,
-}: {
-  detail: TopicDetail;
-  lines: TopicLine[];
-}) {
-  const {
-    state: { busy },
-  } = useMemories();
+export type PageMode = "about" | "topic";
+
+/**
+ * Removing a line. A line you wrote is deleted, after you confirm. Any other
+ * line is hidden on a topic's page, and on About you it goes back to the
+ * suggestions.
+ */
+function useLineRemoval(topicId: number, mode: PageMode) {
   const saveChange = useSaveChange();
-  const headingId = useId();
-  const [editingId, setEditingId] = useState<number | null>(null);
   const [deleting, setDeleting] = useState<TopicLine | null>(null);
-  const closeEdit = useCallback(() => {
-    setEditingId(null);
-  }, []);
   const closeDelete = useCallback(() => {
     setDeleting(null);
   }, []);
-  const handleHide = useCallback(
+  const handleRemove = useCallback(
     (line: TopicLine) => {
       if (line.origin === "user") {
         setDeleting(line);
         return;
       }
-      saveChange(
-        hideLinePayload(detail.id, line.id),
-        "Could not hide this line."
-      )
+      if (mode === "about") {
+        saveChange(removeKnownLine(line).payload, "Could not remove this line.")
+          .then((saved) => {
+            if (saved) {
+              toast(toasts.unpinned);
+            }
+          })
+          .catch(() => undefined);
+        return;
+      }
+      saveChange(hideLinePayload(topicId, line.id), "Could not hide this line.")
         .then((saved) => {
           if (saved) {
             toast("Line hidden. Find it under Hidden lines.");
@@ -190,24 +210,55 @@ function LinesSection({
         })
         .catch(() => undefined);
     },
-    [detail.id, saveChange]
+    [mode, saveChange, topicId]
   );
   const handleConfirmDelete = useCallback(() => {
     if (deleting === null) {
       return;
     }
     saveChange(
-      hideLinePayload(detail.id, deleting.id),
+      hideLinePayload(topicId, deleting.id),
       "Could not delete this line."
     )
       .then(closeDelete)
       .catch(() => undefined);
-  }, [closeDelete, deleting, detail.id, saveChange]);
+  }, [closeDelete, deleting, saveChange, topicId]);
+  return { closeDelete, deleting, handleConfirmDelete, handleRemove };
+}
+
+/**
+ * The lines a page shows, each with Edit and a way to remove it. On About you
+ * these are the lines Chat reads.
+ */
+export function LinesSection({
+  detail,
+  lines,
+  mode,
+}: {
+  detail: TopicDetail;
+  lines: TopicLine[];
+  mode: PageMode;
+}) {
+  const {
+    state: { busy },
+  } = useMemories();
+  const headingId = useId();
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const closeEdit = useCallback(() => {
+    setEditingId(null);
+  }, []);
+  const { closeDelete, deleting, handleConfirmDelete, handleRemove } =
+    useLineRemoval(detail.id, mode);
+  const about = mode === "about";
   return (
     <section className="flex flex-col gap-2">
-      <SectionHeading id={headingId}>Lines</SectionHeading>
+      <SectionHeading id={headingId}>
+        {about ? aboutHeadings.known : "Lines"}
+      </SectionHeading>
       {lines.length === 0 ? (
-        <p className="text-muted-foreground px-3 text-sm">No lines yet.</p>
+        <p className="text-muted-foreground px-3 text-sm">
+          {about ? knownEmptyText : "No lines yet."}
+        </p>
       ) : (
         <ul aria-labelledby={headingId} className="flex flex-col gap-1">
           {lines.map((line) => (
@@ -217,7 +268,8 @@ function LinesSection({
               line={line}
               onCancelEdit={closeEdit}
               onEdit={setEditingId}
-              onHide={handleHide}
+              onRemove={handleRemove}
+              removeLabel={about ? "Remove" : undefined}
               topicId={detail.id}
             />
           ))}
@@ -228,7 +280,7 @@ function LinesSection({
           This page is cut short. It shows the newest lines.
         </p>
       ) : null}
-      <AddLineForm detail={detail} />
+      {about ? null : <AddLineForm detail={detail} />}
       {deleting === null ? null : (
         <ConfirmDialog
           busy={busy}
@@ -241,19 +293,27 @@ function LinesSection({
   );
 }
 
+/** The label of a line's remove button: Delete for yours, Hide for Dream's. */
+function removeLabelFor(line: TopicLine): string {
+  return line.origin === "user" ? "Delete" : "Hide";
+}
+
 function LineRow({
   editing,
   line,
   onCancelEdit,
   onEdit,
-  onHide,
+  onRemove,
+  removeLabel,
   topicId,
 }: {
   editing: boolean;
   line: TopicLine;
   onCancelEdit: () => void;
   onEdit: (id: number) => void;
-  onHide: (line: TopicLine) => void;
+  onRemove: (line: TopicLine) => void;
+  /** Replaces Delete and Hide, such as Remove on About you. */
+  removeLabel?: string;
   topicId: number;
 }) {
   const {
@@ -262,9 +322,9 @@ function LineRow({
   const handleEdit = useCallback(() => {
     onEdit(line.id);
   }, [line.id, onEdit]);
-  const handleHide = useCallback(() => {
-    onHide(line);
-  }, [line, onHide]);
+  const handleRemove = useCallback(() => {
+    onRemove(line);
+  }, [line, onRemove]);
   if (editing) {
     return (
       <li className="rounded-xl px-3 py-2.5">
@@ -273,10 +333,11 @@ function LineRow({
     );
   }
   const label = lineLabel(line.text);
+  const remove = removeLabel ?? removeLabelFor(line);
   return (
     <li className="flex flex-col gap-1.5 rounded-xl px-3 py-2.5">
       <div className="flex items-start justify-between gap-3">
-        <p className="min-w-0 text-sm">{line.text}</p>
+        <LineQuote text={line.text} />
         <div className="flex shrink-0 items-center gap-1">
           <Button
             aria-label={`Edit “${label}”`}
@@ -289,14 +350,14 @@ function LineRow({
             Edit
           </Button>
           <Button
-            aria-label={`${line.origin === "user" ? "Delete" : "Hide"} “${label}”`}
+            aria-label={`${remove} “${label}”`}
             disabled={busy}
-            onClick={handleHide}
+            onClick={handleRemove}
             size="xs"
             type="button"
             variant="ghost"
           >
-            {line.origin === "user" ? "Delete" : "Hide"}
+            {remove}
           </Button>
         </div>
       </div>
@@ -305,7 +366,19 @@ function LineRow({
   );
 }
 
-function LineMeta({ line }: { line: TopicLine }) {
+/**
+ * A line, set as a quote. It is your own sentence, word for word, so it reads
+ * as your words and not as something Sage wrote.
+ */
+export function LineQuote({ text }: { text: string }) {
+  return (
+    <blockquote className="border-border min-w-0 border-l-2 pl-3 text-sm">
+      “{text}”
+    </blockquote>
+  );
+}
+
+export function LineMeta({ line }: { line: TopicLine }) {
   const meta = lineMeta(line);
   return (
     <>
@@ -356,7 +429,7 @@ function SourceItem({ source }: { source: TopicLineSource }) {
   const title = sourceTitle(source);
   const said = formatShortEntryDate(source.saidOn);
   return (
-    <li className="flex flex-col gap-0.5 text-xs">
+    <li className="text-xs">
       <span className="text-muted-foreground">
         {title.length > 0 ? (
           <>
@@ -373,11 +446,6 @@ function SourceItem({ source }: { source: TopicLineSource }) {
         )}
         {source.saidOn.length > 0 ? ` · ${said}` : null}
       </span>
-      {source.quote.length > 0 ? (
-        <blockquote className="border-border text-muted-foreground border-l-2 pl-2">
-          “{source.quote}”
-        </blockquote>
-      ) : null}
     </li>
   );
 }
@@ -493,7 +561,7 @@ function LineEditForm({
   );
 }
 
-function AddLineForm({ detail }: { detail: TopicDetail }) {
+export function AddLineForm({ detail }: { detail: TopicDetail }) {
   const {
     state: { busy },
   } = useMemories();
@@ -559,16 +627,18 @@ function AddLineForm({ detail }: { detail: TopicDetail }) {
   );
 }
 
-function HiddenLines({
+export function HiddenLines({
   lines,
+  title = "Hidden lines",
   topicId,
 }: {
   lines: TopicLine[];
+  title?: string;
   topicId: number;
 }) {
   return (
-    <Disclosure count={lines.length} title="Hidden lines">
-      <ul aria-label="Hidden lines" className="flex flex-col gap-1 pt-1">
+    <Disclosure count={lines.length} title={title}>
+      <ul aria-label={title} className="flex flex-col gap-1 pt-1">
         {lines.map((line) => (
           <HiddenLineRow key={line.id} line={line} topicId={topicId} />
         ))}
@@ -611,7 +681,7 @@ function HiddenLineRow({
   );
 }
 
-function NotesSection({ detail }: { detail: TopicDetail }) {
+export function NotesSection({ detail }: { detail: TopicDetail }) {
   const {
     state: { busy },
   } = useMemories();

@@ -20,7 +20,6 @@ function source(
   input: Partial<TopicLineSource> & { id: number }
 ): TopicLineSource {
   return {
-    quote: "I am moving to Austin in June",
     saidOn: "2026-03-10",
     title: "Moving day",
     type: "entry",
@@ -30,12 +29,14 @@ function source(
 
 function line(input: Partial<TopicLine> & { id: number }): TopicLine {
   return {
+    edited: false,
     hidden: false,
     origin: "dream",
     pinned: false,
     sourceCount: 0,
     sources: [],
-    text: "Is moving to Austin in June",
+    suggested: false,
+    text: "Priya is moving to Austin in June.",
     ...input,
   };
 }
@@ -69,7 +70,7 @@ test("latestSaidOn is the newest day, whatever the order", () => {
   assert.equal(latestSaidOn([]), null);
 });
 
-test("lineMeta gives the newest day and the count of sources", () => {
+test("lineMeta gives the newest day it was written and the count of sources", () => {
   assert.equal(
     lineMeta(
       line({
@@ -81,11 +82,11 @@ test("lineMeta gives the newest day and the count of sources", () => {
         ],
       })
     ),
-    "Said March 10, 2026 · 3 sources"
+    "Written March 10, 2026 · 3 sources"
   );
   assert.equal(
     lineMeta(line({ id: 1, sourceCount: 1, sources: [source({ id: 1 })] })),
-    "Said March 10, 2026 · 1 source"
+    "Written March 10, 2026 · 1 source"
   );
 });
 
@@ -97,13 +98,29 @@ test("lineMeta says who wrote a line you added or edited", () => {
   assert.equal(
     lineMeta(
       line({
+        edited: true,
         id: 1,
         pinned: true,
         sourceCount: 1,
         sources: [source({ id: 1 })],
       })
     ),
-    "Edited by you · Said March 10, 2026 · 1 source"
+    "Edited by you · Written March 10, 2026 · 1 source"
+  );
+});
+
+test("lineMeta does not say Edited by you for a line you only added", () => {
+  // Add on About you pins a suggestion and leaves its words as they were.
+  assert.equal(
+    lineMeta(
+      line({
+        id: 1,
+        pinned: true,
+        sourceCount: 1,
+        sources: [source({ id: 1 })],
+      })
+    ),
+    "Written March 10, 2026 · 1 source"
   );
 });
 

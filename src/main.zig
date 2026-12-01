@@ -7518,7 +7518,7 @@ test "POST /memory/recall answers a short message with the pages the conversatio
     }
     try std.testing.expect(std.mem.indexOf(u8, reply, "200 OK") != null);
     try std.testing.expect(std.mem.indexOf(u8, reply, "\"about\":null,\"topics\":[{\"id\":1,\"name\":\"Priya\",\"kind\":\"person\",\"pageText\":\"written ") != null);
-    try std.testing.expect(std.mem.indexOf(u8, reply, "by you: Priya bakes bread.") != null);
+    try std.testing.expect(std.mem.indexOf(u8, reply, ": Priya bakes bread.") != null);
     try std.testing.expect(std.mem.indexOf(u8, reply, "\"sources\":[],\"keywordOnly\":false}") != null);
     // Nothing was handed to an embedding worker: the job is answered where it began.
     try std.testing.expectEqual(@as(u32, 0), rig.probe.wakes.load(.monotonic));

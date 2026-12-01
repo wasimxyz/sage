@@ -680,19 +680,18 @@ fn addAliases(
 }
 
 // --- Lines ---
+//
+// A line is one of the user's own sentences. The model only picks sentences, by
+// quoting them, and it writes nothing of its own: a reworded line can swap its
+// subject ("With Marissa, I let myself believe" becomes "Marissa let herself
+// believe"), and no code check can catch that. Code finds each quote in the text,
+// widens it to the whole sentence it sits in, and keeps that sentence word for
+// word if it names the topic, or if it says I, me, or my for About you.
 
 /// The version of the About you step. A source whose `dream_state.about_version`
 /// is below this is pending as About you work in a memory build. Raise it when a
 /// change to the step means every source should be read again.
 pub const about_version: i64 = 1;
-
-/// A new line that this close in meaning to a line a topic already has joins
-/// that line as one more source that says it, and makes no line of its own.
-/// Cosine similarity of two vectors made with the document prefix. 0.90 is a
-/// starting value from the plan, not a measured one. Measure it against the dev
-/// seed before it is trusted: too low folds different things into one line, and
-/// too high leaves the same thing as many lines.
-pub const merge_similarity: f32 = 0.90;
 
 /// A topic has a page when a person pinned it, or this many sources name it.
 /// Dream turns only the mentions of such a topic into lines.
@@ -701,28 +700,25 @@ pub const page_min_sources: usize = 3;
 /// A topic's excerpt of one source is at most this many bytes: the paragraphs
 /// that name the topic, in order.
 pub const max_excerpt_bytes: usize = 1500;
-/// The longest line and the longest quote Sage keeps. A longer one is a
-/// paragraph, not a line.
-pub const max_line_bytes: usize = 240;
-pub const max_quote_bytes: usize = 400;
-/// A quote of fewer words than this cannot say much, so a line it backs is
+/// The longest sentence Sage keeps whole. A longer one is cut at a word near the
+/// quote, and each cut is marked with an ellipsis.
+pub const max_sentence_bytes: usize = 400;
+/// The longest quote Sage reads from a reply. A longer one is a paragraph, not a
+/// sentence.
+pub const max_quote_bytes: usize = 1000;
+/// A quote of fewer words than this cannot say which sentence it means, so it is
 /// dropped.
 const min_quote_words: usize = 2;
 /// About you reads a source in windows like the names step does, and stops after
-/// this many, so one source writes at most `about_windows * lines_per_call`
+/// this many, so one source writes at most `about_windows * quotes_per_call`
 /// lines and its write stays inside the store's 64 statements.
 pub const about_windows: usize = 3;
-pub const max_lines_per_source: usize = about_windows * ollama.lines_per_call;
-/// A page shows this many of the lines with the newest day, and this many more of
-/// the lines that the most sources say.
+pub const max_lines_per_source: usize = about_windows * ollama.quotes_per_call;
+/// A page shows this many of the lines with the newest day.
 pub const page_newest_lines: usize = 12;
-pub const page_most_supported_lines: usize = 4;
-/// A line of About you needs this many sources, unless a person wrote or pinned
-/// it.
-pub const about_min_sources: usize = 2;
 
 /// The local day of each stretch of a source's text. A chat's messages are sent
-/// on different days, and a line's day is the day its quote was written.
+/// on different days, and a line's day is the day its sentence was written.
 pub const DaySpan = struct {
     /// The offset in the text where this stretch ends.
     end: usize,
@@ -750,6 +746,10 @@ pub const Piece = struct {
     end: usize,
     /// The offset in the source text that `start` stands for.
     origin: usize,
+    /// The piece was cut out of a line of the source, before its start or after
+    /// its end, so the sentence at that edge goes on in the source.
+    cut_front: bool = false,
+    cut_back: bool = false,
 };
 
 /// The text a lines call reads, and what code needs to say when each part of it
@@ -771,14 +771,49 @@ pub const Input = struct {
     pub fn dayAt(self: Input, at: usize) []const u8 {
         return self.days.at(self.originOf(at));
     }
+
+    /// Whether `span` is the first sentence of a piece whose start was cut, so
+    /// the sentence's own start is not in the text.
+    fn cutBefore(self: Input, span: Span) bool {
+        for (self.pieces) |piece| {
+            if (!piece.cut_front or span.start < piece.start or span.start >= piece.end) continue;
+            if (isBlank(self.text[piece.start..span.start])) return true;
+        }
+        return false;
+    }
+
+    /// Whether `span` is the last sentence of a piece whose end was cut, and no
+    /// mark ends it, so the sentence goes on past the text.
+    fn cutAfter(self: Input, span: Span) bool {
+        if (span.closed) return false;
+        for (self.pieces) |piece| {
+            if (!piece.cut_back or span.end <= piece.start or span.end > piece.end) continue;
+            if (isBlank(self.text[span.end..piece.end])) return true;
+        }
+        return false;
+    }
 };
 
+fn isBlank(text: []const u8) bool {
+    return std.mem.trim(u8, text, " \t\r\n").len == 0;
+}
+
+/// Whether a piece of `source` from `start` up to `end` was cut out of a line:
+/// at its start, when the text before it does not end a line, and at its end,
+/// when the text after it does not start a new one.
+fn cutEdges(source: []const u8, start: usize, end: usize) struct { front: bool, back: bool } {
+    const front = start > 0 and source[start - 1] != '\n' and source[start - 1] != '\r';
+    const back = end > start and end < source.len and source[end] != '\n' and source[end] != '\r' and source[end - 1] != '\n';
+    return .{ .front = front, .back = back };
+}
+
 /// One window of a source, as a lines call reads it. `window` is a slice of
-/// `source`.
+/// `source`. A window cut out of a long paragraph says so at each cut edge.
 pub fn windowInput(arena: std.mem.Allocator, source: []const u8, window: []const u8, days: Days) !Input {
     const origin = @intFromPtr(window.ptr) - @intFromPtr(source.ptr);
+    const edges = cutEdges(source, origin, origin + window.len);
     const pieces = try arena.alloc(Piece, 1);
-    pieces[0] = .{ .start = 0, .end = window.len, .origin = origin };
+    pieces[0] = .{ .start = 0, .end = window.len, .origin = origin, .cut_front = edges.front, .cut_back = edges.back };
     return .{ .text = window, .pieces = pieces, .days = days };
 }
 
@@ -786,8 +821,9 @@ pub fn windowInput(arena: std.mem.Allocator, source: []const u8, window: []const
 /// line, up to `max_bytes`. `names` are the topic's name and other names, found
 /// by the same rules the names step uses. A User label at the start of a
 /// paragraph is left out. A first paragraph longer than the room is cut to a
-/// window around the name, and a later one that does not fit is skipped. The
-/// result lives in `arena`, and is empty when no paragraph names the topic.
+/// window around the name, and its piece says which edges were cut, so a
+/// sentence there reads as cut. A later paragraph that does not fit is skipped.
+/// The result lives in `arena`, and is empty when no paragraph names the topic.
 pub fn buildExcerpt(
     arena: std.mem.Allocator,
     source: []const u8,
@@ -836,10 +872,13 @@ pub fn buildExcerpt(
         if (separator > 0) try out.appendSlice(arena, "\n\n");
         const piece_start = out.items.len;
         try out.appendSlice(arena, paragraph[from..to]);
+        const edges = cutEdges(paragraph, from, to);
         try pieces.append(arena, .{
             .start = piece_start,
             .end = out.items.len,
             .origin = start + from,
+            .cut_front = edges.front,
+            .cut_back = edges.back,
         });
     }
     return .{ .text = try out.toOwnedSlice(arena), .pieces = try pieces.toOwnedSlice(arena), .days = days };
@@ -880,76 +919,127 @@ pub fn topicLabel(arena: std.mem.Allocator, name: []const u8, others: []const []
     return out.toOwnedSlice(arena);
 }
 
-/// A line that passed every check, with the day code gave it. All three live in
-/// the arena the parse used.
+/// One of the user's sentences that passed every check, with the day code gave
+/// it. Both live in the arena the parse used.
 pub const FoundLine = struct {
+    /// The sentence, word for word. It is the line, and also the quote stored
+    /// with the source that said it.
     text: []const u8,
-    quote: []const u8,
     said_on: []const u8,
 };
 
-/// Read one reply and keep the lines that pass the checks. `input` is the text
-/// the model read, and `names` are the topic's names, which a line may use
-/// without its quote holding them (empty for About you). A line is dropped when:
+/// What a sentence must have to become a line.
+pub const Scope = union(enum) {
+    /// A topic's page: the sentence names the topic, by one of these names. They
+    /// are the topic's name and other names, and match by the rules of
+    /// `findInText`: whole words, capitals kept, possessives allowed.
+    topic: []const []const u8,
+    /// About you: the sentence has a first-person word.
+    about,
+};
+
+/// Read one reply and turn each quote into a line. `input` is the text the model
+/// read. A quote is dropped when:
 ///
-/// - its text or quote is empty, or too long, or the quote has fewer than two
-///   words,
-/// - the quote is not in the input, ignoring case, spacing, and punctuation,
-/// - a number in the text, or a capitalized word that does not start a sentence
-///   or belong to the topic, is not a word of the quote. A capitalized word that
-///   starts a sentence counts too when the input uses it as a name, or
-/// - the sentence the quote is in has a not, never, maybe, might, if, or similar
-///   word, and the text has none. The sentence, not the quote, so a quote cut
-///   short of its "might" does not hide it.
+/// - it is empty, too long, or has fewer than two words,
+/// - it is not in the input, ignoring case, spacing, and punctuation,
+/// - no sentence it sits in passes `scope`: the sentence must name the topic,
+///   or for About you it must have I, I'm, I've, I'd, I'll, me, my, mine, or
+///   myself. When the input holds the quote more than once, the first place
+///   whose sentence passes is the one kept, or
+/// - the sentence repeats an earlier one of this reply, ignoring case, spacing,
+///   and punctuation.
 ///
-/// The day is `input`'s day for the place the quote was found, never the
-/// model's. At most `ollama.lines_per_call` lines are read, and a line the text
-/// of an earlier one repeats is dropped. A reply that holds no JSON object has no
-/// lines. Everything lives in `arena`.
-pub fn parseLines(
+/// A line is the whole sentence the quote sits in, copied from `input` as it was
+/// written, with a User label left off. See `sentenceAround` for where a
+/// sentence ends, for what happens to one over `max_sentence_bytes`, and for one
+/// that runs past an edge where `input` was cut out of its source. The day
+/// is `input`'s day for the place the quote was found, never the model's. At most
+/// `ollama.quotes_per_call` quotes are read. A reply that holds no JSON object
+/// has no lines. Everything lives in `arena`.
+pub fn parseQuotes(
     arena: std.mem.Allocator,
     reply: []const u8,
     input: Input,
-    names: []const []const u8,
+    scope: Scope,
 ) ![]FoundLine {
     const json_text = ollama.salvageJsonObject(reply) orelse return &.{};
     var parsed = std.json.parseFromSlice(std.json.Value, arena, json_text, .{ .allocate = .alloc_always }) catch return &.{};
     defer parsed.deinit();
     if (parsed.value != .object) return &.{};
-    const list = parsed.value.object.get("lines") orelse return &.{};
+    const list = parsed.value.object.get("quotes") orelse return &.{};
     if (list != .array) return &.{};
 
     const haystack = try foldText(arena, input.text);
+    const spans = try sentenceSpans(arena, input.text);
     var kept = std.ArrayList(FoundLine).empty;
+    var keys = std.ArrayList([]const u8).empty;
     for (list.array.items, 0..) |item, index| {
-        if (index >= ollama.lines_per_call) break;
-        if (item != .object) continue;
-        const raw_text = switch (item.object.get("text") orelse continue) {
+        if (index >= ollama.quotes_per_call) break;
+        const raw = switch (item) {
             .string => |value| value,
             else => continue,
         };
-        const raw_quote = switch (item.object.get("quote") orelse continue) {
-            .string => |value| value,
-            else => continue,
-        };
-        const text = try collapseSpaces(arena, raw_text);
-        const quote = try collapseSpaces(arena, raw_quote);
-        if (text.len < 3 or text.len > max_line_bytes) continue;
+        const quote = try collapseSpaces(arena, raw);
         if (quote.len == 0 or quote.len > max_quote_bytes) continue;
         if (wordCount(quote) < min_quote_words) continue;
 
-        const found = quoteAt(haystack, try foldText(arena, quote)) orelse continue;
-        if (!isGrounded(text, quote, names, input.text)) continue;
-        if (!(try keepsHedge(arena, text, sentenceAround(input.text, found.start, found.end)))) continue;
+        // The text may hold the quote more than once, and the first place need
+        // not pass: "said she loves the garden" can be Mom's sentence before it
+        // is Priya's. Each place is tried in order.
+        const needle = try foldText(arena, quote);
+        var search_from: usize = 0;
+        var chosen: ?struct { sentence: []const u8, start: usize } = null;
+        while (quoteAt(haystack, needle, search_from)) |found| {
+            search_from = found.next;
+            const sentence = (try sentenceAround(arena, input, spans, found.start, found.end)) orelse continue;
+            if (!passesScope(sentence, scope)) continue;
+            chosen = .{ .sentence = sentence, .start = found.start };
+            break;
+        }
+        const sentence = (chosen orelse continue).sentence;
 
+        const key = (try foldText(arena, sentence)).bytes;
+        if (key.len == 0) continue;
         var repeated = false;
-        for (kept.items) |earlier| {
-            if (try sameIdea(arena, earlier.text, text)) repeated = true;
+        for (keys.items) |earlier| {
+            if (std.mem.eql(u8, earlier, key)) repeated = true;
         }
         if (repeated) continue;
-        try kept.append(arena, .{ .text = text, .quote = quote, .said_on = input.dayAt(found.start) });
+        try keys.append(arena, key);
+        try kept.append(arena, .{ .text = sentence, .said_on = input.dayAt(chosen.?.start) });
     }
     return kept.toOwnedSlice(arena);
+}
+
+/// Whether a sentence may become a line under `scope`.
+fn passesScope(sentence: []const u8, scope: Scope) bool {
+    switch (scope) {
+        .topic => |names| {
+            for (names) |name| {
+                if (findInText(sentence, name) != null) return true;
+            }
+            return false;
+        },
+        .about => return hasFirstPerson(sentence),
+    }
+}
+
+/// Whether the sentence has a first-person word: I, me, my, mine, or myself. The
+/// apostrophe ends a word, so I'm, I've, I'd, and I'll each have the word I. A
+/// lower-case i counts, because a journal is often written fast, but not the i of
+/// "i.e.".
+fn hasFirstPerson(sentence: []const u8) bool {
+    var tokens = Tokens{ .text = sentence };
+    while (tokens.next()) |token| {
+        const word = sentence[token.start..token.end];
+        for ([_][]const u8{ "i", "me", "my", "mine", "myself" }) |first_person| {
+            if (!sameWord(word, first_person)) continue;
+            if (word.len == 1 and word[0] == 'i' and token.end < sentence.len and sentence[token.end] == '.') break;
+            return true;
+        }
+    }
+    return false;
 }
 
 /// Text with white space collapsed to single spaces and trimmed.
@@ -1019,27 +1109,220 @@ fn foldText(arena: std.mem.Allocator, text: []const u8) !Folded {
     return .{ .bytes = try bytes.toOwnedSlice(arena), .origin = try origin.toOwnedSlice(arena) };
 }
 
-/// Where the folded quote is in the folded text, as offsets in the original
-/// text: `start` is its first character and `end` is past the start of its
-/// last one. Null when the text does not hold it.
-fn quoteAt(haystack: Folded, needle: Folded) ?struct { start: usize, end: usize } {
-    if (needle.bytes.len == 0) return null;
-    const index = std.mem.indexOf(u8, haystack.bytes, needle.bytes) orelse return null;
-    return .{ .start = haystack.origin[index], .end = haystack.origin[index + needle.bytes.len - 1] + 1 };
+/// Whether two texts are the same sentence, ignoring case, spacing, and
+/// punctuation. Two texts with no word in them are not.
+pub fn sameSentence(arena: std.mem.Allocator, left: []const u8, right: []const u8) !bool {
+    const a = (try foldText(arena, left)).bytes;
+    if (a.len == 0) return false;
+    return std.mem.eql(u8, a, (try foldText(arena, right)).bytes);
 }
 
-/// The sentence of `text` that holds `text[start..end]`, from the end of the
-/// sentence before it to the end of the last one it reaches.
-fn sentenceAround(text: []const u8, start: usize, end: usize) []const u8 {
-    var from = @min(start, text.len);
-    while (from > 0 and !endsSentenceAt(text[from - 1])) from -= 1;
-    var to = @max(@min(end, text.len), from);
-    while (to < text.len and !endsSentenceAt(text[to])) to += 1;
-    return text[from..to];
+/// Where the folded quote is in the folded text, at or after the folded offset
+/// `from`, as offsets in the original text: `start` is its first character and
+/// `end` is past the start of its last one. `next` is the folded offset to look
+/// from for the place after this one. Null when the text does not hold it there.
+fn quoteAt(haystack: Folded, needle: Folded, from: usize) ?struct { start: usize, end: usize, next: usize } {
+    if (needle.bytes.len == 0 or from >= haystack.bytes.len) return null;
+    const index = std.mem.indexOfPos(u8, haystack.bytes, from, needle.bytes) orelse return null;
+    return .{
+        .start = haystack.origin[index],
+        .end = haystack.origin[index + needle.bytes.len - 1] + 1,
+        .next = index + 1,
+    };
 }
 
-fn endsSentenceAt(byte: u8) bool {
-    return byte == '.' or byte == '!' or byte == '?' or byte == '\n';
+// --- Sentences ---
+
+/// A sentence of a text, as offsets: its first byte, and past its last.
+/// `closed` says a `.`, `!`, or `?` ends it, not a line break or the end of the
+/// text.
+const Span = struct { start: usize, end: usize, closed: bool = false };
+
+/// The sentences of `text`, in order. A sentence ends at a `.`, `!`, or `?` that
+/// is followed by white space or the end of the text, with any closing quote or
+/// bracket after it, and at every line break. A `.` does not end one when it is
+/// inside a decimal such as 3.5, or when it ends an abbreviation such as Dr, St,
+/// or e.g, or a single capital letter that is an initial. White space between
+/// sentences is in none.
+fn sentenceSpans(arena: std.mem.Allocator, text: []const u8) ![]Span {
+    var spans = std.ArrayList(Span).empty;
+    var start: ?usize = null;
+    var at: usize = 0;
+    while (at < text.len) {
+        const byte = text[at];
+        if (start == null) {
+            if (isSpace(byte)) {
+                at += 1;
+                continue;
+            }
+            start = at;
+        }
+        if (byte == '\n') {
+            try pushSpan(arena, &spans, text, start.?, at, false);
+            start = null;
+            at += 1;
+            continue;
+        }
+        if (byte == '.' or byte == '!' or byte == '?') {
+            if (sentenceEndAfter(text, start.?, at)) |end| {
+                try pushSpan(arena, &spans, text, start.?, end, true);
+                start = null;
+                at = end;
+                continue;
+            }
+        }
+        at += 1;
+    }
+    if (start) |from| try pushSpan(arena, &spans, text, from, text.len, false);
+    return spans.toOwnedSlice(arena);
+}
+
+fn pushSpan(arena: std.mem.Allocator, spans: *std.ArrayList(Span), text: []const u8, start: usize, end: usize, closed: bool) !void {
+    var stop = end;
+    while (stop > start and isSpace(text[stop - 1])) stop -= 1;
+    if (stop > start) try spans.append(arena, .{ .start = start, .end = stop, .closed = closed });
+}
+
+/// Where the sentence that started at `start` ends when the `.`, `!`, or `?` at
+/// `at` ends it, or null when that mark does not end one.
+fn sentenceEndAfter(text: []const u8, start: usize, at: usize) ?usize {
+    var end = at + 1;
+    while (end < text.len) {
+        const byte = text[end];
+        if (byte == '.' or byte == '!' or byte == '?' or byte == '"' or byte == '\'' or byte == ')' or byte == ']' or byte == '}') {
+            end += 1;
+            continue;
+        }
+        const decoded = search.decodeAt(text, end);
+        // Closing quotes, double and single, and a closing guillemet.
+        if (decoded.valid and (decoded.cp == 0x201D or decoded.cp == 0x2019 or decoded.cp == 0xBB)) {
+            end += decoded.width;
+            continue;
+        }
+        break;
+    }
+    // A mark with a letter or a digit right after it is inside a word or a
+    // number, such as 3.5, example.com, or e.g.
+    if (end < text.len and !isSpace(text[end])) return null;
+    if (text[at] == '.' and endsAbbreviation(text, start, at)) return null;
+    return end;
+}
+
+/// Words that end in a `.` without ending a sentence, in lower case. A
+/// sentence that does end with one is read as running on, which keeps more of
+/// the text and never less.
+const abbreviations = [_][]const u8{
+    "dr",  "mr",   "mrs", "ms",  "mx",     "st",  "mt",   "jr",  "sr",  "prof",
+    "sgt", "capt", "lt",  "col", "gen",    "gov", "sen",  "rep", "rev", "vs",
+    "fig", "inc",  "ltd", "co",  "dept",   "ave", "blvd", "e.g", "i.e", "a.m",
+    "p.m", "u.s",  "u.k", "cf",  "approx",
+};
+
+/// Whether the word before the `.` at `at` is an abbreviation, or a single capital
+/// letter that is an initial, as in "J. Smith". The word is the letters and dots
+/// back to a space.
+fn endsAbbreviation(text: []const u8, start: usize, at: usize) bool {
+    var from = at;
+    while (from > start and (std.ascii.isAlphabetic(text[from - 1]) or text[from - 1] == '.')) from -= 1;
+    const word = text[from..at];
+    if (word.len == 0) return false;
+    if (word.len == 1 and std.ascii.isUpper(word[0]) and word[0] != 'I') return true;
+    if (word.len > 6) return false;
+    var lower: [6]u8 = undefined;
+    for (word, 0..) |byte, index| lower[index] = std.ascii.toLower(byte);
+    for (abbreviations) |abbreviation| {
+        if (std.mem.eql(u8, abbreviation, lower[0..word.len])) return true;
+    }
+    return false;
+}
+
+/// The sentence or sentences of `input` that the quote at `quote_start` up to
+/// `quote_end` sits in, as `spans` cut it up: from the start of the first to the
+/// end of the last. It is copied from the text as it was written, with each User
+/// label left off and runs of white space made one space.
+///
+/// Over `max_sentence_bytes`, the span of whole sentences the quote needs is as
+/// short as it gets, so the text is cut instead: a window of about that many
+/// bytes around the quote, which starts and ends at a space, with an ellipsis
+/// where the text was cut. A sentence that runs past an edge where `input` was
+/// cut out of its source gets an ellipsis at that edge too, so a piece of a
+/// sentence never reads as the whole of one. Null when nothing is left.
+fn sentenceAround(arena: std.mem.Allocator, input: Input, spans: []const Span, quote_start: usize, quote_end: usize) !?[]const u8 {
+    const text = input.text;
+    var first: ?usize = null;
+    var last: usize = 0;
+    for (spans, 0..) |span, index| {
+        if (first == null and span.end > quote_start) first = index;
+        if (span.start < quote_end) last = index;
+    }
+    const from_index = first orelse return null;
+    if (last < from_index) last = from_index;
+    const edges: Edges = .{ .front = input.cutBefore(spans[from_index]), .back = input.cutAfter(spans[last]) };
+
+    var joined = std.ArrayList(u8).empty;
+    if (edges.front) try joined.appendSlice(arena, ellipsis);
+    const words_at = joined.items.len;
+    for (spans[from_index .. last + 1]) |span| {
+        const piece = try collapseSpaces(arena, withoutLabel(text[span.start..span.end]));
+        if (piece.len == 0) continue;
+        if (joined.items.len > words_at) try joined.append(arena, ' ');
+        try joined.appendSlice(arena, piece);
+    }
+    if (joined.items.len == words_at) return null;
+    if (joined.items.len - words_at <= max_sentence_bytes) {
+        if (edges.back) try joined.appendSlice(arena, ellipsis);
+        return try joined.toOwnedSlice(arena);
+    }
+    return cutAround(arena, text, spans[from_index].start, spans[last].end, quote_start, quote_end, edges);
+}
+
+const ellipsis = "\u{2026}";
+
+/// Whether the text a sentence comes from was cut short at its start or its end.
+const Edges = struct { front: bool = false, back: bool = false };
+
+/// `text` without a User label at its start, and the space after it.
+fn withoutLabel(text: []const u8) []const u8 {
+    if (!std.mem.startsWith(u8, text, "User:")) return text;
+    return std.mem.trimStart(u8, text["User:".len..], " \t\r\n");
+}
+
+/// A window of `text[from..to]` of about `max_sentence_bytes` that holds the quote
+/// at `quote_start` up to `quote_end`, or its start when it is longer. The window
+/// starts after a space and ends at one, unless the quote leaves no choice, and
+/// an ellipsis marks each end that is cut, here or where `edges` says the text
+/// was already cut.
+fn cutAround(arena: std.mem.Allocator, text: []const u8, from: usize, to: usize, quote_start: usize, quote_end: usize, edges: Edges) !?[]const u8 {
+    const room = max_sentence_bytes;
+    const quote_len = quote_end - quote_start;
+    var start = quote_start;
+    if (quote_len < room) start -= @min(quote_start - from, (room - quote_len) / 2);
+    var stop = @min(start + room, to);
+    // The text ends before the window does, so the window moves back to fill.
+    if (stop == to and stop - start < room) start = if (to - from > room) to - room else from;
+
+    const cut_front = start > from;
+    if (cut_front) {
+        // Start after the next space, unless the quote comes first.
+        while (start < quote_start and !isSpace(text[start - 1])) start += 1;
+    }
+    const cut_back = stop < to;
+    if (cut_back) {
+        // End at the last space before the cut, but keep the quote when it fits.
+        const floor = if (quote_end <= stop) quote_end else start;
+        var back = stop;
+        while (back > floor and !isSpace(text[back])) back -= 1;
+        stop = if (back > start and isSpace(text[back])) back else ollama.utf8SafeEnd(text, start, stop - start);
+    }
+
+    const label_free = if (cut_front) text[start..stop] else withoutLabel(text[start..stop]);
+    const middle = try collapseSpaces(arena, label_free);
+    if (middle.len == 0) return null;
+    var out = std.ArrayList(u8).empty;
+    if (cut_front or edges.front) try out.appendSlice(arena, ellipsis);
+    try out.appendSlice(arena, middle);
+    if (cut_back or edges.back) try out.appendSlice(arena, ellipsis);
+    return try out.toOwnedSlice(arena);
 }
 
 const Token = struct { start: usize, end: usize };
@@ -1093,274 +1376,6 @@ fn sameWord(left: []const u8, right: []const u8) bool {
     return left_at == left.len and right_at == right.len;
 }
 
-fn textHasWord(text: []const u8, word: []const u8) bool {
-    var tokens = Tokens{ .text = text };
-    while (tokens.next()) |token| {
-        if (sameWord(text[token.start..token.end], word)) return true;
-    }
-    return false;
-}
-
-fn hasDigit(word: []const u8) bool {
-    for (word) |byte| {
-        if (std.ascii.isDigit(byte)) return true;
-    }
-    return false;
-}
-
-/// Whether the word starts with a capital letter.
-fn startsCapital(word: []const u8) bool {
-    if (word.len == 0) return false;
-    const first = search.decodeAt(word, 0);
-    return first.valid and search.lowerCodepoint(first.cp) != first.cp;
-}
-
-/// Whether the text between two words ends a sentence.
-fn endsSentence(gap: []const u8) bool {
-    for (gap) |byte| {
-        if (endsSentenceAt(byte)) return true;
-    }
-    return false;
-}
-
-/// Whether `passage` uses `word` as a name: with a capital, where no sentence
-/// starts. "I" is a capital everywhere, so it is no name.
-fn usedAsName(passage: []const u8, word: []const u8) bool {
-    if (std.mem.eql(u8, word, "I")) return false;
-    var tokens = Tokens{ .text = passage };
-    var previous_end: ?usize = null;
-    while (tokens.next()) |token| {
-        const candidate = passage[token.start..token.end];
-        const starts_sentence = previous_end == null or endsSentence(passage[previous_end.?..token.start]);
-        previous_end = token.end;
-        if (starts_sentence or !startsCapital(candidate)) continue;
-        if (sameWord(candidate, word)) return true;
-    }
-    return false;
-}
-
-/// Whether the line brings in no name, number, or date its quote lacks. Every
-/// number must be a word of the quote. A word that starts with a capital must be
-/// a word of the quote too, or a word of one of the topic's names. Where it
-/// starts a sentence the capital says nothing, unless `passage`, the text the
-/// model read, uses the word as a name: "Sam is moving" from a quote that says
-/// "She is moving" names someone the quote does not. The prompt asks for a verb
-/// or the topic's name there.
-fn isGrounded(text: []const u8, quote: []const u8, names: []const []const u8, passage: []const u8) bool {
-    var tokens = Tokens{ .text = text };
-    var previous_end: ?usize = null;
-    while (tokens.next()) |token| {
-        const word = text[token.start..token.end];
-        const starts_sentence = previous_end == null or endsSentence(text[previous_end.?..token.start]);
-        previous_end = token.end;
-
-        const is_number = hasDigit(word);
-        if (!is_number and !startsCapital(word)) continue;
-        if (textHasWord(quote, word)) continue;
-        if (!is_number) {
-            var of_topic = false;
-            for (names) |name| {
-                if (textHasWord(name, word)) of_topic = true;
-            }
-            if (of_topic) continue;
-            if (starts_sentence and !usedAsName(passage, word)) continue;
-        }
-        return false;
-    }
-    return true;
-}
-
-/// Words a quote holds when the writer is not sure or says no.
-const quote_hedge_words = [_][]const u8{ "not", "never", "cannot", "might", "maybe", "perhaps", "if" };
-/// Words and pairs of words that keep that doubt in a line, beyond the first.
-const line_hedge_words = [_][]const u8{
-    "may",       "could",       "would",    "possibly",  "probably", "unless",
-    "plans",     "plan",        "planning", "hopes",     "hope",     "hoping",
-    "considers", "considering", "wonders",  "wondering", "unsure",   "uncertain",
-    "thinking",  "want",        "wants",    "wanted",    "wish",     "wishes",
-};
-const quote_hedge_pairs = [_][2][]const u8{
-    .{ "thinking", "about" },
-    .{ "want", "to" },
-    .{ "wants", "to" },
-    .{ "wanted", "to" },
-};
-
-/// Which words `hasHedge` counts. `quote` counts the words of
-/// `quote_hedge_words` and the pairs. `line` also counts the words a line can
-/// use to keep the doubt in other words, but not May with a capital where no
-/// sentence starts, which is the month. `compare` counts those too, but never
-/// may, which a line may spell in either case.
-const HedgeWords = enum { quote, line, compare };
-
-/// Whether `text` holds one of the words or pairs of words that say a thing is
-/// not so, or not sure, as `kind` counts them.
-fn hasHedge(arena: std.mem.Allocator, text: []const u8, kind: HedgeWords) !bool {
-    // Lower-case words, with an apostrophe kept inside a word so n't is found.
-    var words = std.ArrayList([]const u8).empty;
-    // Whether each word has a capital where no sentence starts, which makes
-    // May the month and not a doubt.
-    var mid_capital = std.ArrayList(bool).empty;
-    var current = std.ArrayList(u8).empty;
-    var current_capital = false;
-    var sentence_start = true;
-    var at: usize = 0;
-    while (at <= text.len) {
-        const decoded: search.Decoded = if (at < text.len) search.decodeAt(text, at) else .{ .cp = ' ', .width = 1, .valid = true };
-        at += decoded.width;
-        const is_apostrophe = decoded.valid and (decoded.cp == '\'' or decoded.cp == 0x2019 or decoded.cp == 0x2018);
-        if (decoded.valid and search.isWordCodepoint(decoded.cp)) {
-            if (current.items.len == 0) current_capital = search.lowerCodepoint(decoded.cp) != decoded.cp;
-            var buffer: [4]u8 = undefined;
-            const length = std.unicode.utf8Encode(search.lowerCodepoint(decoded.cp), &buffer) catch continue;
-            try current.appendSlice(arena, buffer[0..length]);
-        } else if (is_apostrophe and current.items.len > 0) {
-            try current.append(arena, '\'');
-        } else {
-            if (current.items.len > 0) {
-                try words.append(arena, try current.toOwnedSlice(arena));
-                try mid_capital.append(arena, current_capital and !sentence_start);
-                current = .empty;
-                sentence_start = false;
-            }
-            if (decoded.valid and decoded.cp < 0x80 and endsSentenceAt(@intCast(decoded.cp))) sentence_start = true;
-        }
-    }
-    for (words.items, mid_capital.items, 0..) |word, is_named, index| {
-        if (std.mem.endsWith(u8, word, "n't")) return true;
-        for (quote_hedge_words) |marker| {
-            if (std.mem.eql(u8, word, marker)) return true;
-        }
-        const skip_may = kind == .compare or is_named;
-        if (kind != .quote and !(skip_may and std.mem.eql(u8, word, "may"))) {
-            for (line_hedge_words) |marker| {
-                if (std.mem.eql(u8, word, marker)) return true;
-            }
-        }
-        if (index + 1 < words.items.len) {
-            for (quote_hedge_pairs) |pair| {
-                if (std.mem.eql(u8, word, pair[0]) and std.mem.eql(u8, words.items[index + 1], pair[1])) return true;
-            }
-        }
-    }
-    return false;
-}
-
-/// False when `source`, the sentence the quote came from, says a thing is not
-/// so, or not sure, and the line says it flat out: "I might move to Austin" must
-/// not become "Moved to Austin".
-fn keepsHedge(arena: std.mem.Allocator, text: []const u8, source: []const u8) !bool {
-    if (!(try hasHedge(arena, source, .quote))) return true;
-    return hasHedge(arena, text, .line);
-}
-
-/// Whether two lines cannot be one line, whatever their vectors or most of their
-/// words say: one says a thing is not so, or not sure, and the other does not,
-/// or both hold numbers and the numbers differ. A vector puts "is moving" and
-/// "is not moving" close together, and their words differ by one.
-pub fn contradicts(arena: std.mem.Allocator, left: []const u8, right: []const u8) !bool {
-    if ((try hasHedge(arena, left, .compare)) != (try hasHedge(arena, right, .compare))) return true;
-    if (!hasNumber(left) or !hasNumber(right)) return false;
-    return numberMissing(left, right) or numberMissing(right, left);
-}
-
-fn hasNumber(text: []const u8) bool {
-    var tokens = Tokens{ .text = text };
-    while (tokens.next()) |token| {
-        if (hasDigit(text[token.start..token.end])) return true;
-    }
-    return false;
-}
-
-/// Whether `from` has a number that `in` does not. A number is the digits of a
-/// word, so 3rd is 3.
-fn numberMissing(from: []const u8, in: []const u8) bool {
-    var tokens = Tokens{ .text = from };
-    while (tokens.next()) |token| {
-        const word = from[token.start..token.end];
-        if (!hasDigit(word)) continue;
-        var found = false;
-        var others = Tokens{ .text = in };
-        while (others.next()) |other| {
-            if (sameDigits(word, in[other.start..other.end])) found = true;
-        }
-        if (!found) return true;
-    }
-    return false;
-}
-
-/// Whether two words hold the same digits in the same order, and some.
-fn sameDigits(left: []const u8, right: []const u8) bool {
-    var left_at: usize = 0;
-    var right_at: usize = 0;
-    var any = false;
-    while (true) {
-        while (left_at < left.len and !std.ascii.isDigit(left[left_at])) left_at += 1;
-        while (right_at < right.len and !std.ascii.isDigit(right[right_at])) right_at += 1;
-        if (left_at == left.len or right_at == right.len) return any and left_at == left.len and right_at == right.len;
-        if (left[left_at] != right[right_at]) return false;
-        any = true;
-        left_at += 1;
-        right_at += 1;
-    }
-}
-
-/// The lower-case words of `text`, each once.
-fn wordSet(arena: std.mem.Allocator, text: []const u8) ![][]const u8 {
-    var set = std.ArrayList([]const u8).empty;
-    var tokens = Tokens{ .text = text };
-    while (tokens.next()) |token| {
-        const folded = try foldText(arena, text[token.start..token.end]);
-        var seen = false;
-        for (set.items) |earlier| {
-            if (std.mem.eql(u8, earlier, folded.bytes)) seen = true;
-        }
-        if (!seen) try set.append(arena, folded.bytes);
-    }
-    return set.toOwnedSlice(arena);
-}
-
-/// Whether two lines say the same thing in words: the same words, or nearly all
-/// of them, and neither `contradicts` the other. It has no vectors, so it also
-/// compares a line a person wrote, which has none, and the original wording of
-/// a line a person edited.
-pub fn sameIdea(arena: std.mem.Allocator, left: []const u8, right: []const u8) !bool {
-    if (try contradicts(arena, left, right)) return false;
-    const a = try wordSet(arena, left);
-    const b = try wordSet(arena, right);
-    if (a.len == 0 or b.len == 0) return false;
-    var shared: usize = 0;
-    for (a) |word| {
-        for (b) |other| {
-            if (std.mem.eql(u8, word, other)) {
-                shared += 1;
-                break;
-            }
-        }
-    }
-    const total = a.len + b.len - shared;
-    if (shared == a.len and shared == b.len) return true;
-    // Short lines must match whole. A longer one may differ by a word or two.
-    if (@min(a.len, b.len) < 4) return false;
-    return @as(f32, @floatFromInt(shared)) / @as(f32, @floatFromInt(total)) >= 0.8;
-}
-
-/// Cosine similarity of two vectors. Zero when either has no length.
-pub fn cosine(left: []const f32, right: []const f32) f32 {
-    const n = @min(left.len, right.len);
-    var dot: f32 = 0;
-    var left_norm: f32 = 0;
-    var right_norm: f32 = 0;
-    for (0..n) |index| {
-        dot += left[index] * right[index];
-        left_norm += left[index] * left[index];
-        right_norm += right[index] * right[index];
-    }
-    const denominator = @sqrt(left_norm) * @sqrt(right_norm);
-    if (denominator == 0) return 0;
-    return dot / denominator;
-}
-
 // --- Finding lines with the model ---
 
 /// What one topic's lines call reads: the topic's excerpt of one source. The
@@ -1383,7 +1398,7 @@ pub fn findTopicLines(
     const watchdog = ollama.startWatchdog(&abort, timeout_ms);
     const reply = ollama.listTopicLines(io, arena, label, source_date, input.text, model_name, &abort);
     ollama.finishWatchdog(&abort, watchdog);
-    return parseLines(arena, try reply, input, names);
+    return parseQuotes(arena, try reply, input, .{ .topic = names });
 }
 
 /// The lines of About you that `text`, the user's own words, holds. It reads
@@ -1429,11 +1444,11 @@ fn findAboutLinesWith(arena: std.mem.Allocator, text: []const u8, days: Days, ca
         if (cancel.stopped()) return error.DreamStopped;
         const reply = try caller.call(window);
         const input = try windowInput(arena, text, window, days);
-        const found = try parseLines(arena, reply, input, &.{});
+        const found = try parseQuotes(arena, reply, input, .about);
         for (found) |line| {
             var repeated = false;
             for (all.items) |earlier| {
-                if (try sameIdea(arena, earlier.text, line.text)) repeated = true;
+                if (try sameSentence(arena, earlier.text, line.text)) repeated = true;
             }
             if (!repeated) try all.append(arena, line);
         }
@@ -1448,45 +1463,38 @@ pub const ExistingLine = struct {
     id: i64,
     hidden: bool,
     text: []const u8,
-    /// Dream's wording before a person edited the line, or empty.
+    /// Dream's sentence before a person edited the line, or empty.
     origin_text: []const u8 = "",
-    /// The vector of Dream's wording, or null for a line a person wrote.
-    vector: ?[]const f32 = null,
     /// Dream wrote it and no person has pinned or edited it.
     plain: bool = true,
 };
 
-/// A line that passed the checks, with its vector.
-pub const NewLine = struct {
-    text: []const u8,
-    vector: []const f32,
-};
-
 pub const MergeAction = union(enum) {
-    /// The line repeats one a person hid, or one this source already gave.
+    /// The sentence repeats one a person hid, or one this source already gave.
     drop,
     /// Add the source as support for an existing line, by id.
     support: i64,
-    /// The line is new.
+    /// The sentence is new.
     insert,
 };
 
-/// Decide what each new line becomes, in order. All from one source, which
-/// supports a line at most once:
+/// Decide what each new sentence becomes, in order. All from one source, which
+/// supports a line at most once. Sentences are the same when they are equal
+/// ignoring case, spacing, and punctuation, and nothing else makes two the same:
 ///
-/// - A line close to a hidden line, or to the original wording of one, is
+/// - A sentence equal to a hidden line, or to the original sentence of one, is
 ///   dropped, so what a person hid does not come back.
-/// - A line close to a visible line, by vector at `merge_similarity` or by its
-///   words, adds this source as support for that line, the closest one.
-/// - A line close to an earlier new line of this source is dropped.
-/// - Any other line is new.
+/// - A sentence equal to a visible line, or to the original sentence of an edited
+///   one, adds this source as support for that line.
+/// - A sentence equal to an earlier new one of this source is dropped.
+/// - Any other sentence is new.
 ///
 /// The model never sees an existing line, and nothing here changes one.
-pub fn planMerge(arena: std.mem.Allocator, existing: []const ExistingLine, fresh: []const NewLine) ![]MergeAction {
+pub fn planMerge(arena: std.mem.Allocator, existing: []const ExistingLine, fresh: []const []const u8) ![]MergeAction {
     const actions = try arena.alloc(MergeAction, fresh.len);
     var supported = std.ArrayList(i64).empty;
-    for (fresh, 0..) |line, index| {
-        actions[index] = try planOne(arena, existing, fresh[0..index], actions[0..index], &supported, line);
+    for (fresh, 0..) |text, index| {
+        actions[index] = try planOne(arena, existing, fresh[0..index], actions[0..index], &supported, text);
     }
     return actions;
 }
@@ -1494,76 +1502,33 @@ pub fn planMerge(arena: std.mem.Allocator, existing: []const ExistingLine, fresh
 fn planOne(
     arena: std.mem.Allocator,
     existing: []const ExistingLine,
-    earlier: []const NewLine,
+    earlier: []const []const u8,
     earlier_actions: []const MergeAction,
     supported: *std.ArrayList(i64),
-    line: NewLine,
+    text: []const u8,
 ) !MergeAction {
     for (existing) |other| {
-        if (!other.hidden) continue;
-        if (try closeTo(arena, other, line)) return .drop;
+        if (other.hidden and try lineSays(arena, other, text)) return .drop;
     }
-
-    var best: ?i64 = null;
-    var best_score: f32 = 0;
     for (existing) |other| {
-        if (other.hidden) continue;
-        const score = try closeness(arena, other, line);
-        if (score > best_score) {
-            best_score = score;
-            best = other.id;
-        }
-    }
-    if (best) |id| {
+        if (other.hidden or !try lineSays(arena, other, text)) continue;
         for (supported.items) |used| {
-            if (used == id) return .drop;
+            if (used == other.id) return .drop;
         }
-        try supported.append(arena, id);
-        return .{ .support = id };
+        try supported.append(arena, other.id);
+        return .{ .support = other.id };
     }
-
     for (earlier, earlier_actions) |other, action| {
-        if (action != .insert) continue;
-        if ((try vectorSimilarity(arena, other.text, other.vector, line.text, line.vector)) != null) return .drop;
-        if (try sameIdea(arena, other.text, line.text)) return .drop;
+        if (action == .insert and try sameSentence(arena, other, text)) return .drop;
     }
     return .insert;
 }
 
-/// The cosine similarity of two lines' vectors when it reaches
-/// `merge_similarity` and the lines do not `contradict` each other, or null.
-/// Vectors from another embedding model, of another length, are not comparable.
-pub fn vectorSimilarity(
-    arena: std.mem.Allocator,
-    left_text: []const u8,
-    left_vector: []const f32,
-    right_text: []const u8,
-    right_vector: []const f32,
-) !?f32 {
-    if (left_vector.len == 0 or left_vector.len != right_vector.len) return null;
-    const similarity = cosine(left_vector, right_vector);
-    if (similarity < merge_similarity) return null;
-    if (try contradicts(arena, left_text, right_text)) return null;
-    return similarity;
-}
-
-/// How close a new line is to an existing one, from 0, or 0 when it is not close
-/// enough to count as the same line.
-fn closeness(arena: std.mem.Allocator, other: ExistingLine, line: NewLine) !f32 {
-    var score: f32 = 0;
-    if (other.vector) |vector| {
-        // The vector is of Dream's wording, which is the first wording of a line
-        // a person edited.
-        const wording = if (other.origin_text.len > 0) other.origin_text else other.text;
-        if (try vectorSimilarity(arena, wording, vector, line.text, line.vector)) |similarity| score = similarity;
-    }
-    if (try sameIdea(arena, other.text, line.text)) score = @max(score, 1.0);
-    if (other.origin_text.len > 0 and try sameIdea(arena, other.origin_text, line.text)) score = @max(score, 1.0);
-    return score;
-}
-
-fn closeTo(arena: std.mem.Allocator, other: ExistingLine, line: NewLine) !bool {
-    return (try closeness(arena, other, line)) > 0;
+/// Whether a line says `text`: its sentence does, or the sentence it had before
+/// a person edited it.
+pub fn lineSays(arena: std.mem.Allocator, line: ExistingLine, text: []const u8) !bool {
+    if (try sameSentence(arena, line.text, text)) return true;
+    return line.origin_text.len > 0 and try sameSentence(arena, line.origin_text, text);
 }
 
 // --- Page text ---
@@ -1576,7 +1541,7 @@ pub const PageLine = struct {
     text: []const u8,
     written: []const u8,
     sources: usize,
-    /// A person wrote it, or edited it.
+    /// A person wrote it, edited it, or added it from About you's suggestions.
     by_you: bool,
 };
 
@@ -1587,66 +1552,39 @@ fn newestFirst(_: void, left: PageLine, right: PageLine) bool {
     return left.id > right.id;
 }
 
-fn mostSupportedFirst(_: void, left: PageLine, right: PageLine) bool {
-    if (left.sources != right.sources) return left.sources > right.sources;
-    return newestFirst({}, left, right);
-}
-
-/// The lines a page shows: the 12 with the newest day, and the 4 more that the
-/// most sources say, each once, newest first. About you leaves out a Dream line
-/// that fewer than two sources say, unless a person wrote or pinned it
-/// (`by_you`). Lives in `arena`.
+/// The lines a page shows: the 12 with the newest day, newest first. About you
+/// shows only the lines a person wrote, edited, or added (`by_you`), so a
+/// suggestion nobody added never reaches Chat. Lives in `arena`.
 pub fn selectPageLines(arena: std.mem.Allocator, lines: []const PageLine, about: bool) ![]PageLine {
     var eligible = std.ArrayList(PageLine).empty;
     for (lines) |line| {
-        if (about and !line.by_you and line.sources < about_min_sources) continue;
+        if (about and !line.by_you) continue;
         try eligible.append(arena, line);
     }
-    const by_day = try arena.dupe(PageLine, eligible.items);
-    std.mem.sort(PageLine, by_day, {}, newestFirst);
-    const by_support = try arena.dupe(PageLine, eligible.items);
-    std.mem.sort(PageLine, by_support, {}, mostSupportedFirst);
-
-    var chosen = std.ArrayList(PageLine).empty;
-    for (by_day[0..@min(by_day.len, page_newest_lines)]) |line| try chosen.append(arena, line);
-    var added: usize = 0;
-    for (by_support) |line| {
-        if (added >= page_most_supported_lines) break;
-        var already = false;
-        for (chosen.items) |other| {
-            if (other.id == line.id) already = true;
-        }
-        if (already) continue;
-        try chosen.append(arena, line);
-        added += 1;
-    }
-    std.mem.sort(PageLine, chosen.items, {}, newestFirst);
-    return chosen.toOwnedSlice(arena);
+    std.mem.sort(PageLine, eligible.items, {}, newestFirst);
+    const shown = @min(eligible.items.len, page_newest_lines);
+    return try arena.dupe(PageLine, eligible.items[0..shown]);
 }
 
 /// The text of a page, built from its lines and the person's note, with no model:
 ///
-///     written 2026-03-10, from 3 sources: Priya is moving to Austin in June.
-///     written 2026-02-01, from 1 source: Priya works at a bakery.
-///     written 2026-01-04, by you: Priya's birthday is in May.
+///     written 2026-03-10: Priya is moving to Austin in June. (in 3 sources)
+///     written 2026-02-01: Priya works at a bakery.
 ///
 ///     Your notes:
 ///     <the note>
 ///
-/// The lines are chosen by `selectPageLines`. Hidden lines never reach it.
-/// Empty when there is nothing to show. Lives in `arena`.
+/// Each line is the person's own sentence, word for word. It says "in N sources"
+/// only when more than one source says it. The lines are chosen by
+/// `selectPageLines`. Hidden lines never reach it. Empty when there is nothing
+/// to show. Lives in `arena`.
 pub fn pageText(arena: std.mem.Allocator, lines: []const PageLine, note: []const u8, about: bool) ![]u8 {
     const chosen = try selectPageLines(arena, lines, about);
     var out = std.ArrayList(u8).empty;
     for (chosen) |line| {
         if (out.items.len > 0) try out.append(arena, '\n');
-        if (line.sources == 0) {
-            try out.print(arena, "written {s}, by you: {s}", .{ line.written, line.text });
-        } else if (line.sources == 1) {
-            try out.print(arena, "written {s}, from 1 source: {s}", .{ line.written, line.text });
-        } else {
-            try out.print(arena, "written {s}, from {d} sources: {s}", .{ line.written, line.sources, line.text });
-        }
+        try out.print(arena, "written {s}: {s}", .{ line.written, line.text });
+        if (line.sources > 1) try out.print(arena, " (in {d} sources)", .{line.sources});
     }
     const trimmed_note = std.mem.trim(u8, note, " \t\r\n");
     if (trimmed_note.len > 0) {
@@ -2020,7 +1958,7 @@ test "a source records at most max_names topics" {
     try std.testing.expectEqual(max_names, plan_result.targets.len);
 }
 
-// --- Lines: excerpts, checks, merging, pages ---
+// --- Lines: excerpts, sentences, merging, pages ---
 
 fn entryInput(arena: std.mem.Allocator, text: []const u8, day: []const u8) !Input {
     const pieces = try arena.alloc(Piece, 1);
@@ -2028,16 +1966,16 @@ fn entryInput(arena: std.mem.Allocator, text: []const u8, day: []const u8) !Inpu
     return .{ .text = text, .pieces = pieces, .days = .{ .fallback = day } };
 }
 
-fn expectLines(reply: []const u8, text: []const u8, names: []const []const u8, expected_texts: []const []const u8) !void {
+fn expectLines(reply: []const u8, text: []const u8, scope: Scope, expected_texts: []const []const u8) !void {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const input = try entryInput(arena.allocator(), text, "2026-03-14");
-    const found = try parseLines(arena.allocator(), reply, input, names);
+    const found = try parseQuotes(arena.allocator(), reply, input, scope);
     try std.testing.expectEqual(expected_texts.len, found.len);
     for (expected_texts, found) |want, got| try std.testing.expectEqualStrings(want, got.text);
 }
 
-const priya_text = "Lunch with Priya today. She is moving to Austin in June. I might visit her in the fall.";
+const priya_text = "Lunch with Priya today. Priya is moving to Austin in June. I might visit Priya in the fall.";
 
 test "an excerpt is the paragraphs that name the topic, in order, with the label cut" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -2057,6 +1995,75 @@ test "an excerpt is the paragraphs that name the topic, in order, with the label
     // keeps its capitals, so the verb is not Will.
     const verb = try buildExcerpt(a, "I will go.\n\nWill came by.", &.{"Will"}, .{}, max_excerpt_bytes);
     try std.testing.expectEqualStrings("Will came by.", verb.text);
+}
+
+test "a sentence that the excerpt's edge cuts is marked as cut, not passed off as whole" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // One paragraph longer than the excerpt. Priya is named first, and again in
+    // a sentence that runs past where the excerpt ends.
+    var text = std.ArrayList(u8).empty;
+    try text.appendSlice(a, "Priya came by. ");
+    for (0..48) |_| try text.appendSlice(a, "We talked about nothing much. ");
+    try text.appendSlice(a, "Priya is moving to Austin is what Mom thinks, but I doubt it will happen.");
+    for (0..20) |_| try text.appendSlice(a, " We ate.");
+    const excerpt = try buildExcerpt(a, text.items, &.{"Priya"}, .{ .fallback = "2026-03-14" }, max_excerpt_bytes);
+    try std.testing.expect(excerpt.text.len <= max_excerpt_bytes);
+    const found = try parseQuotes(a,
+        \\{"quotes":["Priya is moving to Austin"]}
+    , excerpt, .{ .topic = &.{"Priya"} });
+    try std.testing.expectEqual(@as(usize, 1), found.len);
+    // The line is the user's words up to the cut, and says it was cut.
+    try std.testing.expect(std.mem.startsWith(u8, found[0].text, "Priya is moving to Austin is what Mom"));
+    try std.testing.expect(std.mem.endsWith(u8, found[0].text, "\u{2026}"));
+    try std.testing.expect(std.mem.indexOf(u8, found[0].text, "doubt it will happen") == null);
+
+    // The start of a cut excerpt is marked the same way.
+    var late = std.ArrayList(u8).empty;
+    for (0..60) |_| try late.appendSlice(a, "We talked about nothing much. ");
+    try late.appendSlice(a, "Mom thinks, after all those long talks we had last winter, that Priya is moving to Austin. ");
+    for (0..60) |_| try late.appendSlice(a, "We ate. ");
+    const cut_front = try buildExcerpt(a, late.items, &.{"Priya"}, .{ .fallback = "2026-03-14" }, 60);
+    try std.testing.expect(cut_front.text.len <= 60);
+    const front = try parseQuotes(a,
+        \\{"quotes":["Priya is moving to Austin"]}
+    , cut_front, .{ .topic = &.{"Priya"} });
+    try std.testing.expectEqual(@as(usize, 1), front.len);
+    try std.testing.expect(std.mem.startsWith(u8, front[0].text, "\u{2026}"));
+    try std.testing.expect(std.mem.endsWith(u8, front[0].text, "Priya is moving to Austin."));
+}
+
+test "an About you sentence that a window's edge cuts is marked as cut" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // One paragraph longer than a window, as dictation can make. A sentence runs
+    // across the place the first window ends.
+    var text = std.ArrayList(u8).empty;
+    // "I will move to " fills the last 15 bytes of the first window.
+    while (text.items.len + 23 < window_bytes - 15) try text.appendSlice(a, "We walked to the park. ");
+    while (text.items.len < window_bytes - 17) try text.append(a, 'x');
+    try text.appendSlice(a, ". ");
+    try text.appendSlice(a, "I will move to Austin next spring if the job works out. We ate.");
+    const windows = try splitWindows(a, text.items, window_bytes);
+    try std.testing.expect(windows.len == 2);
+    const first = try windowInput(a, text.items, windows[0], .{ .fallback = "2026-03-14" });
+    const found = try parseQuotes(a,
+        \\{"quotes":["I will move to"]}
+    , first, .about);
+    try std.testing.expectEqual(@as(usize, 1), found.len);
+    try std.testing.expect(std.mem.startsWith(u8, found[0].text, "I will move"));
+    try std.testing.expect(std.mem.endsWith(u8, found[0].text, "\u{2026}"));
+    // A window of whole paragraphs is not cut, so its sentences are not marked.
+    const whole = "I like tea.\n\nI run every morning.";
+    const input = try windowInput(a, whole, whole, .{ .fallback = "2026-03-14" });
+    const lines = try parseQuotes(a,
+        \\{"quotes":["I like tea","I run every morning"]}
+    , input, .about);
+    try std.testing.expectEqual(@as(usize, 2), lines.len);
+    try std.testing.expectEqualStrings("I like tea.", lines[0].text);
+    try std.testing.expectEqualStrings("I run every morning.", lines[1].text);
 }
 
 test "an excerpt stops at the byte limit and cuts a first paragraph that is too long around the name" {
@@ -2087,198 +2094,383 @@ test "an excerpt stops at the byte limit and cuts a first paragraph that is too 
     try std.testing.expect(std.mem.eql(u8, long.items[piece.origin..][0 .. piece.end - piece.start], cut.text));
 }
 
-test "a line whose quote is in the text is kept, ignoring case, spacing, and punctuation" {
+test "a quote in the text becomes the sentence it sits in, ignoring case, spacing, and punctuation" {
     const reply =
-        \\{"lines":[
-        \\{"text":"Priya is moving to Austin in June.","quote":"she is moving to AUSTIN in june"},
-        \\{"text":"Priya is moving to Austin in June.","quote":"She is moving to Austin in June."}
-        \\]}
+        \\{"quotes":["priya is MOVING to  austin","Moving to Austin in June."]}
     ;
-    // The second repeats the first, so one line stays.
-    try expectLines(reply, priya_text, &.{"Priya"}, &.{"Priya is moving to Austin in June."});
+    // Both quotes sit in one sentence, so it makes one line, as it was written.
+    try expectLines(reply, priya_text, .{ .topic = &.{"Priya"} }, &.{"Priya is moving to Austin in June."});
 }
 
-test "a line is dropped when its quote is not in the text" {
-    const reply =
-        \\{"lines":[
-        \\{"text":"Priya is moving to Boston in June.","quote":"She is moving to Boston in June."},
-        \\{"text":"Priya lives in Austin.","quote":""},
-        \\{"text":"","quote":"She is moving to Austin in June."},
-        \\{"text":"Priya works at a bakery.","quote":"Austin"},
-        \\{"text":"Priya is moving to Austin in June.","quote":"She is moving to Austin in June."}
-        \\]}
-    ;
-    // A quote the text does not hold, an empty quote, an empty line, and a quote
-    // of one word, all drop.
-    try expectLines(reply, priya_text, &.{"Priya"}, &.{"Priya is moving to Austin in June."});
-}
-
-test "a line is dropped when a name, a number, or a date is not in its quote" {
-    const text = "Dinner with Priya on Friday. She started at Acme in 2024. We met at 7.";
-    const reply =
-        \\{"lines":[
-        \\{"text":"Priya started at Acme in 2025.","quote":"She started at Acme in 2024."},
-        \\{"text":"Priya started at Globex in 2024.","quote":"She started at Acme in 2024."},
-        \\{"text":"Priya started at Acme in March.","quote":"She started at Acme in 2024."},
-        \\{"text":"Priya started at Acme in 2024.","quote":"She started at Acme in 2024."},
-        \\{"text":"Priya met them at 8.","quote":"We met at 7."},
-        \\{"text":"Priya met them on 2026-03-10.","quote":"We met at 7."}
-        \\]}
-    ;
-    // The number, the company, and the month are not in the quote, and neither
-    // is a date the model made up. The line that matches its quote stays.
-    try expectLines(reply, text, &.{"Priya"}, &.{"Priya started at Acme in 2024."});
-}
-
-test "the topic's own names need not be in the quote, and a capital that starts a sentence says nothing" {
-    const text = "Mom called. She is retiring in June. Biscuit needs a vet visit.";
-    const reply =
-        \\{"lines":[
-        \\{"text":"Mom is retiring in June.","quote":"She is retiring in June."},
-        \\{"text":"Mother is retiring in June.","quote":"She is retiring in June."},
-        \\{"text":"Retiring in June, says Biscuit.","quote":"She is retiring in June."}
-        \\]}
-    ;
-    // Mother is one of the topic's other names. Biscuit is not, and not in the
-    // quote, so the last line drops.
-    try expectLines(reply, text, &.{ "Mom", "Mother" }, &.{ "Mom is retiring in June.", "Mother is retiring in June." });
-
-    // A capital at the start of a sentence says nothing, so it is not checked.
-    const initial =
-        \\{"lines":[{"text":"Retires in June. Soon.","quote":"She is retiring in June."}]}
-    ;
-    try expectLines(initial, text, &.{"Mom"}, &.{"Retires in June. Soon."});
-}
-
-test "a line drops a not, never, maybe, might, or if that its quote has" {
-    const text = "I might move to Austin. I am not vegetarian. I never drink coffee. I will go if it rains. I don't smoke. I am thinking about a new job. I want to learn Spanish.";
-    const reply =
-        \\{"lines":[
-        \\{"text":"Moved to Austin.","quote":"I might move to Austin."},
-        \\{"text":"Is vegetarian.","quote":"I am not vegetarian."},
-        \\{"text":"Drinks coffee.","quote":"I never drink coffee."},
-        \\{"text":"Will go.","quote":"I will go if it rains."},
-        \\{"text":"Smokes.","quote":"I don't smoke."},
-        \\{"text":"Has a new job.","quote":"I am thinking about a new job."}
-        \\]}
-    ;
-    try expectLines(reply, text, &.{}, &.{});
+test "a quote that is not in the text, or says too little, makes no line" {
+    const topic: Scope = .{ .topic = &.{"Priya"} };
+    // A quote the text does not hold, an empty one, and a quote of one word.
     try expectLines(
-        \\{"lines":[{"text":"Learns Spanish.","quote":"I want to learn Spanish."}]}
-    , text, &.{}, &.{});
+        \\{"quotes":["Priya is moving to Boston in June.","   ","Austin"]}
+    , priya_text, topic, &.{});
+    // A value that is not text is skipped. A model that writes its own line, with
+    // a quote that is not in the text, gets nothing.
+    try expectLines(
+        \\{"quotes":[7,null,{"text":"Priya is moving to Austin in June."}]}
+    , priya_text, topic, &.{});
+    try expectLines(
+        \\{"quotes":["Priya will live in Austin from June."]}
+    , priya_text, topic, &.{});
+    // The ones that are in the text stay, among the others.
+    try expectLines(
+        \\{"quotes":["","Austin","Priya is moving to Austin in June."]}
+    , priya_text, topic, &.{"Priya is moving to Austin in June."});
+    // An old reply, with lines, has no quotes.
+    try expectLines(
+        \\{"lines":[{"text":"Priya is moving to Austin in June.","quote":"Priya is moving to Austin in June."}]}
+    , priya_text, topic, &.{});
+}
 
-    // The same lines, with the doubt kept, stay. A reply holds at most six.
-    const kept =
-        \\{"lines":[
-        \\{"text":"Might move to Austin.","quote":"I might move to Austin."},
-        \\{"text":"Is not vegetarian.","quote":"I am not vegetarian."},
-        \\{"text":"Never drinks coffee.","quote":"I never drink coffee."},
-        \\{"text":"Will go if it rains.","quote":"I will go if it rains."},
-        \\{"text":"Doesn't smoke.","quote":"I don't smoke."},
-        \\{"text":"Is thinking about a new job.","quote":"I am thinking about a new job."}
-        \\]}
+test "a line is the whole sentence as the person wrote it, with no User label" {
+    const text = "User: Dinner was fine. Priya  is moving to Austin in June, and I'm so happy!  Then we ate.";
+    // The quote is a piece of the sentence. The line is all of it, up to its
+    // mark, with the double space made one and the label left off.
+    try expectLines(
+        \\{"quotes":["moving to Austin in June"]}
+    , text, .{ .topic = &.{"Priya"} }, &.{"Priya is moving to Austin in June, and I'm so happy!"});
+
+    // A quote that reaches across a sentence's end takes both sentences.
+    try expectLines(
+        \\{"quotes":["moved to Austin. She loves it"]}
+    , "Priya moved to Austin. She loves it. Sam stayed.", .{ .topic = &.{"Priya"} }, &.{"Priya moved to Austin. She loves it."});
+
+    // A line break ends a sentence, and the label on a chat's message goes.
+    const chat = "User: Mom called\nUser: Mom is retiring in June.";
+    try expectLines(
+        \\{"quotes":["Mom called","retiring in June"]}
+    , chat, .{ .topic = &.{"Mom"} }, &.{ "Mom called", "Mom is retiring in June." });
+}
+
+test "a quote the text holds more than once becomes the first sentence that passes" {
+    // The quote is in Mom's sentence first, which does not name Priya. Priya's
+    // sentence, further on, holds it too.
+    try expectLines(
+        \\{"quotes":["said she loves the garden"]}
+    , "Mom said she loves the garden. Priya said she loves the garden.", .{ .topic = &.{"Priya"} }, &.{"Priya said she loves the garden."});
+    // About you: the first place is about someone else, and the second says I.
+    try expectLines(
+        \\{"quotes":["moved to Austin last year"]}
+    , "User: Priya moved to Austin last year.\n\nUser: I moved to Austin last year too.", .about, &.{"I moved to Austin last year too."});
+    // When the first place passes, it is the line.
+    try expectLines(
+        \\{"quotes":["said she loves the garden"]}
+    , "Priya said she loves the garden. Mom said she loves the garden.", .{ .topic = &.{"Priya"} }, &.{"Priya said she loves the garden."});
+    // When no place passes, there is no line.
+    try expectLines(
+        \\{"quotes":["said she loves the garden"]}
+    , "Mom said she loves the garden. Sam said she loves the garden.", .{ .topic = &.{"Priya"} }, &.{});
+}
+
+test "a quote found twice takes the day of the place that passes" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const chat = "User: Priya moved to Austin last year.\n\nUser: I moved to Austin last year too.";
+    const spans = [_]DaySpan{
+        .{ .end = "User: Priya moved to Austin last year.".len, .day = "2026-02-01".* },
+        .{ .end = chat.len, .day = "2026-02-09".* },
+    };
+    const input = try windowInput(a, chat, chat, .{ .spans = &spans, .fallback = "2026-02-09" });
+    const lines = try parseQuotes(a,
+        \\{"quotes":["moved to Austin last year"]}
+    , input, .about);
+    try std.testing.expectEqual(@as(usize, 1), lines.len);
+    try std.testing.expectEqualStrings("I moved to Austin last year too.", lines[0].text);
+    try std.testing.expectEqualStrings("2026-02-09", lines[0].said_on);
+}
+
+fn expectSentences(text: []const u8, expected: []const []const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const spans = try sentenceSpans(arena.allocator(), text);
+    try std.testing.expectEqual(expected.len, spans.len);
+    for (expected, spans) |want, span| try std.testing.expectEqualStrings(want, text[span.start..span.end]);
+}
+
+test "a sentence ends at a . ! or ? and at a line break, and not at an abbreviation or a decimal" {
+    try expectSentences("Priya saw Dr. Rao on St. Mark's Street. Then she left.", &.{ "Priya saw Dr. Rao on St. Mark's Street.", "Then she left." });
+    try expectSentences("It cost 3.5 hours. Fine.", &.{ "It cost 3.5 hours.", "Fine." });
+    try expectSentences("Use e.g. a ladder, i.e. a tall one. Ok.", &.{ "Use e.g. a ladder, i.e. a tall one.", "Ok." });
+    try expectSentences("See example.com for 2.5. Done.", &.{ "See example.com for 2.5.", "Done." });
+    try expectSentences("Ask J. Smith about it... Maybe not? Ok", &.{ "Ask J. Smith about it...", "Maybe not?", "Ok" });
+    try expectSentences("First line\nSecond line. Third.\n\nFourth", &.{ "First line", "Second line.", "Third.", "Fourth" });
+    try expectSentences("  Padded.  \r\n  Next one!  ", &.{ "Padded.", "Next one!" });
+    // A closing quote or bracket stays with the sentence it closes.
+    try expectSentences("He said \"I'm moving.\" Then left. (Really?) Yes!", &.{ "He said \"I'm moving.\"", "Then left.", "(Really?)", "Yes!" });
+    try expectSentences("She said \u{201C}Austin.\u{201D} Then nothing.", &.{ "She said \u{201C}Austin.\u{201D}", "Then nothing." });
+    // A short word before the mark that is not an abbreviation ends the sentence.
+    try expectSentences("We left at six. Priya stayed.", &.{ "We left at six.", "Priya stayed." });
+    // A sentence that really ends in an abbreviation runs into the next one. That
+    // keeps more of the text, never less.
+    try expectSentences("She left at 5 p.m. Priya went home.", &.{"She left at 5 p.m. Priya went home."});
+    try expectSentences("", &.{});
+    try expectSentences(" \n\n ", &.{});
+    // The text of a chat has no mark at the end of a message.
+    try expectSentences("User: Hello\n\nUser: Bye", &.{ "User: Hello", "User: Bye" });
+}
+
+test "a quote in a sentence with an abbreviation takes the whole sentence" {
+    const text = "Priya saw Dr. Rao on St. Mark's Street. She felt fine.";
+    try expectLines(
+        \\{"quotes":["Rao on St Mark's Street"]}
+    , text, .{ .topic = &.{"Priya"} }, &.{"Priya saw Dr. Rao on St. Mark's Street."});
+    try expectLines(
+        \\{"quotes":["saw Dr. Rao"]}
+    , text, .{ .topic = &.{"Priya"} }, &.{"Priya saw Dr. Rao on St. Mark's Street."});
+}
+
+fn longSentence(arena: std.mem.Allocator, before: usize, middle: []const u8, after: usize) ![]u8 {
+    var out = std.ArrayList(u8).empty;
+    for (0..before) |_| try out.appendSlice(arena, "before ");
+    try out.appendSlice(arena, middle);
+    for (0..after) |_| try out.appendSlice(arena, " after");
+    try out.append(arena, '.');
+    return out.toOwnedSlice(arena);
+}
+
+test "a sentence over 400 bytes is cut at a space around the quote, and each cut is marked" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const middle = "Priya moved to Austin last summer";
+    const reply =
+        \\{"quotes":["moved to Austin last summer"]}
     ;
-    try expectLines(kept, text, &.{}, &.{
-        "Might move to Austin.",
-        "Is not vegetarian.",
-        "Never drinks coffee.",
-        "Will go if it rains.",
-        "Doesn't smoke.",
-        "Is thinking about a new job.",
+
+    // Long on both sides: the window holds the quote and starts and ends at a space.
+    const both = try longSentence(a, 100, middle, 100);
+    var found = try parseQuotes(a, reply, try entryInput(a, both, "2026-03-14"), .{ .topic = &.{"Priya"} });
+    try std.testing.expectEqual(@as(usize, 1), found.len);
+    var line = found[0].text;
+    try std.testing.expect(std.mem.startsWith(u8, line, "\u{2026}before "));
+    try std.testing.expect(std.mem.endsWith(u8, line, " after\u{2026}"));
+    try std.testing.expect(std.mem.indexOf(u8, line, middle) != null);
+    try std.testing.expect(line.len <= max_sentence_bytes + 2 * "\u{2026}".len);
+    try std.testing.expect(line.len > max_sentence_bytes - 20);
+    // Nothing inside the window is changed.
+    try std.testing.expect(std.mem.indexOf(u8, both, line["\u{2026}".len .. line.len - "\u{2026}".len]) != null);
+
+    // Long after the quote only: the sentence's start stays, and the end is marked.
+    const front = try longSentence(a, 0, middle, 200);
+    found = try parseQuotes(a, reply, try entryInput(a, front, "2026-03-14"), .{ .topic = &.{"Priya"} });
+    try std.testing.expectEqual(@as(usize, 1), found.len);
+    line = found[0].text;
+    try std.testing.expect(std.mem.startsWith(u8, line, middle));
+    try std.testing.expect(std.mem.endsWith(u8, line, " after\u{2026}"));
+    try std.testing.expect(line.len <= max_sentence_bytes + "\u{2026}".len);
+
+    // Long before the quote only: the sentence's end stays, and the start is marked.
+    const back = try longSentence(a, 200, middle, 0);
+    found = try parseQuotes(a, reply, try entryInput(a, back, "2026-03-14"), .{ .topic = &.{"Priya"} });
+    try std.testing.expectEqual(@as(usize, 1), found.len);
+    line = found[0].text;
+    try std.testing.expect(std.mem.startsWith(u8, line, "\u{2026}before "));
+    try std.testing.expect(std.mem.endsWith(u8, line, "last summer."));
+    try std.testing.expect(line.len <= max_sentence_bytes + "\u{2026}".len);
+
+    // A sentence of 400 bytes or fewer is never cut.
+    const fits = try longSentence(a, 20, middle, 20);
+    try std.testing.expect(fits.len < max_sentence_bytes);
+    found = try parseQuotes(a, reply, try entryInput(a, fits, "2026-03-14"), .{ .topic = &.{"Priya"} });
+    try std.testing.expectEqualStrings(fits, found[0].text);
+
+    // A cut that leaves the topic's name out of the line leaves no line.
+    const named_first = try longSentence(a, 100, middle, 100);
+    const text = try std.fmt.allocPrint(a, "Sam {s}", .{named_first});
+    found = try parseQuotes(a, reply, try entryInput(a, text, "2026-03-14"), .{ .topic = &.{"Sam"} });
+    try std.testing.expectEqual(@as(usize, 0), found.len);
+}
+
+test "a quote longer than the room keeps its start, and a word is never split by a cut" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // One sentence of 500 words, which the quote holds whole.
+    var long = std.ArrayList(u8).empty;
+    try long.appendSlice(a, "Priya wrote");
+    for (0..120) |index| try long.print(a, " word{d}", .{index});
+    try long.append(a, '.');
+    const reply = try std.fmt.allocPrint(a, "{{\"quotes\":[\"{s}\"]}}", .{long.items[0 .. long.items.len - 1]});
+    const found = try parseQuotes(a, reply, try entryInput(a, long.items, "2026-03-14"), .{ .topic = &.{"Priya"} });
+    try std.testing.expectEqual(@as(usize, 1), found.len);
+    const line = found[0].text;
+    try std.testing.expect(std.mem.startsWith(u8, line, "Priya wrote word0 word1"));
+    try std.testing.expect(std.mem.endsWith(u8, line, "\u{2026}"));
+    // The last word before the cut is a whole word of the sentence.
+    const kept = line[0 .. line.len - "\u{2026}".len];
+    const last = kept[std.mem.lastIndexOfScalar(u8, kept, ' ').? + 1 ..];
+    const whole = try std.fmt.allocPrint(a, " {s} ", .{last});
+    try std.testing.expect(std.mem.indexOf(u8, long.items, whole) != null);
+    try std.testing.expect(std.mem.startsWith(u8, long.items, kept));
+    try std.testing.expect(kept.len <= max_sentence_bytes);
+}
+
+test "a cut keeps whole characters, with spaces or without" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // Accented words with spaces: the cut is at a space and the text stays valid.
+    var accented = std.ArrayList(u8).empty;
+    for (0..80) |_| try accented.appendSlice(a, "caf\u{E9} ");
+    try accented.appendSlice(a, "Priya a d\u{E9}m\u{E9}nag\u{E9} \u{E0} Lyon");
+    for (0..80) |_| try accented.appendSlice(a, " caf\u{E9}");
+    try accented.append(a, '.');
+    const found = try parseQuotes(a,
+        \\{"quotes":["Priya a d\u00e9m\u00e9nag\u00e9 \u00e0 Lyon"]}
+    , try entryInput(a, accented.items, "2026-03-14"), .{ .topic = &.{"Priya"} });
+    try std.testing.expectEqual(@as(usize, 1), found.len);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(found[0].text));
+    try std.testing.expect(std.mem.indexOf(u8, found[0].text, "Priya a d\u{E9}m\u{E9}nag\u{E9} \u{E0} Lyon") != null);
+    try std.testing.expect(std.mem.startsWith(u8, found[0].text, "\u{2026}caf\u{E9} "));
+    try std.testing.expect(std.mem.endsWith(u8, found[0].text, " caf\u{E9}\u{2026}"));
+
+    // Chinese has no spaces, so a cut can only fall between characters.
+    var chinese = std.ArrayList(u8).empty;
+    for (0..200) |_| try chinese.appendSlice(a, "\u{4E00}");
+    try chinese.appendSlice(a, "Priya\u{4F4F}\u{5728}\u{91CC}\u{6602}");
+    for (0..200) |_| try chinese.appendSlice(a, "\u{4E8C}");
+    try chinese.appendSlice(a, "\u{3002}");
+    const cn = try parseQuotes(a,
+        \\{"quotes":["Priya\u4f4f\u5728\u91cc\u6602"]}
+    , try entryInput(a, chinese.items, "2026-03-14"), .{ .topic = &.{"Priya"} });
+    try std.testing.expectEqual(@as(usize, 1), cn.len);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(cn[0].text));
+    try std.testing.expect(std.mem.indexOf(u8, cn[0].text, "Priya\u{4F4F}\u{5728}\u{91CC}\u{6602}") != null);
+    try std.testing.expect(cn[0].text.len <= max_sentence_bytes + 2 * "\u{2026}".len);
+}
+
+test "a topic's line must name the topic, by its name or another name, whole word" {
+    const text = "Mom called. She is retiring in June. Mom's birthday is Friday. Mother sent a card. I will go. Will came by. Momentum builds.";
+    const topic: Scope = .{ .topic = &.{ "Mom", "Mother" } };
+    // The sentence the quote sits in must name Mom. A pronoun does not.
+    try expectLines(
+        \\{"quotes":["She is retiring in June","Mom's birthday is Friday","Mom called"]}
+    , text, topic, &.{ "Mom's birthday is Friday.", "Mom called." });
+    // The other name counts, and a possessive has the name in it.
+    try expectLines(
+        \\{"quotes":["Mother sent a card"]}
+    , text, topic, &.{"Mother sent a card."});
+    // A word that only starts with the name is not the name.
+    try expectLines(
+        \\{"quotes":["Momentum builds"]}
+    , text, topic, &.{});
+    // A capitalized name keeps its capitals: the verb is not Will.
+    try expectLines(
+        \\{"quotes":["I will go","Will came by"]}
+    , text, .{ .topic = &.{"Will"} }, &.{"Will came by."});
+    // A topic with no names keeps nothing.
+    try expectLines(
+        \\{"quotes":["Mom called"]}
+    , text, .{ .topic = &.{} }, &.{});
+}
+
+test "a line keeps the writer as its subject, so it cannot become about the topic's person" {
+    // A reworded line of these swapped the subject: "Marissa let herself believe"
+    // and "Marissa might fly in for the party". The sentence is copied, so the
+    // person who wrote it stays "I".
+    const text = "With Marissa, I let myself believe it would work. Marissa asked if I fly in for the party.";
+    try expectLines(
+        \\{"quotes":["I let myself believe it would work","if I fly in for the party"]}
+    , text, .{ .topic = &.{"Marissa"} }, &.{
+        "With Marissa, I let myself believe it would work.",
+        "Marissa asked if I fly in for the party.",
     });
-    const wants =
-        \\{"lines":[{"text":"Wants to learn Spanish.","quote":"I want to learn Spanish."}]}
-    ;
-    try expectLines(wants, text, &.{}, &.{"Wants to learn Spanish."});
+    // The same two sentences are About you's too, because they say I and myself.
+    try expectLines(
+        \\{"quotes":["I let myself believe it would work","if I fly in for the party"]}
+    , text, .about, &.{
+        "With Marissa, I let myself believe it would work.",
+        "Marissa asked if I fly in for the party.",
+    });
 }
 
-test "a quote cut short of the sentence's not, might, or if does not drop the doubt" {
-    const text = "I might move to Austin next year. I don't think Sam will sell the house. Priya is moving to Denver.";
-    const reply =
-        \\{"lines":[
-        \\{"text":"Moving to Austin next year.","quote":"move to Austin next year"},
-        \\{"text":"Sam will sell the house.","quote":"Sam will sell the house"},
-        \\{"text":"Priya is moving to Denver.","quote":"Priya is moving to Denver"}
-        \\]}
-    ;
-    try expectLines(reply, text, &.{"Priya"}, &.{"Priya is moving to Denver."});
-    // With the doubt kept, the line stays.
+test "an About you line must have I, me, my, mine, or myself in it" {
+    const text = "I'm moving to Austin. We moved last year. Priya is my sister. That book is mine. I've been vegetarian since 2020. I'd like to run more. " ++
+        "I'll visit in May. The team hired me. Dogs, i.e. loyal ones, are good. i went home. I did it myself. Priya moved to Austin.";
     try expectLines(
-        \\{"lines":[{"text":"Might move to Austin next year.","quote":"move to Austin next year"}]}
-    , text, &.{}, &.{"Might move to Austin next year."});
-
-    // May the month keeps no doubt. May at the start of a line does.
-    const month = "I might move to Austin in May.";
+        \\{"quotes":["I'm moving to Austin","We moved last year","Priya is my sister"]}
+    , text, .about, &.{ "I'm moving to Austin.", "Priya is my sister." });
     try expectLines(
-        \\{"lines":[{"text":"Moving to Austin in May.","quote":"I might move to Austin in May."}]}
-    , month, &.{}, &.{});
+        \\{"quotes":["That book is mine","I've been vegetarian since 2020","I'd like to run more"]}
+    , text, .about, &.{ "That book is mine.", "I've been vegetarian since 2020.", "I'd like to run more." });
     try expectLines(
-        \\{"lines":[{"text":"May move to Austin in May.","quote":"I might move to Austin in May."}]}
-    , month, &.{}, &.{"May move to Austin in May."});
+        \\{"quotes":["I'll visit in May","The team hired me","Dogs, i.e. loyal ones, are good"]}
+    , text, .about, &.{ "I'll visit in May.", "The team hired me." });
+    try expectLines(
+        \\{"quotes":["i went home","I did it myself","Priya moved to Austin"]}
+    , text, .about, &.{ "i went home.", "I did it myself." });
+    // A typographic apostrophe is an apostrophe too.
+    try expectLines(
+        \\{"quotes":["I\u2019m tired of waiting"]}
+    , "I\u{2019}m tired of waiting.", .about, &.{"I\u{2019}m tired of waiting."});
 }
 
-test "a line cannot start with a name the text gives someone else" {
-    const text = "Dinner with Priya and Sam. She is moving to Austin in June.";
-    const reply =
-        \\{"lines":[
-        \\{"text":"Sam is moving to Austin in June.","quote":"She is moving to Austin in June."},
-        \\{"text":"Priya is moving to Austin in June.","quote":"She is moving to Austin in June."}
-        \\]}
-    ;
-    try expectLines(reply, text, &.{"Priya"}, &.{"Priya is moving to Austin in June."});
-    // A word that starts a line and that the text never uses as a name still
-    // says nothing, and neither does I.
+test "a line keeps its doubt and its words, because nothing in it is reworded" {
+    const text = "I might move to Austin. I don't smoke. I think Sam will sell the house if he can.";
+    // Each sentence is stored as it was written, a not, might, or if included.
     try expectLines(
-        \\{"lines":[{"text":"Moving to Austin in June.","quote":"She is moving to Austin in June."}]}
-    , text, &.{"Priya"}, &.{"Moving to Austin in June."});
-    try expectLines(
-        \\{"lines":[{"text":"I like tea.","quote":"like tea and coffee"}]}
-    , "Mom and I like tea and coffee.", &.{}, &.{"I like tea."});
+        \\{"quotes":["move to Austin","don't smoke","Sam will sell the house"]}
+    , text, .about, &.{ "I might move to Austin.", "I don't smoke.", "I think Sam will sell the house if he can." });
 }
 
-test "a reply keeps at most as many lines as the schema allows, and a reply that is not lines has none" {
+test "a sentence the reply gives twice, ignoring case, spacing, and punctuation, is one line" {
+    const text = "Priya is moving to Austin.\n\nPriya IS moving to austin!!\n\nPriya has a dog.";
+    try expectLines(
+        \\{"quotes":["moving to Austin","Priya has a dog"]}
+    , text, .{ .topic = &.{"Priya"} }, &.{ "Priya is moving to Austin.", "Priya has a dog." });
+    // The same words in other letters are the same quote, so the same sentence.
+    try expectLines(
+        \\{"quotes":["Priya is moving to Austin","Priya IS moving to austin!!"]}
+    , text, .{ .topic = &.{"Priya"} }, &.{"Priya is moving to Austin."});
+}
+
+test "a reply keeps at most as many quotes as the schema allows, and a reply that is not quotes has none" {
     var reply = std.ArrayList(u8).empty;
     defer reply.deinit(std.testing.allocator);
     var text = std.ArrayList(u8).empty;
     defer text.deinit(std.testing.allocator);
-    try reply.appendSlice(std.testing.allocator, "{\"lines\":[");
+    try reply.appendSlice(std.testing.allocator, "{\"quotes\":[");
     for (0..10) |index| {
         try text.print(std.testing.allocator, "Priya visited place{d} alone. ", .{index});
         if (index > 0) try reply.append(std.testing.allocator, ',');
-        try reply.print(std.testing.allocator, "{{\"text\":\"Priya visited place{d} alone.\",\"quote\":\"Priya visited place{d} alone.\"}}", .{ index, index });
+        try reply.print(std.testing.allocator, "\"Priya visited place{d} alone.\"", .{index});
     }
     try reply.appendSlice(std.testing.allocator, "]}");
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const input = try entryInput(arena.allocator(), text.items, "2026-03-14");
-    const found = try parseLines(arena.allocator(), reply.items, input, &.{"Priya"});
-    try std.testing.expectEqual(ollama.lines_per_call, found.len);
+    const found = try parseQuotes(arena.allocator(), reply.items, input, .{ .topic = &.{"Priya"} });
+    try std.testing.expectEqual(ollama.quotes_per_call, found.len);
+    try std.testing.expectEqual(@as(usize, 3), found.len);
 
-    for ([_][]const u8{ "", "none", "{\"lines\":\"x\"}", "{\"other\":[]}", "[1]", "{\"lines\":[1,{\"text\":3}]}" }) |bad| {
-        try expectLines(bad, priya_text, &.{"Priya"}, &.{});
+    for ([_][]const u8{ "", "none", "{\"quotes\":\"x\"}", "{\"other\":[]}", "[1]", "{\"quotes\":[1,{\"text\":3}]}" }) |bad| {
+        try expectLines(bad, priya_text, .{ .topic = &.{"Priya"} }, &.{});
     }
     // A reply in a code fence still parses.
     try expectLines(
-        "```json\n{\"lines\":[{\"text\":\"Priya is moving to Austin in June.\",\"quote\":\"She is moving to Austin in June.\"}]}\n```",
+        "```json\n{\"quotes\":[\"Priya is moving to Austin in June.\"]}\n```",
         priya_text,
-        &.{"Priya"},
+        .{ .topic = &.{"Priya"} },
         &.{"Priya is moving to Austin in June."},
     );
 }
 
-test "a line's day is set by code: the entry's day, or the day of the message the quote is in" {
+test "a line's day is set by code: the entry's day, or the day of the message the sentence is in" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const reply =
-        \\{"lines":[
-        \\{"text":"Priya got a dog.","quote":"Priya got a dog on the weekend.","said_on":"1999-01-01"},
-        \\{"text":"Priya moved to Austin.","quote":"Priya moved to Austin last summer."}
-        \\]}
+        \\{"quotes":["Priya got a dog on the weekend","Priya moved to Austin last summer"],"said_on":"1999-01-01"}
     ;
     // An entry is one day, whatever the model says.
     const entry_text = "Priya got a dog on the weekend. Priya moved to Austin last summer.";
-    const entry = try parseLines(a, reply, try entryInput(a, entry_text, "2026-03-10"), &.{"Priya"});
+    const entry = try parseQuotes(a, reply, try entryInput(a, entry_text, "2026-03-10"), .{ .topic = &.{"Priya"} });
     try std.testing.expectEqual(@as(usize, 2), entry.len);
     for (entry) |line| try std.testing.expectEqualStrings("2026-03-10", line.said_on);
 
@@ -2292,14 +2484,14 @@ test "a line's day is set by code: the entry's day, or the day of the message th
     };
     const days: Days = .{ .spans = &spans, .fallback = "2026-02-03" };
     const excerpt = try buildExcerpt(a, chat, &.{"Priya"}, days, max_excerpt_bytes);
-    const lines = try parseLines(a, reply, excerpt, &.{"Priya"});
+    const lines = try parseQuotes(a, reply, excerpt, .{ .topic = &.{"Priya"} });
     try std.testing.expectEqual(@as(usize, 2), lines.len);
     try std.testing.expectEqualStrings("2026-02-01", lines[0].said_on);
     try std.testing.expectEqualStrings("2026-02-03", lines[1].said_on);
 
     // A chat with no time on a message uses the fallback day.
     const untimed = try buildExcerpt(a, chat, &.{"Priya"}, .{ .fallback = "2026-01-15" }, max_excerpt_bytes);
-    const fallback = try parseLines(a, reply, untimed, &.{"Priya"});
+    const fallback = try parseQuotes(a, reply, untimed, .{ .topic = &.{"Priya"} });
     for (fallback) |line| try std.testing.expectEqualStrings("2026-01-15", line.said_on);
 }
 
@@ -2325,7 +2517,7 @@ test "About you reads windows, asks before each call, and stops when it is told 
             _ = window;
             self.calls += 1;
             if (self.calls == self.stop_after) _ = self.epoch.fetchAdd(1, .acq_rel);
-            return self.arena.dupe(u8, "{\"lines\":[]}");
+            return self.arena.dupe(u8, "{\"quotes\":[]}");
         }
     };
     // `call` takes the caller by value in the real code, so wrap the pointer.
@@ -2399,91 +2591,91 @@ test "the names step asks before each window, and a lock stops it" {
     try std.testing.expectEqual(@as(usize, 0), after_lock.calls);
 }
 
-fn vec(angle_cos: f32) [2]f32 {
-    return .{ angle_cos, @sqrt(1 - angle_cos * angle_cos) };
-}
-
-test "a new line joins a line it matches at the merge value, and stands alone below it" {
+test "two spellings of a sentence are the same sentence, and nothing else is" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const base = [2]f32{ 1, 0 };
-    const existing = [_]ExistingLine{.{ .id = 5, .hidden = false, .text = "Priya is moving to Austin.", .vector = &base }};
+    try std.testing.expect(try sameSentence(a, "Priya runs a bakery.", "priya RUNS a bakery"));
+    try std.testing.expect(try sameSentence(a, "Priya  runs\na bakery!", "Priya runs a bakery."));
+    try std.testing.expect(!try sameSentence(a, "Priya runs a bakery.", "Priya runs a small bakery."));
+    try std.testing.expect(!try sameSentence(a, "Priya runs a bakery.", "Priya is not running a bakery."));
+    try std.testing.expect(!try sameSentence(a, "Priya turned 30 in May.", "Priya turned 31 in May."));
+    try std.testing.expect(!try sameSentence(a, "", ""));
+    try std.testing.expect(!try sameSentence(a, "...", "?!"));
+}
 
-    const at = vec(merge_similarity + 0.005);
-    const near = vec(merge_similarity - 0.01);
+test "a sentence equal to a line's adds this source as support, and a close one is a new line" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const existing = [_]ExistingLine{.{ .id = 5, .hidden = false, .text = "Priya is moving to Austin." }};
     const actions = try planMerge(a, &existing, &.{
-        .{ .text = "Priya will relocate to Texas.", .vector = &at },
-        .{ .text = "Priya sells ceramics online.", .vector = &near },
+        "priya is MOVING to austin",
+        "Priya is moving to Texas.",
+        "Priya is not moving to Austin.",
+        "Priya is moving to Austin soon.",
     });
     try std.testing.expectEqual(@as(i64, 5), actions[0].support);
     try std.testing.expect(actions[1] == .insert);
+    try std.testing.expect(actions[2] == .insert);
+    try std.testing.expect(actions[3] == .insert);
 
-    // A second line for the same existing line adds no second support from the
-    // same source.
-    const twice = try planMerge(a, &existing, &.{
-        .{ .text = "Priya will relocate to Texas.", .vector = &at },
-        .{ .text = "Priya is going to live in Texas.", .vector = &at },
-    });
+    // The same sentence twice from one source gives that line one more source, once.
+    const twice = try planMerge(a, &existing, &.{ "Priya is moving to Austin.", "Priya is moving to Austin!" });
     try std.testing.expectEqual(@as(i64, 5), twice[0].support);
     try std.testing.expect(twice[1] == .drop);
 }
 
-test "a line with the same words joins a line that has no vector, such as one you wrote" {
+test "a sentence joins a line you wrote, or a line you edited, by the sentence it had" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const unrelated = vec(0.1);
     const existing = [_]ExistingLine{
-        .{ .id = 8, .hidden = false, .text = "Priya's birthday is in May.", .vector = null },
-        // An edited line keeps Dream's first wording to match on.
-        .{ .id = 9, .hidden = false, .text = "Priya's favorite coffee shop", .origin_text = "Priya works near the lake.", .vector = null },
+        .{ .id = 8, .hidden = false, .text = "Priya's birthday is in May.", .plain = false },
+        // An edited line keeps the sentence it had to match on.
+        .{ .id = 9, .hidden = false, .text = "Priya's favorite coffee shop", .origin_text = "Priya works near the lake.", .plain = false },
     };
     const actions = try planMerge(a, &existing, &.{
-        .{ .text = "priya's birthday is in may", .vector = &unrelated },
-        .{ .text = "Priya works near the lake.", .vector = &unrelated },
-        .{ .text = "Priya is allergic to nuts.", .vector = &unrelated },
+        "priya's birthday is in may",
+        "Priya works near the lake.",
+        "Priya is allergic to nuts.",
     });
     try std.testing.expectEqual(@as(i64, 8), actions[0].support);
     try std.testing.expectEqual(@as(i64, 9), actions[1].support);
     try std.testing.expect(actions[2] == .insert);
 }
 
-test "a line close to a hidden line, or to a hidden line's first wording, is dropped" {
+test "a sentence equal to a hidden line, or to a hidden line's first sentence, is dropped" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const hidden_vector = [2]f32{ 1, 0 };
     const existing = [_]ExistingLine{
-        .{ .id = 1, .hidden = true, .text = "Priya hates cilantro.", .vector = &hidden_vector },
-        .{ .id = 2, .hidden = true, .text = "Something a person typed", .origin_text = "Priya is moving to Austin in June.", .vector = null },
+        .{ .id = 1, .hidden = true, .text = "Priya hates cilantro." },
+        .{ .id = 2, .hidden = true, .text = "Something a person typed", .origin_text = "Priya is moving to Austin in June." },
+        // The same sentence, visible, does not save a sentence a hidden line holds.
+        .{ .id = 3, .hidden = false, .text = "Priya hates cilantro." },
     };
-    const same_meaning = vec(0.95);
-    const far = vec(0.2);
     const actions = try planMerge(a, &existing, &.{
-        .{ .text = "Priya dislikes cilantro a lot.", .vector = &same_meaning },
-        .{ .text = "Priya is moving to Austin in June!", .vector = &far },
-        .{ .text = "Priya runs a bakery.", .vector = &far },
+        "priya hates cilantro",
+        "Priya is moving to Austin in June!",
+        "Priya runs a bakery.",
     });
     try std.testing.expect(actions[0] == .drop);
     try std.testing.expect(actions[1] == .drop);
     try std.testing.expect(actions[2] == .insert);
 }
 
-test "two new lines that say the same thing from one source make one line" {
+test "two new sentences that are equal from one source make one line" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const first = [2]f32{ 1, 0 };
-    const close = vec(0.97);
-    const other = vec(0.3);
     const actions = try planMerge(a, &.{}, &.{
-        .{ .text = "Priya runs a bakery.", .vector = &first },
-        .{ .text = "Priya owns a bakery.", .vector = &close },
-        .{ .text = "Priya runs a bakery.", .vector = &other },
+        "Priya runs a bakery.",
+        "Priya owns a bakery.",
+        "priya RUNS a bakery",
     });
     try std.testing.expect(actions[0] == .insert);
-    try std.testing.expect(actions[1] == .drop);
+    try std.testing.expect(actions[1] == .insert);
     try std.testing.expect(actions[2] == .drop);
 }
 
@@ -2491,41 +2683,37 @@ fn pageLine(id: i64, text: []const u8, written: []const u8, sources: usize, by_y
     return .{ .id = id, .text = text, .written = written, .sources = sources, .by_you = by_you };
 }
 
-test "a page shows the 12 newest lines and the 4 most supported, once each, newest first" {
+test "a page shows the 12 newest lines, newest first, and leaves the older ones out" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
 
     var lines = std.ArrayList(PageLine).empty;
-    // Twenty lines, one a day, each said by one source. Three old lines are
-    // said by many sources.
+    // Twenty lines, one a day. The oldest are said by many sources, which does
+    // not bring them back.
     for (0..20) |index| {
         const day = try std.fmt.allocPrint(a, "2026-03-{d:0>2}", .{index + 1});
         const text = try std.fmt.allocPrint(a, "Line {d}.", .{index});
-        const sources: usize = switch (index) {
-            0 => 9,
-            1 => 8,
-            2 => 7,
-            3 => 6,
-            4 => 5,
-            else => 1,
-        };
+        const sources: usize = if (index < 5) 9 else 1;
         try lines.append(a, pageLine(@intCast(index + 1), text, day, sources, false));
     }
     const chosen = try selectPageLines(a, lines.items, false);
-    // The 12 newest are lines 8 to 19, and the 4 most supported that are not
-    // among them are lines 0 to 3.
-    try std.testing.expectEqual(@as(usize, 16), chosen.len);
+    try std.testing.expectEqual(@as(usize, 12), chosen.len);
     try std.testing.expectEqualStrings("Line 19.", chosen[0].text);
     try std.testing.expectEqualStrings("Line 8.", chosen[11].text);
-    try std.testing.expectEqualStrings("Line 3.", chosen[12].text);
-    try std.testing.expectEqualStrings("Line 0.", chosen[15].text);
-    for (chosen, 0..) |line, index| {
-        for (chosen[index + 1 ..]) |other| try std.testing.expect(line.id != other.id);
-    }
+
+    // Two lines on one day: the one more sources say first, then the newer id.
+    const tied = try selectPageLines(a, &.{
+        pageLine(1, "One.", "2026-03-01", 1, false),
+        pageLine(2, "Two.", "2026-03-01", 3, false),
+        pageLine(3, "Three.", "2026-03-01", 1, false),
+    }, false);
+    try std.testing.expectEqualStrings("Two.", tied[0].text);
+    try std.testing.expectEqualStrings("Three.", tied[1].text);
+    try std.testing.expectEqualStrings("One.", tied[2].text);
 }
 
-test "page text names the day, the sources, and your note" {
+test "page text says when each sentence was written, how many sources say it, and ends with your note" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -2533,12 +2721,14 @@ test "page text names the day, the sources, and your note" {
         pageLine(1, "Priya is moving to Austin in June.", "2026-03-10", 3, false),
         pageLine(2, "Priya works at a bakery.", "2026-02-01", 1, false),
         pageLine(3, "Priya's birthday is in May.", "2026-01-04", 0, true),
+        pageLine(4, "Priya owns a bike.", "2025-12-01", 2, false),
     };
     const text = try pageText(a, &lines, "  Ask about her move.\n", false);
     try std.testing.expectEqualStrings(
-        "written 2026-03-10, from 3 sources: Priya is moving to Austin in June.\n" ++
-            "written 2026-02-01, from 1 source: Priya works at a bakery.\n" ++
-            "written 2026-01-04, by you: Priya's birthday is in May.\n\n" ++
+        "written 2026-03-10: Priya is moving to Austin in June. (in 3 sources)\n" ++
+            "written 2026-02-01: Priya works at a bakery.\n" ++
+            "written 2026-01-04: Priya's birthday is in May.\n" ++
+            "written 2025-12-01: Priya owns a bike. (in 2 sources)\n\n" ++
             "Your notes:\nAsk about her move.",
         text,
     );
@@ -2547,84 +2737,32 @@ test "page text names the day, the sources, and your note" {
     try std.testing.expectEqual(@as(usize, 0), (try pageText(a, &.{}, "", false)).len);
 }
 
-test "About you shows lines that two sources say, and lines you wrote or pinned" {
+test "About you's page has only what you wrote, edited, or added, however many sources say a suggestion" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const lines = [_]PageLine{
-        pageLine(1, "Has been vegetarian since 2020.", "2026-03-10", 2, false),
-        pageLine(2, "Likes tea.", "2026-03-09", 1, false),
-        pageLine(3, "Runs in the morning.", "2026-03-08", 5, false),
-        pageLine(4, "Plays the cello.", "2026-01-01", 0, true),
+        pageLine(1, "I have been vegetarian since 2020.", "2026-03-10", 5, false),
+        pageLine(2, "I like tea.", "2026-03-09", 1, false),
+        pageLine(3, "I run in the morning.", "2026-03-08", 4, true),
+        pageLine(4, "I play the cello.", "2026-01-01", 0, true),
         pageLine(5, "Edited by you.", "2026-02-02", 1, true),
     };
-    const text = try pageText(a, &lines, "", true);
-    try std.testing.expect(std.mem.indexOf(u8, text, "vegetarian") != null);
-    try std.testing.expect(std.mem.indexOf(u8, text, "Runs in the morning") != null);
-    try std.testing.expect(std.mem.indexOf(u8, text, "cello") != null);
-    try std.testing.expect(std.mem.indexOf(u8, text, "Edited by you") != null);
-    // One source is not enough for a line Dream wrote and nobody pinned.
-    try std.testing.expect(std.mem.indexOf(u8, text, "Likes tea") == null);
-    // A topic's page shows it.
-    try std.testing.expect(std.mem.indexOf(u8, try pageText(a, &lines, "", false), "Likes tea") != null);
-}
-
-test "two words are the same idea when they are the same words or nearly all of them" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    try std.testing.expect(try sameIdea(a, "Priya runs a bakery.", "priya RUNS a bakery"));
-    try std.testing.expect(try sameIdea(a, "Priya runs a small bakery in Austin near the lake.", "Priya runs a small bakery in Austin near the park."));
-    try std.testing.expect(!try sameIdea(a, "Priya runs a bakery.", "Priya sells a bakery."));
-    try std.testing.expect(!try sameIdea(a, "", "Priya."));
-    try std.testing.expect(!try sameIdea(a, "Priya runs a bakery.", "Sam runs a bakery."));
-}
-
-test "lines that differ by a not, a might, or a number are never the same line" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    // By their words: nine of ten words are shared, but one says the opposite.
-    try std.testing.expect(!try sameIdea(a, "Priya is moving to Austin with her husband in June.", "Priya is not moving to Austin with her husband in June."));
-    try std.testing.expect(!try sameIdea(a, "Priya is moving to Austin with her husband in June.", "Priya might be moving to Austin with her husband in June."));
-    try std.testing.expect(!try sameIdea(a, "Priya is moving to Austin with her husband in June 2025.", "Priya is moving to Austin with her husband in June 2026."));
-    // A number both say, or a doubt both keep, is the same.
-    try std.testing.expect(try sameIdea(a, "Priya turned 30 in May.", "priya turned 30 in may"));
-    try std.testing.expect(try sameIdea(a, "Priya is not moving to Austin.", "Priya is not moving to Austin!"));
-
-    // By their vectors: a vector puts a line and its opposite close together,
-    // here as the same vector.
-    const moving = [4]f32{ 1, 0, 0, 0 };
-    const birthday = [4]f32{ 0, 1, 0, 0 };
-    const cilantro = [4]f32{ 0, 0, 1, 0 };
-    const day = [4]f32{ 0, 0, 0, 1 };
-    const existing = [_]ExistingLine{
-        .{ .id = 1, .hidden = false, .text = "Priya is moving to Austin.", .vector = &moving },
-        .{ .id = 2, .hidden = false, .text = "Priya turned 30 in May.", .vector = &birthday },
-        .{ .id = 3, .hidden = true, .text = "Priya likes cilantro.", .vector = &cilantro },
-        .{ .id = 4, .hidden = false, .text = "Priya's party is on May 3.", .vector = &day },
-    };
-    const actions = try planMerge(a, &existing, &.{
-        .{ .text = "Priya is not moving to Austin.", .vector = &moving },
-        .{ .text = "Priya turned 31 in May.", .vector = &birthday },
-        .{ .text = "Priya doesn't like cilantro.", .vector = &cilantro },
-    });
-    try std.testing.expect(actions[0] == .insert);
-    try std.testing.expect(actions[1] == .insert);
-    try std.testing.expect(actions[2] == .insert);
-    // The same words with the same vector still join, and so does the same
-    // number written another way.
-    const again = try planMerge(a, &existing, &.{
-        .{ .text = "Priya turned 30 in May!", .vector = &birthday },
-        .{ .text = "Priya has a party on May 3rd.", .vector = &day },
-    });
-    try std.testing.expectEqual(@as(i64, 2), again[0].support);
-    try std.testing.expectEqual(@as(i64, 4), again[1].support);
-    // Two new lines of one source that say opposite things are both kept.
-    const fresh = try planMerge(a, &.{}, &.{
-        .{ .text = "Sam is moving to Austin.", .vector = &moving },
-        .{ .text = "Sam is not moving to Austin.", .vector = &moving },
-    });
-    try std.testing.expect(fresh[0] == .insert);
-    try std.testing.expect(fresh[1] == .insert);
+    const text = try pageText(a, &lines, "About me.", true);
+    try std.testing.expectEqualStrings(
+        "written 2026-03-08: I run in the morning. (in 4 sources)\n" ++
+            "written 2026-02-02: Edited by you.\n" ++
+            "written 2026-01-01: I play the cello.\n\n" ++
+            "Your notes:\nAbout me.",
+        text,
+    );
+    // Suggestions never reach Chat.
+    try std.testing.expect(std.mem.indexOf(u8, text, "vegetarian") == null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "tea") == null);
+    // A topic's page shows every line.
+    const topic = try pageText(a, &lines, "", false);
+    try std.testing.expect(std.mem.indexOf(u8, topic, "vegetarian") != null);
+    try std.testing.expect(std.mem.indexOf(u8, topic, "tea") != null);
+    // With no pinned or written line and no note, About you is empty.
+    try std.testing.expectEqual(@as(usize, 0), (try pageText(a, lines[0..2], "", true)).len);
 }

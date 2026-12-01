@@ -17,7 +17,7 @@ export function splitLines(lines: readonly TopicLine[]): {
   return { hidden, visible };
 }
 
-/** The newest day a source said the line, or null when no source did. */
+/** The newest day a source wrote the line, or null when no source did. */
 export function latestSaidOn(
   sources: readonly TopicLineSource[]
 ): string | null {
@@ -38,20 +38,20 @@ export function sourceCountLabel(count: number): string {
 }
 
 /**
- * The line under a line's text: who wrote it, the newest day a source said
+ * The line under a line's text: who wrote it, the newest day a source wrote
  * it, and how many sources say it. A line you wrote has no sources until a
- * later Dream line says the same thing.
+ * later Dream line is the same sentence.
  */
 export function lineMeta(line: TopicLine): string {
   const parts: string[] = [];
   if (line.origin === "user") {
     parts.push("You wrote this");
-  } else if (line.pinned) {
+  } else if (line.edited) {
     parts.push("Edited by you");
   }
   const day = latestSaidOn(line.sources);
   if (day !== null) {
-    parts.push(`Said ${formatEntryDate(day, { weekday: false })}`);
+    parts.push(`Written ${formatEntryDate(day, { weekday: false })}`);
   }
   if (line.sourceCount > 0) {
     parts.push(sourceCountLabel(line.sourceCount));

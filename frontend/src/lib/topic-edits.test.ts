@@ -19,10 +19,12 @@ import {
   otherNamesProblem,
   otherNamesText,
   parseOtherNames,
+  pinLinePayload,
   pinPayload,
   renamePayload,
   showLinePayload,
   showTopicPayload,
+  unpinLinePayload,
 } from "./topic-edits.ts";
 
 test("collapseText turns runs of spaces and line breaks into one space", () => {
@@ -179,4 +181,11 @@ test("newTopicPayload makes a topic from a name and a kind, with no id", () => {
   });
   assert.equal(newTopicPayload("   ", "pet"), null);
   assert.equal(newTopicPayload("a".repeat(maxNameBytes + 1), "pet"), null);
+});
+
+test("pinLinePayload and unpinLinePayload name one line of a page", () => {
+  assert.deepEqual(pinLinePayload(0, 4), { id: 0, pinLines: [4] });
+  assert.deepEqual(unpinLinePayload(0, 4), { id: 0, unpinLines: [4] });
+  assert.deepEqual(pinLinePayload(7, 2), { id: 7, pinLines: [2] });
+  assert.deepEqual(unpinLinePayload(7, 2), { id: 7, unpinLines: [2] });
 });

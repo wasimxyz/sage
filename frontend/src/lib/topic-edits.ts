@@ -94,6 +94,28 @@ export function showLinePayload(
   return { id: topicId, showLines: [lineId] };
 }
 
+/**
+ * Pins a Dream line. On About you this adds a suggestion, so Chat reads it.
+ * The words stay as they are.
+ */
+export function pinLinePayload(
+  topicId: number,
+  lineId: number
+): TopicSaveInput {
+  return { id: topicId, pinLines: [lineId] };
+}
+
+/**
+ * Unpins a Dream line. On About you the line goes back to the suggestions, and
+ * Chat stops reading it. A line you edited gets Dream's sentence back.
+ */
+export function unpinLinePayload(
+  topicId: number,
+  lineId: number
+): TopicSaveInput {
+  return { id: topicId, unpinLines: [lineId] };
+}
+
 /** The whole note. Empty text deletes it. Null when it is too long. */
 export function notePayload(
   topicId: number,
