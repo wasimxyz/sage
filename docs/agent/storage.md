@@ -235,14 +235,14 @@ On launch, Sage deletes run folders in `.eve/.workflow-data` that no saved chat 
 
 ## Deleting data
 
-Settings > Data counts journal entries, conversations, index rows, and visible memories. Topics that are not hidden, lines that are not hidden, and notes count as memories. Each action stays off until the counts load, and a count of zero turns that action off. Every action asks you to type `delete` in lowercase.
+Settings > Data counts journal entries, conversations, index rows, and visible memories. Topics that are not hidden, lines that are not hidden, and notes count as memories, and so does each old fact or event that is not hidden and has not moved yet. Each action stays off until the counts load, and a count of zero turns that action off. Every action asks you to type `delete` in lowercase.
 
 | Action | Command | Deletes | Keeps |
 | --- | --- | --- | --- |
-| Journal entries | `data.deleteEntries` | Every entry, its embeddings and summary, and the memories, topic mentions, and support for lines that Dream wrote from it, including pinned and hidden rows, and each Dream line no chat supports | Memories you added, topics you pinned, hid, or made, lines you wrote, pinned, or hid, notes, and all conversations |
-| Conversations | `data.deleteConversations` | Every conversation, its transcript, embeddings, and summary, and the memories, topic mentions, and support for lines that Dream wrote from it, and each Dream line no entry supports | Memories you added, topics you pinned, hid, or made, lines you wrote, pinned, or hid, notes, and journal entries |
+| Journal entries | `data.deleteEntries` | Every entry, its embeddings and summary, the topic mentions and support for lines that Dream wrote from it, each Dream line no chat supports, and any old fact or event from it that has not moved yet, pinned and hidden ones included | Old facts and events you added, topics you pinned, hid, or made, lines you wrote, pinned, or hid, notes, and all conversations |
+| Conversations | `data.deleteConversations` | Every conversation, its transcript, embeddings, and summary, the topic mentions and support for lines that Dream wrote from it, each Dream line no entry supports, and any old fact or event from it that has not moved yet | Old facts and events you added, topics you pinned, hid, or made, lines you wrote, pinned, or hid, notes, and journal entries |
 | Embeddings | `data.deleteEmbeddings` | `entry_embedding`, `entry_summary`, `chat_embedding`, and `chat_summary` | Entries, conversations, memories, and memory embeddings |
-| Memories | `data.deleteMemories` | Every profile sentence, fact, and event, and every topic with its other names, mentions, lines, support, and notes, and About you, including rows you added and hidden rows, plus Dream times | Entries and conversations |
+| Memories | `data.deleteMemories` | Every topic with its other names, mentions, lines, support, and notes, and About you, including rows you added and hidden rows, plus Dream times, and any old fact or event that has not moved into your notes yet | Entries and conversations |
 | Delete all data | `data.deleteAll` | Every entry, conversation, embedding, summary, memory, topic, line, and note | The lock password, Touch ID, encryption settings, and Chat instructions |
 
 After the Embeddings wipe, Sage embeds entries and indexes chat messages again, and the next Dream rebuilds summaries. The confirmation closes once the entries are embedded, and the chats are indexed in the background after them.

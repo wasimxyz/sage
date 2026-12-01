@@ -159,13 +159,11 @@ export interface ItemCounts {
   /** Replies the simulated user's conversations can reach, at maxTurns. */
   conversationTurns: number;
   entries: number;
-  /** Fact, event, and summary references, which the judge scores. */
-  judgedRefs: number;
   /** Openers to send. The empty-journal person's include other people's `alsoEmpty` ones. */
   openers: number;
-  /** Fact, event, summary, and retrieval references. */
+  /** Summary and retrieval references. */
   personChecks: number;
-  /** Summary references, the only judged references a memory-off Dream keeps. */
+  /** Summary references, the only ones in the person pass that the judge scores. */
   summaryRefs: number;
 }
 
@@ -217,7 +215,7 @@ export function countItems(
   emptyJournalOpeners = 0,
   emptyJournalConversations = { conversations: 0, turns: 0 }
 ): ItemCounts {
-  const { chat, conversations, events, facts, openers, retrieval, summaries } =
+  const { chat, conversations, openers, retrieval, summaries } =
     person.personCase;
   const matchingConversations = conversations.filter((conversation) =>
     itemMatchesTags(person, conversation.tags, sweepTags)
@@ -232,13 +230,11 @@ export function countItems(
         0
       ) + emptyJournalConversations.turns,
     entries: person.entries.length,
-    judgedRefs: facts.length + events.length + summaries.length,
     openers:
       openers.filter((opener) =>
         itemMatchesTags(person, opener.tags, sweepTags)
       ).length + emptyJournalOpeners,
-    personChecks:
-      facts.length + events.length + summaries.length + retrieval.length,
+    personChecks: summaries.length + retrieval.length,
     summaryRefs: summaries.length,
   };
 }

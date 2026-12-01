@@ -683,93 +683,18 @@ export function onDreamFinished(
   });
 }
 
-export type MemoryKind = "event" | "fact" | "profile";
+/** What `memory.search` matched a topic by, best first. */
+export type MemorySearchMatch = "line" | "name" | "note" | "otherName";
 
+/** One topic the search dialog found. Topic 0 is About you. */
 export interface MemorySearchHit {
-  event: string;
+  /** The match's words: the name, the other name, or the words around it. */
   excerpt: string;
-  fact: string;
-  id: number;
-  kind: MemoryKind;
-  occurredAt: string;
-  sourceTitle: string;
-  subject: string;
-  updatedAt: string;
-}
-
-export interface ProfileMemory {
-  fact: string;
-  id: number;
-  pinned: boolean;
-  sourceId: number;
-  sourceType: string;
-  updatedAt: string;
-}
-
-export interface FactMemory {
-  fact: string;
-  id: number;
-  pinned: boolean;
-  sourceId: number;
-  sourceType: string;
-  subject: string;
-  updatedAt: string;
-}
-
-export interface EventMemory {
-  event: string;
-  id: number;
-  occurredAt: string;
-  pinned: boolean;
-  sourceId: number;
-  sourceTitle: string;
-  sourceType: string;
-  updatedAt: string;
-}
-
-export interface MemoryList {
-  events: EventMemory[];
-  facts: FactMemory[];
-  profile: ProfileMemory[];
-}
-
-export type SaveMemoryInput =
-  | { fact: string; id?: number; kind: "profile" }
-  | { fact: string; id?: number; kind: "fact"; subject: string }
-  | { event: string; id?: number; kind: "event"; occurredAt?: string };
-
-export async function listMemories(): Promise<MemoryList> {
-  const response = asRecord(await invoke("memory.list", {}));
-  return {
-    events: asJsonArray(response.events).map(eventMemoryFrom),
-    facts: asJsonArray(response.facts).map(factMemoryFrom),
-    profile: asJsonArray(response.profile).map(profileMemoryFrom),
-  };
-}
-
-export async function saveMemory(input: SaveMemoryInput): Promise<number> {
-  const payload: { [key: string]: NativeSdkJson } = { kind: input.kind };
-  if (input.id !== undefined) {
-    payload.id = input.id;
-  }
-  if (input.kind === "profile") {
-    payload.fact = input.fact;
-  } else if (input.kind === "fact") {
-    payload.fact = input.fact;
-    payload.subject = input.subject;
-  } else {
-    payload.event = input.event;
-    payload.occurredAt = input.occurredAt ?? "";
-  }
-  const response = asRecord(await invoke("memory.save", payload));
-  return asNumber(response.id);
-}
-
-export async function deleteMemory(
-  kind: MemoryKind,
-  id: number
-): Promise<void> {
-  await invoke("memory.delete", { id, kind });
+  /** The day a source last named the topic, or null when none has. */
+  lastMentionedOn: string | null;
+  matched: MemorySearchMatch;
+  name: string;
+  topicId: number;
 }
 
 // --- topics ---
@@ -1052,66 +977,26 @@ function asJsonArray(value: NativeSdkJson | undefined): NativeSdkJson[] {
   return value;
 }
 
-function memorySourceFrom(row: { [key: string]: NativeSdkJson }): {
-  id: number;
-  pinned: boolean;
-  sourceId: number;
-  sourceType: string;
-  updatedAt: string;
-} {
-  return {
-    id: asNumber(row.id),
-    pinned: asBoolean(row.pinned),
-    sourceId: asNumber(row.sourceId),
-    sourceType: asString(row.sourceType),
-    updatedAt: asString(row.updatedAt),
-  };
-}
-
-function profileMemoryFrom(item: NativeSdkJson): ProfileMemory {
-  const row = asRecord(item);
-  return {
-    ...memorySourceFrom(row),
-    fact: asString(row.fact),
-  };
-}
-
-function factMemoryFrom(item: NativeSdkJson): FactMemory {
-  const row = asRecord(item);
-  return {
-    ...memorySourceFrom(row),
-    fact: asString(row.fact),
-    subject: asString(row.subject),
-  };
-}
-
-function eventMemoryFrom(item: NativeSdkJson): EventMemory {
-  const row = asRecord(item);
-  return {
-    ...memorySourceFrom(row),
-    event: asString(row.event),
-    occurredAt: asString(row.occurredAt),
-    sourceTitle: asString(row.sourceTitle),
-  };
-}
-
 function memorySearchHitFrom(item: NativeSdkJson): MemorySearchHit {
   const row = asRecord(item);
   return {
-    event: asString(row.event),
     excerpt: asString(row.excerpt),
-    fact: asString(row.fact),
-    id: asNumber(row.id),
-    kind: asMemoryKind(row.kind),
-    occurredAt: asString(row.occurredAt),
-    sourceTitle: asString(row.sourceTitle),
-    subject: asString(row.subject),
-    updatedAt: asString(row.updatedAt),
+    lastMentionedOn: asStringOrNull(row.lastMentionedOn),
+    matched: asMemorySearchMatch(row.matched),
+    name: asString(row.name),
+    topicId: asNumber(row.topicId),
   };
 }
 
-function asMemoryKind(value: NativeSdkJson | undefined): MemoryKind {
-  if (value === "event" || value === "fact" || value === "profile") {
+function asMemorySearchMatch(
+  value: NativeSdkJson | undefined
+): MemorySearchMatch {
+  if (
+    value === "line" ||
+    value === "name" ||
+    value === "note" ||
+    value === "otherName"
+  ) {
     return value;
   }
   throw new Error("Unexpected bridge response.");

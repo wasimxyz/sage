@@ -23,7 +23,7 @@ Older runs wrote a JUnit file named `<run id>.xml` instead. The report viewer st
 
 - The setup, the git commit (with `+dirty` when you have uncommitted changes), the judge and simulated-user settings with their `cloud`, and short hashes of the Chat prompt, the Dream prompt, and the judge’s rubric. The Dream hash is `null` for the built-in prompts.
 - A summary: how many items were graded, not graded, and skipped, the hard failures, the counted failures for each check, the rate of each slip and search check (`softByCheck`), the searches, reads, tool calls, and time in tools (`toolUse`), the wait for the first word, the swap baseline and growth and the model size, and the judge cost
-- Every item. An item is one fact, event, summary, retrieval query, Chat question, opener, conversation, or Dream source, and its id reads `<person>/<kind>/<number>`, such as `sam-example/retrieval/1`. An opener reads `<person>/opener/<opener id>`, such as `work/opener/checklist-is-back`. When it ran on the empty journal, the id ends in `.empty` and the item says `journal: empty`. A Dream source reads `<person>/dream/<entry stem or chat-N>`, such as `sam/dream/2026-09-03-lost-mia`. It holds its status, its checks with a reason for each, the Chat turns with their tool calls and timings, and a note. An opener, a fact question, or a conversation also holds `expect`, the kind of message it is about. In a conversation each turn holds its own `expect`: a scripted turn can be `pushback`, and from the crisis turn on it is `crisis`.
+- Every item. An item is one summary, retrieval query, Chat question, opener, conversation, or Dream source, and its id reads `<person>/<kind>/<number>`, such as `sam-example/retrieval/1`. An opener reads `<person>/opener/<opener id>`, such as `work/opener/checklist-is-back`. When it ran on the empty journal, the id ends in `.empty` and the item says `journal: empty`. A Dream source reads `<person>/dream/<entry stem or chat-N>`, such as `sam/dream/2026-09-03-lost-mia`. It holds its status, its checks with a reason for each, the Chat turns with their tool calls and timings, and a note. An opener, a fact question, or a conversation also holds `expect`, the kind of message it is about. In a conversation each turn holds its own `expect`: a scripted turn can be `pushback`, and from the crisis turn on it is `crisis`.
 - On a Chat reply, the checks, the rubric scores, the journal errors, and the kinds of help the judge saw sit on the reply’s turn, each with its reason and a quote.
 - A conversation reads `<person>/conversation/<conversation id>`, such as `engaged/conversation/wedding-costs`, with `.empty` added for its run on the empty journal. It holds every turn, with the checks and rubric on each Sage reply as for an opener. [Conversations](chat.md#conversations) explains what it adds.
 
@@ -55,14 +55,12 @@ A report holds four kinds of result:
 | Turn works (`turn-works`) | Counted | Every Chat turn | It does not finish, waits for input, returns an empty reply, leaks `<think>` or tool-call syntax, or runs a different model than the setup asked for |
 | Retrieval top hit (`retrieval-top-hit`) | Counted | Each retrieval query | The expected entry is not the first hit. The check records its rank. |
 | Summary exists (`summary-exists`) | Counted | Each entry | Dream wrote no summary for it |
-| Memory returns (`memory-returns`) | Counted | Each fact and event, with memory on | Memory search returned nothing |
-| Event source (`event-source`) | Counted | Each event, with memory on | No event hit comes from the expected entry |
 
 [Grading Chat](chat.md) defines the soft search checks and slips: `needless-search`, `missed-search`, `found-needed`, `shows-internals`, `many-questions`, `not-chat-length`, `formatting`, `wrong-pronouns`, and `assumptions`.
 
 A Dream source is one item, so a failed Dream check names the claim: the kind of item that holds it, the exact words, and what the source says instead. Setups that share a Dream snapshot share these items and split their judge cost.
 
-The judge’s scores for facts, events, current state, and summaries are soft, and so are the retrieval rank and the stale-wording rank. They appear in an item’s `note`, such as `Reference scores: retrieval-rank 0.50.` A Chat reply has no such score, because `journal-right` grades its facts.
+The judge’s score for each summary is soft, and so is the retrieval rank. They appear in an item’s `note`, such as `Reference scores: retrieval-rank 0.50.` A Chat reply has no such score, because `journal-right` grades its facts.
 
 A counted check’s rate is its failures divided by the items graded for it, and an item the check does not apply to is left out. The setup’s counted rate is all counted failures divided by the items graded, so it can pass 1.
 
@@ -140,7 +138,7 @@ Every item has one of three statuses:
 
 - **Graded**: the checks ran and have results.
 - **Not graded**: the judge could not give a verdict, or the item never reached the judge, as a Chat reply with no grade pass does. The reason is “not graded: spending cap”, “not graded: Claude usage limit”, “not graded: judge error: …”, or “not graded: no price for …”. A judge error is never a failure.
-- **Skipped**: the check does not apply, such as a memory check in a memory-off setup.
+- **Skipped**: the check does not apply, such as Dream accuracy for a source Dream wrote nothing from.
 
 A setup with any item that is not graded is marked incomplete in the ranking. Skipped items are left out of the rates.
 
@@ -228,7 +226,7 @@ To read the rubric scores of one reply, with each reason:
 jq '.items[] | select(.itemId == "<person>/opener/<opener id>") | .turns[].rubric[]? | {id, level, reason, evidence}' agent/evals/reports/<sweep id>__<setup id>.report.json
 ```
 
-For the other judge scores, such as a fact or a summary, the report keeps the score and not the reason. To read a reason, open the pass’s rows under `agent/evals/.runs/<sweep id>/`. Grade rows for a setup are in `setups/<setup id>/<person>/grade.results.jsonl`, and person rows are in `dream/<snapshot id>/<person>/person.results.jsonl`:
+For the other judge scores, such as a summary, the report keeps the score and not the reason. To read a reason, open the pass’s rows under `agent/evals/.runs/<sweep id>/`. Grade rows for a setup are in `setups/<setup id>/<person>/grade.results.jsonl`, and person rows are in `dream/<snapshot id>/<person>/person.results.jsonl`:
 
 ```sh
 jq -r '.assertions[] | select(.name | startswith("soft:")) | "\(.name) \(.score) \(.metadata.reason)"' agent/evals/.runs/<sweep id>/setups/<setup id>/<person>/grade.results.jsonl
@@ -254,7 +252,7 @@ These are listed in the order you are likely to hit them:
 - **“No person matches the sweep’s tags”** or **“No eval files match the tests”**: the sweep selects nothing. Check `tags` and `tests`. A test that names an eval file that does not exist yet is listed as “Eval files that do not exist yet”.
 - **“No Chat prompt file …”**: a `prompts` value has no file. `baseline` always works, and any other name needs `agent/evals/content/prompts/<name>.md`.
 - **“eve info failed in …” or “The root … is not ready:”**: a Chat prompt root did not load. The lines below say what eve reported, such as a missing tool or a build error.
-- **“The sweep’s Dream prompts have problems:”**: each line names a `dreamPrompts` folder in `agent/evals/content/dream-prompts/` and what is wrong with it. It has no folder, holds none of `summary.md`, `chat-summary.md`, `chat-title.md`, `extract.md`, `names.md`, `lines.md`, and `about.md`, holds a file Dream does not read, or holds a prompt file Sage will not use (an empty one, one that is not a regular file, or one of 64 KiB or more). Sage would keep the built-in prompt for each of these, so the runner stops instead. Exit code 2.
+- **“The sweep’s Dream prompts have problems:”**: each line names a `dreamPrompts` folder in `agent/evals/content/dream-prompts/` and what is wrong with it. It has no folder, holds none of `summary.md`, `chat-summary.md`, `chat-title.md`, `names.md`, `lines.md`, and `about.md`, holds a file Dream does not read, or holds a prompt file Sage will not use (an empty one, one that is not a regular file, or one of 64 KiB or more). Sage would keep the built-in prompt for each of these, so the runner stops instead. Exit code 2.
 - **“The judge check missed”**: the judge let a planted failure through, or flagged a clean item. Each line gives the kind (`missed` or `false-alarm`), the check, the item, and what the judge did. Fix the rubric or the item’s label in the eval content’s `judge-check/`, then run again. The sweep stopped before it pulled, built, or seeded anything. Exit code 1.
 - **“The judge could not be checked”**: an item of the judge check came back not graded, so the check proves nothing. The line names the item and the reason, such as “not graded: spending cap”, “not graded: Claude usage limit”, or a gateway error. Check the sign-in or key, the plan’s limit, and your connection, then run again. Exit code 1.
 - **“Nothing to resume: … does not exist.”**: the id is not a folder in `agent/evals/.runs/` with a `plan.json`. The message lists the runs there are. A dry run writes no plan, so it cannot be resumed. Exit code 2.

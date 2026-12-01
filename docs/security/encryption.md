@@ -9,7 +9,7 @@ With encryption on, these fields are stored as ciphertext:
 - Entry titles, bodies, and summaries
 - The text stored next to each entry embedding
 - Chat titles, each chat event, chat summaries, and the text next to each chat embedding
-- Facts, events, and each memory’s `origin_text`
+- Old facts and events, and the `origin_text` of each, until the move into your notes deletes them
 - Each topic’s name and other names, which Dream finds in entries and chats
 - Each line on a topic’s page or on About you, the sentence Dream picked before you edited it, the copy of the sentence kept with each source, and your notes
 - Chat instructions from Settings > Agent
@@ -86,6 +86,8 @@ A rewrite also checks every prefixed field. It encrypts any value that is not va
 SQL cannot match text inside ciphertext, so search decrypts in memory instead. Journal search pages through every entry, decrypts each title and body, and matches there. Chat search does the same for chat titles and the user and assistant text in each event.
 
 Both return newest first and stop at 25 results, and chat search keeps at most 3 message hits per conversation. Each search reads the whole journal and every saved transcript, which is fast enough at personal-journal sizes.
+
+The Memories tab of the search dialog works the same way. `memory.search` decrypts each topic’s name and other names, each line that is not hidden, and each note, matches the query there, and keeps nothing. It stops at 25 hits.
 
 Chat’s search by words works the same way, and it keeps nothing on disk:
 

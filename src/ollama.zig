@@ -86,14 +86,12 @@ const embed_prefix_table = [_]EmbedPrefixes{
 };
 
 /// The text to put in front of an input for `model_name` and `task`. Empty for
-/// a model that is not in the table, and for a null task, which is how fact and
-/// event vectors stay as they were until those are retired.
-pub fn embedPrefix(model_name: []const u8, task: ?EmbedTask) []const u8 {
-    const chosen = task orelse return "";
+/// a model that is not in the table.
+pub fn embedPrefix(model_name: []const u8, task: EmbedTask) []const u8 {
     const family = modelFamily(model_name);
     for (embed_prefix_table) |entry| {
         if (std.mem.eql(u8, entry.family, family)) {
-            return switch (chosen) {
+            return switch (task) {
                 .query => entry.query,
                 .document => entry.document,
             };
@@ -119,7 +117,6 @@ pub const max_chunk_bytes: usize = 1200;
 /// embedding model reads about 2,000 tokens and drops the rest.
 pub const max_message_bytes: usize = 8000;
 pub const max_summary_input_bytes: usize = 24 * 1024;
-pub const max_extract_input_bytes: usize = 12 * 1024;
 pub const max_title_input_bytes: usize = 8 * 1024;
 pub const title_limit: usize = 60;
 
@@ -160,42 +157,6 @@ const tidy_prompt_prefix =
     "Output only the cleaned text, with a blank line between paragraphs. " ++
     "Do not use a heading, a label, or quotes.\n\n";
 
-/// The shape of an extraction. It is sent as the request's `format`, which
-/// makes Ollama produce JSON that fits it, and it is written into the prompt,
-/// so the model sees what the format asks for. An `extract.md` override
-/// replaces the prompt text and never this.
-const extract_schema =
-    "{\"type\":\"object\",\"properties\":{" ++
-    "\"profile\":{\"type\":\"array\",\"maxItems\":8,\"items\":{\"type\":\"string\"}}," ++
-    "\"facts\":{\"type\":\"array\",\"maxItems\":12,\"items\":{\"type\":\"object\",\"properties\":{\"subject\":{\"type\":\"string\"},\"fact\":{\"type\":\"string\"}},\"required\":[\"subject\",\"fact\"]}}," ++
-    "\"events\":{\"type\":\"array\",\"maxItems\":12,\"items\":{\"type\":\"object\",\"properties\":{\"event\":{\"type\":\"string\"},\"date\":{\"type\":\"string\"}},\"required\":[\"event\",\"date\"]}}" ++
-    "},\"required\":[\"profile\",\"facts\",\"events\"]}";
-
-/// Extraction is as repeatable as the model allows: no randomness, a fixed
-/// seed, and a cap on the reply. A full reply (8 profile lines, 12 facts, and
-/// 12 events) runs about 1,200 tokens.
-const extract_options: GenerateOptions = .{
-    .format = extract_schema,
-    .temperature = 0,
-    .seed = 42,
-    .num_predict = 2048,
-};
-
-const extract_prompt_prefix =
-    "Extract lasting memories from the text below. Reply with JSON only: no markdown, no commentary, no code fences. " ++
-    "The JSON must fit this schema: " ++ extract_schema ++ "\n" ++
-    "profile holds identity, preferences, and lasting traits of the journal author. " ++
-    "facts hold durable facts about other people or relationships. " ++
-    "events hold specific things that happened, and date is the day each happened as YYYY-MM-DD, or empty when the text does not say. " ++
-    "Do not invent. Skip fleeting feelings unless they are a lasting trait. " ++
-    "Use empty arrays when nothing qualifies. At most 8 profile items, 12 facts, and 12 events.\n\n" ++
-    "Example. The text is dated 2026-03-14.\n" ++
-    "Text: Lunch with Priya today. She is moving to Austin in June. I have been vegetarian since 2020.\n" ++
-    "JSON: {\"profile\":[\"Has been vegetarian since 2020.\"],\"facts\":[{\"subject\":\"Priya\",\"fact\":\"Is moving to Austin in June.\"}],\"events\":[{\"event\":\"Had lunch with Priya.\",\"date\":\"2026-03-14\"}]}\n\n" ++
-    "Example. The text is dated 2026-04-02.\n" ++
-    "Text: Tired today. Not much happened.\n" ++
-    "JSON: {\"profile\":[],\"facts\":[],\"events\":[]}\n\n";
-
 /// The most names one window of text may list, and the most other names one
 /// name may carry. The schema holds both, and `topics.zig` holds the same two
 /// caps on what it keeps.
@@ -203,8 +164,8 @@ pub const names_per_window: usize = 24;
 pub const names_aliases_per_name: usize = 3;
 
 /// The shape of a names reply. It is sent as the request's `format` and written
-/// into the prompt, as `extract_schema` is. A `names.md` override replaces the
-/// prompt text and never this.
+/// into the prompt. A `names.md` override replaces the prompt text and never
+/// this.
 const names_schema =
     "{\"type\":\"object\",\"properties\":{\"names\":{\"type\":\"array\",\"maxItems\":" ++
     std.fmt.comptimePrint("{d}", .{names_per_window}) ++
@@ -216,8 +177,9 @@ const names_schema =
     ",\"items\":{\"type\":\"string\"}}" ++
     "},\"required\":[\"name\",\"kind\",\"also\"]}}},\"required\":[\"names\"]}";
 
-/// Naming is as repeatable as the model allows, like extraction. A full reply of
-/// 24 names with their other names runs about 700 tokens.
+/// Naming is as repeatable as the model allows: no randomness, a fixed seed, and a
+/// cap on the reply. A full reply of 24 names with their other names runs about
+/// 700 tokens.
 const names_options: GenerateOptions = .{
     .format = names_schema,
     .temperature = 0,
@@ -314,13 +276,12 @@ const about_prompt_prefix =
     "Text: Tired today. Not much happened.\n" ++
     "JSON: {\"quotes\":[]}\n\n";
 
-/// The seven prompt prefixes Dream puts in front of its input. Each ends with
+/// The six prompt prefixes Dream puts in front of its input. Each ends with
 /// `\n\n`, and so does every prefix an override file produces.
 pub const DreamPrompts = struct {
     summary: []const u8 = summary_prompt_prefix,
     chat_summary: []const u8 = chat_summary_prompt_prefix,
     chat_title: []const u8 = chat_title_prompt_prefix,
-    extract: []const u8 = extract_prompt_prefix,
     names: []const u8 = names_prompt_prefix,
     lines: []const u8 = lines_prompt_prefix,
     about: []const u8 = about_prompt_prefix,
@@ -342,7 +303,6 @@ const dream_prompt_files = [_]struct { file: []const u8, field: []const u8 }{
     .{ .file = "summary.md", .field = "summary" },
     .{ .file = "chat-summary.md", .field = "chat_summary" },
     .{ .file = "chat-title.md", .field = "chat_title" },
-    .{ .file = "extract.md", .field = "extract" },
     .{ .file = "names.md", .field = "names" },
     .{ .file = "lines.md", .field = "lines" },
     .{ .file = "about.md", .field = "about" },
@@ -358,9 +318,9 @@ const prompt_log = std.log.scoped(.dream_prompts);
 /// and the variable's name is not in the binary. The same flag keeps
 /// `zero://inline` out of those builds.
 ///
-/// Each of `summary.md`, `chat-summary.md`, `chat-title.md`, `extract.md`,
-/// `names.md`, `lines.md`, and `about.md` that exists in the folder replaces the matching built-in prefix. A missing
-/// file keeps the built-in. A folder or file that cannot be read, is empty, or
+/// Each of `summary.md`, `chat-summary.md`, `chat-title.md`, `names.md`,
+/// `lines.md`, and `about.md` that exists in the folder replaces the matching
+/// built-in prefix. A missing file keeps the built-in. A folder or file that cannot be read, is empty, or
 /// is larger than 64 KiB logs one line and keeps the built-in. Nothing here
 /// fails the start. The replacement text lives in `allocator` for as long as
 /// the result is used, which is the whole run for `main`.
@@ -1076,7 +1036,7 @@ pub fn embedInBatches(
     allocator: std.mem.Allocator,
     texts: []const []const u8,
     model_name: []const u8,
-    task: ?EmbedTask,
+    task: EmbedTask,
     per_call: usize,
     timeout_ms: i64,
 ) ![][]f32 {
@@ -1110,13 +1070,13 @@ pub fn embedInBatches(
 /// fired watchdog fails the call with `error.OllamaTimeout`.
 ///
 /// `task` says what the chunks are for, which sets the prefix the model
-/// expects (see `embedPrefix`). Null sends the chunks as they are.
+/// expects (see `embedPrefix`).
 pub fn embed(
     io: std.Io,
     allocator: std.mem.Allocator,
     chunks: []const []const u8,
     model_name: []const u8,
-    task: ?EmbedTask,
+    task: EmbedTask,
     abort: ?*Abort,
 ) ![][]f32 {
     if (chunks.len == 0) return try allocator.alloc([]f32, 0);
@@ -1536,69 +1496,6 @@ fn summarizeWithPrefix(
     return try allocator.dupe(u8, cleaned);
 }
 
-pub const ExtractedFact = struct {
-    subject: []u8,
-    fact: []u8,
-};
-
-pub const ExtractedEvent = struct {
-    event: []u8,
-    date: []u8,
-};
-
-pub const Extraction = struct {
-    profile: [][]u8 = &.{},
-    facts: []ExtractedFact = &.{},
-    events: []ExtractedEvent = &.{},
-
-    pub fn deinit(self: Extraction, allocator: std.mem.Allocator) void {
-        for (self.profile) |item| allocator.free(item);
-        if (self.profile.len > 0) allocator.free(self.profile);
-        for (self.facts) |item| {
-            allocator.free(item.subject);
-            allocator.free(item.fact);
-        }
-        if (self.facts.len > 0) allocator.free(self.facts);
-        for (self.events) |item| {
-            allocator.free(item.event);
-            allocator.free(item.date);
-        }
-        if (self.events.len > 0) allocator.free(self.events);
-    }
-};
-
-/// Ask the summary model for JSON memories. Caller owns the result via
-/// `allocator`. Malformed model output is salvaged when a JSON object can
-/// still be found; otherwise the extraction is empty, not an error.
-///
-/// `source_date` is the local day the text was written, as `YYYY-MM-DD`. The
-/// prompt names it, so the model can read "yesterday" or "last Tuesday" against
-/// it. Anything else leaves the line out.
-pub fn extract(
-    io: std.Io,
-    allocator: std.mem.Allocator,
-    text: []const u8,
-    source_date: []const u8,
-    model_name: []const u8,
-    abort: ?*Abort,
-) !Extraction {
-    const trimmed = std.mem.trim(u8, text, " \t\r\n");
-    if (trimmed.len == 0) return .{};
-
-    var arena = std.heap.ArenaAllocator.init(allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-
-    const input = if (trimmed.len <= max_extract_input_bytes)
-        trimmed
-    else
-        trimmed[0..utf8SafeEnd(trimmed, 0, max_extract_input_bytes)];
-
-    const prompt = try buildExtractPrompt(a, dream_prompts.extract, source_date, input);
-    const cleaned = try generateText(io, a, prompt, model_name, extract_options, abort);
-    return parseExtraction(allocator, cleaned);
-}
-
 /// Ask the summary model which people, places, pets, and projects `window`
 /// names. Returns the model's reply, which `topics.parseNames` reads. Caller
 /// owns the result via `allocator`. An empty window has no reply.
@@ -1710,22 +1607,6 @@ fn buildNamesPrompt(a: std.mem.Allocator, prefix: []const u8, input: []const u8)
     try prompt.appendSlice(a, "Text: ");
     try prompt.appendSlice(a, input);
     try prompt.appendSlice(a, "\nJSON: ");
-    return try prompt.toOwnedSlice(a);
-}
-
-/// The text of an extraction call: the prompt, the line that dates the text,
-/// then the text. The date line is code, not part of the prompt, so a prompt
-/// file cannot leave it out.
-fn buildExtractPrompt(a: std.mem.Allocator, prefix: []const u8, source_date: []const u8, input: []const u8) ![]u8 {
-    var prompt = std.ArrayList(u8).empty;
-    errdefer prompt.deinit(a);
-    try prompt.appendSlice(a, prefix);
-    if (isCalendarDay(source_date)) {
-        try prompt.appendSlice(a, "The text is dated ");
-        try prompt.appendSlice(a, source_date);
-        try prompt.appendSlice(a, "; resolve relative dates from it.\n\n");
-    }
-    try prompt.appendSlice(a, input);
     return try prompt.toOwnedSlice(a);
 }
 
@@ -2272,7 +2153,7 @@ fn buildEmbedRequestBody(
     a: std.mem.Allocator,
     model_name: []const u8,
     chunks: []const []const u8,
-    task: ?EmbedTask,
+    task: EmbedTask,
 ) ![]u8 {
     const prefix = embedPrefix(model_name, task);
     var request_body = std.ArrayList(u8).empty;
@@ -2341,88 +2222,6 @@ fn generateText(
     const raw = root.object.get("response") orelse return error.InvalidResponse;
     if (raw != .string) return error.InvalidResponse;
     return stripThink(raw.string);
-}
-
-pub fn parseExtraction(allocator: std.mem.Allocator, raw: []const u8) !Extraction {
-    const json_text = salvageJsonObject(raw) orelse return .{};
-    var parsed = std.json.parseFromSlice(std.json.Value, allocator, json_text, .{ .allocate = .alloc_always }) catch return .{};
-    defer parsed.deinit();
-    if (parsed.value != .object) return .{};
-
-    var profile_list = std.ArrayList([]u8).empty;
-    errdefer {
-        for (profile_list.items) |item| allocator.free(item);
-        profile_list.deinit(allocator);
-    }
-    var fact_list = std.ArrayList(ExtractedFact).empty;
-    errdefer {
-        for (fact_list.items) |item| {
-            allocator.free(item.subject);
-            allocator.free(item.fact);
-        }
-        fact_list.deinit(allocator);
-    }
-    var event_list = std.ArrayList(ExtractedEvent).empty;
-    errdefer {
-        for (event_list.items) |item| {
-            allocator.free(item.event);
-            allocator.free(item.date);
-        }
-        event_list.deinit(allocator);
-    }
-
-    if (parsed.value.object.get("profile")) |profile| if (profile == .array) {
-        for (profile.array.items) |item| {
-            if (profile_list.items.len >= 8) break;
-            const text = jsonStringValue(item) orelse continue;
-            const trimmed = std.mem.trim(u8, text, " \t\r\n");
-            if (trimmed.len == 0) continue;
-            try profile_list.append(allocator, try allocator.dupe(u8, trimmed));
-        }
-    };
-    if (parsed.value.object.get("facts")) |facts| if (facts == .array) {
-        for (facts.array.items) |item| {
-            if (fact_list.items.len >= 12) break;
-            if (item != .object) continue;
-            const subject_raw = jsonStringValue(item.object.get("subject") orelse continue) orelse continue;
-            const fact_raw = jsonStringValue(item.object.get("fact") orelse continue) orelse continue;
-            const subject = std.mem.trim(u8, subject_raw, " \t\r\n");
-            const fact = std.mem.trim(u8, fact_raw, " \t\r\n");
-            if (subject.len == 0 or fact.len == 0) continue;
-            try fact_list.append(allocator, .{
-                .subject = try allocator.dupe(u8, subject),
-                .fact = try allocator.dupe(u8, fact),
-            });
-        }
-    };
-    if (parsed.value.object.get("events")) |events| if (events == .array) {
-        for (events.array.items) |item| {
-            if (event_list.items.len >= 12) break;
-            if (item != .object) continue;
-            const event_raw = jsonStringValue(item.object.get("event") orelse continue) orelse continue;
-            const event_text = std.mem.trim(u8, event_raw, " \t\r\n");
-            if (event_text.len == 0) continue;
-            const date_raw = if (item.object.get("date")) |date| jsonStringValue(date) else null;
-            const date = std.mem.trim(u8, date_raw orelse "", " \t\r\n");
-            try event_list.append(allocator, .{
-                .event = try allocator.dupe(u8, event_text),
-                .date = try allocator.dupe(u8, date),
-            });
-        }
-    };
-
-    return .{
-        .profile = try profile_list.toOwnedSlice(allocator),
-        .facts = try fact_list.toOwnedSlice(allocator),
-        .events = try event_list.toOwnedSlice(allocator),
-    };
-}
-
-fn jsonStringValue(value: std.json.Value) ?[]const u8 {
-    return switch (value) {
-        .string => |text| text,
-        else => null,
-    };
 }
 
 pub fn salvageJsonObject(raw: []const u8) ?[]const u8 {
@@ -2592,58 +2391,6 @@ fn jsonNumber(value: std.json.Value) f64 {
     };
 }
 
-test "extraction asks for its schema, no randomness, a fixed seed, and a capped reply" {
-    const allocator = std.testing.allocator;
-    const body = try buildGenerateRequestBody(allocator, "qwen3.5:9b", "prompt", extract_options);
-    defer allocator.free(body);
-
-    var parsed = try std.json.parseFromSlice(std.json.Value, allocator, body, .{ .allocate = .alloc_always });
-    defer parsed.deinit();
-    const root = parsed.value.object;
-    const schema = root.get("format").?.object;
-    const properties = schema.get("properties").?.object;
-    try std.testing.expectEqual(@as(i64, 8), properties.get("profile").?.object.get("maxItems").?.integer);
-    try std.testing.expectEqual(@as(i64, 12), properties.get("facts").?.object.get("maxItems").?.integer);
-    try std.testing.expectEqual(@as(i64, 12), properties.get("events").?.object.get("maxItems").?.integer);
-    try std.testing.expectEqual(@as(usize, 3), schema.get("required").?.array.items.len);
-    const options = root.get("options").?.object;
-    try std.testing.expectEqual(@as(f64, 0), jsonNumber(options.get("temperature").?));
-    try std.testing.expectEqual(@as(i64, 42), options.get("seed").?.integer);
-    try std.testing.expectEqual(@as(i64, 2048), options.get("num_predict").?.integer);
-}
-
-test "the built-in extraction prompt shows the schema it sends and an empty example" {
-    try std.testing.expect(std.mem.indexOf(u8, extract_prompt_prefix, extract_schema) != null);
-    try std.testing.expect(std.mem.indexOf(u8, extract_prompt_prefix, "{\"profile\":[],\"facts\":[],\"events\":[]}") != null);
-    try std.testing.expect(std.mem.endsWith(u8, extract_prompt_prefix, "\n\n"));
-    // The prompt's own examples are valid for the shape `parseExtraction` reads.
-    const extraction = try parseExtraction(std.testing.allocator, "{\"profile\":[\"Has been vegetarian since 2020.\"],\"facts\":[{\"subject\":\"Priya\",\"fact\":\"Is moving to Austin in June.\"}],\"events\":[{\"event\":\"Had lunch with Priya.\",\"date\":\"2026-03-14\"}]}");
-    defer extraction.deinit(std.testing.allocator);
-    try std.testing.expectEqual(@as(usize, 1), extraction.events.len);
-}
-
-test "an extraction prompt names the day the text is dated, even with a prompt file" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-
-    const built_in = try buildExtractPrompt(a, extract_prompt_prefix, "2026-03-14", "Lunch with Priya.");
-    try std.testing.expect(std.mem.startsWith(u8, built_in, extract_prompt_prefix));
-    try std.testing.expect(std.mem.endsWith(u8, built_in, "The text is dated 2026-03-14; resolve relative dates from it.\n\nLunch with Priya."));
-
-    const overridden = try buildExtractPrompt(a, "Custom prompt.\n\n", "2026-03-14", "Lunch with Priya.");
-    try std.testing.expectEqualStrings(
-        "Custom prompt.\n\nThe text is dated 2026-03-14; resolve relative dates from it.\n\nLunch with Priya.",
-        overridden,
-    );
-
-    // A date that is not a day leaves the line out.
-    for ([_][]const u8{ "", "unknown", "2026-02-30", "2026-3-4", "+026-03-14" }) |bad| {
-        const without = try buildExtractPrompt(a, "P\n\n", bad, "Text.");
-        try std.testing.expectEqualStrings("P\n\nText.", without);
-    }
-}
-
 test "naming asks for its schema, no randomness, a fixed seed, and a capped reply" {
     const allocator = std.testing.allocator;
     const body = try buildGenerateRequestBody(allocator, "qwen3.5:9b", "prompt", names_options);
@@ -2754,7 +2501,6 @@ test "a nomic embedding model gets its task prefixes and no other model does" {
     for ([_][]const u8{ "nomic-embed-text", "nomic-embed-text:latest", "nomic-embed-text:v1.5", "registry.example:5000/library/nomic-embed-text:v1.5" }) |name| {
         try std.testing.expectEqualStrings("search_query: ", embedPrefix(name, .query));
         try std.testing.expectEqualStrings("search_document: ", embedPrefix(name, .document));
-        try std.testing.expectEqualStrings("", embedPrefix(name, null));
     }
     for ([_][]const u8{ "mxbai-embed-large", "mxbai-embed-large:latest", "nomic-embed-text-v2-moe", "all-minilm", "" }) |name| {
         try std.testing.expectEqualStrings("", embedPrefix(name, .query));
@@ -2782,13 +2528,12 @@ test "an embed request puts the prefix for its task in front of every input" {
     try std.testing.expectEqualStrings("search_document: First \"quoted\" text.", documents.value.object.get("input").?.array.items[0].string);
 }
 
-test "an embed request for another model, or with no task, sends the text as it is" {
+test "an embed request for another model sends the text as it is" {
     const allocator = std.testing.allocator;
     const chunks = [_][]const u8{"Plain text."};
-    const cases = [_]struct { model: []const u8, task: ?EmbedTask }{
+    const cases = [_]struct { model: []const u8, task: EmbedTask }{
         .{ .model = "mxbai-embed-large", .task = .query },
         .{ .model = "mxbai-embed-large", .task = .document },
-        .{ .model = "nomic-embed-text:latest", .task = null },
     };
     for (cases) |case| {
         const body = try buildEmbedRequestBody(allocator, case.model, &chunks, case.task);
@@ -3120,43 +2865,13 @@ test "clipChatTitle rejects empty output" {
     try std.testing.expectError(error.EmptyTitle, clipChatTitle(std.testing.allocator, "\"\""));
 }
 
-test "parseExtraction reads a clean object" {
-    const allocator = std.testing.allocator;
-    const result = try parseExtraction(
-        allocator,
-        "{\"profile\":[\"Likes quiet walks\"],\"facts\":[{\"subject\":\"Maya\",\"fact\":\"Lives nearby\"}],\"events\":[{\"event\":\"Walked the creek trail\",\"date\":\"2026-08-28\"}]}",
-    );
-    defer result.deinit(allocator);
-    try std.testing.expectEqual(@as(usize, 1), result.profile.len);
-    try std.testing.expectEqualStrings("Likes quiet walks", result.profile[0]);
-    try std.testing.expectEqual(@as(usize, 1), result.facts.len);
-    try std.testing.expectEqualStrings("Maya", result.facts[0].subject);
-    try std.testing.expectEqualStrings("Lives nearby", result.facts[0].fact);
-    try std.testing.expectEqual(@as(usize, 1), result.events.len);
-    try std.testing.expectEqualStrings("Walked the creek trail", result.events[0].event);
-    try std.testing.expectEqualStrings("2026-08-28", result.events[0].date);
-}
-
-test "parseExtraction salvages fenced JSON and skips empty strings" {
-    const allocator = std.testing.allocator;
-    const result = try parseExtraction(
-        allocator,
-        "```json\n{\"profile\":[\"  \",\"Keeps a journal\"],\"facts\":[],\"events\":[{\"event\":\"\",\"date\":\"2026-01-01\"}]}\n```",
-    );
-    defer result.deinit(allocator);
-    try std.testing.expectEqual(@as(usize, 1), result.profile.len);
-    try std.testing.expectEqualStrings("Keeps a journal", result.profile[0]);
-    try std.testing.expectEqual(@as(usize, 0), result.facts.len);
-    try std.testing.expectEqual(@as(usize, 0), result.events.len);
-}
-
-test "parseExtraction returns empty on garbage" {
-    const allocator = std.testing.allocator;
-    const result = try parseExtraction(allocator, "no json here");
-    defer result.deinit(allocator);
-    try std.testing.expectEqual(@as(usize, 0), result.profile.len);
-    try std.testing.expectEqual(@as(usize, 0), result.facts.len);
-    try std.testing.expectEqual(@as(usize, 0), result.events.len);
+test "salvageJsonObject finds the object in fenced or wrapped replies" {
+    try std.testing.expectEqualStrings("{\"names\":[]}", salvageJsonObject("{\"names\":[]}").?);
+    try std.testing.expectEqualStrings("{\"names\":[]}", salvageJsonObject("```json\n{\"names\":[]}\n```").?);
+    try std.testing.expectEqualStrings("{\"quotes\":[\"a\"]}", salvageJsonObject("Sure.\n{\"quotes\":[\"a\"]}\nDone.").?);
+    try std.testing.expect(salvageJsonObject("no json here") == null);
+    try std.testing.expect(salvageJsonObject("  \n") == null);
+    try std.testing.expect(salvageJsonObject("} backwards {") == null);
 }
 
 test "validModelName accepts library tags and rejects junk" {
@@ -3290,7 +3005,6 @@ fn expectDreamPrompts(
     summary: []const u8,
     chat_summary: []const u8,
     chat_title: []const u8,
-    extract_prompt: []const u8,
     names_prompt: []const u8,
     lines_prompt: []const u8,
     about_prompt: []const u8,
@@ -3298,7 +3012,6 @@ fn expectDreamPrompts(
     try std.testing.expectEqualStrings(summary, actual.summary);
     try std.testing.expectEqualStrings(chat_summary, actual.chat_summary);
     try std.testing.expectEqualStrings(chat_title, actual.chat_title);
-    try std.testing.expectEqualStrings(extract_prompt, actual.extract);
     try std.testing.expectEqualStrings(names_prompt, actual.names);
     try std.testing.expectEqualStrings(lines_prompt, actual.lines);
     try std.testing.expectEqualStrings(about_prompt, actual.about);
@@ -3310,7 +3023,6 @@ fn expectBuiltInDreamPrompts(actual: DreamPrompts) !void {
         summary_prompt_prefix,
         chat_summary_prompt_prefix,
         chat_title_prompt_prefix,
-        extract_prompt_prefix,
         names_prompt_prefix,
         lines_prompt_prefix,
         about_prompt_prefix,
@@ -3354,7 +3066,6 @@ test "the built-in prefixes are already in the form a prompt file is normalized 
         summary_prompt_prefix,
         chat_summary_prompt_prefix,
         chat_title_prompt_prefix,
-        extract_prompt_prefix,
         names_prompt_prefix,
         lines_prompt_prefix,
         about_prompt_prefix,
@@ -3387,7 +3098,7 @@ test "resolveDreamPrompts ignores the variable when the build has no automation"
 
     // The same folder does replace the prompts when the build has automation.
     const on = resolveDreamPrompts(true, std.testing.io, arena.allocator(), &env);
-    try expectDreamPrompts(on, "Replaced.\n\n", "Replaced.\n\n", "Replaced.\n\n", "Replaced.\n\n", "Replaced.\n\n", "Replaced.\n\n", "Replaced.\n\n");
+    try expectDreamPrompts(on, "Replaced.\n\n", "Replaced.\n\n", "Replaced.\n\n", "Replaced.\n\n", "Replaced.\n\n", "Replaced.\n\n");
 }
 
 test "resolveDreamPrompts keeps the built-ins when the variable is unset or empty" {
@@ -3421,7 +3132,6 @@ test "a folder with only summary.md replaces only the summary prompt" {
         "Say only what the entry says.\n\n",
         chat_summary_prompt_prefix,
         chat_title_prompt_prefix,
-        extract_prompt_prefix,
         names_prompt_prefix,
         lines_prompt_prefix,
         about_prompt_prefix,
@@ -3434,10 +3144,9 @@ test "each prompt file replaces its own prompt" {
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "summary.md", .data = "A\n" });
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "chat-summary.md", .data = "B" });
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "chat-title.md", .data = "C\n\n\n" });
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "extract.md", .data = "D\r\n" });
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "names.md", .data = "E\n" });
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "lines.md", .data = "F\n" });
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "about.md", .data = "G" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "names.md", .data = "D\r\n" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "lines.md", .data = "E\n" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "about.md", .data = "F" });
     var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const folder = try dreamPromptsTmpPath(&tmp, &path_buf);
 
@@ -3448,7 +3157,23 @@ test "each prompt file replaces its own prompt" {
     defer arena.deinit();
 
     const prompts = resolveDreamPrompts(true, std.testing.io, arena.allocator(), &env);
-    try expectDreamPrompts(prompts, "A\n\n", "B\n\n", "C\n\n", "D\n\n", "E\n\n", "F\n\n", "G\n\n");
+    try expectDreamPrompts(prompts, "A\n\n", "B\n\n", "C\n\n", "D\n\n", "E\n\n", "F\n\n");
+}
+
+test "an extract.md left in the folder changes nothing, since Dream no longer extracts" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "extract.md", .data = "Extract less." });
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const folder = try dreamPromptsTmpPath(&tmp, &path_buf);
+
+    var env = std.process.Environ.Map.init(std.testing.allocator);
+    defer env.deinit();
+    try env.put(dream_prompts_env, folder);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    try expectBuiltInDreamPrompts(resolveDreamPrompts(true, std.testing.io, arena.allocator(), &env));
 }
 
 test "a file that holds a built-in prompt gives back that built-in" {
@@ -3508,14 +3233,14 @@ test "a prompt file that cannot be used keeps its built-in and leaves the others
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     // summary.md is a folder, chat-summary.md is empty, and chat-title.md is
-    // over the size limit. extract.md is fine.
+    // over the size limit. names.md is fine.
     try tmp.dir.createDirPath(std.testing.io, "summary.md");
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "chat-summary.md", .data = " \n\n" });
     const too_big = try std.testing.allocator.alloc(u8, max_dream_prompt_file_bytes + 1);
     defer std.testing.allocator.free(too_big);
     @memset(too_big, 'x');
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "chat-title.md", .data = too_big });
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "extract.md", .data = "Extract less." });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "names.md", .data = "Name less." });
     var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const folder = try dreamPromptsTmpPath(&tmp, &path_buf);
 
@@ -3531,8 +3256,7 @@ test "a prompt file that cannot be used keeps its built-in and leaves the others
         summary_prompt_prefix,
         chat_summary_prompt_prefix,
         chat_title_prompt_prefix,
-        "Extract less.\n\n",
-        names_prompt_prefix,
+        "Name less.\n\n",
         lines_prompt_prefix,
         about_prompt_prefix,
     );

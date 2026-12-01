@@ -68,7 +68,7 @@ If an entry fails to open, Sage shows an error, and the editor still holds the e
 
 Sage does not save what you type there, because it would land in the wrong entry. It tells you so instead. Open another entry, then this one again.
 
-⌘N starts a new entry in the Journal tab and a new chat in the Chat tab, which holds Chat and Memories. It does nothing while a memory is open for editing, or while a dialog, popover, or menu is open, Settings included. The rules live in `frontend/src/lib/new-shortcut.ts`.
+⌘N starts a new entry in the Journal tab and a new chat in the Chat tab, which holds Chat and Memories. It does nothing while Memories holds text you have not saved, or while a dialog, popover, or menu is open, Settings included. The rules live in `frontend/src/lib/new-shortcut.ts`.
 
 A body over 1 MiB is refused. Long bodies travel to the core in 32 KiB chunks, as [Architecture](architecture.md#the-bridge) explains.
 
@@ -86,7 +86,7 @@ A day after today shows a short date, such as Nov 8, with the year when it is no
 
 The editor shows the full date under the title, such as Friday, October 2, 2026, followed by when you last edited the entry. An open chat shows the day it last changed in lighter text next to its title, in the same full form.
 
-The code is `frontend/src/lib/format-date.ts`. Memories show the weekday and a short month in their Updated dates, such as Updated Friday, Oct 2, from `frontend/src/lib/format-relative-age.ts`.
+The code is `frontend/src/lib/format-date.ts`.
 
 ## Importing Markdown
 

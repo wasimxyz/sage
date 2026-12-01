@@ -111,11 +111,13 @@ Each tab calls its own command:
 
 Switching tabs without changing the query reuses the lists already loaded.
 
+The Memories tab finds topics. A query matches a topic’s name or other name, one of its lines, or its note, and About you’s lines and note. A hidden topic never shows. A topic is one row: its name, when it was last mentioned, and a second line that says how it matched. That line is blank for a name, “Also called Danny” for another name, the words around the match for a line, and “Your notes: …” for a note. [Memories](memories.md#bridge-commands) explains the command.
+
 Choosing a hit opens it:
 
 - A journal hit opens the Journal tab with that entry.
 - A conversation hit opens the Chat tab with that conversation. If the hit has a `seq`, Chat scrolls to the matching message, and a title-only hit opens it without scrolling. A hit in the chat that is already open scrolls to its message without reading the chat again.
-- A memory hit opens the Memories screen, in the Chat tab. A profile or fact hit opens About you, and an event hit opens Topics. The screen has no row for a fact or an event, so the hit opens the tab and nothing more.
+- A memory hit opens the Memories screen, in the Chat tab. A hit on About you opens the About you tab, and a hit on a topic opens that topic’s pane on the Topics tab, at `#/memories/topics/<id>`.
 
 ## Streaming a turn
 

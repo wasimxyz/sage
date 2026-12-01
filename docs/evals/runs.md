@@ -21,7 +21,7 @@ A unit is one person under one Dream snapshot. For each unit, the runner:
 1. Makes a throwaway data directory and copies in the Dream snapshot when the cache has one.
 2. Starts Sage there. Sage starts its own Ollama on `127.0.0.1:11436`, because it is not in an app bundle.
 3. On a cache miss, seeds the person’s entries through the bridge with `agent/scripts/seed-dataset.ts`, waits for Dream, and saves the snapshot.
-4. Runs the person pass: extraction, summaries, retrieval, and Dream accuracy when the sweep names it.
+4. Runs the person pass: summaries, retrieval, and Dream accuracy when the sweep names it.
 5. Starts a Chat server for each Chat prompt. For each setup, it loads the chat model, runs the chat pass, and hands the grade pass to a background pool.
 6. Stops Sage, copies its log and manifest to `agent/evals/reports/`, and waits for its Ollama to exit.
 
@@ -87,7 +87,7 @@ The Dream accuracy grades are kept in the same folder, as [The grade cache](drea
 
 Packaged builds leave memory off, so the runner builds Sage once for each `memory` value in the sweep. `default.yaml` runs both, and `smoke.yaml` runs memory on.
 
-- With memory off, Dream writes no facts, events, or profile, and Chat has no `facts__search_memories` tool. The extraction evals skip with “Memory is off in this setup”, and the report counts them as skipped.
+- With memory off, Dream writes no names or lines, and Chat has no `facts__search_memories` tool.
 - Summaries, retrieval, and Chat facts run with either build.
 - Each memory value has its own Dream snapshots. [Memories](../agent/memories.md) explains the feature.
 

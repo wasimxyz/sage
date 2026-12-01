@@ -90,7 +90,7 @@ test("makeItem defaults to the first repeat", () => {
 });
 
 test("personItemId has the same shape as the Chat item ids", () => {
-  assert.equal(personItemId("engaged", "fact", 2), "engaged/fact/2");
+  assert.equal(personItemId("engaged", "summary", 2), "engaged/summary/2");
   assert.equal(personItemId("grief", "retrieval", 1), "grief/retrieval/1");
 });
 

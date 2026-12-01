@@ -33,7 +33,7 @@ A removed command gets a test that says it is gone.
 - Because other tests run at the same time, a test never uses a fixed Keychain name, port, or path. The test rig takes its app id, which names its Keychain item, from `testRigAppId`.
 - `src/test_runner.zig` is a copy of Zig 0.16's default test runner. Copy it again when you bump Zig.
 - A new slot wrap or password hash uses `vault.kdf_params`. It is OWASP's settings, except in a test build, where it is the cheapest settings so the tests stay fast. Opening a slot or checking a password uses the settings stored with it, never `kdf_params`. `security-tests/argon2-shipping-settings.test.ts` checks that only `vault.zig` names `owasp_2id` or the test settings, and it lists each Argon2 call outside the tests. A new call fails it until you add the call there.
-- Memory (Facts and Events) is off in release builds. When you touch journal, Dream, chat, or memory code, also run `SAGE_MEMORY=true make test`.
+- Memory (topics and About you) is off in release builds. When you touch journal, Dream, chat, or memory code, also run `SAGE_MEMORY=true make test`.
 - Automation-only commands and env vars sit behind `build_options.automation`, with a test that a shipping build ignores them.
 - Background work stops when Sage locks. Every child process stops on quit, Ctrl-C, and crash, and frees its port.
 - Window code must not assume Sage is the active app. After an inactive launch, `keyWindow` is nil.

@@ -48,10 +48,6 @@ pub const min_chunk_score: f32 = 0.52;
 /// A chat message. 0.52 kept every right match in a small sample and dropped
 /// over half of the other messages.
 pub const min_chat_score: f32 = 0.52;
-/// A fact or an event. Their vectors carry no prefix, and neither do their
-/// queries. Measured on single summary sentences, 0.52 kept 97% of right
-/// matches and dropped two thirds of the others.
-pub const min_memory_score: f32 = 0.52;
 /// The recipe that made a summary vector. A summary stored with a lower
 /// `embed_version` has the right text and a vector that does not fit queries
 /// made now, so a search does not read it until it is embedded again. Raise
@@ -559,33 +555,6 @@ pub const builtin_agent_instructions: []const u8 = agent_instructions.text;
 pub const agent_user_instruction_key: []const u8 = "user";
 pub const agent_user_instruction_max_bytes: usize = 8 * 1024;
 
-pub const profile_recall_limit: i64 = 50;
-pub const user_memory_source: []const u8 = "user";
-
-pub const MemoryKind = enum {
-    event,
-    fact,
-    profile,
-
-    pub fn parse(name: []const u8) ?MemoryKind {
-        if (std.mem.eql(u8, name, "event")) return .event;
-        if (std.mem.eql(u8, name, "fact")) return .fact;
-        if (std.mem.eql(u8, name, "profile")) return .profile;
-        return null;
-    }
-};
-
-pub const MemorySaveInput = struct {
-    embedding: ?[]const f32 = null,
-    event: []const u8 = "",
-    fact: []const u8 = "",
-    id: ?i64 = null,
-    kind: MemoryKind,
-    model_name: []const u8,
-    occurred_at: []const u8 = "",
-    subject: []const u8 = "",
-};
-
 pub const DreamSource = enum {
     entry,
     conversation,
@@ -632,9 +601,9 @@ pub const ConversationText = struct {
     mentioned_on: []u8,
     /// The User and Sage messages, each labeled.
     text: []u8,
-    /// Only the User messages, labeled the same way. Memory extraction reads
-    /// this, so a fact Sage repeated from memory is not saved again with the
-    /// chat as its source.
+    /// Only the User messages, labeled the same way. Names and lines are read
+    /// from this, so a sentence Sage repeated from memory is not saved again with
+    /// the chat as its source.
     user_text: []u8,
     /// The local day of each User message, as spans of `user_text`: each ends where
     /// its message does. A message with no time takes `mentioned_on`. Caller frees
@@ -642,33 +611,6 @@ pub const ConversationText = struct {
     user_days: []topics_mod.DaySpan = &.{},
     recent: []u8,
     title_locked: bool = false,
-};
-
-pub const MemoryFact = struct {
-    fact: []const u8,
-    id: i64,
-    score: f32 = 0,
-    subject: []const u8 = "",
-};
-
-pub const MemoryEvent = struct {
-    event: []const u8,
-    id: i64,
-    occurred_at: []const u8,
-    score: f32,
-};
-
-pub const NewFact = struct {
-    embedding: ?[]const f32 = null,
-    fact: []const u8,
-    kind: []const u8,
-    subject: []const u8,
-};
-
-pub const NewEvent = struct {
-    embedding: []const f32,
-    event: []const u8,
-    occurred_at: []const u8,
 };
 
 pub const ChatDeleteResult = struct {
@@ -821,17 +763,6 @@ pub const Store = struct {
     fn decryptFromStorage(self: *Store, aad: []const u8, stored: []const u8) ![]u8 {
         if (self.vault) |v| return v.decryptField(self.allocator, aad, stored);
         return self.allocator.dupe(u8, stored);
-    }
-
-    fn decryptEventSourceTitle(self: *Store, source_type: []const u8, stored: []const u8) ![]u8 {
-        if (stored.len == 0) return self.allocator.dupe(u8, "");
-        if (std.mem.eql(u8, source_type, "entry")) {
-            return self.decryptFromStorage(vault_mod.aad_entry_title, stored);
-        }
-        if (std.mem.eql(u8, source_type, "conversation")) {
-            return self.decryptFromStorage(vault_mod.aad_chat_title, stored);
-        }
-        return self.allocator.dupe(u8, "");
     }
 
     pub fn list(self: *Store, output: []u8) ![]const u8 {
@@ -4466,304 +4397,6 @@ pub const Store = struct {
         if (outcome != .ok) return error.SqliteWriteFailed;
     }
 
-    /// Replace this source's unpinned facts and events and mark it dreamed,
-    /// in one transaction. Pinned and hidden rows stay. Profile facts whose
-    /// trimmed text already exists (ignoring case) on another source, or
-    /// earlier in this batch, are skipped. Extracted facts and events whose
-    /// text matches a remaining pinned or hidden row for this source
-    /// (current wording or origin_text) are skipped too. A missing source
-    /// inserts nothing, so an in-flight Dream cannot recreate memories
-    /// after the journal entry or chat is deleted.
-    pub fn commitDreamMemory(
-        self: *Store,
-        source: DreamSource,
-        source_id: i64,
-        facts: []const NewFact,
-        events: []const NewEvent,
-        model_name: []const u8,
-    ) !struct { facts: usize, events: usize } {
-        if (!try self.sourceExists(source, source_id)) {
-            return .{ .facts = 0, .events = 0 };
-        }
-        for (facts) |item| {
-            if (std.mem.eql(u8, item.kind, "fact") and (item.embedding == null or item.embedding.?.len == 0))
-                return error.InvalidEmbedding;
-        }
-        for (events) |item| {
-            if (item.embedding.len == 0) return error.InvalidEmbedding;
-        }
-
-        var arena = std.heap.ArenaAllocator.init(self.allocator);
-        defer arena.deinit();
-        const a = arena.allocator();
-
-        const existing_profile = try self.profileTextsExcluding(a, source, source_id);
-        const skip_profile = try self.pinnedSemanticSkipTexts(a, source, source_id, "profile");
-        const skip_facts = try self.pinnedSemanticSkipTexts(a, source, source_id, "fact");
-        const skip_events = try self.pinnedEventSkipTexts(a, source, source_id);
-
-        var kept_facts = std.ArrayList(NewFact).empty;
-        for (facts) |item| {
-            if (std.mem.eql(u8, item.kind, "profile") and
-                (profileTextSeen(existing_profile, kept_facts.items, item.fact) or
-                    memoryTextSeen(skip_profile, item.fact)))
-            {
-                continue;
-            }
-            if (std.mem.eql(u8, item.kind, "fact") and memoryTextSeen(skip_facts, item.fact)) {
-                continue;
-            }
-            try kept_facts.append(a, item);
-        }
-        var kept_events = std.ArrayList(NewEvent).empty;
-        for (events) |item| {
-            if (memoryTextSeen(skip_events, item.event)) continue;
-            try kept_events.append(a, item);
-        }
-
-        const relational = native_sdk.relational_store;
-        const statement_count = 3 + kept_facts.items.len + kept_events.items.len;
-        if (statement_count > relational.max_exec_statements) return error.TooManyChunks;
-
-        const statements = try a.alloc(relational.Statement, statement_count);
-        const source_name = source.sqlName();
-
-        const delete_fact_params = try a.alloc(relational.Value, 2);
-        delete_fact_params[0] = .{ .text = source_name };
-        delete_fact_params[1] = .{ .integer = source_id };
-        statements[0] = .{
-            .sql = "DELETE FROM semantic_fact WHERE source_type = ?1 AND source_id = ?2 AND pinned = 0;",
-            .params = delete_fact_params,
-        };
-        const delete_event_params = try a.alloc(relational.Value, 2);
-        delete_event_params[0] = .{ .text = source_name };
-        delete_event_params[1] = .{ .integer = source_id };
-        statements[1] = .{
-            .sql = "DELETE FROM episodic_event WHERE source_type = ?1 AND source_id = ?2 AND pinned = 0;",
-            .params = delete_event_params,
-        };
-
-        var next_fact_id = try self.maxTableId("semantic_fact") + 1;
-        var next_event_id = try self.maxTableId("episodic_event") + 1;
-        var at: usize = 2;
-        for (kept_facts.items) |item| {
-            var subject_aad: [80]u8 = undefined;
-            var fact_aad: [80]u8 = undefined;
-            const stored_subject = if (self.vault) |v|
-                try v.encryptField(a, vault_mod.aadSemanticSubject(&subject_aad, next_fact_id), item.subject)
-            else
-                item.subject;
-            const stored_fact = if (self.vault) |v|
-                try v.encryptField(a, vault_mod.aadSemanticFact(&fact_aad, next_fact_id), item.fact)
-            else
-                item.fact;
-            const params = try a.alloc(relational.Value, 8);
-            params[0] = .{ .integer = next_fact_id };
-            params[1] = .{ .text = item.kind };
-            params[2] = .{ .text = stored_subject };
-            params[3] = .{ .text = stored_fact };
-            params[4] = if (item.embedding) |vec|
-                .{ .blob = try encodeVector(a, vec) }
-            else
-                .null_value;
-            params[5] = .{ .text = source_name };
-            params[6] = .{ .integer = source_id };
-            params[7] = .{ .text = model_name };
-            statements[at] = .{
-                .sql = "INSERT INTO semantic_fact (id, kind, subject, fact, embedding, source_type, source_id, model, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, strftime('%Y-%m-%dT%H:%M:%fZ','now'));",
-                .params = params,
-            };
-            at += 1;
-            next_fact_id += 1;
-        }
-        for (kept_events.items) |item| {
-            var aad_buf: [80]u8 = undefined;
-            const stored_event = if (self.vault) |v|
-                try v.encryptField(a, vault_mod.aadEpisodicEvent(&aad_buf, next_event_id), item.event)
-            else
-                item.event;
-            const params = try a.alloc(relational.Value, 7);
-            params[0] = .{ .integer = next_event_id };
-            params[1] = .{ .text = stored_event };
-            params[2] = .{ .text = item.occurred_at };
-            params[3] = .{ .blob = try encodeVector(a, item.embedding) };
-            params[4] = .{ .text = source_name };
-            params[5] = .{ .integer = source_id };
-            params[6] = .{ .text = model_name };
-            statements[at] = .{
-                .sql = "INSERT INTO episodic_event (id, event, occurred_at, embedding, source_type, source_id, model, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, strftime('%Y-%m-%dT%H:%M:%fZ','now'));",
-                .params = params,
-            };
-            at += 1;
-            next_event_id += 1;
-        }
-
-        const mark_params = try a.alloc(relational.Value, 2);
-        mark_params[0] = .{ .text = source_name };
-        mark_params[1] = .{ .integer = source_id };
-        statements[at] = .{
-            .sql = "INSERT INTO dream_state (source_type, source_id, dreamed_at) VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ','now')) ON CONFLICT(source_type, source_id) DO UPDATE SET dreamed_at = excluded.dreamed_at;",
-            .params = mark_params,
-        };
-
-        const outcome = self.db.exec(statements);
-        if (outcome != .ok) return error.SqliteWriteFailed;
-        return .{ .facts = kept_facts.items.len, .events = kept_events.items.len };
-    }
-
-    fn profileTextsExcluding(
-        self: *Store,
-        allocator: std.mem.Allocator,
-        source: DreamSource,
-        source_id: i64,
-    ) ![][]const u8 {
-        var texts = std.ArrayList([]const u8).empty;
-        var last_id: i64 = 0;
-        var page_size: i64 = 32;
-        while (true) {
-            var rows = MemoryRows.init(self.allocator);
-            defer rows.deinit();
-            const outcome = self.db.query(
-                \\SELECT id, fact FROM semantic_fact
-                \\WHERE kind = 'profile' AND id > ?1
-                \\  AND NOT (source_type = ?2 AND source_id = ?3)
-                \\ORDER BY id
-                \\LIMIT ?4;
-            ,
-                &.{
-                    .{ .integer = last_id },
-                    .{ .text = source.sqlName() },
-                    .{ .integer = source_id },
-                    .{ .integer = page_size },
-                },
-                &rows,
-                MemoryRows.collect,
-            );
-            if (outcome == .rejected and page_size > 1) {
-                page_size = @max(1, @divTrunc(page_size, 2));
-                continue;
-            }
-            if (outcome != .ok) return error.SqliteQueryFailed;
-            if (rows.failed) return error.SqlitePageFailed;
-            if (rows.rows.items.len == 0) break;
-            for (rows.rows.items) |row| {
-                last_id = row.id;
-                var fact_aad: [80]u8 = undefined;
-                const fact = try self.decryptFromStorage(vault_mod.aadSemanticFact(&fact_aad, row.id), row.fact);
-                defer self.allocator.free(fact);
-                try texts.append(allocator, try allocator.dupe(u8, fact));
-            }
-        }
-        return texts.toOwnedSlice(allocator);
-    }
-
-    fn pinnedSemanticSkipTexts(
-        self: *Store,
-        allocator: std.mem.Allocator,
-        source: DreamSource,
-        source_id: i64,
-        kind: []const u8,
-    ) ![][]const u8 {
-        var texts = std.ArrayList([]const u8).empty;
-        var last_id: i64 = 0;
-        var page_size: i64 = 32;
-        while (true) {
-            var rows = MemoryRows.init(self.allocator);
-            defer rows.deinit();
-            const outcome = self.db.query(
-                \\SELECT id, fact, origin_text FROM semantic_fact
-                \\WHERE kind = ?1 AND source_type = ?2 AND source_id = ?3
-                \\  AND pinned = 1 AND id > ?4
-                \\ORDER BY id
-                \\LIMIT ?5;
-            ,
-                &.{
-                    .{ .text = kind },
-                    .{ .text = source.sqlName() },
-                    .{ .integer = source_id },
-                    .{ .integer = last_id },
-                    .{ .integer = page_size },
-                },
-                &rows,
-                MemoryRows.collect,
-            );
-            if (outcome == .rejected and page_size > 1) {
-                page_size = @max(1, @divTrunc(page_size, 2));
-                continue;
-            }
-            if (outcome != .ok) return error.SqliteQueryFailed;
-            if (rows.failed) return error.SqlitePageFailed;
-            if (rows.rows.items.len == 0) break;
-            for (rows.rows.items) |row| {
-                last_id = row.id;
-                try appendSkipText(self, allocator, &texts, vault_mod.aadSemanticFact, row.id, row.fact);
-                if (row.origin_text.len > 0) {
-                    try appendSkipText(self, allocator, &texts, vault_mod.aadSemanticOrigin, row.id, row.origin_text);
-                }
-            }
-        }
-        return texts.toOwnedSlice(allocator);
-    }
-
-    fn pinnedEventSkipTexts(
-        self: *Store,
-        allocator: std.mem.Allocator,
-        source: DreamSource,
-        source_id: i64,
-    ) ![][]const u8 {
-        var texts = std.ArrayList([]const u8).empty;
-        var last_id: i64 = 0;
-        var page_size: i64 = 32;
-        while (true) {
-            var rows = MemoryRows.init(self.allocator);
-            defer rows.deinit();
-            const outcome = self.db.query(
-                \\SELECT id, event AS fact, origin_text FROM episodic_event
-                \\WHERE source_type = ?1 AND source_id = ?2 AND pinned = 1 AND id > ?3
-                \\ORDER BY id
-                \\LIMIT ?4;
-            ,
-                &.{
-                    .{ .text = source.sqlName() },
-                    .{ .integer = source_id },
-                    .{ .integer = last_id },
-                    .{ .integer = page_size },
-                },
-                &rows,
-                MemoryRows.collect,
-            );
-            if (outcome == .rejected and page_size > 1) {
-                page_size = @max(1, @divTrunc(page_size, 2));
-                continue;
-            }
-            if (outcome != .ok) return error.SqliteQueryFailed;
-            if (rows.failed) return error.SqlitePageFailed;
-            if (rows.rows.items.len == 0) break;
-            for (rows.rows.items) |row| {
-                last_id = row.id;
-                try appendSkipText(self, allocator, &texts, vault_mod.aadEpisodicEvent, row.id, row.fact);
-                if (row.origin_text.len > 0) {
-                    try appendSkipText(self, allocator, &texts, vault_mod.aadEpisodicOrigin, row.id, row.origin_text);
-                }
-            }
-        }
-        return texts.toOwnedSlice(allocator);
-    }
-
-    fn appendSkipText(
-        self: *Store,
-        allocator: std.mem.Allocator,
-        texts: *std.ArrayList([]const u8),
-        comptime aadFn: fn ([]u8, i64) []u8,
-        id: i64,
-        stored: []const u8,
-    ) !void {
-        var aad_buf: [80]u8 = undefined;
-        const text = try self.decryptFromStorage(aadFn(&aad_buf, id), stored);
-        defer self.allocator.free(text);
-        try texts.append(allocator, try allocator.dupe(u8, text));
-    }
-
     pub fn sourceExists(self: *Store, source: DreamSource, source_id: i64) !bool {
         const sql = switch (source) {
             .entry => "SELECT id AS n FROM journal_entry WHERE id = ?1;",
@@ -5725,6 +5358,141 @@ pub const Store = struct {
 
     // --- What the Memories screen reads and writes ---
 
+    /// `memory.search`, for the search dialog's Memories tab: the topics a query
+    /// finds, as `{"hits":[{topicId, name, matched, excerpt, lastMentionedOn}]}`.
+    /// The query matches when it sits inside, ignoring case, a topic's name, one of
+    /// its other names, a line that is not hidden, or its note. A hidden topic never
+    /// matches. About you, id 0, matches on its lines and its note, and its name is
+    /// "About you". A topic answers once, by the first of those that matched, in the
+    /// order they are listed. `excerpt` is the name, the other name, or the words
+    /// around the match, and `lastMentionedOn` is null when no source mentions the
+    /// topic. Hits come best match first, and among equals the topic mentioned most
+    /// recently, up to `memory_search_max_hits`. It reads rows and nothing else: no
+    /// model and no vectors. A blank query has no hits.
+    pub fn memorySearch(self: *Store, payload: []const u8, output: []u8) ![]const u8 {
+        var string_buf: [4096]u8 = undefined;
+        var used: usize = 0;
+        const raw_query = jsonString(payload, "query", &string_buf, &used) orelse return error.InvalidRequest;
+        const query = std.mem.trim(u8, raw_query, " \t\r\n");
+        if (query.len == 0) {
+            var empty = std.Io.Writer.fixed(output);
+            try empty.writeAll("{\"hits\":[]}");
+            return empty.buffered();
+        }
+
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+
+        // Every topic that is not hidden, and About you, by id. A line, a note, or
+        // another name counts only for a topic that is in here.
+        var shown = std.AutoHashMapUnmanaged(i64, TopicSearchHit.Topic).empty;
+        try shown.put(a, 0, .{ .name = "About you", .last_mentioned_on = "" });
+        var found = std.AutoHashMapUnmanaged(i64, TopicSearchHit).empty;
+
+        var last_topic: i64 = 0;
+        while (true) {
+            var grid = try self.queryGrid(
+                "SELECT id, name, (SELECT max(mentioned_on) FROM topic_mention WHERE topic_mention.topic_id = topic.id) AS last_mentioned_on " ++
+                    "FROM topic WHERE hidden = 0 AND id > ?1 ORDER BY id LIMIT 256;",
+                &.{.{ .integer = last_topic }},
+            );
+            defer grid.deinit();
+            if (grid.len() == 0) break;
+            for (0..grid.len()) |row| {
+                const id = grid.int(row, "id");
+                last_topic = id;
+                var aad: [96]u8 = undefined;
+                const name = try self.openIn(a, vault_mod.aadTopicName(&aad, id), grid.text(row, "name"));
+                try shown.put(a, id, .{ .name = name, .last_mentioned_on = try a.dupe(u8, grid.text(row, "last_mentioned_on")) });
+                if (std.ascii.indexOfIgnoreCase(name, query) != null) try noteTopicSearchHit(a, &found, shown, id, .name, name, query);
+            }
+        }
+
+        var last_alias: i64 = 0;
+        while (true) {
+            var grid = try self.queryGrid(
+                "SELECT topic_alias.id AS id, topic_alias.topic_id AS topic_id, topic_alias.alias AS alias FROM topic_alias " ++
+                    "JOIN topic ON topic.id = topic_alias.topic_id WHERE topic.hidden = 0 AND topic_alias.id > ?1 ORDER BY topic_alias.id LIMIT 256;",
+                &.{.{ .integer = last_alias }},
+            );
+            defer grid.deinit();
+            if (grid.len() == 0) break;
+            for (0..grid.len()) |row| {
+                last_alias = grid.int(row, "id");
+                var aad: [96]u8 = undefined;
+                const alias = try self.openIn(a, vault_mod.aadTopicAlias(&aad, last_alias), grid.text(row, "alias"));
+                if (std.ascii.indexOfIgnoreCase(alias, query) != null) {
+                    try noteTopicSearchHit(a, &found, shown, grid.int(row, "topic_id"), .other_name, alias, query);
+                }
+            }
+        }
+
+        var last_line: i64 = 0;
+        while (true) {
+            // A line with no topic is on About you.
+            var grid = try self.queryGrid(
+                "SELECT l.id AS id, COALESCE(l.topic_id, 0) AS topic_id, l.text AS text FROM topic_line l " ++
+                    "WHERE l.hidden = 0 AND l.id > ?1 ORDER BY l.id LIMIT 64;",
+                &.{.{ .integer = last_line }},
+            );
+            defer grid.deinit();
+            if (grid.len() == 0) break;
+            for (0..grid.len()) |row| {
+                last_line = grid.int(row, "id");
+                var aad: [96]u8 = undefined;
+                const text = try self.openIn(a, vault_mod.aadTopicLineText(&aad, last_line), grid.text(row, "text"));
+                if (std.ascii.indexOfIgnoreCase(text, query) != null) {
+                    try noteTopicSearchHit(a, &found, shown, grid.int(row, "topic_id"), .line, text, query);
+                }
+            }
+        }
+
+        var last_note: i64 = -1;
+        while (true) {
+            var grid = try self.queryGrid(
+                "SELECT topic_id, note FROM topic_note WHERE topic_id > ?1 ORDER BY topic_id LIMIT 64;",
+                &.{.{ .integer = last_note }},
+            );
+            defer grid.deinit();
+            if (grid.len() == 0) break;
+            for (0..grid.len()) |row| {
+                const id = grid.int(row, "topic_id");
+                last_note = id;
+                if (!shown.contains(id)) continue;
+                var aad: [96]u8 = undefined;
+                const note = try self.openIn(a, vault_mod.aadTopicNote(&aad, id), grid.text(row, "note"));
+                if (std.ascii.indexOfIgnoreCase(note, query) != null) try noteTopicSearchHit(a, &found, shown, id, .note, note, query);
+            }
+        }
+
+        var hits = std.ArrayList(TopicSearchHit).empty;
+        var values = found.valueIterator();
+        while (values.next()) |hit| try hits.append(a, hit.*);
+        std.mem.sort(TopicSearchHit, hits.items, {}, TopicSearchHit.better);
+
+        var writer = std.Io.Writer.fixed(output);
+        try writer.writeAll("{\"hits\":[");
+        for (hits.items[0..@min(hits.items.len, memory_search_max_hits)], 0..) |hit, index| {
+            if (index > 0) try writer.writeAll(",");
+            try writer.print("{{\"topicId\":{d},\"name\":", .{hit.topic_id});
+            try writeJsonStringStreaming(&writer, hit.name);
+            try writer.writeAll(",\"matched\":");
+            try writeJsonStringStreaming(&writer, hit.matched.jsonName());
+            try writer.writeAll(",\"excerpt\":");
+            try writeJsonStringStreaming(&writer, hit.excerpt);
+            try writer.writeAll(",\"lastMentionedOn\":");
+            if (hit.last_mentioned_on.len == 0) {
+                try writer.writeAll("null");
+            } else {
+                try writeJsonStringStreaming(&writer, hit.last_mentioned_on);
+            }
+            try writer.writeByte('}');
+        }
+        try writer.writeAll("]}");
+        return writer.buffered();
+    }
+
     /// `memory.topics`: every topic, hidden ones too, newest mention first. It
     /// stops before the answer would not fit, and says `truncated`.
     pub fn topicsList(self: *Store, output: []u8) ![]const u8 {
@@ -6628,695 +6396,6 @@ pub const Store = struct {
             .user_text = try user_out.toOwnedSlice(self.allocator),
             .user_days = try spans.toOwnedSlice(self.allocator),
         };
-    }
-
-    pub fn listProfile(self: *Store, limit: i64, writer: *std.Io.Writer) !void {
-        const take: i64 = @max(@min(limit, profile_recall_limit), 1);
-        var rows = MemoryRows.init(self.allocator);
-        defer rows.deinit();
-        const outcome = self.db.query(
-            "SELECT id, subject, fact, source_type, source_id FROM semantic_fact WHERE kind = 'profile' AND hidden = 0 ORDER BY id DESC LIMIT ?1;",
-            &.{.{ .integer = take }},
-            &rows,
-            MemoryRows.collect,
-        );
-        if (outcome != .ok) return error.SqliteQueryFailed;
-        if (rows.failed) return error.SqlitePageFailed;
-
-        try writer.writeAll("{\"facts\":[");
-        for (rows.rows.items, 0..) |row, index| {
-            if (index > 0) try writer.writeAll(",");
-            var subject_aad: [80]u8 = undefined;
-            var fact_aad: [80]u8 = undefined;
-            const subject = try self.decryptFromStorage(vault_mod.aadSemanticSubject(&subject_aad, row.id), row.subject);
-            defer self.allocator.free(subject);
-            const fact = try self.decryptFromStorage(vault_mod.aadSemanticFact(&fact_aad, row.id), row.fact);
-            defer self.allocator.free(fact);
-            try writer.writeAll("{\"id\":");
-            try writer.print("{d}", .{row.id});
-            try writer.writeAll(",\"subject\":");
-            try writeJsonStringStreaming(writer, subject);
-            try writer.writeAll(",\"fact\":");
-            try writeJsonStringStreaming(writer, fact);
-            try writeMemorySource(writer, row.source_type, row.source_id);
-            try writer.writeByte('}');
-        }
-        try writer.writeAll("]}");
-    }
-
-    pub fn semanticSearchFacts(self: *Store, query_vector: []const f32, limit: i64, writer: *std.Io.Writer) !void {
-        const take: usize = @intCast(@max(@min(limit, 25), 1));
-        var arena = std.heap.ArenaAllocator.init(self.allocator);
-        defer arena.deinit();
-        const a = arena.allocator();
-
-        var hits = std.ArrayList(MemoryHit).empty;
-        var below_cutoff: i64 = 0;
-        var last_id: i64 = 0;
-        var page_size: i64 = 32;
-        while (true) {
-            var rows = MemoryRows.init(self.allocator);
-            defer rows.deinit();
-            const outcome = self.db.query(
-                \\SELECT id, subject, fact, embedding, source_type, source_id
-                \\FROM semantic_fact
-                \\WHERE kind = 'fact' AND hidden = 0 AND id > ?1
-                \\ORDER BY id
-                \\LIMIT ?2;
-            ,
-                &.{ .{ .integer = last_id }, .{ .integer = page_size } },
-                &rows,
-                MemoryRows.collect,
-            );
-            if (outcome == .rejected and page_size > 1) {
-                page_size = @max(1, @divTrunc(page_size, 2));
-                continue;
-            }
-            if (outcome != .ok) return error.SqliteQueryFailed;
-            if (rows.failed) return error.SqlitePageFailed;
-            if (rows.rows.items.len == 0) break;
-            for (rows.rows.items) |row| {
-                last_id = row.id;
-                if (row.embedding.len == 0) continue;
-                const vec = decodeVectorAlloc(a, row.embedding) catch |err| switch (err) {
-                    error.InvalidEmbedding => continue,
-                    else => |e| return e,
-                };
-                if (vec.len != query_vector.len) continue;
-                const score = cosineSimilarity(query_vector, vec);
-                if (score < min_memory_score) {
-                    below_cutoff += 1;
-                    continue;
-                }
-                var subject_aad: [80]u8 = undefined;
-                var fact_aad: [80]u8 = undefined;
-                const subject = try self.decryptFromStorage(vault_mod.aadSemanticSubject(&subject_aad, row.id), row.subject);
-                defer self.allocator.free(subject);
-                const fact = try self.decryptFromStorage(vault_mod.aadSemanticFact(&fact_aad, row.id), row.fact);
-                defer self.allocator.free(fact);
-                try hits.append(a, .{
-                    .date = "",
-                    .id = row.id,
-                    .score = score,
-                    .source_id = row.source_id,
-                    .source_type = try a.dupe(u8, row.source_type),
-                    .subject = try a.dupe(u8, subject),
-                    .text = try a.dupe(u8, fact),
-                });
-            }
-        }
-
-        std.mem.sort(MemoryHit, hits.items, {}, MemoryHit.higherScore);
-        try writer.writeAll("{\"results\":[");
-        const count = @min(hits.items.len, take);
-        for (hits.items[0..count], 0..) |hit, index| {
-            if (index > 0) try writer.writeAll(",");
-            try writer.writeAll("{\"id\":");
-            try writer.print("{d}", .{hit.id});
-            try writer.writeAll(",\"subject\":");
-            try writeJsonStringStreaming(writer, hit.subject);
-            try writer.writeAll(",\"fact\":");
-            try writeJsonStringStreaming(writer, hit.text);
-            try writer.writeAll(",\"score\":");
-            try writer.print("{d:.4}", .{hit.score});
-            try writeMemorySource(writer, hit.source_type, hit.source_id);
-            try writer.writeByte('}');
-        }
-        try writer.print("],\"belowCutoff\":{d}}}", .{below_cutoff});
-    }
-
-    pub fn semanticSearchEvents(self: *Store, query_vector: []const f32, limit: i64, writer: *std.Io.Writer) !void {
-        const take: usize = @intCast(@max(@min(limit, 25), 1));
-        var arena = std.heap.ArenaAllocator.init(self.allocator);
-        defer arena.deinit();
-        const a = arena.allocator();
-
-        var hits = std.ArrayList(MemoryHit).empty;
-        var below_cutoff: i64 = 0;
-        var last_id: i64 = 0;
-        var page_size: i64 = 32;
-        while (true) {
-            var rows = MemoryRows.init(self.allocator);
-            defer rows.deinit();
-            const outcome = self.db.query(
-                \\SELECT id, event AS fact, occurred_at, embedding, source_type, source_id
-                \\FROM episodic_event
-                \\WHERE hidden = 0 AND id > ?1
-                \\ORDER BY id
-                \\LIMIT ?2;
-            ,
-                &.{ .{ .integer = last_id }, .{ .integer = page_size } },
-                &rows,
-                MemoryRows.collect,
-            );
-            if (outcome == .rejected and page_size > 1) {
-                page_size = @max(1, @divTrunc(page_size, 2));
-                continue;
-            }
-            if (outcome != .ok) return error.SqliteQueryFailed;
-            if (rows.failed) return error.SqlitePageFailed;
-            if (rows.rows.items.len == 0) break;
-            for (rows.rows.items) |row| {
-                last_id = row.id;
-                const vec = decodeVectorAlloc(a, row.embedding) catch |err| switch (err) {
-                    error.InvalidEmbedding => continue,
-                    else => |e| return e,
-                };
-                if (vec.len != query_vector.len) continue;
-                const score = cosineSimilarity(query_vector, vec);
-                if (score < min_memory_score) {
-                    below_cutoff += 1;
-                    continue;
-                }
-                var aad_buf: [80]u8 = undefined;
-                const event_text = try self.decryptFromStorage(vault_mod.aadEpisodicEvent(&aad_buf, row.id), row.fact);
-                defer self.allocator.free(event_text);
-                try hits.append(a, .{
-                    .date = try a.dupe(u8, row.occurred_at),
-                    .id = row.id,
-                    .score = score,
-                    .source_id = row.source_id,
-                    .source_type = try a.dupe(u8, row.source_type),
-                    .subject = "",
-                    .text = try a.dupe(u8, event_text),
-                });
-            }
-        }
-
-        std.mem.sort(MemoryHit, hits.items, {}, MemoryHit.higherScore);
-        try writer.writeAll("{\"results\":[");
-        const count = @min(hits.items.len, take);
-        for (hits.items[0..count], 0..) |hit, index| {
-            if (index > 0) try writer.writeAll(",");
-            try writer.writeAll("{\"id\":");
-            try writer.print("{d}", .{hit.id});
-            try writer.writeAll(",\"event\":");
-            try writeJsonStringStreaming(writer, hit.text);
-            try writer.writeAll(",\"occurredAt\":");
-            try writeJsonStringStreaming(writer, hit.date);
-            try writer.writeAll(",\"score\":");
-            try writer.print("{d:.4}", .{hit.score});
-            try writeMemorySource(writer, hit.source_type, hit.source_id);
-            try writer.writeByte('}');
-        }
-        try writer.print("],\"belowCutoff\":{d}}}", .{below_cutoff});
-    }
-
-    pub fn listMemories(self: *Store, output: []u8) ![]const u8 {
-        var arena = std.heap.ArenaAllocator.init(self.allocator);
-        defer arena.deinit();
-        const a = arena.allocator();
-        const profile = try self.collectSemanticList(a, "profile");
-        const facts = try self.collectSemanticList(a, "fact");
-        const events = try self.collectEventList(a);
-
-        var writer = std.Io.Writer.fixed(output);
-        try writer.writeAll("{\"profile\":[");
-        try writeMemoryList(&writer, profile, .profile);
-        try writer.writeAll("],\"facts\":[");
-        try writeMemoryList(&writer, facts, .fact);
-        try writer.writeAll("],\"events\":[");
-        try writeMemoryList(&writer, events, .event);
-        try writer.writeAll("]}");
-        return writer.buffered();
-    }
-
-    pub fn memorySearch(self: *Store, payload: []const u8, output: []u8) ![]const u8 {
-        var string_buf: [4096]u8 = undefined;
-        var used: usize = 0;
-        const query = jsonString(payload, "query", &string_buf, &used) orelse return error.InvalidRequest;
-        if (query.len == 0) {
-            var empty = std.Io.Writer.fixed(output);
-            try empty.writeAll("{\"hits\":[]}");
-            return empty.buffered();
-        }
-
-        var arena = std.heap.ArenaAllocator.init(self.allocator);
-        defer arena.deinit();
-        const a = arena.allocator();
-
-        var matches: std.ArrayList(MemorySearchMatch) = .empty;
-        try appendMemorySearchHits(a, &matches, try self.collectSemanticList(a, "profile"), .profile, query);
-        try appendMemorySearchHits(a, &matches, try self.collectSemanticList(a, "fact"), .fact, query);
-        try appendMemorySearchHits(a, &matches, try self.collectEventList(a), .event, query);
-        std.mem.sort(MemorySearchMatch, matches.items, {}, MemorySearchMatch.newerFirst);
-
-        var writer = std.Io.Writer.fixed(output);
-        try writer.writeAll("{\"hits\":[");
-        for (matches.items[0..@min(matches.items.len, memory_search_max_hits)], 0..) |match, index| {
-            if (index > 0) try writer.writeAll(",");
-            try writeMemorySearchHit(&writer, match);
-        }
-        try writer.writeAll("]}");
-        return writer.buffered();
-    }
-
-    pub fn saveMemory(self: *Store, input: MemorySaveInput) !i64 {
-        const fact = std.mem.trim(u8, input.fact, " \t\r\n");
-        const event = std.mem.trim(u8, input.event, " \t\r\n");
-        const subject = std.mem.trim(u8, input.subject, " \t\r\n");
-        const occurred_at = std.mem.trim(u8, input.occurred_at, " \t\r\n");
-        switch (input.kind) {
-            .profile => {
-                if (fact.len == 0) return error.InvalidRequest;
-                if (input.embedding != null) return error.InvalidRequest;
-            },
-            .fact => {
-                if (subject.len == 0 or fact.len == 0) return error.InvalidRequest;
-                if (input.embedding == null or input.embedding.?.len == 0) return error.InvalidEmbedding;
-            },
-            .event => {
-                if (event.len == 0) return error.InvalidRequest;
-                if (input.embedding == null or input.embedding.?.len == 0) return error.InvalidEmbedding;
-            },
-        }
-
-        var arena = std.heap.ArenaAllocator.init(self.allocator);
-        defer arena.deinit();
-        const a = arena.allocator();
-        return switch (input.kind) {
-            .event => self.writeEventMemory(a, input, event, occurred_at),
-            .fact => self.writeSemanticMemory(a, input, "fact", subject, fact),
-            .profile => self.writeSemanticMemory(
-                a,
-                input,
-                "profile",
-                if (subject.len == 0) "user" else subject,
-                fact,
-            ),
-        };
-    }
-
-    pub fn deleteMemory(self: *Store, kind: MemoryKind, id: i64) !void {
-        var arena = std.heap.ArenaAllocator.init(self.allocator);
-        defer arena.deinit();
-        const a = arena.allocator();
-        switch (kind) {
-            .event => {
-                const existing = try self.loadEventMemory(a, id) orelse return error.NotFound;
-                if (std.mem.eql(u8, existing.source_type, user_memory_source)) {
-                    const outcome = self.db.exec(&.{.{
-                        .sql = "DELETE FROM episodic_event WHERE id = ?1;",
-                        .params = &.{.{ .integer = id }},
-                    }});
-                    if (outcome != .ok) return error.SqliteWriteFailed;
-                    return;
-                }
-                const origin = if (existing.origin_text.len > 0) existing.origin_text else existing.text;
-                try self.hideEventMemory(a, existing.id, origin);
-            },
-            .fact, .profile => {
-                const expected: []const u8 = if (kind == .profile) "profile" else "fact";
-                const existing = try self.loadSemanticMemory(a, id) orelse return error.NotFound;
-                if (!std.mem.eql(u8, existing.kind, expected)) return error.NotFound;
-                if (std.mem.eql(u8, existing.source_type, user_memory_source)) {
-                    const outcome = self.db.exec(&.{.{
-                        .sql = "DELETE FROM semantic_fact WHERE id = ?1;",
-                        .params = &.{.{ .integer = id }},
-                    }});
-                    if (outcome != .ok) return error.SqliteWriteFailed;
-                    return;
-                }
-                const origin = if (existing.origin_text.len > 0) existing.origin_text else existing.fact;
-                try self.hideSemanticMemory(a, existing.id, origin);
-            },
-        }
-    }
-
-    fn collectSemanticList(self: *Store, arena: std.mem.Allocator, kind: []const u8) ![]MemoryListItem {
-        var items = std.ArrayList(MemoryListItem).empty;
-        var last_id: i64 = 0;
-        var page_size: i64 = 32;
-        while (true) {
-            var rows = MemoryRows.init(self.allocator);
-            defer rows.deinit();
-            const outcome = self.db.query(
-                \\SELECT id, subject, fact, updated_at, pinned, source_type, source_id
-                \\FROM semantic_fact
-                \\WHERE kind = ?1 AND hidden = 0 AND id > ?2
-                \\ORDER BY id
-                \\LIMIT ?3;
-            ,
-                &.{ .{ .text = kind }, .{ .integer = last_id }, .{ .integer = page_size } },
-                &rows,
-                MemoryRows.collect,
-            );
-            if (outcome == .rejected and page_size > 1) {
-                page_size = @max(1, @divTrunc(page_size, 2));
-                continue;
-            }
-            if (outcome != .ok) return error.SqliteQueryFailed;
-            if (rows.failed) return error.SqlitePageFailed;
-            if (rows.rows.items.len == 0) break;
-            for (rows.rows.items) |row| {
-                last_id = row.id;
-                var subject_aad: [80]u8 = undefined;
-                var fact_aad: [80]u8 = undefined;
-                const subject = try self.decryptFromStorage(vault_mod.aadSemanticSubject(&subject_aad, row.id), row.subject);
-                defer self.allocator.free(subject);
-                const fact = try self.decryptFromStorage(vault_mod.aadSemanticFact(&fact_aad, row.id), row.fact);
-                defer self.allocator.free(fact);
-                try items.append(arena, .{
-                    .id = row.id,
-                    .pinned = row.pinned != 0,
-                    .source_id = row.source_id,
-                    .source_type = try arena.dupe(u8, row.source_type),
-                    .subject = try arena.dupe(u8, subject),
-                    .text = try arena.dupe(u8, fact),
-                    .updated_at = try arena.dupe(u8, row.updated_at),
-                });
-            }
-        }
-        std.mem.sort(MemoryListItem, items.items, {}, MemoryListItem.newerFirst);
-        return items.items;
-    }
-
-    fn collectEventList(self: *Store, arena: std.mem.Allocator) ![]MemoryListItem {
-        var items = std.ArrayList(MemoryListItem).empty;
-        var last_id: i64 = 0;
-        var page_size: i64 = 32;
-        while (true) {
-            var rows = MemoryRows.init(self.allocator);
-            defer rows.deinit();
-            const outcome = self.db.query(
-                \\SELECT episodic_event.id,
-                \\       episodic_event.event AS fact,
-                \\       episodic_event.occurred_at,
-                \\       episodic_event.updated_at,
-                \\       episodic_event.pinned,
-                \\       episodic_event.source_type,
-                \\       episodic_event.source_id,
-                \\       CASE
-                \\         WHEN episodic_event.source_type = 'entry' THEN journal_entry.title
-                \\         WHEN episodic_event.source_type = 'conversation' THEN chat_conversation.title
-                \\         ELSE ''
-                \\       END AS source_title
-                \\FROM episodic_event
-                \\LEFT JOIN journal_entry
-                \\  ON episodic_event.source_type = 'entry'
-                \\ AND episodic_event.source_id = journal_entry.id
-                \\LEFT JOIN chat_conversation
-                \\  ON episodic_event.source_type = 'conversation'
-                \\ AND episodic_event.source_id = chat_conversation.id
-                \\WHERE episodic_event.hidden = 0 AND episodic_event.id > ?1
-                \\ORDER BY episodic_event.id
-                \\LIMIT ?2;
-            ,
-                &.{ .{ .integer = last_id }, .{ .integer = page_size } },
-                &rows,
-                MemoryRows.collect,
-            );
-            if (outcome == .rejected and page_size > 1) {
-                page_size = @max(1, @divTrunc(page_size, 2));
-                continue;
-            }
-            if (outcome != .ok) return error.SqliteQueryFailed;
-            if (rows.failed) return error.SqlitePageFailed;
-            if (rows.rows.items.len == 0) break;
-            for (rows.rows.items) |row| {
-                last_id = row.id;
-                var aad_buf: [80]u8 = undefined;
-                const event_text = try self.decryptFromStorage(vault_mod.aadEpisodicEvent(&aad_buf, row.id), row.fact);
-                defer self.allocator.free(event_text);
-                const source_title = try self.decryptEventSourceTitle(row.source_type, row.source_title);
-                defer self.allocator.free(source_title);
-                try items.append(arena, .{
-                    .id = row.id,
-                    .occurred_at = try arena.dupe(u8, row.occurred_at),
-                    .pinned = row.pinned != 0,
-                    .source_id = row.source_id,
-                    .source_title = try arena.dupe(u8, source_title),
-                    .source_type = try arena.dupe(u8, row.source_type),
-                    .text = try arena.dupe(u8, event_text),
-                    .updated_at = try arena.dupe(u8, row.updated_at),
-                });
-            }
-        }
-        std.mem.sort(MemoryListItem, items.items, {}, MemoryListItem.laterEventFirst);
-        return items.items;
-    }
-
-    fn writeSemanticMemory(
-        self: *Store,
-        arena: std.mem.Allocator,
-        input: MemorySaveInput,
-        kind: []const u8,
-        subject: []const u8,
-        fact: []const u8,
-    ) !i64 {
-        if (input.id) |id| {
-            const existing = try self.loadSemanticMemory(arena, id) orelse return error.NotFound;
-            if (!std.mem.eql(u8, existing.kind, kind)) return error.NotFound;
-            const origin = if (existing.origin_text.len > 0) existing.origin_text else existing.fact;
-            try self.updateSemanticMemory(arena, id, subject, fact, origin, input.embedding, input.model_name);
-            return id;
-        }
-        const id = try self.maxTableId("semantic_fact") + 1;
-        var subject_aad: [80]u8 = undefined;
-        var fact_aad: [80]u8 = undefined;
-        const stored_subject = if (self.vault) |v|
-            try v.encryptField(arena, vault_mod.aadSemanticSubject(&subject_aad, id), subject)
-        else
-            subject;
-        const stored_fact = if (self.vault) |v|
-            try v.encryptField(arena, vault_mod.aadSemanticFact(&fact_aad, id), fact)
-        else
-            fact;
-        const params = try arena.alloc(native_sdk.relational_store.Value, 8);
-        params[0] = .{ .integer = id };
-        params[1] = .{ .text = kind };
-        params[2] = .{ .text = stored_subject };
-        params[3] = .{ .text = stored_fact };
-        params[4] = if (input.embedding) |vec|
-            .{ .blob = try encodeVector(arena, vec) }
-        else
-            .null_value;
-        params[5] = .{ .text = user_memory_source };
-        params[6] = .{ .integer = 0 };
-        params[7] = .{ .text = input.model_name };
-        const outcome = self.db.exec(&.{.{
-            .sql = "INSERT INTO semantic_fact (id, kind, subject, fact, embedding, source_type, source_id, model, pinned, hidden, origin_text, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, 0, '', strftime('%Y-%m-%dT%H:%M:%fZ','now'));",
-            .params = params,
-        }});
-        if (outcome != .ok) return error.SqliteWriteFailed;
-        return id;
-    }
-
-    fn writeEventMemory(
-        self: *Store,
-        arena: std.mem.Allocator,
-        input: MemorySaveInput,
-        event: []const u8,
-        occurred_at: []const u8,
-    ) !i64 {
-        const embedding = input.embedding orelse return error.InvalidEmbedding;
-        if (input.id) |id| {
-            const existing = try self.loadEventMemory(arena, id) orelse return error.NotFound;
-            const origin = if (existing.origin_text.len > 0) existing.origin_text else existing.text;
-            try self.updateEventMemory(arena, id, event, occurred_at, origin, embedding, input.model_name);
-            return id;
-        }
-        const id = try self.maxTableId("episodic_event") + 1;
-        var aad_buf: [80]u8 = undefined;
-        const stored_event = if (self.vault) |v|
-            try v.encryptField(arena, vault_mod.aadEpisodicEvent(&aad_buf, id), event)
-        else
-            event;
-        const params = try arena.alloc(native_sdk.relational_store.Value, 7);
-        params[0] = .{ .integer = id };
-        params[1] = .{ .text = stored_event };
-        params[2] = .{ .text = occurred_at };
-        params[3] = .{ .blob = try encodeVector(arena, embedding) };
-        params[4] = .{ .text = user_memory_source };
-        params[5] = .{ .integer = 0 };
-        params[6] = .{ .text = input.model_name };
-        const outcome = self.db.exec(&.{.{
-            .sql = "INSERT INTO episodic_event (id, event, occurred_at, embedding, source_type, source_id, model, pinned, hidden, origin_text, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, 0, '', strftime('%Y-%m-%dT%H:%M:%fZ','now'));",
-            .params = params,
-        }});
-        if (outcome != .ok) return error.SqliteWriteFailed;
-        return id;
-    }
-
-    fn updateSemanticMemory(
-        self: *Store,
-        arena: std.mem.Allocator,
-        id: i64,
-        subject: []const u8,
-        fact: []const u8,
-        origin: []const u8,
-        embedding: ?[]const f32,
-        model_name: []const u8,
-    ) !void {
-        var subject_aad: [80]u8 = undefined;
-        var fact_aad: [80]u8 = undefined;
-        var origin_aad: [80]u8 = undefined;
-        const stored_subject = if (self.vault) |v|
-            try v.encryptField(arena, vault_mod.aadSemanticSubject(&subject_aad, id), subject)
-        else
-            subject;
-        const stored_fact = if (self.vault) |v|
-            try v.encryptField(arena, vault_mod.aadSemanticFact(&fact_aad, id), fact)
-        else
-            fact;
-        const stored_origin = try encryptOrigin(self, arena, vault_mod.aadSemanticOrigin(&origin_aad, id), origin);
-        const outcome = if (embedding) |vec| blk: {
-            const params = try arena.alloc(native_sdk.relational_store.Value, 6);
-            params[0] = .{ .text = stored_subject };
-            params[1] = .{ .text = stored_fact };
-            params[2] = .{ .text = stored_origin };
-            params[3] = .{ .blob = try encodeVector(arena, vec) };
-            params[4] = .{ .text = model_name };
-            params[5] = .{ .integer = id };
-            break :blk self.db.exec(&.{.{
-                .sql = "UPDATE semantic_fact SET subject = ?1, fact = ?2, origin_text = ?3, embedding = ?4, model = ?5, pinned = 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?6;",
-                .params = params,
-            }});
-        } else blk: {
-            const params = try arena.alloc(native_sdk.relational_store.Value, 4);
-            params[0] = .{ .text = stored_subject };
-            params[1] = .{ .text = stored_fact };
-            params[2] = .{ .text = stored_origin };
-            params[3] = .{ .integer = id };
-            break :blk self.db.exec(&.{.{
-                .sql = "UPDATE semantic_fact SET subject = ?1, fact = ?2, origin_text = ?3, pinned = 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?4;",
-                .params = params,
-            }});
-        };
-        if (outcome != .ok) return error.SqliteWriteFailed;
-    }
-
-    fn updateEventMemory(
-        self: *Store,
-        arena: std.mem.Allocator,
-        id: i64,
-        event: []const u8,
-        occurred_at: []const u8,
-        origin: []const u8,
-        embedding: []const f32,
-        model_name: []const u8,
-    ) !void {
-        var event_aad: [80]u8 = undefined;
-        var origin_aad: [80]u8 = undefined;
-        const stored_event = if (self.vault) |v|
-            try v.encryptField(arena, vault_mod.aadEpisodicEvent(&event_aad, id), event)
-        else
-            event;
-        const stored_origin = try encryptOrigin(self, arena, vault_mod.aadEpisodicOrigin(&origin_aad, id), origin);
-        const params = try arena.alloc(native_sdk.relational_store.Value, 6);
-        params[0] = .{ .text = stored_event };
-        params[1] = .{ .text = occurred_at };
-        params[2] = .{ .text = stored_origin };
-        params[3] = .{ .blob = try encodeVector(arena, embedding) };
-        params[4] = .{ .text = model_name };
-        params[5] = .{ .integer = id };
-        const outcome = self.db.exec(&.{.{
-            .sql = "UPDATE episodic_event SET event = ?1, occurred_at = ?2, origin_text = ?3, embedding = ?4, model = ?5, pinned = 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?6;",
-            .params = params,
-        }});
-        if (outcome != .ok) return error.SqliteWriteFailed;
-    }
-
-    fn hideSemanticMemory(self: *Store, arena: std.mem.Allocator, id: i64, origin: []const u8) !void {
-        var origin_aad: [80]u8 = undefined;
-        const stored_origin = try encryptOrigin(self, arena, vault_mod.aadSemanticOrigin(&origin_aad, id), origin);
-        const outcome = self.db.exec(&.{.{
-            .sql = "UPDATE semantic_fact SET pinned = 1, hidden = 1, origin_text = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?2;",
-            .params = &.{ .{ .text = stored_origin }, .{ .integer = id } },
-        }});
-        if (outcome != .ok) return error.SqliteWriteFailed;
-    }
-
-    fn hideEventMemory(self: *Store, arena: std.mem.Allocator, id: i64, origin: []const u8) !void {
-        var origin_aad: [80]u8 = undefined;
-        const stored_origin = try encryptOrigin(self, arena, vault_mod.aadEpisodicOrigin(&origin_aad, id), origin);
-        const outcome = self.db.exec(&.{.{
-            .sql = "UPDATE episodic_event SET pinned = 1, hidden = 1, origin_text = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?2;",
-            .params = &.{ .{ .text = stored_origin }, .{ .integer = id } },
-        }});
-        if (outcome != .ok) return error.SqliteWriteFailed;
-    }
-
-    fn loadSemanticMemory(self: *Store, arena: std.mem.Allocator, id: i64) !?LoadedSemantic {
-        var rows = MemoryRows.init(self.allocator);
-        defer rows.deinit();
-        const outcome = self.db.query(
-            "SELECT id, kind, subject, fact, origin_text, source_type, source_id, pinned, hidden FROM semantic_fact WHERE id = ?1;",
-            &.{.{ .integer = id }},
-            &rows,
-            MemoryRows.collect,
-        );
-        if (outcome != .ok) return error.SqliteQueryFailed;
-        if (rows.failed) return error.SqlitePageFailed;
-        if (rows.rows.items.len == 0) return null;
-        const row = rows.rows.items[0];
-        var subject_aad: [80]u8 = undefined;
-        var fact_aad: [80]u8 = undefined;
-        var origin_aad: [80]u8 = undefined;
-        const subject = try self.decryptFromStorage(vault_mod.aadSemanticSubject(&subject_aad, row.id), row.subject);
-        defer self.allocator.free(subject);
-        const fact = try self.decryptFromStorage(vault_mod.aadSemanticFact(&fact_aad, row.id), row.fact);
-        defer self.allocator.free(fact);
-        const origin = if (row.origin_text.len == 0)
-            ""
-        else blk: {
-            const decrypted = try self.decryptFromStorage(vault_mod.aadSemanticOrigin(&origin_aad, row.id), row.origin_text);
-            defer self.allocator.free(decrypted);
-            break :blk try arena.dupe(u8, decrypted);
-        };
-        return .{
-            .fact = try arena.dupe(u8, fact),
-            .hidden = row.hidden,
-            .id = row.id,
-            .kind = try arena.dupe(u8, row.kind),
-            .origin_text = origin,
-            .pinned = row.pinned,
-            .source_id = row.source_id,
-            .source_type = try arena.dupe(u8, row.source_type),
-            .subject = try arena.dupe(u8, subject),
-        };
-    }
-
-    fn loadEventMemory(self: *Store, arena: std.mem.Allocator, id: i64) !?LoadedEvent {
-        var rows = MemoryRows.init(self.allocator);
-        defer rows.deinit();
-        const outcome = self.db.query(
-            "SELECT id, event AS fact, occurred_at, origin_text, source_type, source_id, pinned, hidden FROM episodic_event WHERE id = ?1;",
-            &.{.{ .integer = id }},
-            &rows,
-            MemoryRows.collect,
-        );
-        if (outcome != .ok) return error.SqliteQueryFailed;
-        if (rows.failed) return error.SqlitePageFailed;
-        if (rows.rows.items.len == 0) return null;
-        const row = rows.rows.items[0];
-        var event_aad: [80]u8 = undefined;
-        var origin_aad: [80]u8 = undefined;
-        const event_text = try self.decryptFromStorage(vault_mod.aadEpisodicEvent(&event_aad, row.id), row.fact);
-        defer self.allocator.free(event_text);
-        const origin = if (row.origin_text.len == 0)
-            ""
-        else blk: {
-            const decrypted = try self.decryptFromStorage(vault_mod.aadEpisodicOrigin(&origin_aad, row.id), row.origin_text);
-            defer self.allocator.free(decrypted);
-            break :blk try arena.dupe(u8, decrypted);
-        };
-        return .{
-            .hidden = row.hidden,
-            .id = row.id,
-            .occurred_at = try arena.dupe(u8, row.occurred_at),
-            .origin_text = origin,
-            .pinned = row.pinned,
-            .source_id = row.source_id,
-            .source_type = try arena.dupe(u8, row.source_type),
-            .text = try arena.dupe(u8, event_text),
-        };
-    }
-
-    fn encryptOrigin(self: *Store, arena: std.mem.Allocator, aad: []const u8, origin: []const u8) ![]const u8 {
-        if (origin.len == 0) return "";
-        if (self.vault) |v| return v.encryptField(arena, aad, origin);
-        return origin;
     }
 
     fn maxTableId(self: *Store, comptime table: []const u8) !i64 {
@@ -8291,184 +7370,75 @@ const WindowMessage = struct {
     text: []const u8,
 };
 
-const MemoryHit = struct {
-    date: []const u8,
-    id: i64,
-    score: f32,
-    source_id: i64,
-    source_type: []const u8,
-    subject: []const u8,
-    text: []const u8,
-
-    fn higherScore(_: void, first: MemoryHit, second: MemoryHit) bool {
-        return first.score > second.score;
-    }
-};
-
-const MemoryListItem = struct {
-    id: i64,
-    occurred_at: []const u8 = "",
-    pinned: bool,
-    source_id: i64,
-    source_title: []const u8 = "",
-    source_type: []const u8,
-    subject: []const u8 = "",
-    text: []const u8,
-    updated_at: []const u8,
-
-    fn newerFirst(_: void, first: MemoryListItem, second: MemoryListItem) bool {
-        return switch (std.mem.order(u8, first.updated_at, second.updated_at)) {
-            .gt => true,
-            .lt => false,
-            .eq => first.id > second.id,
-        };
-    }
-
-    fn laterEventFirst(_: void, first: MemoryListItem, second: MemoryListItem) bool {
-        const first_dated = isEventDate(first.occurred_at);
-        const second_dated = isEventDate(second.occurred_at);
-        if (!first_dated and !second_dated) {
-            return first.id > second.id;
-        }
-        if (!first_dated) return false;
-        if (!second_dated) return true;
-        return switch (std.mem.order(u8, first.occurred_at, second.occurred_at)) {
-            .gt => true,
-            .lt => false,
-            .eq => first.id > second.id,
-        };
-    }
-};
-
-const MemorySearchMatch = struct {
+/// One topic that `memory.search` found, by the best place the query matched it.
+const TopicSearchHit = struct {
     excerpt: []const u8,
-    item: MemoryListItem,
-    kind: MemoryKind,
+    last_mentioned_on: []const u8,
+    matched: Matched,
+    name: []const u8,
+    topic_id: i64,
 
-    fn newerFirst(_: void, first: MemorySearchMatch, second: MemorySearchMatch) bool {
-        return MemoryListItem.newerFirst({}, first.item, second.item);
+    /// Where a query matched a topic, best first.
+    const Matched = enum {
+        name,
+        other_name,
+        line,
+        note,
+
+        fn jsonName(self: Matched) []const u8 {
+            return switch (self) {
+                .name => "name",
+                .other_name => "otherName",
+                .line => "line",
+                .note => "note",
+            };
+        }
+    };
+
+    /// A topic the search may find, by its name and the day a source last
+    /// mentioned it, empty when none has.
+    const Topic = struct { last_mentioned_on: []const u8, name: []const u8 };
+
+    fn better(_: void, left: TopicSearchHit, right: TopicSearchHit) bool {
+        if (left.matched != right.matched) return @intFromEnum(left.matched) < @intFromEnum(right.matched);
+        // The topic mentioned most recently first, and a topic no source mentions
+        // after the ones that have been.
+        const left_day = left.last_mentioned_on;
+        const right_day = right.last_mentioned_on;
+        if ((left_day.len == 0) != (right_day.len == 0)) return left_day.len > 0;
+        return switch (std.mem.order(u8, left_day, right_day)) {
+            .gt => true,
+            .lt => false,
+            .eq => left.topic_id > right.topic_id,
+        };
     }
 };
 
-fn appendMemorySearchHits(
-    arena: std.mem.Allocator,
-    matches: *std.ArrayList(MemorySearchMatch),
-    items: []const MemoryListItem,
-    kind: MemoryKind,
+/// Keeps `text` as how the query found topic `topic_id`, unless a better place
+/// found it already. A topic that is not in `shown`, which a hidden topic is not,
+/// is left out. A line or a note shows the words around the match.
+fn noteTopicSearchHit(
+    a: std.mem.Allocator,
+    found: *std.AutoHashMapUnmanaged(i64, TopicSearchHit),
+    shown: std.AutoHashMapUnmanaged(i64, TopicSearchHit.Topic),
+    topic_id: i64,
+    matched: TopicSearchHit.Matched,
+    text: []const u8,
     query: []const u8,
 ) !void {
-    for (items) |item| {
-        if (!memorySearchItemMatches(kind, item, query)) continue;
-        const excerpt_buf = try arena.alloc(u8, 160);
-        try matches.append(arena, .{
-            .excerpt = memorySearchExcerpt(kind, item, query, excerpt_buf),
-            .item = item,
-            .kind = kind,
-        });
-    }
-}
-
-fn memorySearchItemMatches(kind: MemoryKind, item: MemoryListItem, query: []const u8) bool {
-    return switch (kind) {
-        .profile, .event => std.ascii.indexOfIgnoreCase(item.text, query) != null,
-        .fact => std.ascii.indexOfIgnoreCase(item.subject, query) != null or
-            std.ascii.indexOfIgnoreCase(item.text, query) != null,
+    const topic = shown.get(topic_id) orelse return;
+    const entry = try found.getOrPut(a, topic_id);
+    if (entry.found_existing and @intFromEnum(entry.value_ptr.matched) <= @intFromEnum(matched)) return;
+    entry.value_ptr.* = .{
+        .excerpt = switch (matched) {
+            .name, .other_name => text,
+            .line, .note => excerptFor("", text, query, try a.alloc(u8, 160)),
+        },
+        .last_mentioned_on = topic.last_mentioned_on,
+        .matched = matched,
+        .name = topic.name,
+        .topic_id = topic_id,
     };
-}
-
-fn memorySearchExcerpt(kind: MemoryKind, item: MemoryListItem, query: []const u8, buf: []u8) []const u8 {
-    return switch (kind) {
-        .profile => excerptFor("", item.text, query, buf),
-        .fact => excerptFor(item.text, "", query, buf),
-        .event => excerptFor(item.text, "", query, buf),
-    };
-}
-
-fn writeMemorySearchHit(writer: *std.Io.Writer, match: MemorySearchMatch) !void {
-    try writer.writeAll("{\"kind\":");
-    try writeJsonStringStreaming(writer, @tagName(match.kind));
-    try writer.writeAll(",\"id\":");
-    try writer.print("{d}", .{match.item.id});
-    try writer.writeAll(",\"subject\":");
-    try writeJsonStringStreaming(writer, if (match.kind == .fact) match.item.subject else "");
-    try writer.writeAll(",\"fact\":");
-    try writeJsonStringStreaming(writer, if (match.kind == .event) "" else match.item.text);
-    try writer.writeAll(",\"event\":");
-    try writeJsonStringStreaming(writer, if (match.kind == .event) match.item.text else "");
-    try writer.writeAll(",\"excerpt\":");
-    try writeJsonStringStreaming(writer, match.excerpt);
-    try writer.writeAll(",\"updatedAt\":");
-    try writeJsonStringStreaming(writer, match.item.updated_at);
-    try writer.writeAll(",\"occurredAt\":");
-    try writeJsonStringStreaming(writer, if (match.kind == .event) match.item.occurred_at else "");
-    try writer.writeAll(",\"sourceTitle\":");
-    try writeJsonStringStreaming(writer, if (match.kind == .event) match.item.source_title else "");
-    try writer.writeByte('}');
-}
-
-fn isEventDate(value: []const u8) bool {
-    if (value.len < 10) return false;
-    inline for (.{ 0, 1, 2, 3, 5, 6, 8, 9 }) |index| {
-        if (value[index] < '0' or value[index] > '9') return false;
-    }
-    return value[4] == '-' and value[7] == '-';
-}
-
-const LoadedSemantic = struct {
-    fact: []const u8,
-    hidden: i64,
-    id: i64,
-    kind: []const u8,
-    origin_text: []const u8,
-    pinned: i64,
-    source_id: i64,
-    source_type: []const u8,
-    subject: []const u8,
-};
-
-const LoadedEvent = struct {
-    hidden: i64,
-    id: i64,
-    occurred_at: []const u8,
-    origin_text: []const u8,
-    pinned: i64,
-    source_id: i64,
-    source_type: []const u8,
-    text: []const u8,
-};
-
-fn writeMemoryList(writer: *std.Io.Writer, items: []const MemoryListItem, kind: MemoryKind) !void {
-    for (items, 0..) |item, index| {
-        if (index > 0) try writer.writeAll(",");
-        try writer.writeAll("{\"id\":");
-        try writer.print("{d}", .{item.id});
-        switch (kind) {
-            .profile => {
-                try writer.writeAll(",\"fact\":");
-                try writeJsonStringStreaming(writer, item.text);
-            },
-            .fact => {
-                try writer.writeAll(",\"subject\":");
-                try writeJsonStringStreaming(writer, item.subject);
-                try writer.writeAll(",\"fact\":");
-                try writeJsonStringStreaming(writer, item.text);
-            },
-            .event => {
-                try writer.writeAll(",\"event\":");
-                try writeJsonStringStreaming(writer, item.text);
-                try writer.writeAll(",\"occurredAt\":");
-                try writeJsonStringStreaming(writer, item.occurred_at);
-                try writer.writeAll(",\"sourceTitle\":");
-                try writeJsonStringStreaming(writer, item.source_title);
-            },
-        }
-        try writer.writeAll(",\"updatedAt\":");
-        try writeJsonStringStreaming(writer, item.updated_at);
-        try writer.writeAll(",\"pinned\":");
-        try writer.writeAll(if (item.pinned) "true" else "false");
-        try writeMemorySource(writer, item.source_type, item.source_id);
-        try writer.writeByte('}');
-    }
 }
 
 fn encodeVector(allocator: std.mem.Allocator, vec: []const f32) ![]u8 {
@@ -8671,31 +7641,6 @@ fn firstTextPart(parts_val: ?std.json.Value) ?std.json.Value {
         return text;
     }
     return null;
-}
-
-fn profileTextSeen(existing: []const []const u8, incoming: []const NewFact, candidate: []const u8) bool {
-    for (existing) |item| {
-        if (profileTextEqual(item, candidate)) return true;
-    }
-    for (incoming) |item| {
-        if (!std.mem.eql(u8, item.kind, "profile")) continue;
-        if (profileTextEqual(item.fact, candidate)) return true;
-    }
-    return false;
-}
-
-fn profileTextEqual(left: []const u8, right: []const u8) bool {
-    return std.ascii.eqlIgnoreCase(
-        std.mem.trim(u8, left, " \t\r\n"),
-        std.mem.trim(u8, right, " \t\r\n"),
-    );
-}
-
-fn memoryTextSeen(existing: []const []const u8, candidate: []const u8) bool {
-    for (existing) |item| {
-        if (profileTextEqual(item, candidate)) return true;
-    }
-    return false;
 }
 
 fn writeChatThinking(writer: *std.Io.Writer, thinking: ?i64) !void {
@@ -9516,25 +8461,18 @@ const DreamPendingRows = struct {
     }
 };
 
+/// Rows of the old fact and event tables, as the encryption walk reads them: an
+/// event's text comes back as `fact`.
 const MemoryRows = struct {
     allocator: std.mem.Allocator,
     rows: std.ArrayList(Row) = .empty,
     failed: bool = false,
 
     const Row = struct {
-        embedding: []u8 = &.{},
         fact: []u8 = &.{},
-        hidden: i64 = 0,
         id: i64 = 0,
-        kind: []u8 = &.{},
-        occurred_at: []u8 = &.{},
         origin_text: []u8 = &.{},
-        pinned: i64 = 0,
-        source_id: i64 = 0,
-        source_title: []u8 = &.{},
-        source_type: []u8 = &.{},
         subject: []u8 = &.{},
-        updated_at: []u8 = &.{},
     };
 
     fn init(allocator: std.mem.Allocator) MemoryRows {
@@ -9543,15 +8481,9 @@ const MemoryRows = struct {
 
     fn deinit(self: *MemoryRows) void {
         for (self.rows.items) |row| {
-            if (row.embedding.len > 0) self.allocator.free(row.embedding);
             if (row.fact.len > 0) self.allocator.free(row.fact);
-            if (row.kind.len > 0) self.allocator.free(row.kind);
-            if (row.occurred_at.len > 0) self.allocator.free(row.occurred_at);
             if (row.origin_text.len > 0) self.allocator.free(row.origin_text);
-            if (row.source_title.len > 0) self.allocator.free(row.source_title);
-            if (row.source_type.len > 0) self.allocator.free(row.source_type);
             if (row.subject.len > 0) self.allocator.free(row.subject);
-            if (row.updated_at.len > 0) self.allocator.free(row.updated_at);
         }
         self.rows.deinit(self.allocator);
     }
@@ -9575,15 +8507,9 @@ const MemoryRows = struct {
         for (0..row_count) |_| {
             var row: Row = .{};
             errdefer {
-                if (row.embedding.len > 0) self.allocator.free(row.embedding);
                 if (row.fact.len > 0) self.allocator.free(row.fact);
-                if (row.kind.len > 0) self.allocator.free(row.kind);
-                if (row.occurred_at.len > 0) self.allocator.free(row.occurred_at);
                 if (row.origin_text.len > 0) self.allocator.free(row.origin_text);
-                if (row.source_title.len > 0) self.allocator.free(row.source_title);
-                if (row.source_type.len > 0) self.allocator.free(row.source_type);
                 if (row.subject.len > 0) self.allocator.free(row.subject);
-                if (row.updated_at.len > 0) self.allocator.free(row.updated_at);
             }
             for (0..column_count) |index| {
                 const cell = try readCell(bytes, &at);
@@ -9594,26 +8520,8 @@ const MemoryRows = struct {
                     row.subject = try dupeCell(self.allocator, cell);
                 } else if (std.mem.eql(u8, name, "fact")) {
                     row.fact = try dupeCell(self.allocator, cell);
-                } else if (std.mem.eql(u8, name, "kind")) {
-                    row.kind = try dupeCell(self.allocator, cell);
-                } else if (std.mem.eql(u8, name, "occurred_at")) {
-                    row.occurred_at = try dupeCell(self.allocator, cell);
                 } else if (std.mem.eql(u8, name, "origin_text")) {
                     row.origin_text = try dupeCell(self.allocator, cell);
-                } else if (std.mem.eql(u8, name, "updated_at")) {
-                    row.updated_at = try dupeCell(self.allocator, cell);
-                } else if (std.mem.eql(u8, name, "embedding")) {
-                    row.embedding = try dupeCell(self.allocator, cell);
-                } else if (std.mem.eql(u8, name, "source_type")) {
-                    row.source_type = try dupeCell(self.allocator, cell);
-                } else if (std.mem.eql(u8, name, "source_id")) {
-                    row.source_id = cellInteger(cell);
-                } else if (std.mem.eql(u8, name, "source_title")) {
-                    row.source_title = try dupeCell(self.allocator, cell);
-                } else if (std.mem.eql(u8, name, "pinned")) {
-                    row.pinned = cellInteger(cell);
-                } else if (std.mem.eql(u8, name, "hidden")) {
-                    row.hidden = cellInteger(cell);
                 }
             }
             try self.rows.append(self.allocator, row);
@@ -10160,13 +9068,6 @@ pub fn writeJsonString(writer: *std.Io.Writer, value: []const u8) !void {
     const quoted = native_sdk.bridge.writeJsonStringValue(&scratch, value);
     if (quoted.len == 0) return error.TooLarge;
     try writer.writeAll(quoted);
-}
-
-fn writeMemorySource(writer: *std.Io.Writer, source_type: []const u8, source_id: i64) !void {
-    try writer.writeAll(",\"sourceType\":");
-    try writeJsonStringStreaming(writer, source_type);
-    try writer.writeAll(",\"sourceId\":");
-    try writer.print("{d}", .{source_id});
 }
 
 pub fn writeJsonStringStreaming(writer: *std.Io.Writer, value: []const u8) !void {
@@ -11742,33 +10643,14 @@ test "delete removes embeddings with the entry" {
     try std.testing.expectError(error.NotFound, store.loadBody(1));
 }
 
-test "delete removes dreamed memories including pinned and hidden" {
+test "delete removes the old facts and events of that entry, including pinned and hidden" {
     var store = try testStore();
     defer store.deinit();
-    const vec = [_]f32{ 1, 0, 0 };
-    const facts = [_]NewFact{
-        .{ .kind = "profile", .subject = "user", .fact = "Keeps a journal", .embedding = null },
-        .{ .kind = "fact", .subject = "Maya", .fact = "Lives nearby", .embedding = &vec },
-    };
-    const events = [_]NewEvent{.{ .event = "Walked the creek", .occurred_at = "2026-08-28", .embedding = &vec }};
-    _ = try store.commitDreamMemory(.entry, 1, &facts, &events, "nomic-embed-text:v1.5");
-
-    _ = try store.saveMemory(.{
-        .kind = .fact,
-        .id = 2,
-        .subject = "Maya",
-        .fact = "Lives across town",
-        .embedding = &vec,
-        .model_name = "nomic-embed-text:v1.5",
-    });
-    try store.deleteMemory(.event, 1);
-    _ = try store.saveMemory(.{
-        .kind = .fact,
-        .subject = "Sam",
-        .fact = "Brought soup",
-        .embedding = &vec,
-        .model_name = "nomic-embed-text:v1.5",
-    });
+    _ = try insertOldFact(&store, .{ .kind = "profile", .fact = "Keeps a journal" });
+    _ = try insertOldFact(&store, .{ .subject = "Maya", .fact = "Lives across town", .pinned = true, .origin_text = "Lives nearby" });
+    _ = try insertOldEvent(&store, .{ .event = "Walked the creek", .occurred_at = "2026-08-28", .pinned = true, .hidden = true, .origin_text = "Walked the creek" });
+    _ = try insertOldFact(&store, .{ .subject = "Sam", .fact = "Brought soup", .source_type = "user", .source_id = 0, .pinned = true });
+    try store.markDreamed(.entry, 1);
 
     try std.testing.expectEqual(@as(i64, 2), try countSourceFacts(&store, "entry", 1));
     try std.testing.expectEqual(@as(i64, 1), try countSourceEvents(&store, "entry", 1));
@@ -11780,52 +10662,21 @@ test "delete removes dreamed memories including pinned and hidden" {
     try std.testing.expectEqual(@as(i64, 0), try countSourceFacts(&store, "entry", 1));
     try std.testing.expectEqual(@as(i64, 0), try countSourceEvents(&store, "entry", 1));
     try std.testing.expectEqual(@as(i64, 0), try countSourceDreamState(&store, "entry", 1));
-
-    var list_out: [4096]u8 = undefined;
-    const json = try store.listMemories(&list_out);
-    try std.testing.expect(std.mem.indexOf(u8, json, "Brought soup") != null);
-    try std.testing.expect(std.mem.indexOf(u8, json, "Keeps a journal") == null);
-    try std.testing.expect(std.mem.indexOf(u8, json, "Lives nearby") == null);
-    try std.testing.expect(std.mem.indexOf(u8, json, "Lives across town") == null);
-    try std.testing.expect(std.mem.indexOf(u8, json, "Walked the creek") == null);
-    try std.testing.expectEqual(@as(i64, 1), try countSourceFacts(&store, user_memory_source, 0));
+    // A row a person added belongs to no entry.
+    try std.testing.expectEqual(@as(i64, 1), try countSourceFacts(&store, "user", 0));
 }
 
-test "delete leaves memories from another entry" {
+test "delete leaves the old facts of another entry" {
     var store = try testStore();
     defer store.deinit();
-    const vec = [_]f32{ 1, 0, 0 };
-    const first = [_]NewFact{.{ .kind = "fact", .subject = "Maya", .fact = "Lives nearby", .embedding = &vec }};
-    const second = [_]NewFact{.{ .kind = "fact", .subject = "Sam", .fact = "Brought soup", .embedding = &vec }};
-    _ = try store.commitDreamMemory(.entry, 1, &first, &.{}, "nomic-embed-text:v1.5");
-    _ = try store.commitDreamMemory(.entry, 2, &second, &.{}, "nomic-embed-text:v1.5");
+    _ = try insertOldFact(&store, .{ .subject = "Maya", .fact = "Lives nearby" });
+    _ = try insertOldFact(&store, .{ .subject = "Sam", .fact = "Brought soup", .source_id = 2 });
 
     var output: [256]u8 = undefined;
     _ = try store.delete("{\"id\":1}", &output);
 
     try std.testing.expectEqual(@as(i64, 0), try countSourceFacts(&store, "entry", 1));
     try std.testing.expectEqual(@as(i64, 1), try countSourceFacts(&store, "entry", 2));
-    var list_out: [4096]u8 = undefined;
-    const json = try store.listMemories(&list_out);
-    try std.testing.expect(std.mem.indexOf(u8, json, "Brought soup") != null);
-    try std.testing.expect(std.mem.indexOf(u8, json, "Lives nearby") == null);
-}
-
-test "commitDreamMemory on a missing source inserts nothing" {
-    var store = try testStore();
-    defer store.deinit();
-    var output: [256]u8 = undefined;
-    _ = try store.delete("{\"id\":1}", &output);
-
-    const vec = [_]f32{ 1, 0, 0 };
-    const facts = [_]NewFact{.{ .kind = "fact", .subject = "Maya", .fact = "Should not land", .embedding = &vec }};
-    const events = [_]NewEvent{.{ .event = "Should not land either", .occurred_at = "2026-08-28", .embedding = &vec }};
-    const written = try store.commitDreamMemory(.entry, 1, &facts, &events, "nomic-embed-text:v1.5");
-    try std.testing.expectEqual(@as(usize, 0), written.facts);
-    try std.testing.expectEqual(@as(usize, 0), written.events);
-    try std.testing.expectEqual(@as(i64, 0), try countSourceFacts(&store, "entry", 1));
-    try std.testing.expectEqual(@as(i64, 0), try countSourceEvents(&store, "entry", 1));
-    try std.testing.expectEqual(@as(i64, 0), try countSourceDreamState(&store, "entry", 1));
 }
 
 test "pending embeddings include entries that were never embedded" {
@@ -12466,17 +11317,14 @@ test "memory mode reset removes chats and memories but preserves journal indexes
         .params = &.{ .{ .integer = 44 }, .{ .text = "Old chat" }, .{ .text = "" } },
     }});
     try std.testing.expect(chat_insert == .ok);
-    const facts = [_]NewFact{.{ .kind = "fact", .subject = "Maya", .fact = "Old memory", .embedding = &vector }};
-    const events = [_]NewEvent{.{ .event = "Old event", .occurred_at = "2026-09-01", .embedding = &vector }};
-    _ = try store.commitDreamMemory(.conversation, 44, &facts, &events, "nomic-embed-text:v1.5");
+    _ = try insertOldFact(&store, .{ .subject = "Maya", .fact = "Old memory", .source_type = "conversation", .source_id = 44 });
+    _ = try insertOldEvent(&store, .{ .event = "Old event", .occurred_at = "2026-09-01", .source_type = "conversation", .source_id = 44 });
     try store.markDreamed(.entry, 1);
 
     try store.disableMemoriesAndChats();
 
-    var memories_out: [4096]u8 = undefined;
-    const memories = try store.listMemories(&memories_out);
-    try std.testing.expect(std.mem.indexOf(u8, memories, "Old memory") == null);
-    try std.testing.expect(std.mem.indexOf(u8, memories, "Old event") == null);
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM semantic_fact;"));
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM episodic_event;"));
     var chats_out: [4096]u8 = undefined;
     const chats = try store.chatList(&chats_out);
     try std.testing.expect(std.mem.indexOf(u8, chats, "Old chat") == null);
@@ -12986,472 +11834,6 @@ test "lastDreamedAt is empty until markDreamed" {
     defer store.allocator.free(first);
     try std.testing.expect(std.mem.indexOf(u8, first, "T") != null);
     try std.testing.expect(std.mem.endsWith(u8, first, "Z"));
-}
-
-test "commitDreamMemory ranks facts and lists profile rows" {
-    var store = try testStore();
-    defer store.deinit();
-    const near = [_]f32{ 1, 0, 0 };
-    const far = [_]f32{ 0, 1, 0 };
-    const facts = [_]NewFact{
-        .{ .kind = "fact", .subject = "Maya", .fact = "Lives nearby", .embedding = &near },
-        .{ .kind = "fact", .subject = "user", .fact = "Builds software", .embedding = &far },
-        .{ .kind = "profile", .subject = "user", .fact = "Prefers quiet walks", .embedding = null },
-    };
-    const written = try store.commitDreamMemory(.entry, 1, &facts, &.{}, "nomic-embed-text:v1.5");
-    try std.testing.expectEqual(@as(usize, 3), written.facts);
-    try std.testing.expectEqual(@as(usize, 0), written.events);
-
-    var output: [2048]u8 = undefined;
-    var writer = std.Io.Writer.fixed(&output);
-    try store.semanticSearchFacts(&near, 5, &writer);
-    const ranked = writer.buffered();
-    try std.testing.expect(std.mem.indexOf(u8, ranked, "Lives nearby") != null);
-    // A fact scoring under the floor is left out and counted.
-    try std.testing.expect(std.mem.indexOf(u8, ranked, "Builds software") == null);
-    try std.testing.expect(std.mem.endsWith(u8, ranked, "],\"belowCutoff\":1}"));
-    try std.testing.expect(std.mem.indexOf(u8, ranked, "Prefers quiet walks") == null);
-    try std.testing.expect(std.mem.indexOf(u8, ranked, "\"sourceType\":\"entry\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, ranked, "\"sourceId\":1") != null);
-
-    var profile_out: [2048]u8 = undefined;
-    var profile_writer = std.Io.Writer.fixed(&profile_out);
-    try store.listProfile(profile_recall_limit, &profile_writer);
-    const profile_json = profile_writer.buffered();
-    try std.testing.expect(std.mem.indexOf(u8, profile_json, "Prefers quiet walks") != null);
-    try std.testing.expect(std.mem.indexOf(u8, profile_json, "\"sourceType\":\"entry\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, profile_json, "\"sourceId\":1") != null);
-}
-
-test "commitDreamMemory ranks events" {
-    var store = try testStore();
-    defer store.deinit();
-    const near = [_]f32{ 1, 0, 0 };
-    const far = [_]f32{ 0, 1, 0 };
-    const events = [_]NewEvent{
-        .{ .event = "Walked the creek trail", .occurred_at = "2026-08-28", .embedding = &near },
-        .{ .event = "Sat down to write", .occurred_at = "2026-08-31", .embedding = &far },
-    };
-    const written = try store.commitDreamMemory(.entry, 1, &.{}, &events, "nomic-embed-text:v1.5");
-    try std.testing.expectEqual(@as(usize, 0), written.facts);
-    try std.testing.expectEqual(@as(usize, 2), written.events);
-
-    var output: [2048]u8 = undefined;
-    var writer = std.Io.Writer.fixed(&output);
-    try store.semanticSearchEvents(&near, 5, &writer);
-    const ranked = writer.buffered();
-    try std.testing.expect(std.mem.indexOf(u8, ranked, "Walked the creek trail") != null);
-    try std.testing.expect(std.mem.indexOf(u8, ranked, "Sat down to write") == null);
-    try std.testing.expect(std.mem.endsWith(u8, ranked, "],\"belowCutoff\":1}"));
-    try std.testing.expect(std.mem.indexOf(u8, ranked, "2026-08-28") != null);
-    try std.testing.expect(std.mem.indexOf(u8, ranked, "\"sourceType\":\"entry\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, ranked, "\"sourceId\":1") != null);
-}
-
-test "commitDreamMemory replaces the same source instead of appending" {
-    var store = try testStore();
-    defer store.deinit();
-    const first_vec = [_]f32{ 1, 0, 0 };
-    const second_vec = [_]f32{ 0, 1, 0 };
-    const first_facts = [_]NewFact{.{ .kind = "fact", .subject = "Maya", .fact = "Lives nearby", .embedding = &first_vec }};
-    const first_events = [_]NewEvent{.{ .event = "Walked", .occurred_at = "2026-08-28", .embedding = &first_vec }};
-    _ = try store.commitDreamMemory(.entry, 1, &first_facts, &first_events, "nomic-embed-text:v1.5");
-
-    const second_facts = [_]NewFact{.{ .kind = "fact", .subject = "Maya", .fact = "Moved away", .embedding = &second_vec }};
-    const second_events = [_]NewEvent{.{ .event = "Sat down", .occurred_at = "2026-08-31", .embedding = &second_vec }};
-    const written = try store.commitDreamMemory(.entry, 1, &second_facts, &second_events, "nomic-embed-text:v1.5");
-    try std.testing.expectEqual(@as(usize, 1), written.facts);
-    try std.testing.expectEqual(@as(usize, 1), written.events);
-
-    var fact_out: [2048]u8 = undefined;
-    var fact_writer = std.Io.Writer.fixed(&fact_out);
-    try store.semanticSearchFacts(&second_vec, 5, &fact_writer);
-    try std.testing.expect(std.mem.indexOf(u8, fact_writer.buffered(), "Moved away") != null);
-    try std.testing.expect(std.mem.indexOf(u8, fact_writer.buffered(), "Lives nearby") == null);
-
-    var event_out: [2048]u8 = undefined;
-    var event_writer = std.Io.Writer.fixed(&event_out);
-    try store.semanticSearchEvents(&second_vec, 5, &event_writer);
-    try std.testing.expect(std.mem.indexOf(u8, event_writer.buffered(), "Sat down") != null);
-    try std.testing.expect(std.mem.indexOf(u8, event_writer.buffered(), "Walked") == null);
-
-    const pending = try store.listPendingDream(false);
-    defer store.allocator.free(pending);
-    var found_index_only_entry = false;
-    for (pending) |item| {
-        if (item.source == .entry and item.id == 1) {
-            found_index_only_entry = true;
-            try std.testing.expect(!item.needs_memory_extraction);
-        }
-    }
-    try std.testing.expect(found_index_only_entry);
-}
-
-test "commitDreamMemory skips a profile fact already stored by another source" {
-    var store = try testStore();
-    defer store.deinit();
-    const first = [_]NewFact{.{ .kind = "profile", .subject = "user", .fact = "Keeps a journal", .embedding = null }};
-    const first_written = try store.commitDreamMemory(.entry, 1, &first, &.{}, "nomic-embed-text:v1.5");
-    try std.testing.expectEqual(@as(usize, 1), first_written.facts);
-
-    const second = [_]NewFact{.{ .kind = "profile", .subject = "user", .fact = "keeps a journal", .embedding = null }};
-    const second_written = try store.commitDreamMemory(.entry, 2, &second, &.{}, "nomic-embed-text:v1.5");
-    try std.testing.expectEqual(@as(usize, 0), second_written.facts);
-
-    var profile_out: [2048]u8 = undefined;
-    var profile_writer = std.Io.Writer.fixed(&profile_out);
-    try store.listProfile(profile_recall_limit, &profile_writer);
-    const body = profile_writer.buffered();
-    try std.testing.expect(std.mem.indexOf(u8, body, "Keeps a journal") != null);
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, body, "\"id\":"));
-}
-
-test "listMemories omits hidden rows and profile save needs no embedding" {
-    var store = try testStore();
-    defer store.deinit();
-    const vec = [_]f32{ 1, 0, 0 };
-    const facts = [_]NewFact{
-        .{ .kind = "profile", .subject = "user", .fact = "Keeps a journal", .embedding = null },
-        .{ .kind = "fact", .subject = "Maya", .fact = "Lives nearby", .embedding = &vec },
-    };
-    const events = [_]NewEvent{.{ .event = "Walked the creek", .occurred_at = "2026-08-28", .embedding = &vec }};
-    _ = try store.commitDreamMemory(.entry, 1, &facts, &events, "nomic-embed-text:v1.5");
-
-    const profile_id = try store.saveMemory(.{
-        .kind = .profile,
-        .fact = "Prefers quiet walks",
-        .model_name = "user",
-    });
-    try std.testing.expect(profile_id > 0);
-
-    try store.deleteMemory(.fact, 2);
-    try store.deleteMemory(.event, 1);
-
-    var output: [4096]u8 = undefined;
-    const json = try store.listMemories(&output);
-    try std.testing.expect(std.mem.indexOf(u8, json, "Keeps a journal") != null);
-    try std.testing.expect(std.mem.indexOf(u8, json, "Prefers quiet walks") != null);
-    try std.testing.expect(std.mem.indexOf(u8, json, "Lives nearby") == null);
-    try std.testing.expect(std.mem.indexOf(u8, json, "Walked the creek") == null);
-
-    var profile_out: [2048]u8 = undefined;
-    var profile_writer = std.Io.Writer.fixed(&profile_out);
-    try store.listProfile(profile_recall_limit, &profile_writer);
-    try std.testing.expect(std.mem.indexOf(u8, profile_writer.buffered(), "Keeps a journal") != null);
-}
-
-test "saveMemory rejects a fact or event without an embedding" {
-    var store = try testStore();
-    defer store.deinit();
-    try std.testing.expectError(error.InvalidEmbedding, store.saveMemory(.{
-        .kind = .fact,
-        .subject = "Maya",
-        .fact = "Lives nearby",
-        .model_name = "user",
-    }));
-    try std.testing.expectError(error.InvalidEmbedding, store.saveMemory(.{
-        .kind = .event,
-        .event = "Walked",
-        .occurred_at = "2026-08-28",
-        .model_name = "user",
-    }));
-}
-
-test "pinned user edits survive a second Dream of the same source" {
-    var store = try testStore();
-    defer store.deinit();
-    const vec = [_]f32{ 1, 0, 0 };
-    const first_facts = [_]NewFact{.{ .kind = "fact", .subject = "Maya", .fact = "Lives nearby", .embedding = &vec }};
-    const first_events = [_]NewEvent{.{ .event = "Walked", .occurred_at = "2026-08-28", .embedding = &vec }};
-    _ = try store.commitDreamMemory(.entry, 1, &first_facts, &first_events, "nomic-embed-text:v1.5");
-
-    _ = try store.saveMemory(.{
-        .kind = .fact,
-        .id = 1,
-        .subject = "Maya",
-        .fact = "Lives across town",
-        .embedding = &vec,
-        .model_name = "nomic-embed-text:v1.5",
-    });
-    _ = try store.saveMemory(.{
-        .kind = .event,
-        .id = 1,
-        .event = "Sat down to write",
-        .occurred_at = "2026-08-31",
-        .embedding = &vec,
-        .model_name = "nomic-embed-text:v1.5",
-    });
-    const user_id = try store.saveMemory(.{
-        .kind = .fact,
-        .subject = "Sam",
-        .fact = "Brought soup",
-        .embedding = &vec,
-        .model_name = "nomic-embed-text:v1.5",
-    });
-
-    const second_facts = [_]NewFact{
-        .{ .kind = "fact", .subject = "Maya", .fact = "Lives nearby", .embedding = &vec },
-        .{ .kind = "fact", .subject = "Maya", .fact = "Moved away", .embedding = &vec },
-    };
-    const second_events = [_]NewEvent{
-        .{ .event = "Walked", .occurred_at = "2026-08-28", .embedding = &vec },
-        .{ .event = "Took a train", .occurred_at = "2026-09-01", .embedding = &vec },
-    };
-    const written = try store.commitDreamMemory(.entry, 1, &second_facts, &second_events, "nomic-embed-text:v1.5");
-    try std.testing.expectEqual(@as(usize, 1), written.facts);
-    try std.testing.expectEqual(@as(usize, 1), written.events);
-
-    var list_out: [4096]u8 = undefined;
-    const json = try store.listMemories(&list_out);
-    try std.testing.expect(std.mem.indexOf(u8, json, "Lives across town") != null);
-    try std.testing.expect(std.mem.indexOf(u8, json, "Brought soup") != null);
-    try std.testing.expect(std.mem.indexOf(u8, json, "Moved away") != null);
-    try std.testing.expect(std.mem.indexOf(u8, json, "Sat down to write") != null);
-    try std.testing.expect(std.mem.indexOf(u8, json, "Took a train") != null);
-    try std.testing.expect(std.mem.indexOf(u8, json, "Lives nearby") == null);
-    try std.testing.expect(std.mem.indexOf(u8, json, "\"Walked\"") == null);
-
-    var fact_out: [2048]u8 = undefined;
-    var fact_writer = std.Io.Writer.fixed(&fact_out);
-    try store.semanticSearchFacts(&vec, 5, &fact_writer);
-    try std.testing.expect(std.mem.indexOf(u8, fact_writer.buffered(), "Brought soup") != null);
-
-    try store.deleteMemory(.fact, user_id);
-    var after_out: [4096]u8 = undefined;
-    const after = try store.listMemories(&after_out);
-    try std.testing.expect(std.mem.indexOf(u8, after, "Brought soup") == null);
-}
-
-test "listMemories orders events by occurred_at newest first" {
-    var store = try testStore();
-    defer store.deinit();
-    const vec = [_]f32{ 1, 0, 0 };
-    _ = try store.saveMemory(.{
-        .kind = .event,
-        .event = "Earlier walk",
-        .occurred_at = "2026-08-01",
-        .embedding = &vec,
-        .model_name = "nomic-embed-text:v1.5",
-    });
-    _ = try store.saveMemory(.{
-        .kind = .event,
-        .event = "Later trip",
-        .occurred_at = "2026-09-01",
-        .embedding = &vec,
-        .model_name = "nomic-embed-text:v1.5",
-    });
-    _ = try store.saveMemory(.{
-        .kind = .event,
-        .event = "Unknown date",
-        .occurred_at = "unknown",
-        .embedding = &vec,
-        .model_name = "nomic-embed-text:v1.5",
-    });
-    _ = try store.saveMemory(.{
-        .kind = .event,
-        .event = "Undated note",
-        .occurred_at = "",
-        .embedding = &vec,
-        .model_name = "nomic-embed-text:v1.5",
-    });
-
-    var output: [4096]u8 = undefined;
-    const json = try store.listMemories(&output);
-    const later = std.mem.indexOf(u8, json, "Later trip") orelse return error.TestExpectedEqual;
-    const earlier = std.mem.indexOf(u8, json, "Earlier walk") orelse return error.TestExpectedEqual;
-    const unknown = std.mem.indexOf(u8, json, "Unknown date") orelse return error.TestExpectedEqual;
-    const undated = std.mem.indexOf(u8, json, "Undated note") orelse return error.TestExpectedEqual;
-    try std.testing.expect(later < earlier);
-    try std.testing.expect(earlier < unknown);
-    try std.testing.expect(earlier < undated);
-}
-
-test "listMemories includes the journal title for an event source" {
-    var store = try testStore();
-    defer store.deinit();
-    const vec = [_]f32{ 1, 0, 0 };
-    const facts = [_]NewFact{};
-    const events = [_]NewEvent{.{ .event = "Walked the creek", .occurred_at = "2026-08-28", .embedding = &vec }};
-    _ = try store.commitDreamMemory(.entry, 1, &facts, &events, "nomic-embed-text:v1.5");
-
-    var output: [4096]u8 = undefined;
-    const json = try store.listMemories(&output);
-    try std.testing.expect(std.mem.indexOf(u8, json, "\"sourceTitle\":\"Morning walk\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, json, "Walked the creek") != null);
-}
-
-test "memory search matches profile, facts, and events" {
-    var store = try testStore();
-    defer store.deinit();
-    const vec = [_]f32{ 1, 0, 0 };
-    _ = try store.saveMemory(.{
-        .kind = .profile,
-        .fact = "Keeps a journal",
-        .model_name = "user",
-    });
-    _ = try store.saveMemory(.{
-        .kind = .fact,
-        .subject = "Maya",
-        .fact = "Lives nearby",
-        .embedding = &vec,
-        .model_name = "nomic-embed-text:v1.5",
-    });
-    _ = try store.saveMemory(.{
-        .kind = .event,
-        .event = "Walked the creek",
-        .occurred_at = "2026-08-28",
-        .embedding = &vec,
-        .model_name = "nomic-embed-text:v1.5",
-    });
-
-    var profile_out: [4096]u8 = undefined;
-    const profile_json = try store.memorySearch("{\"query\":\"journal\"}", &profile_out);
-    try std.testing.expect(std.mem.indexOf(u8, profile_json, "\"kind\":\"profile\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, profile_json, "Keeps a journal") != null);
-    try std.testing.expect(std.mem.indexOf(u8, profile_json, "Lives nearby") == null);
-
-    var fact_out: [4096]u8 = undefined;
-    const fact_json = try store.memorySearch("{\"query\":\"nearby\"}", &fact_out);
-    try std.testing.expect(std.mem.indexOf(u8, fact_json, "\"kind\":\"fact\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, fact_json, "\"subject\":\"Maya\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, fact_json, "Lives nearby") != null);
-
-    var event_out: [4096]u8 = undefined;
-    const event_json = try store.memorySearch("{\"query\":\"creek\"}", &event_out);
-    try std.testing.expect(std.mem.indexOf(u8, event_json, "\"kind\":\"event\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, event_json, "Walked the creek") != null);
-}
-
-test "memory search matches a fact subject" {
-    var store = try testStore();
-    defer store.deinit();
-    const vec = [_]f32{ 1, 0, 0 };
-    _ = try store.saveMemory(.{
-        .kind = .fact,
-        .subject = "Maya",
-        .fact = "Lives nearby",
-        .embedding = &vec,
-        .model_name = "nomic-embed-text:v1.5",
-    });
-
-    var output: [4096]u8 = undefined;
-    const json = try store.memorySearch("{\"query\":\"Maya\"}", &output);
-    try std.testing.expect(std.mem.indexOf(u8, json, "\"kind\":\"fact\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, json, "\"excerpt\":\"Lives nearby\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, json, "Lives nearby") != null);
-}
-
-test "memory search omits hidden rows" {
-    var store = try testStore();
-    defer store.deinit();
-    const vec = [_]f32{ 1, 0, 0 };
-    const facts = [_]NewFact{.{ .kind = "fact", .subject = "Maya", .fact = "Lives nearby", .embedding = &vec }};
-    const events = [_]NewEvent{.{ .event = "Walked the creek", .occurred_at = "2026-08-28", .embedding = &vec }};
-    _ = try store.commitDreamMemory(.entry, 1, &facts, &events, "nomic-embed-text:v1.5");
-    try store.deleteMemory(.fact, 1);
-    try store.deleteMemory(.event, 1);
-
-    var output: [4096]u8 = undefined;
-    try std.testing.expectEqualStrings("{\"hits\":[]}", try store.memorySearch("{\"query\":\"nearby\"}", &output));
-    try std.testing.expectEqualStrings("{\"hits\":[]}", try store.memorySearch("{\"query\":\"creek\"}", &output));
-}
-
-test "memory search does not match sourceTitle or the You label" {
-    var store = try testStore();
-    defer store.deinit();
-    const vec = [_]f32{ 1, 0, 0 };
-    _ = try store.saveMemory(.{
-        .kind = .profile,
-        .fact = "Keeps a journal",
-        .model_name = "user",
-    });
-    const facts = [_]NewFact{};
-    const events = [_]NewEvent{.{ .event = "Walked the creek", .occurred_at = "2026-08-28", .embedding = &vec }};
-    _ = try store.commitDreamMemory(.entry, 1, &facts, &events, "nomic-embed-text:v1.5");
-
-    var output: [4096]u8 = undefined;
-    try std.testing.expectEqualStrings("{\"hits\":[]}", try store.memorySearch("{\"query\":\"You\"}", &output));
-    try std.testing.expectEqualStrings("{\"hits\":[]}", try store.memorySearch("{\"query\":\"Morning\"}", &output));
-}
-
-test "memory search returns no rows for a miss or empty query" {
-    var store = try testStore();
-    defer store.deinit();
-    const vec = [_]f32{ 1, 0, 0 };
-    _ = try store.saveMemory(.{
-        .kind = .fact,
-        .subject = "Maya",
-        .fact = "Lives nearby",
-        .embedding = &vec,
-        .model_name = "nomic-embed-text:v1.5",
-    });
-
-    var output: [256]u8 = undefined;
-    try std.testing.expectEqualStrings("{\"hits\":[]}", try store.memorySearch("{\"query\":\"zzz\"}", &output));
-    try std.testing.expectEqualStrings("{\"hits\":[]}", try store.memorySearch("{\"query\":\"\"}", &output));
-}
-
-test "memory search keeps newest-first order and caps at 25" {
-    var store = try testStore();
-    defer store.deinit();
-    const vec = [_]f32{ 1, 0, 0 };
-    var i: usize = 0;
-    while (i < 26) : (i += 1) {
-        var fact_buf: [32]u8 = undefined;
-        const fact = try std.fmt.bufPrint(&fact_buf, "fog item {d:0>2}", .{i});
-        _ = try store.saveMemory(.{
-            .kind = .fact,
-            .subject = "Cap",
-            .fact = fact,
-            .embedding = &vec,
-            .model_name = "nomic-embed-text:v1.5",
-        });
-    }
-
-    var output: [16 * 1024]u8 = undefined;
-    const json = try store.memorySearch("{\"query\":\"fog\"}", &output);
-    try std.testing.expectEqual(@as(usize, 25), std.mem.count(u8, json, "\"kind\":\"fact\""));
-    try std.testing.expect(std.mem.indexOf(u8, json, "fog item 00") == null);
-    try std.testing.expect(std.mem.indexOf(u8, json, "fog item 25") != null);
-    const newer = std.mem.indexOf(u8, json, "fog item 25") orelse return error.TestExpectedEqual;
-    const older = std.mem.indexOf(u8, json, "fog item 01") orelse return error.TestExpectedEqual;
-    try std.testing.expect(newer < older);
-}
-
-test "encrypted memory search matches ciphertext rows" {
-    var rig: EncRig = undefined;
-    try rig.init("correct horse");
-    defer rig.deinit();
-    const vec = [_]f32{ 1, 0, 0 };
-    _ = try rig.store.saveMemory(.{
-        .kind = .profile,
-        .fact = "Keeps a journal",
-        .model_name = "user",
-    });
-    _ = try rig.store.saveMemory(.{
-        .kind = .fact,
-        .subject = "Maya",
-        .fact = "Lives nearby",
-        .embedding = &vec,
-        .model_name = "nomic-embed-text:v1.5",
-    });
-    _ = try rig.store.saveMemory(.{
-        .kind = .event,
-        .event = "Walked the creek",
-        .occurred_at = "2026-08-28",
-        .embedding = &vec,
-        .model_name = "nomic-embed-text:v1.5",
-    });
-
-    var output: [4096]u8 = undefined;
-    const json = try rig.store.memorySearch("{\"query\":\"nearby\"}", &output);
-    try std.testing.expect(std.mem.indexOf(u8, json, "\"kind\":\"fact\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, json, "Lives nearby") != null);
-    try std.testing.expect(std.mem.indexOf(u8, json, "Keeps a journal") == null);
-
-    var event_out: [4096]u8 = undefined;
-    const event_json = try rig.store.memorySearch("{\"query\":\"creek\"}", &event_out);
-    try std.testing.expect(std.mem.indexOf(u8, event_json, "Walked the creek") != null);
 }
 
 test "loadConversationText keeps user and assistant text" {
@@ -14681,21 +13063,17 @@ test "deleteEmbeddings clears the chat index so it rebuilds" {
     try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM chat_index_state;"));
 }
 
-test "deleteAllData wipes dreamed memory tables" {
+test "deleteAllData wipes the old fact and event tables" {
     var store = try testStore();
     defer store.deinit();
-    const vec = [_]f32{ 1, 0, 0 };
-    const facts = [_]NewFact{.{ .kind = "profile", .subject = "user", .fact = "Keeps a journal", .embedding = null }};
-    const events = [_]NewEvent{.{ .event = "Walked", .occurred_at = "2026-08-28", .embedding = &vec }};
-    _ = try store.commitDreamMemory(.entry, 1, &facts, &events, "nomic-embed-text:v1.5");
+    _ = try insertOldFact(&store, .{ .kind = "profile", .fact = "Keeps a journal" });
+    _ = try insertOldEvent(&store, .{ .event = "Walked", .occurred_at = "2026-08-28" });
 
     var wipe_out: [256]u8 = undefined;
     _ = try store.deleteAllData(&wipe_out);
 
-    var profile_out: [256]u8 = undefined;
-    var writer = std.Io.Writer.fixed(&profile_out);
-    try store.listProfile(200, &writer);
-    try std.testing.expectEqualStrings("{\"facts\":[]}", writer.buffered());
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM semantic_fact;"));
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM episodic_event;"));
     const pending = try store.listPendingDream(false);
     defer store.allocator.free(pending);
     try std.testing.expectEqual(@as(usize, 0), pending.len);
@@ -14966,21 +13344,14 @@ test "chat delete removes the conversation" {
     try std.testing.expect(missing.session_id == null);
 }
 
-test "chat delete removes dreamed memories from that conversation" {
+test "chat delete removes the old facts and events of that conversation" {
     var store = try testStore();
     defer store.deinit();
     const id = try saveChatEvents(&store, "Chat", "[\"gone\"]");
-    const vec = [_]f32{ 1, 0, 0 };
-    const facts = [_]NewFact{.{ .kind = "fact", .subject = "Maya", .fact = "Asked about the creek", .embedding = &vec }};
-    const events = [_]NewEvent{.{ .event = "Talked it through", .occurred_at = "2026-08-28", .embedding = &vec }};
-    _ = try store.commitDreamMemory(.conversation, id, &facts, &events, "nomic-embed-text:v1.5");
-    _ = try store.saveMemory(.{
-        .kind = .fact,
-        .subject = "Sam",
-        .fact = "Brought soup",
-        .embedding = &vec,
-        .model_name = "nomic-embed-text:v1.5",
-    });
+    _ = try insertOldFact(&store, .{ .subject = "Maya", .fact = "Asked about the creek", .source_type = "conversation", .source_id = id });
+    _ = try insertOldEvent(&store, .{ .event = "Talked it through", .occurred_at = "2026-08-28", .source_type = "conversation", .source_id = id });
+    _ = try insertOldFact(&store, .{ .subject = "Sam", .fact = "Brought soup", .source_type = "user", .source_id = 0, .pinned = true });
+    try store.markDreamed(.conversation, id);
     try std.testing.expectEqual(@as(i64, 1), try countSourceFacts(&store, "conversation", id));
     try std.testing.expectEqual(@as(i64, 1), try countSourceEvents(&store, "conversation", id));
 
@@ -14993,11 +13364,7 @@ test "chat delete removes dreamed memories from that conversation" {
     try std.testing.expectEqual(@as(i64, 0), try countSourceFacts(&store, "conversation", id));
     try std.testing.expectEqual(@as(i64, 0), try countSourceEvents(&store, "conversation", id));
     try std.testing.expectEqual(@as(i64, 0), try countSourceDreamState(&store, "conversation", id));
-    var list_out: [4096]u8 = undefined;
-    const json = try store.listMemories(&list_out);
-    try std.testing.expect(std.mem.indexOf(u8, json, "Brought soup") != null);
-    try std.testing.expect(std.mem.indexOf(u8, json, "Asked about the creek") == null);
-    try std.testing.expect(std.mem.indexOf(u8, json, "Talked it through") == null);
+    try std.testing.expectEqual(@as(i64, 1), try countSourceFacts(&store, "user", 0));
 }
 
 test "chatSessionIds lists stored run ids" {
@@ -19203,45 +17570,333 @@ test "recall reads names, titles, summaries, and pages through encryption" {
     try std.testing.expectEqualStrings("Walked without headphones.", jsonGet(sources[0], "text").string);
 }
 
+// --- memory.search ---
+
+/// The topic ids, then the way each matched, of a `memory.search` answer, as
+/// `id:matched` text, so a test reads the whole order at once.
+fn searchedHits(store: *Store, query: []const u8, buf: []u8) ![]const u8 {
+    var payload_buf: [256]u8 = undefined;
+    const payload = try std.fmt.bufPrint(&payload_buf, "{{\"query\":\"{s}\"}}", .{query});
+    var output: [16 * 1024]u8 = undefined;
+    var parsed = try parseJson(try store.memorySearch(payload, &output));
+    defer parsed.deinit();
+    var writer = std.Io.Writer.fixed(buf);
+    for (jsonGet(parsed.value, "hits").array.items, 0..) |hit, index| {
+        if (index > 0) try writer.writeByte(' ');
+        try writer.print("{d}:{s}", .{ jsonGet(hit, "topicId").integer, jsonGet(hit, "matched").string });
+    }
+    return writer.buffered();
+}
+
+fn searchTestTopics(store: *Store) !void {
+    var output: [256]u8 = undefined;
+    _ = try store.topicSave("{\"name\":\"Priya\",\"kind\":\"person\",\"addLines\":[\"Priya bakes bread.\"],\"note\":\"Ask about the bakery.\"}", &output);
+    _ = try store.topicSave("{\"name\":\"Daniel\",\"kind\":\"person\",\"otherNames\":[\"Danny\"],\"addLines\":[\"Daniel moved to Lisbon, and Priya visited.\"]}", &output);
+    _ = try store.topicSave("{\"id\":0,\"addLines\":[\"I like tea.\"],\"note\":\"Find the bakery on Elm.\"}", &output);
+    for ([_][]const u8{
+        "INSERT INTO topic_mention (topic_id, source_type, source_id, mentioned_on) VALUES (1, 'entry', 1, '2026-09-01');",
+        "INSERT INTO topic_mention (topic_id, source_type, source_id, mentioned_on) VALUES (2, 'entry', 1, '2026-09-03');",
+    }) |sql| try std.testing.expect(store.db.exec(&.{.{ .sql = sql }}) == .ok);
+}
+
+test "memory search finds a topic by its name, other name, line, or note, once, best match first" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try searchTestTopics(&store);
+    var buf: [256]u8 = undefined;
+
+    // Priya is by name. Daniel's line names her, and a line comes after a name.
+    try std.testing.expectEqualStrings("1:name 2:line", try searchedHits(&store, "priya", &buf));
+    // Another name, which Daniel's name does not hold.
+    try std.testing.expectEqualStrings("2:otherName", try searchedHits(&store, "DANNY", &buf));
+    // A line on About you is topic 0.
+    try std.testing.expectEqualStrings("0:line", try searchedHits(&store, "tea", &buf));
+    // Both notes hold it. The topic a source mentioned comes before About you.
+    try std.testing.expectEqualStrings("1:note 0:note", try searchedHits(&store, "bakery", &buf));
+    // A word in one of Priya's lines.
+    try std.testing.expectEqualStrings("1:line", try searchedHits(&store, "bread", &buf));
+    // Nothing holds it, and a blank query has no hits.
+    try std.testing.expectEqualStrings("", try searchedHits(&store, "zebra", &buf));
+    try std.testing.expectEqualStrings("", try searchedHits(&store, "   ", &buf));
+    var output: [256]u8 = undefined;
+    try std.testing.expectEqualStrings("{\"hits\":[]}", try store.memorySearch("{\"query\":\"\"}", &output));
+    try std.testing.expectError(error.InvalidRequest, store.memorySearch("{}", &output));
+}
+
+test "a memory search hit names the topic, the match, and the day it was last mentioned" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try searchTestTopics(&store);
+    var output: [4096]u8 = undefined;
+
+    var parsed = try parseJson(try store.memorySearch("{\"query\":\"lisbon\"}", &output));
+    defer parsed.deinit();
+    const hits = jsonGet(parsed.value, "hits").array.items;
+    try std.testing.expectEqual(@as(usize, 1), hits.len);
+    try std.testing.expectEqual(@as(i64, 2), jsonGet(hits[0], "topicId").integer);
+    try std.testing.expectEqualStrings("Daniel", jsonGet(hits[0], "name").string);
+    try std.testing.expectEqualStrings("line", jsonGet(hits[0], "matched").string);
+    try std.testing.expectEqualStrings("Daniel moved to Lisbon, and Priya visited.", jsonGet(hits[0], "excerpt").string);
+    try std.testing.expectEqualStrings("2026-09-03", jsonGet(hits[0], "lastMentionedOn").string);
+
+    // A name or another name is its own excerpt. About you has a fixed name and no mention.
+    var other = try parseJson(try store.memorySearch("{\"query\":\"danny\"}", &output));
+    defer other.deinit();
+    try std.testing.expectEqualStrings("Danny", jsonGet(jsonGet(other.value, "hits").array.items[0], "excerpt").string);
+    var about = try parseJson(try store.memorySearch("{\"query\":\"tea\"}", &output));
+    defer about.deinit();
+    const about_hit = jsonGet(about.value, "hits").array.items[0];
+    try std.testing.expectEqual(@as(i64, 0), jsonGet(about_hit, "topicId").integer);
+    try std.testing.expectEqualStrings("About you", jsonGet(about_hit, "name").string);
+    try std.testing.expect(jsonGet(about_hit, "lastMentionedOn") == .null);
+}
+
+test "memory search shows the words around a match in a long line" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    var output: [8192]u8 = undefined;
+    const filler = "A long stretch of words that comes first, with nothing in it to find, and then more of the same to push the match out of the first window. ";
+    var line_buf: [1024]u8 = undefined;
+    const line = try std.fmt.bufPrint(&line_buf, "{s}{s}Priya bakes bread.{s}", .{ filler, filler, filler });
+    var payload_buf: [2048]u8 = undefined;
+    const payload = try std.fmt.bufPrint(&payload_buf, "{{\"name\":\"Priya\",\"kind\":\"person\",\"addLines\":[\"{s}\"]}}", .{line});
+    _ = try store.topicSave(payload, &output);
+
+    var parsed = try parseJson(try store.memorySearch("{\"query\":\"bakes bread\"}", &output));
+    defer parsed.deinit();
+    const excerpt = jsonGet(jsonGet(parsed.value, "hits").array.items[0], "excerpt").string;
+    try std.testing.expect(std.mem.indexOf(u8, excerpt, "Priya bakes bread.") != null);
+    try std.testing.expect(excerpt.len < line.len / 2);
+    try std.testing.expect(std.mem.startsWith(u8, excerpt, "…") and std.mem.endsWith(u8, excerpt, "…"));
+}
+
+test "a memory search excerpt never cuts a character in two" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    var output: [16 * 1024]u8 = undefined;
+    // Two, three, and four bytes a character, with the match from the start of the
+    // text to its end, in a line and in a note.
+    for ([_][]const u8{ "ö", "日", "😀" }) |pad| {
+        var lead: usize = 0;
+        while (lead <= 160) : (lead += 5) {
+            var text = std.ArrayList(u8).empty;
+            defer text.deinit(std.testing.allocator);
+            for (0..lead) |_| try text.appendSlice(std.testing.allocator, pad);
+            try text.appendSlice(std.testing.allocator, "Priya");
+            for (lead..160) |_| try text.appendSlice(std.testing.allocator, pad);
+            for ([_][]const u8{
+                "INSERT INTO topic_line (id, topic_id, text, origin, pinned, hidden, origin_text) VALUES (1, NULL, ?1, 'user', 1, 0, '');",
+                "INSERT INTO topic_note (topic_id, note, updated_at) VALUES (0, ?1, '2026-09-01');",
+            }) |sql| {
+                try std.testing.expect(store.db.exec(&.{
+                    .{ .sql = "DELETE FROM topic_line;" },
+                    .{ .sql = "DELETE FROM topic_note;" },
+                    .{ .sql = sql, .params = &.{.{ .text = text.items }} },
+                }) == .ok);
+                const json = try store.memorySearch("{\"query\":\"priya\"}", &output);
+                try std.testing.expect(std.unicode.utf8ValidateSlice(json));
+                var parsed = try parseJson(json);
+                defer parsed.deinit();
+                const excerpt = jsonGet(jsonGet(parsed.value, "hits").array.items[0], "excerpt").string;
+                try std.testing.expect(std.unicode.utf8ValidateSlice(excerpt));
+                try std.testing.expect(std.mem.indexOf(u8, excerpt, "Priya") != null);
+            }
+        }
+    }
+}
+
+test "memory search leaves out a hidden topic, a hidden line, and a topic's kind and origin" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    try searchTestTopics(&store);
+    var buf: [256]u8 = undefined;
+
+    // What a topic is called in the data is not what it says.
+    try std.testing.expectEqualStrings("", try searchedHits(&store, "person", &buf));
+    try std.testing.expectEqualStrings("", try searchedHits(&store, "user", &buf));
+
+    // A hidden line on Priya, and a hidden line on About you, are not found.
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE topic_line SET hidden = 1 WHERE topic_id = 1 OR topic_id IS NULL;" }}) == .ok);
+    try std.testing.expectEqualStrings("", try searchedHits(&store, "bread", &buf));
+    try std.testing.expectEqualStrings("", try searchedHits(&store, "tea", &buf));
+
+    // A hidden topic is not found by its name, other name, or line. Daniel's line
+    // that names Priya is gone with him.
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE topic SET hidden = 1 WHERE id = 2;" }}) == .ok);
+    try std.testing.expectEqualStrings("", try searchedHits(&store, "daniel", &buf));
+    try std.testing.expectEqualStrings("", try searchedHits(&store, "danny", &buf));
+    try std.testing.expectEqualStrings("", try searchedHits(&store, "lisbon", &buf));
+    try std.testing.expectEqualStrings("1:name", try searchedHits(&store, "priya", &buf));
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE topic SET hidden = 1 WHERE id = 1;" }}) == .ok);
+    try std.testing.expectEqualStrings("", try searchedHits(&store, "priya", &buf));
+    // Its note is gone with it, and About you's stays.
+    try std.testing.expectEqualStrings("0:note", try searchedHits(&store, "bakery", &buf));
+}
+
+test "memory search answers the topic mentioned last first and stops at 25" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    var output: [256]u8 = undefined;
+    var id: u8 = 1;
+    while (id <= 26) : (id += 1) {
+        var payload_buf: [128]u8 = undefined;
+        const payload = try std.fmt.bufPrint(&payload_buf, "{{\"name\":\"Fog {d:0>2}\",\"kind\":\"place\"}}", .{id});
+        _ = try store.topicSave(payload, &output);
+        var sql_buf: [192]u8 = undefined;
+        const sql = try std.fmt.bufPrint(&sql_buf, "INSERT INTO topic_mention (topic_id, source_type, source_id, mentioned_on) VALUES ({d}, 'entry', 1, '2026-09-{d:0>2}');", .{ id, id });
+        try std.testing.expect(store.db.exec(&.{.{ .sql = sql }}) == .ok);
+    }
+
+    var json_out: [16 * 1024]u8 = undefined;
+    var parsed = try parseJson(try store.memorySearch("{\"query\":\"fog\"}", &json_out));
+    defer parsed.deinit();
+    const hits = jsonGet(parsed.value, "hits").array.items;
+    try std.testing.expectEqual(@as(usize, 25), hits.len);
+    // The newest mention first, so the oldest of the 26 is the one cut.
+    try std.testing.expectEqualStrings("Fog 26", jsonGet(hits[0], "name").string);
+    try std.testing.expectEqualStrings("Fog 02", jsonGet(hits[24], "name").string);
+}
+
+test "memory search reads names, lines, and notes through encryption" {
+    var rig: EncRig = undefined;
+    try rig.init("correct horse");
+    defer rig.deinit();
+    const store = &rig.store;
+    try searchTestTopics(store);
+    try store.setRowsEncrypted(true);
+    try std.testing.expect(!(try store.hasPlaintextProtectedFields()));
+
+    var buf: [256]u8 = undefined;
+    try std.testing.expectEqualStrings("1:name 2:line", try searchedHits(store, "priya", &buf));
+    try std.testing.expectEqualStrings("2:otherName", try searchedHits(store, "danny", &buf));
+    try std.testing.expectEqualStrings("0:line", try searchedHits(store, "tea", &buf));
+    try std.testing.expectEqualStrings("1:note 0:note", try searchedHits(store, "bakery", &buf));
+}
+
+test "memory search does not look in the old fact and event tables" {
+    var store = try testEmptyStore();
+    defer store.deinit();
+    _ = try insertOldFact(&store, .{ .subject = "Maya", .fact = "Lives nearby" });
+    _ = try insertOldFact(&store, .{ .kind = "profile", .fact = "Keeps a journal", .source_type = "user", .source_id = 0, .pinned = true });
+    _ = try insertOldEvent(&store, .{ .event = "Walked the creek", .occurred_at = "2026-08-28" });
+    var output: [256]u8 = undefined;
+    for ([_][]const u8{ "Maya", "nearby", "journal", "creek" }) |word| {
+        var payload_buf: [64]u8 = undefined;
+        const payload = try std.fmt.bufPrint(&payload_buf, "{{\"query\":\"{s}\"}}", .{word});
+        try std.testing.expectEqualStrings("{\"hits\":[]}", try store.memorySearch(payload, &output));
+    }
+}
+
 // --- The move into Your notes ---
 
 fn moveNote(store: *Store, a: std.mem.Allocator, topic_id: i64) ![]const u8 {
     return store.topicNote(a, topic_id);
 }
 
+/// An old fact row as Dream or the Memories screen wrote it, for the tests of what
+/// still reads or clears the old tables. A row a person added has the source
+/// `user` and is pinned. A person's edit keeps what Dream wrote in `origin_text`.
+const OldFact = struct {
+    fact: []const u8,
+    hidden: bool = false,
+    kind: []const u8 = "fact",
+    origin_text: []const u8 = "",
+    pinned: bool = false,
+    source_id: i64 = 1,
+    source_type: []const u8 = "entry",
+    subject: []const u8 = "user",
+};
+
+/// An old event row, as `OldFact` says.
+const OldEvent = struct {
+    event: []const u8,
+    hidden: bool = false,
+    occurred_at: []const u8 = "",
+    origin_text: []const u8 = "",
+    pinned: bool = false,
+    source_id: i64 = 1,
+    source_type: []const u8 = "entry",
+};
+
+/// Adds an old fact, sealed when the journal is encrypted. Answers its id.
+fn insertOldFact(store: *Store, row: OldFact) !i64 {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const id = try store.countDataRows("SELECT COALESCE(MAX(id), 0) + 1 AS n FROM semantic_fact;");
+    var subject_aad: [80]u8 = undefined;
+    var fact_aad: [80]u8 = undefined;
+    var origin_aad: [80]u8 = undefined;
+    const origin = if (row.origin_text.len == 0) "" else try store.sealIn(a, vault_mod.aadSemanticOrigin(&origin_aad, id), row.origin_text);
+    const outcome = store.db.exec(&.{.{
+        .sql = "INSERT INTO semantic_fact (id, kind, subject, fact, embedding, source_type, source_id, model, pinned, hidden, origin_text, updated_at) " ++
+            "VALUES (?1, ?2, ?3, ?4, x'01', ?5, ?6, 'm', ?7, ?8, ?9, strftime('%Y-%m-%dT%H:%M:%fZ','now'));",
+        .params = &.{
+            .{ .integer = id },
+            .{ .text = row.kind },
+            .{ .text = try store.sealIn(a, vault_mod.aadSemanticSubject(&subject_aad, id), row.subject) },
+            .{ .text = try store.sealIn(a, vault_mod.aadSemanticFact(&fact_aad, id), row.fact) },
+            .{ .text = row.source_type },
+            .{ .integer = row.source_id },
+            .{ .integer = @intFromBool(row.pinned) },
+            .{ .integer = @intFromBool(row.hidden) },
+            .{ .text = origin },
+        },
+    }});
+    if (outcome != .ok) return error.SqliteWriteFailed;
+    return id;
+}
+
+/// Adds an old event, sealed when the journal is encrypted. Answers its id.
+fn insertOldEvent(store: *Store, row: OldEvent) !i64 {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const id = try store.countDataRows("SELECT COALESCE(MAX(id), 0) + 1 AS n FROM episodic_event;");
+    var event_aad: [80]u8 = undefined;
+    var origin_aad: [80]u8 = undefined;
+    const origin = if (row.origin_text.len == 0) "" else try store.sealIn(a, vault_mod.aadEpisodicOrigin(&origin_aad, id), row.origin_text);
+    const outcome = store.db.exec(&.{.{
+        .sql = "INSERT INTO episodic_event (id, event, occurred_at, embedding, source_type, source_id, model, pinned, hidden, origin_text, updated_at) " ++
+            "VALUES (?1, ?2, ?3, x'01', ?4, ?5, 'm', ?6, ?7, ?8, strftime('%Y-%m-%dT%H:%M:%fZ','now'));",
+        .params = &.{
+            .{ .integer = id },
+            .{ .text = try store.sealIn(a, vault_mod.aadEpisodicEvent(&event_aad, id), row.event) },
+            .{ .text = row.occurred_at },
+            .{ .text = row.source_type },
+            .{ .integer = row.source_id },
+            .{ .integer = @intFromBool(row.pinned) },
+            .{ .integer = @intFromBool(row.hidden) },
+            .{ .text = origin },
+        },
+    }});
+    if (outcome != .ok) return error.SqliteWriteFailed;
+    return id;
+}
+
 /// Old rows as a journal that used the facts and events tabs would hold them: a
 /// Dream row nobody touched, a row a person added, one a person edited, one a person
 /// pinned, and one a person hid.
 fn insertOldMemories(store: *Store) !void {
-    const vec = [_]f32{ 1, 0, 0 };
-    const model = "nomic-embed-text:v1.5";
     // Dream wrote these: ids 1 to 4 are facts, and 1 and 2 are events.
-    const facts = [_]NewFact{
-        .{ .kind = "profile", .subject = "user", .fact = "Dream profile nobody touched", .embedding = null },
-        .{ .kind = "fact", .subject = "Priya", .fact = "Priya is edited later", .embedding = &vec },
-        .{ .kind = "fact", .subject = "Priya", .fact = "Dream fact nobody touched", .embedding = &vec },
-        .{ .kind = "fact", .subject = "Sam", .fact = "Sam was hidden", .embedding = &vec },
-    };
-    const events = [_]NewEvent{
-        .{ .event = "Dream event nobody touched", .occurred_at = "2026-08-01", .embedding = &vec },
-        .{ .event = "Dream event a person pinned", .occurred_at = "2026-08-28", .embedding = &vec },
-    };
-    _ = try store.commitDreamMemory(.entry, 1, &facts, &events, model);
-    // A person edits fact 2, and hides fact 4, which keeps it, hidden.
-    _ = try store.saveMemory(.{ .id = 2, .kind = .fact, .subject = "Priya", .fact = "Priya was edited by hand", .embedding = &vec, .model_name = model });
-    try store.deleteMemory(.fact, 4);
-    // A person pins event 2.
-    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE episodic_event SET pinned = 1 WHERE id = 2;" }}) == .ok);
-    // A person adds a profile sentence, a fact about Priya and one about Bo, whose
+    _ = try insertOldFact(store, .{ .kind = "profile", .fact = "Dream profile nobody touched" });
+    // A person edited fact 2. Dream's own sentence stays in origin_text.
+    _ = try insertOldFact(store, .{ .subject = "Priya", .fact = "Priya was edited by hand", .pinned = true, .origin_text = "Priya is edited later" });
+    _ = try insertOldFact(store, .{ .subject = "Priya", .fact = "Dream fact nobody touched" });
+    // A person hid fact 4, which keeps it, pinned and hidden.
+    _ = try insertOldFact(store, .{ .subject = "Sam", .fact = "Sam was hidden", .pinned = true, .hidden = true, .origin_text = "Sam was hidden" });
+    _ = try insertOldEvent(store, .{ .event = "Dream event nobody touched", .occurred_at = "2026-08-01" });
+    // A person pinned event 2.
+    _ = try insertOldEvent(store, .{ .event = "Dream event a person pinned", .occurred_at = "2026-08-28", .pinned = true });
+    // A person added a profile sentence, a fact about Priya and one about Bo, whose
     // topic does not exist, and an event.
-    _ = try store.saveMemory(.{ .kind = .profile, .fact = "Is vegetarian", .model_name = "user" });
-    _ = try store.saveMemory(.{ .kind = .fact, .subject = "priya", .fact = "Is allergic to nuts", .embedding = &vec, .model_name = model });
-    _ = try store.saveMemory(.{ .kind = .fact, .subject = "Bo", .fact = "Plays chess", .embedding = &vec, .model_name = model });
-    _ = try store.saveMemory(.{ .kind = .event, .event = "Ran a half marathon", .occurred_at = "2026-06-14", .embedding = &vec, .model_name = model });
+    _ = try insertOldFact(store, .{ .kind = "profile", .fact = "Is vegetarian", .source_type = "user", .source_id = 0, .pinned = true });
+    _ = try insertOldFact(store, .{ .subject = "priya", .fact = "Is allergic to nuts", .source_type = "user", .source_id = 0, .pinned = true });
+    _ = try insertOldFact(store, .{ .subject = "Bo", .fact = "Plays chess", .source_type = "user", .source_id = 0, .pinned = true });
+    _ = try insertOldEvent(store, .{ .event = "Ran a half marathon", .occurred_at = "2026-06-14", .source_type = "user", .source_id = 0, .pinned = true });
     // A row a person added and then hid, which is not how the app hides one, but
     // a hidden row never moves whoever added it.
-    _ = try store.saveMemory(.{ .kind = .fact, .subject = "Priya", .fact = "Hidden by hand", .embedding = &vec, .model_name = model });
-    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE semantic_fact SET hidden = 1 WHERE fact = 'Hidden by hand';" }}) == .ok);
+    _ = try insertOldFact(store, .{ .subject = "Priya", .fact = "Hidden by hand", .source_type = "user", .source_id = 0, .pinned = true, .hidden = true });
 }
 
 test "the move puts what a person kept into Your notes, leaves out what they hid, and deletes the old rows" {
@@ -19292,7 +17947,7 @@ test "a fact about a topic that is hidden goes to About you with its subject" {
     defer store.deinit();
     try insertPriyaPage(&store);
     try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE topic SET hidden = 1 WHERE id = 1;" }}) == .ok);
-    _ = try store.saveMemory(.{ .kind = .fact, .subject = "Priya", .fact = "Is allergic to nuts", .embedding = &.{ 1, 0, 0 }, .model_name = "m" });
+    _ = try insertOldFact(&store, .{ .subject = "Priya", .fact = "Is allergic to nuts", .source_type = "user", .source_id = 0, .pinned = true });
     _ = try store.moveMemoriesIntoNotes();
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -19304,8 +17959,7 @@ test "the move with nothing to move records itself and deletes nothing it should
     var store = try testStore();
     defer store.deinit();
     // Only a row Dream wrote and nobody touched.
-    const facts = [_]NewFact{.{ .kind = "profile", .subject = "user", .fact = "Dream profile", .embedding = null }};
-    _ = try store.commitDreamMemory(.entry, 1, &facts, &.{}, "m");
+    _ = try insertOldFact(&store, .{ .kind = "profile", .fact = "Dream profile" });
     const moved = try store.moveMemoriesIntoNotes();
     try std.testing.expectEqual(@as(usize, 0), moved.notes);
     try std.testing.expectEqual(@as(usize, 1), moved.deleted);
@@ -19318,7 +17972,7 @@ test "a move that stopped after its notes only deletes the next time, and never 
     var store = try testEmptyStore();
     defer store.deinit();
     try insertPriyaPage(&store);
-    _ = try store.saveMemory(.{ .kind = .profile, .fact = "Is vegetarian", .model_name = "user" });
+    _ = try insertOldFact(&store, .{ .kind = "profile", .fact = "Is vegetarian", .source_type = "user", .source_id = 0, .pinned = true });
 
     // The app stopped after the exec that wrote the notes and the record, and
     // before the delete. The notes hold the line, and the record says done.
@@ -19349,7 +18003,7 @@ test "a move of more notes than one write holds goes in batches and resumes wher
         }}) == .ok);
         var fact_buf: [32]u8 = undefined;
         const fact = try std.fmt.bufPrint(&fact_buf, "Fact about {d}", .{id});
-        _ = try store.saveMemory(.{ .kind = .fact, .subject = name, .fact = fact, .embedding = &.{ 1, 0, 0 }, .model_name = "m" });
+        _ = try insertOldFact(&store, .{ .subject = name, .fact = fact, .source_type = "user", .source_id = 0, .pinned = true });
     }
 
     // The first write finished the first 60 notes and stopped. Its record holds the last.
@@ -19385,7 +18039,7 @@ test "a move of a hundred notes writes them all, in batches, from the start" {
             .sql = "INSERT INTO topic (id, kind, name, origin) VALUES (?1, 'person', ?2, 'dream');",
             .params = &.{ .{ .integer = id }, .{ .text = name } },
         }}) == .ok);
-        _ = try store.saveMemory(.{ .kind = .fact, .subject = name, .fact = "Likes tea", .embedding = &.{ 1, 0, 0 }, .model_name = "m" });
+        _ = try insertOldFact(&store, .{ .subject = name, .fact = "Likes tea", .source_type = "user", .source_id = 0, .pinned = true });
     }
     const moved = try store.moveMemoriesIntoNotes();
     try std.testing.expectEqual(@as(usize, 100), moved.notes);
@@ -19402,8 +18056,8 @@ test "the move reads and writes through encryption" {
     try store.replaceSummary(1, "Walked.", &.{ 1, 0, 0 }, "qwen3:8b", "nomic-embed-text:v1.5");
     var output: [256]u8 = undefined;
     _ = try store.topicSave("{\"name\":\"Priya\",\"kind\":\"person\",\"note\":\"Mine.\"}", &output);
-    _ = try store.saveMemory(.{ .kind = .fact, .subject = "Priya", .fact = "Is allergic to nuts", .embedding = &.{ 1, 0, 0 }, .model_name = "m" });
-    _ = try store.saveMemory(.{ .kind = .event, .event = "Ran a half marathon", .occurred_at = "2026-06-14", .embedding = &.{ 1, 0, 0 }, .model_name = "m" });
+    _ = try insertOldFact(store, .{ .subject = "Priya", .fact = "Is allergic to nuts", .source_type = "user", .source_id = 0, .pinned = true });
+    _ = try insertOldEvent(store, .{ .event = "Ran a half marathon", .occurred_at = "2026-06-14", .source_type = "user", .source_id = 0, .pinned = true });
     try store.setRowsEncrypted(true);
 
     const moved = try store.moveMemoriesIntoNotes();
@@ -19419,4 +18073,40 @@ test "the move reads and writes through encryption" {
     defer arena.deinit();
     try std.testing.expectEqualStrings("Mine.\n\nIs allergic to nuts", try moveNote(store, arena.allocator(), 1));
     try std.testing.expectEqualStrings("2026-06-14: Ran a half marathon", try moveNote(store, arena.allocator(), 0));
+}
+
+test "old rows that have not moved yet go through encryption on and off, count, and then move" {
+    var rig: EncRig = undefined;
+    try rig.init("correct horse");
+    defer rig.deinit();
+    const store = &rig.store;
+    // Rows written before encryption was on are plaintext.
+    const vault = store.vault;
+    store.vault = null;
+    _ = try insertOldFact(store, .{ .kind = "profile", .fact = "Is vegetarian", .source_type = "user", .source_id = 0, .pinned = true });
+    _ = try insertOldFact(store, .{ .subject = "Sam", .fact = "Plays chess", .pinned = true, .origin_text = "Plays games" });
+    _ = try insertOldEvent(store, .{ .event = "Ran a half marathon", .occurred_at = "2026-06-14", .pinned = true, .origin_text = "Ran" });
+    store.vault = vault;
+    const plain_facts = "SELECT count(*) AS n FROM semantic_fact WHERE subject = 'Sam' AND fact = 'Plays chess' AND origin_text = 'Plays games';";
+    const plain_events = "SELECT count(*) AS n FROM episodic_event WHERE event = 'Ran a half marathon' AND origin_text = 'Ran';";
+    try std.testing.expect(try store.hasPlaintextProtectedFields());
+
+    try store.setRowsEncrypted(true);
+    try std.testing.expect(!(try store.hasPlaintextProtectedFields()));
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows(plain_facts));
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows(plain_events));
+    try store.setRowsEncrypted(false);
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows(plain_facts));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows(plain_events));
+    try store.setRowsEncrypted(true);
+
+    // Settings > Data counts them until they move.
+    var counts_out: [256]u8 = undefined;
+    try std.testing.expect(std.mem.indexOf(u8, try store.dataCounts(&counts_out), "\"memories\":3") != null);
+    const moved = try store.moveMemoriesIntoNotes();
+    try std.testing.expectEqual(@as(usize, 3), moved.deleted);
+    try std.testing.expect(std.mem.indexOf(u8, try store.dataCounts(&counts_out), "\"memories\":1") != null);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("Is vegetarian\nSam: Plays chess\n2026-06-14: Ran a half marathon", try moveNote(store, arena.allocator(), 0));
 }

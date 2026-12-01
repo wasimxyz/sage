@@ -57,7 +57,6 @@ export const dreamPromptFiles = [
   "summary.md",
   "chat-summary.md",
   "chat-title.md",
-  "extract.md",
   "names.md",
   "lines.md",
   "about.md",

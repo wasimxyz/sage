@@ -27,6 +27,7 @@ import {
 import { useJournalView } from "@/components/journal-context";
 import { useMemoryFeature } from "@/components/memory-feature-provider";
 import { hashMatches, type MemoriesTab, replaceRoute } from "@/lib/route";
+import { memoryHitTarget } from "@/lib/search-hits";
 import { isTopicMissing, topicErrorMessage } from "@/lib/topic-errors";
 
 const emptyMeta = {};
@@ -297,12 +298,13 @@ export function MemoriesProvider({ children }: { children: ReactNode }) {
     setTopicId(null);
   }, []);
 
-  const openSearchHit = useCallback((hit: MemorySearchHit) => {
-    // Facts and Events have no screen of their own now. A fact or profile
-    // hit lands on About you and an event hit on Topics.
-    setTab(hit.kind === "event" ? "topics" : "about");
-    setTopicId(null);
-  }, []);
+  const openSearchHit = useCallback(
+    (hit: MemorySearchHit) => {
+      const target = memoryHitTarget(hit);
+      show(target.tab, target.tab === "topics" ? target.topicId : null);
+    },
+    [show]
+  );
 
   const retryDetail = useCallback(() => {
     setFailedId(null);

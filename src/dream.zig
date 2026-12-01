@@ -1015,7 +1015,7 @@ fn freeLoaded(allocator: std.mem.Allocator, text: []u8, user_text: []u8, user_da
 }
 
 /// What one item saved: the topics the names step made, and the lines the
-/// About you step made. Dream no longer writes facts or events.
+/// About you step made.
 const Written = struct { topics: usize = 0, lines: usize = 0 };
 
 fn writeItem(store: *journal.Store, job: *Job) !Written {
@@ -1289,7 +1289,7 @@ test "Dream index and memory work require the right models" {
     try std.testing.expect(itemNeedsEmbeddingModel(&about));
 }
 
-test "index-only Dream repairs a summary without replacing memories" {
+test "index-only Dream repairs a summary and writes no names or lines" {
     const open_result = try native_sdk.RelationalStore.openMemoryMigrated(std.testing.allocator, &journal.migrations);
     var db = switch (open_result.outcome) {
         .ok => open_result.database.?,
@@ -1298,14 +1298,6 @@ test "index-only Dream repairs a summary without replacing memories" {
     try journal.insertFixtureEntries(&db);
     var store = journal.Store.init(std.testing.allocator, db);
     defer store.deinit();
-
-    const facts = [_]journal.NewFact{.{
-        .kind = "profile",
-        .subject = "user",
-        .fact = "Keeps a journal",
-        .embedding = null,
-    }};
-    _ = try store.commitDreamMemory(.entry, 1, &facts, &.{}, "nomic-embed-text:v1.5");
 
     const summary = try std.testing.allocator.dupe(u8, "A refreshed summary.");
     defer std.testing.allocator.free(summary);
@@ -1324,11 +1316,8 @@ test "index-only Dream repairs a summary without replacing memories" {
     try std.testing.expectEqual(@as(usize, 0), written.topics);
     try std.testing.expectEqual(@as(usize, 0), written.lines);
     try std.testing.expect(!(try store.entrySummaryStale(1)));
-
-    var profile_out: [1024]u8 = undefined;
-    var profile_writer = std.Io.Writer.fixed(&profile_out);
-    try store.listProfile(journal.profile_recall_limit, &profile_writer);
-    try std.testing.expect(std.mem.indexOf(u8, profile_writer.buffered(), "Keeps a journal") != null);
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM topic;"));
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM topic_line;"));
 }
 
 test "a Dream run lists the next batch after a full one and works through every source" {
@@ -1455,12 +1444,11 @@ test "the names step needs the summary model and not the embedding model, and on
     try std.testing.expect(!itemNeedsSummaryModel(&off));
 }
 
-test "a names-only item writes its mentions and leaves the source's memories alone" {
+test "a names-only item writes its mentions and no lines" {
     var store = try namesTestStore();
     defer store.deinit();
     try addWordlessEntry(&store, 1, "Lunch with Priya.");
-    const facts = [_]journal.NewFact{.{ .kind = "profile", .subject = "user", .fact = "Keeps a journal", .embedding = null }};
-    _ = try store.commitDreamMemory(.entry, 1, &facts, &.{}, "nomic-embed-text:v1.5");
+    try store.markDreamed(.entry, 1);
     // Only its names are due. The About you step has read it.
     try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE dream_state SET about_version = 1 WHERE source_type = 'entry' AND source_id = 1;" }}) == .ok);
     try std.testing.expectEqual(@as(usize, 1), try store.countPendingDream(true));
@@ -1479,18 +1467,14 @@ test "a names-only item writes its mentions and leaves the source's memories alo
     try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM topic_mention WHERE source_type = 'entry' AND source_id = 1 AND mentioned_on = '2026-09-01';"));
     try std.testing.expectEqual(@as(i64, 1), try scanVersion(&store, "entry", 1));
     try std.testing.expectEqual(@as(usize, 0), try store.countPendingDream(true));
-    // The profile line from the earlier extraction is still there.
-    var profile_out: [1024]u8 = undefined;
-    var profile_writer = std.Io.Writer.fixed(&profile_out);
-    try store.listProfile(journal.profile_recall_limit, &profile_writer);
-    try std.testing.expect(std.mem.indexOf(u8, profile_writer.buffered(), "Keeps a journal") != null);
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM topic_line;"));
 }
 
 test "a memory build's Dream item writes names and lines and no facts or events" {
     var store = try namesTestStore();
     defer store.deinit();
     try addWordlessEntry(&store, 1, "Lunch with Priya. I like tea.");
-    // The source has never been dreamed, which is when extraction used to run.
+    // The source has never been dreamed.
     const pending = try store.listPendingDream(true);
     defer store.allocator.free(pending);
     try std.testing.expectEqual(@as(usize, 1), pending.len);

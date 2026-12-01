@@ -65,9 +65,11 @@ Sage never gives a deleted entry’s or chat’s id to a new one. So `get_journa
 
 ### How a search ranks
 
-A search by meaning leaves out matches that score under a cutoff against the query. Each kind of vector has its own cutoff in `src/journal.zig`: `min_summary_score` for a summary, `min_chunk_score` for a chunk of an entry, `min_chat_score` for a chat message, and `min_memory_score` for a fact or an event. An entry matches by meaning when its summary or any of its chunks reaches its own cutoff.
+A search by meaning leaves out matches that score under a cutoff against the query. Each kind of vector has its own cutoff in `src/journal.zig`: `min_summary_score` for a summary, `min_chunk_score` for a chunk of an entry, `min_chat_score` for a chat message, and `min_topic_line_score` for a topic’s line. An entry matches by meaning when its summary or any of its chunks reaches its own cutoff.
 
-The values were measured with `nomic-embed-text` and its task prefixes on the dev seed in `scripts/seed`: 25 entries, 55 questions with known right entries, and the seeded chat messages. A summary needs 0.50. A chunk, a chat message, and a fact or event need 0.52. Each keeps about 95% of right matches and drops nearly every match for an unrelated question. Another embedding model needs its own values.
+The values were measured with `nomic-embed-text` and its task prefixes on the dev seed in `scripts/seed`: 25 entries, 55 questions with known right entries, and the seeded chat messages. A summary needs 0.50, and a chunk and a chat message need 0.52. Each keeps about 95% of right matches and drops nearly every match for an unrelated question.
+
+A topic’s line uses 0.52 too, a value that has not been measured on lines. Another embedding model needs its own values.
 
 A search by words reads the text itself, in `src/search.zig`, and the rest of this section covers it:
 

@@ -21,7 +21,7 @@ How the agent gets the token depends on how it started:
 
 ## Routes
 
-In a build with memory off, the memory routes return `404`, including `GET /memory/about`, `POST /memory/topics/search`, and `POST /memory/recall`.
+In a build with memory off, the memory routes return `404`, including `GET /memory/about`, `POST /memory/topics/search`, and `POST /memory/recall`. The old `GET /memory/profile`, `POST /memory/facts/search`, and `POST /memory/events/search` are gone, and every build answers `404` for them.
 
 - `GET /health`: confirms the server is up. It still needs the token.
 - `GET /features`: reports whether this build has memory on
@@ -42,9 +42,6 @@ In a build with memory off, the memory routes return `404`, including `GET /memo
   - A bad time, an `exclude` that isn’t an id, or a `query` that isn’t text is a 400.
 - `GET /chats/{id}`: part of one decrypted chat: its title, times, and summary, and its last 5 User and Sage messages. `?message={seq}` returns that message and up to 2 on each side instead. An unknown chat is a 404 with `{ "error": "not_found" }`. A `message` that is not a User or Sage message of the chat is a 404 with `{ "error": "message_not_found" }`, so the agent can tell the two apart. Message numbers are event positions and have gaps, so only a number Sage has shown is sure to work.
 - `GET /agent/instructions`: the extra Chat instructions saved in Settings > Agent, as `{ "user" }`. Missing text is an empty string.
-- `GET /memory/profile`: the newest profile facts, up to 50. Each fact includes `sourceType` and `sourceId`. Chat no longer calls this route, and it goes away with the old facts.
-- `POST /memory/facts/search`: ranked search over facts, with the same body as journal search. Each result includes `sourceType` and `sourceId`. Facts that score under 0.52 are left out and counted in `belowCutoff`, and the query carries no prefix. Facts are found by meaning only, so this route answers `503` when Ollama cannot embed the query.
-- `POST /memory/events/search`: ranked search over dated events, with the same body as journal search. Each result includes `sourceType` and `sourceId`. Events that score under 0.52 are left out and counted in `belowCutoff`, and the query carries no prefix. Chat calls neither this route nor the one before it any more, and both go away with the old facts and events.
 - `GET /memory/about`: the About you page, as `{ "text" }`. The text is built in code from the lines you added from Dream’s suggestions, the lines you wrote, and your note, as [Memories](../agent/memories.md#the-text-of-a-page) explains. A suggestion you have not added is left out. It is an empty string when the page has nothing.
 - `POST /memory/topics/search`: the pages of the topics a query names or is close to. The body is `{ "query", "limit" }`, with the same optional `embedding` as journal search, which must carry the query prefix. The answer is `{ "results": [{ "topicId", "name", "kind", "pageText", "score" }], "belowCutoff", "keywordOnly" }`, best first.
   - A topic matches when its name or one of its other names is in the query as a whole word. A name that starts with a capital must match the capitals, so Will is not the verb in “I will”. Its `score` is 1.

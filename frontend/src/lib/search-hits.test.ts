@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  memoryHitDetail,
+  memoryHitTarget,
   searchTabFor,
   settledSearchQuery,
   visibleHits,
@@ -64,4 +66,29 @@ test("visibleHits follows the selected tab", () => {
     { kind: "conversation", result: { id: 2 } },
     { kind: "memory", result: { id: 3 } },
   ]);
+});
+
+test("a Memories hit opens About you for topic 0 and the topic's pane for any other", () => {
+  assert.deepEqual(memoryHitTarget({ topicId: 0 }), { tab: "about" });
+  assert.deepEqual(memoryHitTarget({ topicId: 7 }), {
+    tab: "topics",
+    topicId: 7,
+  });
+});
+
+test("a Memories hit says how it matched under the topic's name", () => {
+  assert.equal(memoryHitDetail({ excerpt: "Priya", matched: "name" }), "");
+  assert.equal(
+    memoryHitDetail({ excerpt: "Danny", matched: "otherName" }),
+    "Also called Danny"
+  );
+  assert.equal(
+    memoryHitDetail({ excerpt: "Priya bakes\n  bread.", matched: "line" }),
+    "Priya bakes bread."
+  );
+  assert.equal(
+    memoryHitDetail({ excerpt: "Ask about the bakery.", matched: "note" }),
+    "Your notes: Ask about the bakery."
+  );
+  assert.equal(memoryHitDetail({ excerpt: "  ", matched: "line" }), "");
 });

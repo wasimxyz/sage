@@ -144,7 +144,7 @@ test("computeCacheKey follows the Dream prompt text, not its folder name", () =>
   assert.notEqual(edited, variant);
   const another = computeCacheKey({
     ...fixture.parts,
-    dreamPrompts: { "extract.md": "Write a careful summary.\n" },
+    dreamPrompts: { "names.md": "Write a careful summary.\n" },
   });
   assert.notEqual(another, variant);
   const again = computeCacheKey({

@@ -239,11 +239,13 @@ function addPersonPass(
   if (wants("person")) {
     sums.personSecs +=
       ESTIMATE_DEFAULTS.personCheckSeconds * person.counts.personChecks;
-    const judged =
-      group.memory === "on"
-        ? person.counts.judgedRefs
-        : person.counts.summaryRefs;
-    addCalls(sums, "judge", judged, prices.judge, ESTIMATE_TOKENS.factJudge);
+    addCalls(
+      sums,
+      "judge",
+      person.counts.summaryRefs,
+      prices.judge,
+      ESTIMATE_TOKENS.factJudge
+    );
   }
   if (wants("dream-accuracy")) {
     addCalls(

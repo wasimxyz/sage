@@ -24,10 +24,10 @@ In a memory build, Dream also:
 
 `nomic-embed-text` reads a stored passage and a search query differently, and Ollama adds nothing to tell them apart. So Sage puts a prefix in front of each text it embeds:
 
-- `search_document: ` for an entry chunk, an entry summary, a chat message, and a chat summary
-- `search_query: ` for the query of a search of entries or chats
+- `search_document: ` for an entry chunk, an entry summary, a chat message, a chat summary, and a line Dream picks for a topic page or About you
+- `search_query: ` for the query of a search of entries, chats, or topics, and for the newest message when Chat recalls memory before a turn
 
-Another embedding model gets no prefix. The vectors of old facts and events carry none either, and Dream no longer writes them.
+Another embedding model gets no prefix.
 
 A change to the prefixes means embedding everything again. Migration `0027_embed_prefixes.sql` did that for the first ones: it cleared the chunk and chat message vectors, and set each stored summary’s `embed_version` to 0.
 
@@ -37,7 +37,7 @@ The pass that runs when Sage loads your entries embeds them again, with no model
 
 Dream used to ask the summary model for profile sentences, facts, and events from each changed source. It no longer does. Entries and chats are the record of what happened, and a page holds your own sentences from them, as [Memories](agent/memories.md#what-sage-remembers) explains.
 
-The facts and events a journal already holds are not read again. The ones you pinned, edited, or added move into your notes once, and the rest are deleted, as [Memories](agent/memories.md#your-old-facts-and-events) explains.
+The facts and events a journal already holds are not read again. The ones you pinned, edited, or added move into your notes once after unlock, and the rest are deleted, as [Memories](agent/memories.md#your-old-facts-and-events) explains. Their rows stay in the file until then.
 
 ## Reading names
 
@@ -174,14 +174,13 @@ The summary model is `qwen3.5:9b` unless `SAGE_SUMMARY_MODEL` names another one.
 
 ## Swapping the prompts in eval builds
 
-Dream’s prompts are six constants in `src/ollama.zig`: the entry summary, the chat summary, the chat title, the names, the sentences for a topic’s lines, and the sentences for About you. A seventh, the old memory extraction, stays in the file for now and Dream never uses it. A build compiled with `-Dautomation=true`, like the one `make eval` runs, can replace them. Packaged builds and `make dev` cannot.
+Dream’s prompts are six constants in `src/ollama.zig`: the entry summary, the chat summary, the chat title, the names, the sentences for a topic’s lines, and the sentences for About you. A build compiled with `-Dautomation=true`, like the one `make eval` runs, can replace them. Packaged builds and `make dev` cannot.
 
 `SAGE_EVAL_DREAM_PROMPTS` names a folder. It may hold any of these files:
 
 - `summary.md`: the entry summary prompt
 - `chat-summary.md`: the chat summary prompt
 - `chat-title.md`: the chat title prompt
-- `extract.md`: the old memory extraction prompt. Dream no longer runs it, so a file changes nothing.
 - `names.md`: the names prompt
 - `lines.md`: the prompt that picks the sentences for a topic’s lines
 - `about.md`: the prompt that picks the sentences for About you

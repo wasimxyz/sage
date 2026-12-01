@@ -47,7 +47,7 @@ In a memory build, [Dream](../dream.md) reads each changed entry or chat in thre
 
 ## Topics and mentions
 
-In a memory build, Dream also records topics. A topic is a person, a place, a pet, or a project that your entries and chats name. The Topics tab lists them, and Chat does not read them yet. Bridge commands and two agent-server routes return them, as [Bridge commands](#bridge-commands) lists.
+In a memory build, Dream also records topics. A topic is a person, a place, a pet, or a project that your entries and chats name. The Topics tab lists them, and Chat reads their pages, as [How Chat reads memory](#how-chat-reads-memory) explains.
 
 Each topic has a name, a kind, and other names the text gave it, such as a nickname. Dream makes a topic with the origin `dream`. A topic can be pinned or hidden, and a hidden topic is never made again.
 
@@ -195,6 +195,8 @@ A line you add has no vector, and a new Dream sentence matches it when it is the
 
 A journal that used facts and events before topics has old rows. A memory build moves what you kept of them into your notes, once, and deletes the rest.
 
+The tables `semantic_fact` and `episodic_event` stay in the file, because migrations run before you unlock and the move needs your data key. A journal that has not moved yet still has its rows. Nothing else reads or writes them. Deleting an entry or a chat, Settings > Data, and encryption still reach any that are left.
+
 1. **When it runs**: after you unlock Sage, or at launch when the lock is off. It never runs while Sage is securing the journal, and a build with memory off never runs it.
 2. **What moves**: each row that is not hidden and that you pinned, edited, or added. A row Dream wrote and you never touched does not move.
 3. **Where it goes**: a profile sentence goes to the About you note. A fact whose subject is a topic’s name or other name goes to that topic’s note as the fact. Any other fact goes to the About you note as `Subject: fact`, and an event goes there as `2026-06-14: event`.
@@ -235,9 +237,9 @@ The Journal entries and Conversations actions in Settings > Data do the same for
 
 ## Deleting all memories
 
-Settings > Data > Memories deletes every memory, including rows you added and hidden rows. It deletes every topic, other name, mention, line, support row, and note too, pinned or hidden ones included, and the About you page. It also clears Dream times, so the next Dream can learn again from the entries and chats that remain.
+Settings > Data > Memories deletes every topic, other name, mention, line, support row, and note, including rows you added and hidden rows, and the About you page. It deletes any old fact or event the move has not handled yet. It also clears Dream times, so the next Dream can learn again from the entries and chats that remain.
 
-The memory count in Settings > Data counts topics that are not hidden, lines that are not hidden, and notes. Topic ids are not reused after this, so an id Chat has seen never names a new topic.
+The memory count in Settings > Data counts topics that are not hidden, lines that are not hidden, and notes, plus any old fact or event that is not hidden and has not moved yet. Topic ids are not reused after this, so an id Chat has seen never names a new topic.
 
 A Chat that is open keeps the pages and entries it already recalled until it ends, because the delete does not end its session.
 
@@ -245,16 +247,11 @@ A Chat that is open keeps the pages and entries it already recalled until it end
 
 These commands exist only in memory builds. While Sage is locked, they answer “Sage is locked.”
 
-- `memory.list`: returns `{ profile, facts, events }` without hidden rows or embeddings. Each event includes `sourceTitle` when it came from an entry or chat.
-- `memory.search`: finds profile sentences, topic subjects and sentences, and event text that contain the query. It leaves out hidden rows, returns newest first, and stops at 25 hits.
-- `memory.save`: writes one row. A fact or event is embedded on the embeddings worker queue first, then saved on the event loop thread, while a profile row skips Ollama.
-- `memory.delete`: hides a Dream row or deletes a row you added
+- `memory.search`: takes `{ query }` and returns `{ hits }`. The query matches, ignoring case, inside a topic’s name or other name, a line that is not hidden, or the note. A hidden topic never matches, and About you matches on its lines and note. Each topic is one hit, with `topicId` (0 for About you), `name`, `matched` (`name`, `otherName`, `line`, or `note`, best first), `excerpt`, and `lastMentionedOn`, which is null when no source names the topic. Hits come best match first, then the topic mentioned most recently, and stop at 25. It reads rows and calls no model.
 - `memory.topics`: returns `{ topics, truncated }`. Each topic has `id`, `kind`, `name`, `otherNames`, `pinned`, `hidden`, `origin`, `sourceCount`, `lastMentionedOn`, `hasPage`, and `firstLine`, the text of its newest line or null. It includes hidden topics, newest mention first.
 - `memory.topic`: takes `{ id }` and returns the topic with its `note`, its `lines`, its `pageText`, and `truncated`. Each line has `id`, `text`, `pinned`, `hidden`, `origin`, `edited`, `sourceCount`, and its newest 20 `sources`. `edited` is true for a Dream line whose words you changed, and adding a suggestion leaves it false. A source has `type` (`entry` or `chat`), `id`, `saidOn`, and `title`. The lines come newest first and stop at 300, or sooner when the answer would not fit in 1 MiB, and `truncated` is then true. Id 0 is About you, with no kind. Its lines each add `suggested`, which is true for a Dream line that is not pinned and not hidden, and they come in three groups: lines Chat reads, then suggestions, then hidden lines. So a long list of suggestions cuts only the oldest of them.
 - `memory.topicSave`: takes `{ id?, name?, kind?, otherNames?, pinned?, hidden?, note?, lineEdits?, hideLines?, showLines?, pinLines?, unpinLines?, addLines? }`, applies it in one write, and returns `{ ok, id }`. With no `id` it makes a topic of yours from `name` and `kind`. A name that another topic has fails with `NameTaken`. A save holds about 60 changes, and a bigger one fails with `TooManyChunks`. On About you, `pinLines` adds suggestions, `unpinLines` takes lines back to the suggestions, and `hideLines` dismisses a suggestion.
 - `memory.topicMerge`: takes `{ into, from }`, folds `from` into `into`, deletes `from`, and returns `{ ok, id }`.
 - `memory.topicDelete`: takes `{ id }`, deletes a topic you made or hides one Dream made, and returns `{ ok, deleted }`.
-
-`memory.list`, `memory.search`, `memory.save`, and `memory.delete` still read and write the old facts and events, which a later change removes. Nothing in the app uses them now.
 
 The agent server’s memory routes are read-only and leave out hidden rows. A build with memory off rejects them. `GET /memory/about` returns the text of the About you page, `POST /memory/topics/search` returns the pages of the topics a query names or is close to, and `POST /memory/recall` returns what Chat adds before a turn. [Local agent server](../security/agent-server.md#routes) describes all three.
