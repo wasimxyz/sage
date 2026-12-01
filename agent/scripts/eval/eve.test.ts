@@ -88,11 +88,18 @@ test("eveBin points at the installed eve", () => {
 test("parseListeningPort reads eve's line", () => {
   assert.equal(
     parseListeningPort(
+      "☰eve v1.5.0\n[DEV] ready at http://127.0.0.1:59042/\n"
+    ),
+    59_042
+  );
+  assert.equal(
+    parseListeningPort(
       "☰eve v0.80.1\n[DEV] server listening at http://127.0.0.1:54739/\n"
     ),
     54_739
   );
   assert.equal(parseListeningPort("[DEV] starting"), null);
+  assert.equal(parseListeningPort("ready at http://0.0.0.0:80/"), null);
   assert.equal(
     parseListeningPort("server listening at http://0.0.0.0:80/"),
     null
@@ -115,7 +122,7 @@ const server = http.createServer((req, res) => {
   res.end();
 });
 server.listen(0, "127.0.0.1", () => {
-  console.log("[DEV] server listening at http://127.0.0.1:" + server.address().port + "/");
+  console.log("[DEV] ready at http://127.0.0.1:" + server.address().port + "/");
 });
 process.on("SIGTERM", () => server.close(() => process.exit(0)));
 `;
@@ -123,7 +130,7 @@ process.on("SIGTERM", () => server.close(() => process.exit(0)));
 test("the last listening line wins, so an old server's line cannot mislead", () => {
   assert.equal(
     parseListeningPort(
-      "[DEV] server listening at http://127.0.0.1:1111/\n[DEV] server listening at http://127.0.0.1:2222/\n"
+      "[DEV] ready at http://127.0.0.1:1111/\n[DEV] ready at http://127.0.0.1:2222/\n"
     ),
     2222
   );

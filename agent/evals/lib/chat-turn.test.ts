@@ -231,7 +231,7 @@ test("a good turn passes turn-works and writes a valid transcript row", async ()
   assert.deepEqual(h.sent[0].headers, {
     "x-sage-context-length": "32768",
     "x-sage-model": "qwen3:8b",
-    "x-sage-think": "0",
+    "x-sage-think": "1",
   });
   assert.equal(h.sent[0].text, "How is Jordan?");
 

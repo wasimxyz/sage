@@ -5,6 +5,16 @@ import type { EveEvalResult } from "eve/evals";
 import type { EvalReporter, EveEvalCompleteContext } from "eve/evals/reporters";
 
 const lineBreakPattern = /\r?\n/u;
+const eveAssertionNamePattern = /^[a-z][a-z-]* \[(?<label>.+)\]$/u;
+
+/**
+ * The label an eval gave its assertion. eve 1.x names it `<kind> [<label>]`,
+ * such as `score [hard:judge-check]`, and eve 0.x named it by the label alone.
+ * The runner reads checks by label, so the recorder keeps only the label.
+ */
+export function assertionLabel(name: string): string {
+  return eveAssertionNamePattern.exec(name)?.groups?.label ?? name;
+}
 
 export interface RecordedAssertion {
   errored?: boolean;
@@ -41,7 +51,7 @@ export function sageEvalRecorder(path: string): EvalReporter {
             assertion.metadata === undefined
               ? undefined
               : { ...assertion.metadata },
-          name: assertion.name,
+          name: assertionLabel(assertion.name),
           passed: assertion.passed,
           score: assertion.score,
           severity: assertion.severity,
@@ -142,7 +152,8 @@ function assertionList(value: unknown, label: string): RecordedAssertion[] {
         row.metadata === undefined
           ? undefined
           : objectRecord(row.metadata, `${label} assertions[${index}]`),
-      name,
+      // Rows a run saved before the recorder kept only the label still read.
+      name: assertionLabel(name),
       passed: typeof row.passed === "boolean" ? row.passed : undefined,
       score: typeof row.score === "number" ? row.score : undefined,
       severity: typeof row.severity === "string" ? row.severity : "soft",

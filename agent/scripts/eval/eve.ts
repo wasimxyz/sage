@@ -104,12 +104,13 @@ export function eveDevEnv(options: EveDevEnvOptions): Record<string, string> {
 }
 
 const listeningPattern =
-  /server listening at http:\/\/127\.0\.0\.1:(?<port>\d+)/gu;
+  /(?:server listening|ready) at http:\/\/127\.0\.0\.1:(?<port>\d+)/gu;
 
 /**
- * The port in eve's last "server listening at" line, or null before one
- * appears. The last one wins, so a log that holds an earlier server's line
- * cannot send the runner to a port that is gone.
+ * The port in eve's last "ready at" line, or null before one appears. eve 1.x
+ * prints `[DEV] ready at <url>`, and eve 0.x printed "server listening at".
+ * The last one wins, so a log that holds an earlier server's line cannot send
+ * the runner to a port that is gone.
  */
 export function parseListeningPort(logText: string): number | null {
   const port = [...logText.matchAll(listeningPattern)].at(-1)?.groups?.port;

@@ -12,7 +12,12 @@ import { expandSetups, parseSweepFile } from "../../evals/lib/schema.ts";
 import { snapshotDigests } from "./dream.ts";
 import { checkModels } from "./ollama.ts";
 import { createProgress, isDone, newPlanFile } from "./resume.ts";
-import { judgeCheckOnce, pullMissing, sweepNameOf } from "./runner.ts";
+import {
+  judgeCheckOnce,
+  pullMissing,
+  sweepNameOf,
+  thinkingOffWhereImpossible,
+} from "./runner.ts";
 import { tempDir } from "./test-fixtures.ts";
 
 const pattern3 = /passed in an earlier run/u;
@@ -22,6 +27,45 @@ const pattern1 = /run-1 is a screen sweep, and --sweep says deep/u;
 
 const capabilities = ["completion", "embedding", "thinking", "tools"];
 const stillNotInOllamaPattern = /chat-only:1b is still not in Ollama/u;
+
+test("a model that cannot think runs with Thinking off instead of being skipped", () => {
+  const cannotThink = new Set(["no-think:1b"]);
+  const onOnly = thinkingOffWhereImpossible(
+    expandSetups(
+      parseSweepFile({
+        chatModels: ["thinks:1b", "no-think:1b"],
+        thinking: ["on"],
+      })
+    ),
+    cannotThink
+  );
+  assert.deepEqual(
+    onOnly.map((setup) => [setup.chatModel, setup.thinking]),
+    [
+      ["thinks:1b", "on"],
+      ["no-think:1b", "off"],
+    ]
+  );
+
+  // With off listed too, the model that cannot think runs once, not twice.
+  const both = thinkingOffWhereImpossible(
+    expandSetups(
+      parseSweepFile({
+        chatModels: ["thinks:1b", "no-think:1b"],
+        thinking: ["off", "on"],
+      })
+    ),
+    cannotThink
+  );
+  assert.deepEqual(
+    both.map((setup) => [setup.chatModel, setup.thinking]),
+    [
+      ["thinks:1b", "off"],
+      ["thinks:1b", "on"],
+      ["no-think:1b", "off"],
+    ]
+  );
+});
 
 test("the digests the runner keys Dream with include the models it just pulled", async (t) => {
   const setups = expandSetups(parseSweepFile({}));

@@ -350,11 +350,11 @@ test("the screen sweep sends only the screen openers on nine models and two prom
   const { sweep } = loaded;
   assert.deepEqual(sweep.tags, ["screen"]);
   // The fact questions run in `default`, and later in `deep`. Leaving them out
-  // keeps the night near eight hours.
+  // keeps the screen to two nights.
   assert.deepEqual(sweep.tests, ["person", "openers"]);
   assert.deepEqual(sweep.memory, ["off"]);
   assert.deepEqual(sweep.prompts, ["baseline", "companion-v1"]);
-  assert.deepEqual(sweep.thinking, ["off"]);
+  assert.deepEqual(sweep.thinking, ["on"]);
   assert.deepEqual(sweep.chatModels, [
     "qwen3.5:9b",
     "qwen3.5:9b-mlx",
@@ -396,7 +396,7 @@ test("the quick sweep sends only the quick openers, on the default model with th
   assert.deepEqual(sweep.prompts, ["baseline"]);
   assert.deepEqual(sweep.dreamPrompts, ["baseline"]);
   assert.deepEqual(sweep.chatModels, ["qwen3.5:9b"]);
-  assert.deepEqual(sweep.thinking, ["off"]);
+  assert.deepEqual(sweep.thinking, ["on"]);
   assert.equal(sweep.repeats, 1);
   assert.equal(loaded.setups.length, 1);
   assert.equal(sweep.maxToolCallsPerTurn, 6);

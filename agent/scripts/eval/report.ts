@@ -1109,7 +1109,12 @@ export function assembleSweepSummary(input: SweepSummaryInput): SweepSummary {
   return parseSweepSummary(
     {
       actual: input.actual,
-      estimate: input.estimate,
+      // The runner passes its whole estimate, and the summary keeps only these
+      // two. A strict schema refuses the rest, such as its printed lines.
+      estimate: {
+        costUsd: input.estimate.costUsd,
+        hours: input.estimate.hours,
+      },
       judgeCheck: input.judgeCheck,
       ranking,
       schemaVersion: REPORT_SCHEMA_VERSION,

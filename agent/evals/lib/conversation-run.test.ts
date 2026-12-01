@@ -76,7 +76,7 @@ if (SETUP === undefined) {
 const HEADERS = {
   "x-sage-context-length": "16384",
   "x-sage-model": "qwen3:8b",
-  "x-sage-think": "0",
+  "x-sage-think": "1",
 };
 
 const ITEM = makeItem(
