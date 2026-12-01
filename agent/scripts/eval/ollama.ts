@@ -285,7 +285,7 @@ export interface ModelRoles {
 }
 
 export interface ModelCheck {
-  /** Chat models that cannot think. Their think-on setups are skipped. */
+  /** Chat models that cannot think. Their think-on setups run with Thinking off. */
   cannotThink: string[];
   /** Models that are not in Ollama yet. */
   missing: string[];

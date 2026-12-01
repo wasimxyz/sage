@@ -7,7 +7,11 @@ import test from "node:test";
 import type { EveEvalResult } from "eve/evals";
 import type { EveEvalCompleteContext } from "eve/evals/reporters";
 
-import { loadRecordedResults, sageEvalRecorder } from "./recorder.ts";
+import {
+  assertionLabel,
+  loadRecordedResults,
+  sageEvalRecorder,
+} from "./recorder.ts";
 
 const notValidJSONPattern = /not valid JSON/u;
 
@@ -61,6 +65,59 @@ test("sageEvalRecorder writes rows that loadRecordedResults reads back", () => {
   assert.equal(rows[0]?.metadata.index, 0);
   assert.equal(rows[1]?.id, "chat-judge/0000");
   assert.equal(rows[1]?.assertions[0]?.name, "chat factuality");
+});
+
+test("assertionLabel keeps the label of eve 1.x's `<kind> [<label>]` name", () => {
+  assert.equal(assertionLabel("score [hard:judge-check]"), "hard:judge-check");
+  assert.equal(
+    assertionLabel("score [counted:journal-right]"),
+    "counted:journal-right"
+  );
+  // eve 0.x names, and names that only look close, stay as they are.
+  assert.equal(assertionLabel("hard:judge-check"), "hard:judge-check");
+  assert.equal(assertionLabel("chat factuality"), "chat factuality");
+  assert.equal(assertionLabel("score []"), "score []");
+});
+
+test("the recorder saves the label, and rows saved with eve's name read back by label", () => {
+  const path = join(
+    mkdtempSync(join(tmpdir(), "sage-eval-results-")),
+    "eval-results.jsonl"
+  );
+  const reporter = sageEvalRecorder(path);
+  reporter.onEvalComplete(
+    sampleResult({
+      assertions: [
+        {
+          errored: false,
+          name: "score [hard:judge-check]",
+          passed: true,
+          score: 1,
+          severity: "gate",
+        },
+      ],
+      id: "judge-check/replies/0000",
+    })
+  );
+  // A row an earlier recorder saved with eve's full name.
+  appendFileSync(
+    path,
+    `${JSON.stringify({
+      assertions: [
+        { name: "score [hard:judge-check]", passed: false, severity: "gate" },
+      ],
+      completedAt: "2026-11-30T08:10:00.000Z",
+      id: "judge-check/replies/0001",
+      metadata: {},
+      startedAt: "2026-11-30T08:09:00.000Z",
+      verdict: "failed",
+    })}\n`
+  );
+  const rows = loadRecordedResults(path);
+  assert.deepEqual(
+    rows.map((row) => row.assertions[0]?.name),
+    ["hard:judge-check", "hard:judge-check"]
+  );
 });
 
 test("loadRecordedResults throws on a malformed line", () => {

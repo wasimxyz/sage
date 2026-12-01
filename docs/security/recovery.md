@@ -30,13 +30,13 @@ The recovery key is stored in separate rows, so **Use recovery key** may still o
 
 ## Touch ID cannot read the key
 
-If the Keychain copy is missing or unreadable, Touch ID unlock answers “Could not read the journal key. Use your password.”
+If the Keychain copy is missing or unreadable, or holds a key that does not open the journal, Touch ID unlock answers “Could not read the journal key. Use your password.”
 
-Your password still unlocks everything. Turning Touch ID off and on again stores a fresh copy.
+Your password still unlocks everything, and Sage stores the copy again if it is missing. Turning Touch ID off and on again stores a fresh copy.
 
 With no password set, the answer is “Could not read the journal key. Use your recovery key.”
 
-A new Mac set up without your old Keychain ends up here too. Choose **Use recovery key**, and Sage puts the data key back in the Keychain and asks you to make a new recovery key.
+A new Mac ends up here too, because a copy in the data protection keychain never leaves the Mac it was made on, as [The Touch ID Keychain mirror](keychain.md#the-copy-stays-on-this-mac) explains. With a password, unlock with it once, and Touch ID works again. With no password, choose **Use recovery key**, and Sage puts the data key back in the Keychain and asks you to make a new recovery key.
 
 If Sage cannot store that copy, the journal still opens and Sage warns you. Touch ID will not work next time, so unlock with the recovery key again to retry.
 

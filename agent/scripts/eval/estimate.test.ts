@@ -29,6 +29,7 @@ import { judgeCheckSize } from "./judge-check.ts";
 import { selectPeople } from "./people.ts";
 import { buildPlan } from "./plan.ts";
 import { assembleSetupReport } from "./report.ts";
+import { thinkingOffWhereImpossible } from "./runner.ts";
 import { loadSweep } from "./sweep.ts";
 import { conversation, makePerson, tempDir } from "./test-fixtures.ts";
 
@@ -102,12 +103,12 @@ test("reply time uses the last report for the chat model, else the default", () 
   const defaulted = estimateRun(inputFor({ tests: ["facts"] }));
   const fast = estimateRun(
     inputFor({ tests: ["facts"] }, undefined, {
-      history: new Map([[historyKey("qwen3.5:9b", "off"), 5]]),
+      history: new Map([[historyKey("qwen3.5:9b", "on"), 5]]),
     })
   );
   const slow = estimateRun(
     inputFor({ tests: ["facts"] }, undefined, {
-      history: new Map([[historyKey("qwen3.5:9b", "off"), 125]]),
+      history: new Map([[historyKey("qwen3.5:9b", "on"), 125]]),
     })
   );
   // One reply a person: the difference is the difference in seconds per reply.
@@ -119,7 +120,7 @@ test("reply time uses the last report for the chat model, else the default", () 
     Math.abs(
       defaulted.hours -
         fast.hours -
-        (ESTIMATE_DEFAULTS.replySeconds.off - 5) / 3600
+        (ESTIMATE_DEFAULTS.replySeconds.on - 5) / 3600
     ) < 1e-9
   );
 });
@@ -167,7 +168,7 @@ test("a conversation costs its replies, its simulated-user turns after the openi
   const people = [talkative(8)];
   const input = inputFor({ tests: ["conversations"] }, people);
   const estimate = estimateRun(input);
-  const perReply = ESTIMATE_DEFAULTS.replySeconds.off;
+  const perReply = ESTIMATE_DEFAULTS.replySeconds.on;
   const hours =
     (8 * perReply + 7 * ESTIMATE_DEFAULTS.simulatedUserSeconds) / 3600;
   const empty = estimateRun(inputFor({ tests: ["conversations"] }, []));
@@ -306,17 +307,30 @@ test("the judge check adds its items' cost and time, and a plan with no check ad
   assert.match(withCheck.lines[0] ?? "", judgeCheckLinePattern);
 });
 
-// The plan's night is eight hours with a $50 cap. The estimate runs on default
-// timings until a real report gives it better ones, so the hours here are a
-// guard against growth and not a forecast.
-const SCREEN_HOURS_BUDGET = 9;
+// The screen runs over two nights with --resume, with a $50 cap. The estimate
+// runs on default timings until a real report gives it better ones, so the
+// hours here are a guard against growth and not a forecast.
+const SCREEN_HOURS_BUDGET = 14;
+
+// The screen's chat models that Ollama lists without the thinking capability.
+// The runner learns this from Ollama, so the test names them.
+const SCREEN_CANNOT_THINK = new Set([
+  "gemma3:12b",
+  "mistral-nemo:12b",
+  "phi4:14b",
+]);
 
 // The spending cap applies on AI Gateway, so the shipped sweeps are costed as
 // gateway runs. A plan run is not billed within the plan's limits.
-async function estimateShipped(name: string) {
-  const { sweep, setups } = await loadSweep(name, {}, undefined, {
+async function estimateShipped(
+  name: string,
+  cannotThink: ReadonlySet<string> = new Set()
+) {
+  const loaded = await loadSweep(name, {}, undefined, {
     cloud: "gateway",
   });
+  const { sweep } = loaded;
+  const setups = thinkingOffWhereImpossible(loaded.setups, cannotThink);
   const people = selectPeople(await loadPeople(), sweep.tags, {
     conversations: sweep.tests.includes("conversations"),
     excludeTags: sweep.excludeTags,
@@ -352,7 +366,10 @@ test("smoke.yaml's estimate, judge check included, fits its spending cap with ro
 test("screen.yaml sends no fact questions, and its estimate, judge check included, is under its cap and its hours budget", {
   skip: skipWithoutContent(),
 }, async () => {
-  const { estimate, setups, sweep } = await estimateShipped("screen");
+  const { estimate, setups, sweep } = await estimateShipped(
+    "screen",
+    SCREEN_CANNOT_THINK
+  );
   assert.equal(setups.length, 18);
   assert.deepEqual(sweep.tests, ["person", "openers"]);
   assert.ok(

@@ -126,7 +126,7 @@ done
 
 # A journal in SAGE_DATA_DIR keeps its Touch ID key under a Keychain service
 # of its own, so no Keychain call may name the app id directly.
-if grep -Eq 'keychain\.(storeKey|readKey|deleteKey)\(self\.app_id' "$main_zig"; then
+if grep -Eq 'keychain\.(storeKey|readKey|deleteKey|hasKey|moveToDataProtection)\(self\.app_id' "$main_zig"; then
   fail "src/main.zig names the app id as the Keychain service, which a scratch journal shares."
 fi
 grep -Fq 'dataDirKeychainService(std.heap.page_allocator, init.environ_map, app_id)' "$main_zig" ||

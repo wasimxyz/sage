@@ -119,8 +119,9 @@ It writes only Sage Local’s data, and it only reads the dev journal. It ignore
 2. It stops while Sage Local runs: when a process has Sage Local’s `app.db` open, or when something listens on port 11437 or 2002.
 3. It copies the dev journal into a scratch folder with `sqlite3 -readonly` and `.backup`, clears each chat’s Chat session, and copies the memory marker.
 4. It runs `PRAGMA quick_check` on the copy. It stops when the dev journal is encrypted with no password, because the Touch ID key stays with the dev app and only the recovery key would open the copy.
-5. It lists what it will delete and asks. With no terminal, it stops unless `YES=1` is set. It asks only when there is something to delete.
-6. It deletes Sage Local’s `journal-data-key` Keychain item first, then its data folder and its web storage, caches, and cookies under `~/Library` and `/var/folders`. Then it moves the copy in.
+5. It turns Touch ID off in an encrypted copy, because an old Touch ID key could still be in Sage Local’s data protection keychain, which `security` can’t be counted on to reach. The password still opens the copy, and turning Touch ID on in Sage Local stores a new key.
+6. It lists what it will delete and asks. With no terminal, it stops unless `YES=1` is set. It asks only when there is something to delete.
+7. It deletes Sage Local’s `journal-data-key` Keychain item first, then its data folder and its web storage, caches, and cookies under `~/Library` and `/var/folders`. Then it moves the copy in.
 
 If memory is on in the dev journal, build Sage Local with `SAGE_MEMORY=true` too. A Sage Local without memory deletes the copy’s chats at its first launch, as [Memories](../docs/agent/memories.md#turning-memory-on) explains.
 
@@ -130,7 +131,7 @@ A few things to know when you run more than one copy:
 - A newer worktree’s Sage Local may migrate the shared journal. An older one then quits at launch. Run `make seed-local` to give it a fresh copy, after `make seed-dev` if a newer `make dev` migrated the dev journal too.
 - Each rebuild is signed again, so macOS asks again for the microphone and may ask for access to the login keychain.
 
-`make test` runs `scripts/seed-local.test.sh`. It runs the script against a fake `HOME`, with stubs for `lsof`, `ps`, `security`, and `getconf`, and checks that each refusal deletes nothing, that a run replaces only Sage Local’s data and its one Keychain item, and that it can run twice in a row. `security-tests/package-local-isolated.sh` checks the recipe and what the script names.
+`make test` runs `scripts/seed-local.test.sh`. It runs the script against a fake `HOME`, with stubs for `lsof`, `ps`, `security`, and `getconf`, and checks that each refusal deletes nothing, that a run replaces only Sage Local’s data and its one Keychain item, that Touch ID goes off only in an encrypted copy, and that it can run twice in a row. `security-tests/package-local-isolated.sh` checks the recipe and what the script names.
 
 ## Releasing
 

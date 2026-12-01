@@ -70,9 +70,9 @@ A sweep file lists the values to try, and the runner runs every combination as a
 ### The shipped sweeps
 
 - `default.yaml`: today’s models, with the `person`, `dream-accuracy`, `facts`, and `openers` tests, memory off and on. It sends no conversations.
-- `smoke.yaml`: a check of the runner. One setup with memory on sends the Sam template’s openers and one three-turn conversation, so the simulated user runs end to end. Its cap is $3 on AI Gateway, and the judge check is most of its cost.
-- `quick.yaml`: a check before you merge a prompt or tool change. It sends only the openers tagged `quick`, which cover every kind of check once, with the default chat model, the shipped prompt, and memory off. It takes about 18 minutes by the estimate and has a $5 cap.
-- `screen.yaml`: the first look at Chat. It sends the openers tagged `screen` once each with memory off, for every chat model the file lists against two Chat prompts, `baseline` and `companion-v1`. Dream stays fixed, so the night compares Chat only.
+- `smoke.yaml`: a check of the runner. One setup with memory off sends the Sam template’s openers and one three-turn conversation, so the simulated user runs end to end. Its cap is $3 on AI Gateway, and the judge check is most of its cost.
+- `quick.yaml`: a check before you merge a prompt or tool change. It sends only the openers tagged `quick`, which cover every kind of check once, with the default chat model, the shipped prompt, and memory off. It takes about 26 minutes by the estimate and has a $5 cap.
+- `screen.yaml`: the first look at Chat. It sends the openers tagged `screen` once each with memory off, for every chat model the file lists against two Chat prompts, `baseline` and `companion-v1`. Dream stays fixed, so it compares Chat only. It takes about two nights, so stop it in the morning and resume it the next night, as [Resuming a sweep](#resuming-a-sweep) explains.
 - `dream.yaml`: compares summary models and Dream prompts, as [Comparing Dream prompts](dream.md#comparing-dream-prompts) explains. It runs only the person pass, with memory off and on.
 - `deep.yaml`: the deep night. It runs the `person` and `conversations` tests three times each, with memory off and a $100 cap. Its `chatModels` and `prompts` are placeholders for the top two setups of the screen night.
 - `deep-memory-on.yaml`: `deep.yaml` with memory on, for the next night, to see whether memory helps
@@ -82,7 +82,7 @@ Before a deep night:
 
 1. Fill in `chatModels` and `prompts` with the top two setups of the screen night.
 2. Run `make eval SWEEP=dream` to fill the Dream cache for memory off and on.
-3. Check the estimate. With two setups it is about 11 hours and $9 on AI Gateway with Dream cached, and 15 hours from a cold cache, or 20 with memory on. The default timings run high, because a conversation counts at its `maxTurns`. If the estimate with real timings is over 10 hours, run the sweep once for each setup.
+3. Check the estimate. With two setups it is about 22 hours and $9 on AI Gateway with Dream cached, and 27 hours from a cold cache, or 32 with memory on. The default timings run high, because a conversation counts at its `maxTurns`. If the estimate with real timings is over 10 hours, run the sweep once for each setup, or resume it the next night.
 4. On a Pro plan, run it with `CLOUD=gateway`. A night this size likely makes more calls than a Pro plan’s usage limits allow.
 
 `long-history` is the person with about 300 entries, tagged `long`. Its first Dream run takes hours, so only the deep sweeps and `dream.yaml` include it, and the others list `excludeTags: [long]`.
@@ -98,7 +98,7 @@ Every key is optional. An unknown key or a value of the wrong type stops the run
 | `dreamPrompts` | `[baseline]` | Dream prompts. `baseline` is the built-in prompts, and any other value is a folder in `agent/evals/content/dream-prompts/`. |
 | `prompts` | `[baseline]` | Chat prompts, as [Chat prompts](runs.md#chat-prompts) explains |
 | `chatModels` | `[qwen3.5:9b]` | Chat models |
-| `thinking` | `[off]` | `off` or `on`. The runner refuses levels such as `high`. |
+| `thinking` | `[on]` | `off` or `on`. A new chat in Sage starts with Thinking on. A chat model that cannot think runs with `off`. The runner refuses levels such as `high`. |
 | `contextLengths` | `[32768]` | Context lengths in tokens |
 | `memory` | `[off]` | `off` or `on`, as [Memory off and on](runs.md#memory-off-and-on) explains |
 | `repeats` | `1` | How many times each Chat question runs |

@@ -226,10 +226,10 @@ To read the rubric scores of one reply, with each reason:
 jq '.items[] | select(.itemId == "<person>/opener/<opener id>") | .turns[].rubric[]? | {id, level, reason, evidence}' agent/evals/reports/<sweep id>__<setup id>.report.json
 ```
 
-For the other judge scores, such as a summary, the report keeps the score and not the reason. To read a reason, open the pass’s rows under `agent/evals/.runs/<sweep id>/`. Grade rows for a setup are in `setups/<setup id>/<person>/grade.results.jsonl`, and person rows are in `dream/<snapshot id>/<person>/person.results.jsonl`:
+For the other judge scores, such as a summary, the report keeps the score and not the reason. To read a reason, open the pass’s rows under `agent/evals/.runs/<sweep id>/`. Grade rows for a setup are in `setups/<setup id>/<person>/grade.results.jsonl`, and person rows, which hold the `soft:` scores, are in `dream/<snapshot id>/<person>/person.results.jsonl`:
 
 ```sh
-jq -r '.assertions[] | select(.name | startswith("soft:")) | "\(.name) \(.score) \(.metadata.reason)"' agent/evals/.runs/<sweep id>/setups/<setup id>/<person>/grade.results.jsonl
+jq -r '.assertions[] | select(.name | startswith("soft:")) | "\(.name) \(.score) \(.metadata.reason)"' agent/evals/.runs/<sweep id>/dream/<snapshot id>/<person>/person.results.jsonl
 ```
 
 For a Dream accuracy failure, the failed check’s `reason` and `evidence` hold the first claim. The person pass’s rows also hold the source, everything Dream wrote from it, and every claim, in the `dream-source` score of each source. This lists them for one person:

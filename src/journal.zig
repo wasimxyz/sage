@@ -6553,6 +6553,50 @@ pub const Store = struct {
         return rows.rows.items.len > 0;
     }
 
+    /// One stored field in the encrypted form, so a key read from the
+    /// Keychain can be tried on real data. The row's `key` is the label the
+    /// field was sealed under, and its `value` is the stored text. Null when
+    /// the journal holds no such field. The caller frees both with the
+    /// store's allocator.
+    pub fn sampleEncryptedField(self: *Store) !?KvRows.Row {
+        const sql =
+            \\SELECT label AS key, stored AS value FROM (
+            \\  SELECT ?2 AS label, body AS stored FROM journal_entry
+            \\  WHERE substr(body, 1, length(?1)) = ?1
+            \\  UNION ALL
+            \\  SELECT ?3, title FROM journal_entry
+            \\  WHERE substr(title, 1, length(?1)) = ?1
+            \\  UNION ALL
+            \\  SELECT ?4, title FROM chat_conversation
+            \\  WHERE substr(title, 1, length(?1)) = ?1
+            \\  UNION ALL
+            \\  SELECT ?5, value FROM agent_instruction
+            \\  WHERE key = 'user' AND substr(value, 1, length(?1)) = ?1
+            \\) LIMIT 1;
+        ;
+        var rows = KvRows.init(self.allocator);
+        defer rows.deinit();
+        const outcome = self.db.query(
+            sql,
+            &.{
+                .{ .text = vault_mod.field_prefix },
+                .{ .text = vault_mod.aad_entry_body },
+                .{ .text = vault_mod.aad_entry_title },
+                .{ .text = vault_mod.aad_chat_title },
+                .{ .text = vault_mod.aad_agent_user },
+            },
+            &rows,
+            KvRows.collect,
+        );
+        if (outcome != .ok) return error.SqliteQueryFailed;
+        if (rows.failed) return error.SqlitePageFailed;
+        if (rows.rows.items.len == 0) return null;
+        const row = rows.rows.items[0];
+        // The caller owns this row now, so `rows.deinit` must not free it.
+        rows.rows.items[0] = .{};
+        return row;
+    }
+
     /// Rewrite every stored field into (or out of) the encrypted form. The
     /// caller persists the operation flag before the walk, and the prefix
     /// keeps reads correct if a crash leaves a mixed state. `updated_at` is

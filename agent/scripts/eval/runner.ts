@@ -307,14 +307,27 @@ function modelsOf(setups: readonly Setup[], chat = true): string[] {
   return [...new Set([...roles.summary, ...roles.embed, ...roles.chat])];
 }
 
-/** Drops think-on setups for models that cannot think. */
-function withoutImpossibleThinking(
+/**
+ * Runs a model that cannot think with Thinking off, so a think-on sweep still
+ * covers it. When the sweep also lists `off`, the two setups are the same, and
+ * the setup is kept once, in its first place.
+ */
+export function thinkingOffWhereImpossible(
   setups: readonly Setup[],
   cannotThink: ReadonlySet<string>
 ): Setup[] {
-  return setups.filter(
-    (setup) => !(setup.thinking === "on" && cannotThink.has(setup.chatModel))
-  );
+  const kept = new Map<string, Setup>();
+  for (const setup of setups) {
+    const runs: Setup =
+      setup.thinking === "on" && cannotThink.has(setup.chatModel)
+        ? { ...setup, thinking: "off" }
+        : setup;
+    const id = setupIdOf(runs);
+    if (!kept.has(id)) {
+      kept.set(id, runs);
+    }
+  }
+  return [...kept.values()];
 }
 
 function promptShasFor(
@@ -482,7 +495,7 @@ async function inspectModels(
   const roles = modelRoles(setups, chat);
   const check = await checkModels(OLLAMA_HOST, roles);
   statusLine("Not pulled yet", check.missing);
-  statusLine("Cannot think (think-on setups are skipped)", check.cannotThink);
+  statusLine("Cannot think (these run with Thinking off)", check.cannotThink);
   if (check.problems.length > 0) {
     const message = `Model problems:\n  ${check.problems.join("\n  ")}`;
     if (!dryRun) {
@@ -1085,7 +1098,7 @@ async function sweepBody(
     chat
   );
   const cannotThink = new Set(inspected.check.cannotThink);
-  let setups = withoutImpossibleThinking(planned.setups, cannotThink);
+  let setups = thinkingOffWhereImpossible(planned.setups, cannotThink);
   let plan = buildPlan(setups, planned.selected, sweep, { chat });
   const estimate = await printEstimate(
     planned,
@@ -1126,7 +1139,7 @@ async function sweepBody(
   heading("Pulling models");
   const pulled = await pullMissing(inspected, planned.setups, undefined, chat);
   const thinkers = pulled.cannotThink;
-  setups = withoutImpossibleThinking(planned.setups, thinkers);
+  setups = thinkingOffWhereImpossible(planned.setups, thinkers);
   plan = buildPlan(setups, planned.selected, sweep, { chat });
   // Sage binds the port itself, so the pull server goes first.
   await cleanup.pull?.stop();

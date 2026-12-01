@@ -100,12 +100,28 @@ pub fn resetContext() void {
 /// target in menu.zig. `resetContext` is the one thing that drops it.
 fn sharedContext(api: objc.Api) ?*anyopaque {
     if (la_context) |context| return context;
+    const context = newContext(api) orelse return null;
+    la_context = context;
+    return context;
+}
+
+/// A new LAContext that never shows a sheet. A Keychain call that would need
+/// Touch ID or the login password fails with errSecInteractionNotAllowed
+/// instead (`interactionNotAllowed`, macOS 10.13). The caller sends it
+/// `release`.
+pub fn nonInteractiveContext() ?*anyopaque {
+    if (builtin.os.tag != .macos) return null;
+    const api = objc.load() orelse return null;
+    const context = newContext(api) orelse return null;
+    objc.msgVoidBool(api, context, objc.sel(api, "setInteractionNotAllowed:"), true);
+    return context;
+}
+
+fn newContext(api: objc.Api) ?*anyopaque {
     if (!loadLocalAuthentication()) return null;
     const cls = api.get_class("LAContext") orelse return null;
     const allocated = objc.msg(api, cls, objc.sel(api, "alloc")) orelse return null;
-    const context = objc.msg(api, allocated, objc.sel(api, "init")) orelse return null;
-    la_context = context;
-    return context;
+    return objc.msg(api, allocated, objc.sel(api, "init"));
 }
 
 fn loadLocalAuthentication() bool {

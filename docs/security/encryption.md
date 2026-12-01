@@ -35,6 +35,7 @@ Only the wrapped keys are stored, in rows of the `app_setting` table:
 - `enc.kdf` and `enc.wrapped_key`: the password slot, as the salt and Argon2id settings in JSON, and the wrapped data key
 - `enc.recovery_kdf` and `enc.recovery_wrapped_key`: the recovery slot, in the same form
 - `enc.recovery_rotate`: set after an unlock with the recovery key, until you save a new one
+- `enc.key_check`: a short, fixed text sealed with the data key, so Sage can check a key from the Keychain before it uses it, as [Checking the key](keychain.md#checking-the-key) explains
 
 A journal with only a recovery slot has no `enc.kdf` or `enc.wrapped_key` row. Versions of Sage from before recovery keys read that as encryption off, so open such a journal only in this version or newer. [Recovery](recovery.md#you-open-the-journal-in-an-older-sage) covers what happens if you do not.
 
@@ -99,11 +100,12 @@ Chat’s search by words works the same way, and it keeps nothing on disk:
 
 ## Unlocking
 
-Unlocking with a password happens in three steps in `handleLockUnlock` in `src/main.zig`:
+Unlocking with a password happens in four steps in `handleLockUnlock` in `src/main.zig`:
 
 1. Sage checks the password against the lock’s hash.
 2. Sage derives the wrapping key and unwraps the data key into memory.
 3. Only then does the lock open.
+4. With Touch ID on, Sage stores the Keychain copy again if it is missing, as on a new Mac.
 
 If the stored key material cannot be opened, Sage stays locked even with the right password, as [Recovery](recovery.md#the-stored-key-material-is-damaged) explains. Unlocking with Touch ID reads the same data key from the Keychain instead, as [The Touch ID Keychain mirror](keychain.md) explains.
 
