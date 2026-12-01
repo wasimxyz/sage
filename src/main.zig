@@ -1672,6 +1672,7 @@ fn handleLockUnlock(context: *anyopaque, invocation: native_sdk.bridge.Invocatio
     try self.lock.verifyPassword(password);
     if (self.vault.enabled) try self.vault.unlockWithPassword(password);
     self.lock.unlocked = true;
+    restoreTouchIdCopy(self);
     clearUnloadOnLock();
     session_lock.resetIdleClock();
     self.syncLockMenu();
@@ -1679,6 +1680,19 @@ fn handleLockUnlock(context: *anyopaque, invocation: native_sdk.bridge.Invocatio
     var writer = std.Io.Writer.fixed(output);
     try writer.writeAll("{\"ok\":true}");
     return writer.buffered();
+}
+
+/// After a password unlock, store the Touch ID copy of the data key again when
+/// it is missing. On a new Mac the copy in the data protection keychain does
+/// not come along, so this is how Touch ID works there again. A copy that is
+/// there is left alone, and so is one that the Keychain cannot answer for. The
+/// password already opened the journal, so a failed write changes nothing.
+fn restoreTouchIdCopy(self: *App) void {
+    if (!self.lock.touch_id_enabled or !self.vault.enabled) return;
+    if (keychain.hasKey(self.keychainService()) != .missing) return;
+    var key = self.vault.dataKey() orelse return;
+    defer std.crypto.secureZero(u8, &key);
+    _ = keychain.storeKey(self.keychainService(), &key);
 }
 
 // The first password on an encrypted journal gives someone a way to open the
@@ -1775,7 +1789,7 @@ fn handleLockUnlockRecoveryKey(context: *anyopaque, invocation: native_sdk.bridg
     if (self.lock.touch_id_enabled) {
         var key = self.vault.dataKey() orelse return error.Locked;
         defer std.crypto.secureZero(u8, &key);
-        touch_id_key_saved = keychain.storeKey(self.keychainService(), &key);
+        touch_id_key_saved = keychain.storeKey(self.keychainService(), &key) != null;
     }
     session_lock.resetIdleClock();
     self.syncLockMenu();
@@ -1817,7 +1831,7 @@ fn handleLockRemovePassword(context: *anyopaque, invocation: native_sdk.bridge.I
         }
         // Touch ID is the everyday way in once the password is gone, so its
         // Keychain copy has to be there before the password is.
-        if (self.lock.touch_id_enabled and !keychain.storeKey(self.keychainService(), &data_key)) return error.KeychainFailed;
+        if (self.lock.touch_id_enabled and keychain.storeKey(self.keychainService(), &data_key) == null) return error.KeychainFailed;
     }
     const result = try self.lock.commitRemovePassword(
         &self.vault,
@@ -1874,7 +1888,7 @@ fn handleLockSetTouchId(context: *anyopaque, invocation: native_sdk.bridge.Invoc
             return;
         };
         defer std.crypto.secureZero(u8, &key);
-        if (!keychain.storeKey(self.keychainService(), &key)) {
+        if (keychain.storeKey(self.keychainService(), &key) == null) {
             respondFail(responder, invocation.request.id, "KeychainFailed");
             return;
         }
@@ -1944,7 +1958,7 @@ fn handleEncryptionEnable(context: *anyopaque, invocation: native_sdk.bridge.Inv
     if (self.lock.touch_id_enabled) {
         var key = self.vault.dataKey() orelse return error.Locked;
         defer std.crypto.secureZero(u8, &key);
-        if (!keychain.storeKey(self.keychainService(), &key)) {
+        if (keychain.storeKey(self.keychainService(), &key) == null) {
             if (fresh) {
                 self.store.setRowsEncrypted(false) catch {};
                 self.vault.disable() catch {};
@@ -3474,9 +3488,9 @@ fn drainLockJobs(self: *App) void {
 }
 
 fn unlockAfterPrompt(self: *App, job: *LockJob) void {
-    // With encryption on, the Keychain holds the data key behind the same
-    // user-presence check; the just-finished prompt's LAContext is reused so
-    // the user is not asked twice.
+    // With encryption on, the Keychain holds the data key. The stronger copy
+    // sits behind the same user-presence check, and the just-finished prompt's
+    // LAContext is reused so the user is not asked twice.
     if (!self.vault.enabled) {
         self.lock.unlockTouchId();
         clearUnloadOnLock();
@@ -3488,21 +3502,73 @@ fn unlockAfterPrompt(self: *App, job: *LockJob) void {
     }
     var key: [vault_mod.data_key_len]u8 = undefined;
     defer std.crypto.secureZero(u8, &key);
-    if (!keychain.readKey(self.keychainService(), touchid.authenticationContext(), &key)) {
-        // With no password set, the recovery key is the way back in.
-        respondFail(job.responder, job.request_id, if (self.lock.password_set)
-            "Could not read the journal key. Use your password."
-        else
-            "Could not read the journal key. Use your recovery key.");
+    // A copy that does not open this journal is deleted, so the next unlock
+    // with the password or the recovery key stores a good one.
+    const judge: keychain.Judge = .{ .context = self, .opens = keychainKeyOpensJournal };
+    const location = keychain.readKey(self.keychainService(), touchid.authenticationContext(), judge, &key) orelse {
+        respondKeychainKeyMissing(self, job);
         return;
-    }
+    };
     self.vault.setKey(key);
+    // A login-keychain copy moves to the stronger keychain in a build whose
+    // provisioning profile allows it. Any failure keeps the login copy.
+    if (location == .login) _ = keychain.moveToDataProtection(self.keychainService(), &key, touchid.authenticationContext());
     self.lock.unlockTouchId();
     clearUnloadOnLock();
     session_lock.resetIdleClock();
     self.syncLockMenu();
     startEveSidecarAfterUnlock(self);
     job.responder.success(job.request_id, "{\"ok\":true}") catch {};
+}
+
+/// Decide whether a key read from the Keychain opens this journal, before Sage
+/// uses it. New rows written with a wrong key could never be read with the
+/// right one. A key that opens the key check opens the journal. Otherwise Sage
+/// tries the key on a stored field:
+///
+/// - A key that opens one opens the journal, and the key check is written for
+///   it. The check was missing, or an older Sage, which knows nothing of the
+///   check, left one behind for an earlier key.
+/// - A key that fails one is refused, once a full walk has checked every
+///   stored field against the data key.
+///
+/// With no stored field to go on, a key is let through when there is no key
+/// check yet, as before the check existed, and refused when it fails one.
+fn keychainKeyOpensJournal(context: ?*anyopaque, key: *const [vault_mod.data_key_len]u8) bool {
+    const self: *App = @ptrCast(@alignCast(context.?));
+    const check = self.vault.checkKey(key);
+    if (check == .match) return true;
+    if (self.store.sampleEncryptedField() catch null) |sample| {
+        const allocator = self.store.allocator;
+        defer {
+            if (sample.key.len > 0) allocator.free(sample.key);
+            if (sample.value.len > 0) allocator.free(sample.value);
+        }
+        if (self.vault.keyOpensField(key, sample.key, sample.value)) {
+            self.vault.writeKeyCheck(key);
+            return true;
+        }
+        if (self.vault.ciphertext_checked and !self.vault.rewrite_pending and !self.vault.disable_pending) return false;
+    }
+    return check == .unknown;
+}
+
+/// A Touch ID copy should exist only while Touch ID and encryption are both
+/// on, so each launch deletes any other. An older Sage, or a build without a
+/// provisioning profile, cannot reach a copy in the data protection keychain
+/// when Touch ID goes off there. A copy left behind could open the journal
+/// again if `lock.touch_id` were turned back on in the file.
+fn dropUnusedTouchIdCopy(self: *App) void {
+    if (self.lock.touch_id_enabled and self.vault.enabled) return;
+    _ = keychain.deleteKey(self.keychainService());
+}
+
+fn respondKeychainKeyMissing(self: *App, job: *LockJob) void {
+    // With no password set, the recovery key is the way back in.
+    respondFail(job.responder, job.request_id, if (self.lock.password_set)
+        "Could not read the journal key. Use your password."
+    else
+        "Could not read the journal key. Use your recovery key.");
 }
 
 fn clearTouchIdAfterPrompt(self: *App, job: *LockJob) void {
@@ -3730,6 +3796,7 @@ pub fn main(init: std.process.Init) !void {
     app.onboarding = try onboarding_mod.Onboarding.init(std.heap.page_allocator, init.io, &app.store.db);
     try app.store.setSecureDelete(true);
     syncPendingFlags(&app);
+    dropUnusedTouchIdCopy(&app);
     try markRewriteForPlaintext(&app);
     // A conversion the last run stopped partway left its rows here. The chat
     // still has its saved events, and Chat converts it again.
@@ -3943,12 +4010,14 @@ const EmbedTestRig = struct {
         self.app.services = .{ .context = probe, .wake_fn = WakeProbe.wake };
         self.app.pull_abort = .{ .io = std.testing.io };
         syncPendingFlags(&self.app);
+        dropUnusedTouchIdCopy(&self.app);
     }
 
     /// Simulate a fresh process: reload lock and vault rows, copy the pending
-    /// flags, forget the in-memory recovery candidate, and leave the lock in
-    /// whatever state `Lock.init` chose. A new `Lock` starts with no recovered
-    /// session, the way a new process does.
+    /// flags, drop a Touch ID copy the settings rule out, forget the
+    /// in-memory recovery candidate, and leave the lock in whatever state
+    /// `Lock.init` chose. A new `Lock` starts with no recovered session, the
+    /// way a new process does.
     fn relaunch(self: *EmbedTestRig) !void {
         wipeRecoveryCandidate(&self.app);
         self.app.lock.deinit();
@@ -3959,6 +4028,7 @@ const EmbedTestRig = struct {
         self.app.onboarding.deinit();
         self.app.onboarding = try onboarding_mod.Onboarding.init(std.testing.allocator, std.testing.io, &self.app.store.db);
         syncPendingFlags(&self.app);
+        dropUnusedTouchIdCopy(&self.app);
     }
 
     fn deinit(self: *EmbedTestRig) void {
@@ -6402,6 +6472,273 @@ test "a Touch ID sheet that closes after the app locked hands out no key" {
     drainLockJobs(&rig.app);
     try expectFailedResponse(rig.capture.body(), "Locked");
     try std.testing.expect(rig.app.vault.enabled);
+}
+
+fn opensAnyKey(_: ?*anyopaque, _: *const [vault_mod.data_key_len]u8) bool {
+    return true;
+}
+
+/// For tests that read a copy back to compare it themselves.
+const any_key: keychain.Judge = .{ .opens = opensAnyKey };
+
+test "the real Keychain stores, finds, reads, and deletes the Touch ID key" {
+    if (builtin.os.tag != .macos) return;
+    var service_buf: [96]u8 = undefined;
+    const service = try std.fmt.bufPrintZ(&service_buf, "{s}.keychain", .{testRigAppId()});
+    defer _ = keychain.deleteKey(service);
+    const key: [32]u8 = @splat(7);
+    var out: [32]u8 = undefined;
+
+    // A test build has no provisioning profile, so the copy lands in the
+    // login keychain, and a move changes nothing.
+    try std.testing.expectEqual(@as(?keychain.Location, .login), keychain.storeKey(service, &key));
+    try std.testing.expectEqual(keychain.Presence.present, keychain.hasKey(service));
+    try std.testing.expectEqual(@as(?keychain.Location, .login), keychain.readKey(service, null, any_key, &out));
+    try std.testing.expectEqualSlices(u8, &key, &out);
+    try std.testing.expect(!keychain.moveToDataProtection(service, &key, null));
+    try std.testing.expectEqual(@as(?keychain.Location, .login), keychain.readKey(service, null, any_key, &out));
+
+    try std.testing.expect(keychain.deleteKey(service));
+    try std.testing.expectEqual(keychain.Presence.missing, keychain.hasKey(service));
+    try std.testing.expectEqual(@as(?keychain.Location, null), keychain.readKey(service, null, any_key, &out));
+}
+
+fn encryptWithPasswordAndTouchId(rig: *EmbedTestRig) ![vault_mod.data_key_len]u8 {
+    var output: [8192]u8 = undefined;
+    _ = try rig.app.lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
+    _ = try rig.app.lock.setTouchId("{\"enabled\":true}", false, &output);
+    _ = try handleEncryptionEnable(@ptrCast(&rig.app), testInvocation("t-enc", "encryption.enable", "{\"password\":\"correct horse\"}"), &output);
+    return rig.app.vault.dataKey().?;
+}
+
+fn unlockWithTouchId(rig: *EmbedTestRig) !void {
+    try queueLockJob(rig, .unlock, true, null);
+    drainLockJobs(&rig.app);
+}
+
+test "a password unlock stores a missing Touch ID copy and leaves one that is there alone" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    defer rig.app.eve.clearWorldKey();
+    defer _ = keychain.deleteKey(rig.app.app_id);
+    const data_key = try encryptWithPasswordAndTouchId(&rig);
+
+    // A new Mac: the journal came along, and the Keychain copy did not.
+    try rig.relaunch();
+    try std.testing.expect(keychain.deleteKey(rig.app.app_id));
+    try std.testing.expectEqual(keychain.Presence.missing, keychain.hasKey(rig.app.app_id));
+    var output: [8192]u8 = undefined;
+    const unlock = testInvocation("t-pw", "lock.unlock", "{\"password\":\"correct horse\"}");
+    _ = try handleLockUnlock(@ptrCast(&rig.app), unlock, &output);
+    var stored: [32]u8 = undefined;
+    try std.testing.expect(keychain.readKey(rig.app.app_id, null, any_key, &stored) != null);
+    try std.testing.expectEqualSlices(u8, &data_key, &stored);
+
+    // Then Touch ID works again.
+    try rig.relaunch();
+    try unlockWithTouchId(&rig);
+    try expectOkResponse(rig.capture.body());
+    try std.testing.expect(rig.app.lock.unlocked);
+
+    // A copy that is there is not written again. `storeKey` resets this to
+    // the OS status, so a sentinel that survives means it never ran.
+    try rig.relaunch();
+    const sentinel: i32 = 12345;
+    keychain.last_os_status = sentinel;
+    _ = try handleLockUnlock(@ptrCast(&rig.app), unlock, &output);
+    try std.testing.expectEqual(sentinel, keychain.last_os_status);
+}
+
+test "a Touch ID unlock opens the journal with its Keychain copy and refuses a missing or stale one" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    defer rig.app.eve.clearWorldKey();
+    defer _ = keychain.deleteKey(rig.app.app_id);
+    const data_key = try encryptWithPasswordAndTouchId(&rig);
+
+    try rig.relaunch();
+    try unlockWithTouchId(&rig);
+    try expectOkResponse(rig.capture.body());
+    try std.testing.expect(rig.app.lock.unlocked);
+    try std.testing.expectEqualSlices(u8, &data_key, &rig.app.vault.dataKey().?);
+    var output: [8192]u8 = undefined;
+    const list = testInvocation("t-list", "journal.list", "{}");
+    try std.testing.expect(std.mem.indexOf(u8, try handleList(@ptrCast(&rig.app), list, &output), "Morning walk") != null);
+
+    // No copy: the password is the way in.
+    try rig.relaunch();
+    try std.testing.expect(keychain.deleteKey(rig.app.app_id));
+    try unlockWithTouchId(&rig);
+    try expectFailedResponse(rig.capture.body(), "Could not read the journal key. Use your password.");
+    try std.testing.expect(!rig.app.lock.unlocked);
+
+    // A copy of another key never opens the journal, and it is deleted, so
+    // the next password unlock stores a good one.
+    var stale = data_key;
+    stale[0] +%= 1;
+    try std.testing.expect(keychain.storeKey(rig.app.app_id, &stale) != null);
+    try unlockWithTouchId(&rig);
+    try expectFailedResponse(rig.capture.body(), "Could not read the journal key. Use your password.");
+    try std.testing.expect(!rig.app.lock.unlocked);
+    try std.testing.expect(rig.app.vault.dataKey() == null);
+    try std.testing.expectEqual(keychain.Presence.missing, keychain.hasKey(rig.app.app_id));
+}
+
+test "with no password, a stale Touch ID copy points to the recovery key, which stores a good one" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    defer rig.app.eve.clearWorldKey();
+    defer _ = keychain.deleteKey(rig.app.app_id);
+    var shown: [vault_mod.recovery_key_display_len]u8 = undefined;
+    try encryptWithTouchIdOnly(&rig, &shown);
+    const data_key = rig.app.vault.dataKey().?;
+
+    // A journal encrypted before Sage wrote a key check still opens.
+    const deleted = rig.app.store.db.exec(&.{.{
+        .sql = "DELETE FROM app_setting WHERE key = ?1;",
+        .params = &.{.{ .text = vault_mod.key_check_key }},
+    }});
+    try std.testing.expect(deleted == .ok);
+    try rig.relaunch();
+    try unlockWithTouchId(&rig);
+    try expectOkResponse(rig.capture.body());
+
+    // The recovery key writes the check, and the copy it stores opens.
+    try rig.relaunch();
+    var output: [8192]u8 = undefined;
+    var buf: [128]u8 = undefined;
+    const recover = testInvocation("t-r", "lock.unlockRecoveryKey", try recoveryPayload(&buf, &shown));
+    try std.testing.expectEqualStrings("{\"ok\":true}", try handleLockUnlockRecoveryKey(@ptrCast(&rig.app), recover, &output));
+    try std.testing.expectEqual(vault_mod.KeyCheck.match, rig.app.vault.checkKey(&data_key));
+
+    try rig.relaunch();
+    var stale = data_key;
+    stale[0] +%= 1;
+    try std.testing.expect(keychain.storeKey(rig.app.app_id, &stale) != null);
+    try unlockWithTouchId(&rig);
+    try expectFailedResponse(rig.capture.body(), "Could not read the journal key. Use your recovery key.");
+
+    _ = try handleLockUnlockRecoveryKey(@ptrCast(&rig.app), recover, &output);
+    var stored: [32]u8 = undefined;
+    try std.testing.expect(keychain.readKey(rig.app.app_id, null, any_key, &stored) != null);
+    try std.testing.expectEqualSlices(u8, &data_key, &stored);
+    try rig.relaunch();
+    try unlockWithTouchId(&rig);
+    try expectOkResponse(rig.capture.body());
+}
+
+fn keyCheckRow(rig: *EmbedTestRig) ![]u8 {
+    var rows = journal.KvRows.init(std.testing.allocator);
+    defer rows.deinit();
+    const outcome = rig.app.store.db.query(
+        "SELECT key, value FROM app_setting WHERE key = ?1;",
+        &.{.{ .text = vault_mod.key_check_key }},
+        &rows,
+        journal.KvRows.collect,
+    );
+    if (outcome != .ok or rows.rows.items.len != 1) return error.NoKeyCheck;
+    return std.testing.allocator.dupe(u8, rows.rows.items[0].value);
+}
+
+fn setSettingRow(rig: *EmbedTestRig, key: []const u8, value: []const u8) !void {
+    const outcome = rig.app.store.db.exec(&.{.{
+        .sql = "INSERT INTO app_setting (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
+        .params = &.{ .{ .text = key }, .{ .text = value } },
+    }});
+    if (outcome != .ok) return error.SqliteWriteFailed;
+}
+
+fn deleteKeyCheckRow(rig: *EmbedTestRig) !void {
+    const outcome = rig.app.store.db.exec(&.{.{
+        .sql = "DELETE FROM app_setting WHERE key = ?1;",
+        .params = &.{.{ .text = vault_mod.key_check_key }},
+    }});
+    if (outcome != .ok) return error.SqliteWriteFailed;
+}
+
+test "a key check that an older Sage left behind does not refuse a good Touch ID copy" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    defer rig.app.eve.clearWorldKey();
+    defer _ = keychain.deleteKey(rig.app.app_id);
+    _ = try encryptWithPasswordAndTouchId(&rig);
+
+    // An older Sage knows nothing of enc.key_check, so turning encryption
+    // off and on there keeps the check for the first data key.
+    const first_check = try keyCheckRow(&rig);
+    defer std.testing.allocator.free(first_check);
+    try disableEncryptionNow(&rig.app);
+    var output: [8192]u8 = undefined;
+    _ = try handleEncryptionEnable(@ptrCast(&rig.app), testInvocation("t-enc2", "encryption.enable", "{\"password\":\"correct horse\"}"), &output);
+    const second_key = rig.app.vault.dataKey().?;
+    try setSettingRow(&rig, vault_mod.key_check_key, first_check);
+
+    try rig.relaunch();
+    try unlockWithTouchId(&rig);
+    try expectOkResponse(rig.capture.body());
+    try std.testing.expectEqualSlices(u8, &second_key, &rig.app.vault.dataKey().?);
+    // The stale check is replaced, so the next unlock checks the right key.
+    try std.testing.expectEqual(vault_mod.KeyCheck.match, rig.app.vault.checkKey(&second_key));
+}
+
+test "a Touch ID unlock writes the key check for a journal from before it" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    defer rig.app.eve.clearWorldKey();
+    defer _ = keychain.deleteKey(rig.app.app_id);
+    var shown: [vault_mod.recovery_key_display_len]u8 = undefined;
+    try encryptWithTouchIdOnly(&rig, &shown);
+    const data_key = rig.app.vault.dataKey().?;
+    try deleteKeyCheckRow(&rig);
+
+    try rig.relaunch();
+    try std.testing.expectEqual(vault_mod.KeyCheck.unknown, rig.app.vault.checkKey(&data_key));
+    try unlockWithTouchId(&rig);
+    try expectOkResponse(rig.capture.body());
+    try rig.relaunch();
+    try std.testing.expectEqual(vault_mod.KeyCheck.match, rig.app.vault.checkKey(&data_key));
+}
+
+test "with no key check yet, a Touch ID copy that opens no entry is refused" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    defer rig.app.eve.clearWorldKey();
+    defer _ = keychain.deleteKey(rig.app.app_id);
+    const data_key = try encryptWithPasswordAndTouchId(&rig);
+    try deleteKeyCheckRow(&rig);
+
+    var planted = data_key;
+    planted[0] +%= 1;
+    try std.testing.expect(keychain.storeKey(rig.app.app_id, &planted) != null);
+    try rig.relaunch();
+    try unlockWithTouchId(&rig);
+    try expectFailedResponse(rig.capture.body(), "Could not read the journal key. Use your password.");
+    try std.testing.expect(!rig.app.lock.unlocked);
+    try std.testing.expect(rig.app.vault.dataKey() == null);
+    try std.testing.expectEqual(keychain.Presence.missing, keychain.hasKey(rig.app.app_id));
+}
+
+test "a launch deletes a Touch ID copy that the settings say should not exist" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    defer rig.app.eve.clearWorldKey();
+    defer _ = keychain.deleteKey(rig.app.app_id);
+    _ = try encryptWithPasswordAndTouchId(&rig);
+    try std.testing.expectEqual(keychain.Presence.present, keychain.hasKey(rig.app.app_id));
+
+    // An older Sage turned Touch ID off, but it could not reach a copy in
+    // the data protection keychain.
+    try setSettingRow(&rig, "lock.touch_id", "false");
+    try rig.relaunch();
+    try std.testing.expect(!rig.app.lock.touch_id_enabled);
+    try std.testing.expectEqual(keychain.Presence.missing, keychain.hasKey(rig.app.app_id));
 }
 
 test "a failed Keychain write is reported to the page, not hidden" {

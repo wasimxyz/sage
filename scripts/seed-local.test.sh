@@ -275,6 +275,34 @@ out=$(run_seed YES=1) || fail "expected an encrypted journal with a password to 
   fail "expected the copy to keep its encryption settings"
 expect_others_untouched "encrypted with a password"
 
+# An encrypted copy with Touch ID on comes over with Touch ID off, because an
+# old Touch ID key could still be in Sage Local's data protection keychain.
+seed
+make_dev_db "INSERT INTO app_setting (key, value) VALUES ('enc.enabled', 'true'), ('enc.kdf', '{}'), ('enc.wrapped_key', 'abc'), ('lock.password_hash', 'hash'), ('lock.touch_id', 'true');"
+others_before=$(others)
+out=$(run_seed YES=1) || fail "expected an encrypted journal with Touch ID on to copy, got: $out"
+[ "$(sqlite3 "$local_data/app.db" "SELECT value FROM app_setting WHERE key = 'lock.touch_id';")" = false ] ||
+  fail "expected Touch ID to be off in the copy"
+[ "$(sqlite3 "$local_data/app.db" "SELECT value FROM app_setting WHERE key = 'lock.password_hash';")" = hash ] ||
+  fail "expected the copy to keep its password"
+case "$out" in
+  *"Touch ID is off in the copy"*) ;;
+  *) fail "expected the run to say Touch ID is off in the copy, got: $out" ;;
+esac
+expect_others_untouched "encrypted with Touch ID"
+
+# Without encryption, Touch ID reads no key, so it stays on.
+seed
+make_dev_db "INSERT INTO app_setting (key, value) VALUES ('lock.touch_id', 'true');"
+others_before=$(others)
+out=$(run_seed YES=1) || fail "expected a journal with Touch ID and no encryption to copy, got: $out"
+[ "$(sqlite3 "$local_data/app.db" "SELECT value FROM app_setting WHERE key = 'lock.touch_id';")" = true ] ||
+  fail "expected Touch ID to stay on in a copy with no encryption"
+case "$out" in
+  *"Touch ID is off"*) fail "expected no Touch ID line for a copy with no encryption, got: $out" ;;
+esac
+expect_others_untouched "Touch ID with no encryption"
+
 # Encryption with no complete slot counts as off, as it does in the vault.
 seed
 make_dev_db "INSERT INTO app_setting (key, value) VALUES ('enc.enabled', 'true');"
