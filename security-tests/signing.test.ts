@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -95,21 +95,29 @@ test("Developer ID signing uses the hardened runtime and never --deep", () => {
     identitySigns.some(
       (line) =>
         line.includes("--options runtime") &&
-        line.includes("sage.plist") &&
+        line.includes('--entitlements "$app_entitlements"') &&
         line.endsWith('"$app"')
     ),
-    "sign-app.sh no longer signs the app itself last with the hardened runtime and sage.plist."
+    "sign-app.sh no longer signs the app itself last with the hardened runtime and its own entitlements."
   );
   for (const line of identitySigns) {
     const entitlements = line.match(/--entitlements "([^"]+)"/)?.[1];
     if (entitlements) {
       assert.match(
         entitlements,
-        /\/(node|sage)\.plist$/,
+        /^(\$app_entitlements|.*\/(node|sage)\.plist)$/,
         `sign-app.sh gives entitlements from an unexpected file: ${line}`
       );
     }
   }
+  const appEntitlements = lines
+    .filter((line) => line.startsWith("app_entitlements="))
+    .map((line) => line.slice("app_entitlements=".length));
+  assert.deepEqual(
+    appEntitlements,
+    ['"$entitlements/sage.plist"', '"$work/sage.plist"'],
+    "The app's entitlements must be sage.plist, or the copy of it that gets the Keychain entitlements."
+  );
 
   const appSign = identitySigns.findIndex((line) => line.endsWith('"$app"'));
   assert.equal(
@@ -117,6 +125,160 @@ test("Developer ID signing uses the hardened runtime and never --deep", () => {
     identitySigns.length - 1,
     "sign-app.sh must sign the app after everything inside it, or the app's seal covers old signatures."
   );
+});
+
+// Every release must come from this team, as docs/release.md explains.
+const team = "69W23TSYRN";
+
+test("only a build with a checked profile gets the Keychain entitlements", () => {
+  const lines = commands("scripts/sign-app.sh");
+  const start = lines.indexOf('if [ -f "$profile" ]; then');
+  const end = lines.indexOf("else", start);
+  assert.ok(
+    start >= 0 && end > start,
+    "sign-app.sh no longer adds the Keychain entitlements in an if block of their own."
+  );
+  assert.equal(
+    lines[start + 1],
+    'sh "$root/scripts/check-profile.sh" "$profile" "$bundle_id"',
+    "sign-app.sh must check the profile before the app gets the Keychain entitlements."
+  );
+  const profileLines =
+    /keychain-access-groups|application-identifier|team-identifier|\$work\/sage\.plist|cp "\$profile"/;
+  for (const [index, line] of lines.entries()) {
+    if (profileLines.test(line)) {
+      assert.ok(
+        index > start + 1 && index < end,
+        `sign-app.sh uses the profile or a Keychain entitlement outside the block that checks the profile first: ${line}`
+      );
+    }
+  }
+
+  // An ad hoc build, or one whose profile is gone, never carries a profile
+  // from an earlier build.
+  const remove = lines.indexOf('rm -f "$contents/embedded.provisionprofile"');
+  const adHoc = lines.indexOf('if [ -z "$identity" ]; then');
+  assert.ok(
+    remove >= 0 && remove < adHoc,
+    "sign-app.sh must remove a leftover embedded.provisionprofile before it signs."
+  );
+  assert.equal(
+    lines.filter((line) => line === 'codesign --force --deep --sign - "$app"')
+      .length,
+    1,
+    "sign-app.sh changed how it signs an ad hoc build."
+  );
+
+  const appSign = lines.findIndex(
+    (line) => line.includes("--options runtime") && line.endsWith('"$app"')
+  );
+  const appCheck = lines.indexOf(
+    'sh "$root/scripts/check-profile.sh" "$profile" "$bundle_id" "$app"'
+  );
+  assert.ok(
+    appCheck > appSign,
+    "sign-app.sh must check the signed app against its profile."
+  );
+
+  const check = read("scripts/check-signed-app.sh");
+  assert.match(
+    check,
+    /^profile="\$root\/scripts\/profiles\/\$bundle_id\.provisionprofile"$/m,
+    "check-signed-app.sh must check a release against the checkout's profile."
+  );
+  for (const target of ['"$app"', '"$work/$(basename "$app")"']) {
+    assert.ok(
+      check.includes(
+        `sh "$root/scripts/check-profile.sh" "$profile" "$bundle_id" ${target}`
+      ),
+      `check-signed-app.sh no longer checks the profile in ${target}. A release without it can't read a journal key that Touch ID has moved.`
+    );
+  }
+});
+
+// The property list in a provisioning profile, which is a signed message
+// whose content is this XML.
+function profilePlist(path: string): string {
+  const bytes = readFileSync(join(repoRoot, path)).toString("latin1");
+  const start = bytes.indexOf("<?xml");
+  const end = bytes.indexOf("</plist>");
+  assert.ok(start >= 0 && end > start, `${path} holds no property list.`);
+  return bytes.slice(start, end + "</plist>".length);
+}
+
+// The text of the value after <key>name</key>: "true" or "false", or what
+// is inside its element.
+function plistValue(plist: string, name: string): string | undefined {
+  const key = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = plist.match(
+    new RegExp(`<key>${key}</key>\\s*(?:<(true|false)/>|<(\\w+)>([\\s\\S]*?)</\\2>)`)
+  );
+  return match?.[1] ?? match?.[3];
+}
+
+function plistStrings(text: string | undefined): string[] {
+  return [...(text ?? "").matchAll(/<string>([^<]*)<\/string>/g)].map(
+    (match) => match[1]
+  );
+}
+
+test("the committed profiles are Developer ID profiles for Sage and Sage Local", () => {
+  const appId = JSON.parse(read("app.json")).id;
+  const localId = read("Makefile").match(
+    /Set :CFBundleIdentifier ([\w.-]+)" "zig-out\/local\/Sage Local\.app/
+  )?.[1];
+  assert.ok(localId, "The Makefile no longer sets Sage Local's bundle id.");
+  const ids = [appId, localId];
+  assert.deepEqual(
+    readdirSync(join(repoRoot, "scripts/profiles")).sort(),
+    ids.map((id) => `${id}.provisionprofile`).sort(),
+    "scripts/profiles must hold one profile for each bundle id, named after it."
+  );
+
+  const fiveYears = new Date();
+  fiveYears.setUTCFullYear(fiveYears.getUTCFullYear() + 5);
+  for (const id of ids) {
+    const path = `scripts/profiles/${id}.provisionprofile`;
+    const plist = profilePlist(path);
+    assert.deepEqual(
+      plistStrings(plistValue(plist, "TeamIdentifier")),
+      [team],
+      `${path} is for another team. Installed copies accept updates only from ${team}.`
+    );
+    assert.equal(
+      plistValue(plist, "com.apple.application-identifier"),
+      `${team}.${id}`,
+      `${path} is for another app.`
+    );
+    assert.equal(plistValue(plist, "com.apple.developer.team-identifier"), team);
+    assert.ok(
+      plistStrings(plistValue(plist, "keychain-access-groups")).some(
+        (group) => group === `${team}.*` || group === `${team}.${id}`
+      ),
+      `${path} doesn't allow the Keychain access group ${team}.${id}.`
+    );
+    assert.deepEqual(plistStrings(plistValue(plist, "Platform")), ["OSX"]);
+    assert.equal(
+      plistValue(plist, "ProvisionsAllDevices"),
+      "true",
+      `${path} is not a Developer ID profile.`
+    );
+    assert.equal(
+      plistValue(plist, "ProvisionedDevices"),
+      undefined,
+      `${path} lists devices, so it is a development profile.`
+    );
+    assert.equal(
+      plistValue(plist, "get-task-allow"),
+      undefined,
+      `${path} allows debugging, which notarization refuses.`
+    );
+    const expires = new Date(plistValue(plist, "ExpirationDate") ?? "");
+    assert.ok(
+      expires >= fiveYears,
+      `${path} expires ${expires.toISOString()}, in under five years. Installed copies stop opening when it does, so make a new one as docs/release.md explains.`
+    );
+  }
 });
 
 type Job = { id: string; header: string; steps: string[] };

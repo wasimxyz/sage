@@ -55,6 +55,10 @@ const encryptedOffDisk =
   "Titles, bodies, summaries, embedding text, chat transcripts, dreamed memories, and Chat instructions are not encrypted.";
 const fileVaultOffMessage =
   "FileVault is off. Without it, your Mac password is the only thing protecting the journal key. Turn it on in System Settings > Privacy & Security.";
+// Touch ID's copy of the journal key never leaves this Mac, so with no
+// password the recovery key is the only way in on a new one.
+const newMacMessage =
+  "The journal key stays in the Keychain on this Mac. On a new Mac, unlock once with your recovery key.";
 
 export function SecuritySettings() {
   const {
@@ -104,6 +108,9 @@ function SecurityBody({
         ) : null}
         <EncryptionGroup refresh={refresh} status={status} />
       </div>
+      {status.encrypted && !status.passwordSet && status.touchIdEnabled ? (
+        <p className="text-muted-foreground mt-3 text-sm">{newMacMessage}</p>
+      ) : null}
       {status.encrypted &&
       !status.passwordSet &&
       status.touchIdEnabled &&

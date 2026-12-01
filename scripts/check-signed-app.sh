@@ -1,7 +1,8 @@
 #!/bin/sh
 # Check a signed release before it is published: Gatekeeper accepts the app and
-# the DMG as notarized, the update ZIP holds a stapled app, and the app passes
-# the same signature check the updater runs on a download. Usage:
+# the DMG as notarized, the update ZIP holds a stapled app, the app passes the
+# same signature check the updater runs on a download, and both apps carry the
+# checkout's provisioning profile. Usage:
 #   check-signed-app.sh [Sage.app]
 #
 # The DMG and the ZIP are found next to the app by version. Without
@@ -66,4 +67,12 @@ codesign --verify --deep --strict \
   -R="anchor apple generic and certificate leaf[subject.OU] = \"$team\" and identifier \"$bundle_id\"" \
   "$work/$(basename "$app")"
 
-echo "Checked $app, $dmg, and $zip: notarized, stapled, and signed by team $team"
+# Once Touch ID has moved a journal key to the data protection keychain, only a
+# build with the profile can read it. So every release carries the profile,
+# in the app and in the app the ZIP holds.
+profile="$root/scripts/profiles/$bundle_id.provisionprofile"
+[ -f "$profile" ] || fail "no provisioning profile at $profile, so installed copies could not read a journal key Touch ID has moved."
+sh "$root/scripts/check-profile.sh" "$profile" "$bundle_id" "$app"
+sh "$root/scripts/check-profile.sh" "$profile" "$bundle_id" "$work/$(basename "$app")"
+
+echo "Checked $app, $dmg, and $zip: notarized, stapled, signed by team $team, and carrying $profile"
