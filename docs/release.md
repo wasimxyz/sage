@@ -91,7 +91,7 @@ Touch ID keeps its copy of the journal key in the data protection keychain only 
 macOS checks the profile when Sage is installed and at every launch:
 
 - **An expired profile** stops Sage from opening, and the updater can’t fix that. Apple makes Developer ID profiles last 18 years, and the current ones expire on 2044-11-26.
-- **A new certificate** needs new profiles, because each profile lists the certificates that may sign the app. Commit them before the first release signed with that certificate.
+- **A new certificate** needs new profiles, because each profile lists the certificates that may sign the app. Commit them before the first release signed with that certificate. Until then, `sign-app.sh` stops before it signs anything.
 - **A release without the profile** can’t read a journal key that Touch ID has already moved. So `check-signed-app.sh` stops a release that doesn’t carry the checkout’s profile.
 
 To make the profiles:
@@ -102,11 +102,13 @@ To make the profiles:
 4. Save each one as `scripts/profiles/<bundle id>.provisionprofile`.
 5. Run `sh scripts/check-profile.sh scripts/profiles/com.wasimxyz.sage.provisionprofile com.wasimxyz.sage`, and the same for Sage Local.
 
-The portal shows the certificate’s end date as “Available for Download Until”. The profile’s own expiry is in the file, and `check-profile.sh` prints it.
+The portal shows the certificate’s end date as “Available for Download Until”. The profile’s own expiry is in the file, and `check-profile.sh` prints it. It also checks Apple’s signature, so a profile that changed after the download fails.
 
 ### Sign a build on your Mac
 
-`make package-archive` and `make package-local` sign ad hoc unless `SAGE_SIGN_IDENTITY` names a Developer ID Application identity in your keychain. A Developer ID build also carries its bundle id’s profile from `scripts/profiles/`, so a signed Sage Local reaches the data protection keychain too. To try a signed and notarized build, store a notarytool profile once, then build Sage Local and notarize it:
+`make package-archive` and `make package-local` sign ad hoc unless `SAGE_SIGN_IDENTITY` names a Developer ID Application identity in your keychain. A Developer ID build from Sage’s team also carries its bundle id’s profile from `scripts/profiles/`, so a signed Sage Local reaches the data protection keychain too. A build another team signs leaves the profile out, so Touch ID uses the login keychain.
+
+To try a signed and notarized build, store a notarytool profile once, then build Sage Local and notarize it:
 
 ```sh
 xcrun notarytool store-credentials sage-notary --key AuthKey_XXXXXXXXXX.p8 --key-id KEYID --issuer ISSUERID
@@ -166,7 +168,7 @@ The `sign` job:
 
 8. Downloads the tar and unpacks it with `scripts/unpack-app.sh`, which stops if the tar holds anything but `Sage.app` or a link in the app points outside it.
 9. Puts the certificate in a temporary keychain with `scripts/import-signing-certificate.sh`.
-10. Runs `make release-archive`, which signs and notarizes the app and the DMG, builds the update ZIP from the notarized app, and checks that Gatekeeper accepts all three. It also checks that the app and the app in the ZIP carry the [provisioning profile](#the-provisioning-profiles).
+10. Runs `make release-archive`, which signs and notarizes the app and the DMG, builds the update ZIP from the notarized app, and checks that Gatekeeper accepts all three and that both apps carry the [provisioning profile](#the-provisioning-profiles).
 11. Deletes the temporary keychain and the `.p8`, even when an earlier step failed.
 12. Uploads the DMG and the update ZIP.
 

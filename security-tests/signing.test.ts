@@ -52,10 +52,20 @@ test("Node asks only for its JIT", () => {
   );
 });
 
+// sign-app.sh signs a scratch file first, to learn the identity's team and
+// certificate. It ships nowhere, so it needs no secure timestamp.
+const probeSign =
+  'codesign --force --timestamp=none --sign "$identity" "$work/probe"';
+
 test("Developer ID signing uses the hardened runtime and never --deep", () => {
   const lines = commands("scripts/sign-app.sh");
-  const identitySigns = lines.filter((line) =>
-    /codesign .*--sign "\$identity"/.test(line)
+  assert.equal(
+    lines.filter((line) => line.includes("--timestamp=none")).join("\n"),
+    probeSign,
+    "sign-app.sh signs something other than its scratch file without a secure timestamp."
+  );
+  const identitySigns = lines.filter(
+    (line) => /codesign .*--sign "\$identity"/.test(line) && line !== probeSign
   );
   assert.ok(
     identitySigns.length >= 4,
@@ -69,7 +79,7 @@ test("Developer ID signing uses the hardened runtime and never --deep", () => {
     );
     assert.match(
       line,
-      /--timestamp/,
+      /--timestamp( |$)/,
       `sign-app.sh signs without a secure timestamp, which notarization needs: ${line}`
     );
   }
@@ -131,28 +141,86 @@ test("Developer ID signing uses the hardened runtime and never --deep", () => {
 const team = "69W23TSYRN";
 
 test("only a build with a checked profile gets the Keychain entitlements", () => {
+  const checkProfile = commands("scripts/check-profile.sh");
+  const signers = checkProfile.indexOf(
+    'security cms -D -h 0 -n -i "$profile" >"$work/signers" 2>"$work/err" ||'
+  );
+  const decode = checkProfile.findIndex((line) =>
+    line.startsWith('security cms -D -i "$profile" -o "$plist"')
+  );
+  assert.ok(
+    signers >= 0 && decode > signers,
+    "check-profile.sh must check Apple's signature before it reads the profile. Decoding alone doesn't check it."
+  );
+  for (const required of [
+    '[ "$signers" = 1 ] ||',
+    '[ "$signed_by" = "Mac OS X Provisioning Profile Signing" ] ||',
+    "[ \"$status\" = GoodSignature ] ||",
+  ]) {
+    assert.ok(
+      checkProfile
+        .slice(signers, decode)
+        .some((line) => line.startsWith(required)),
+      `check-profile.sh no longer requires one good signature from Apple: ${required}`
+    );
+  }
+
   const lines = commands("scripts/sign-app.sh");
   const start = lines.indexOf('if [ -f "$profile" ]; then');
-  const end = lines.indexOf("else", start);
   assert.ok(
-    start >= 0 && end > start,
-    "sign-app.sh no longer adds the Keychain entitlements in an if block of their own."
+    start >= 0,
+    "sign-app.sh no longer checks the profile in an if block of its own."
   );
   assert.equal(
     lines[start + 1],
     'sh "$root/scripts/check-profile.sh" "$profile" "$bundle_id"',
     "sign-app.sh must check the profile before the app gets the Keychain entitlements."
   );
+  // The identity's certificate is checked before any of the app is signed.
+  const probe = lines.indexOf(probeSign);
+  const signerCheck = lines.indexOf(
+    'if ! sh "$root/scripts/check-profile.sh" "$profile" "$bundle_id" --signer "$work/probe"; then'
+  );
+  const firstAppSign = lines.findIndex(
+    (line) =>
+      /codesign .*--sign "\$identity"/.test(line) && line !== probeSign
+  );
+  assert.ok(
+    start < probe && probe < signerCheck && signerCheck < firstAppSign,
+    "sign-app.sh must check that the profile lists the identity's certificate before it signs any of the app."
+  );
+  assert.deepEqual(
+    lines
+      .map((line, index) => ({ line, index }))
+      .filter(({ line }) => line === "use_profile=true")
+      .map(({ index }) => index),
+    [lines.indexOf("fi", signerCheck) + 1],
+    "sign-app.sh may use the profile only right after the identity's certificate passes."
+  );
+
+  const use = lines.indexOf('if [ "$use_profile" = true ]; then');
+  const end = lines.indexOf("fi", use);
+  assert.ok(
+    use > signerCheck && end > use,
+    "sign-app.sh no longer adds the Keychain entitlements in an if block of their own."
+  );
   const profileLines =
-    /keychain-access-groups|application-identifier|team-identifier|\$work\/sage\.plist|cp "\$profile"/;
+    /keychain-access-groups|application-identifier|team-identifier|\$work\/sage\.plist|"\$profile" >/;
   for (const [index, line] of lines.entries()) {
     if (profileLines.test(line)) {
       assert.ok(
-        index > start + 1 && index < end,
-        `sign-app.sh uses the profile or a Keychain entitlement outside the block that checks the profile first: ${line}`
+        index > use && index < end,
+        `sign-app.sh uses the profile or a Keychain entitlement outside the block for a checked profile and identity: ${line}`
       );
     }
   }
+  // cp gives the copy a quarantine attribute, even with -X.
+  assert.ok(
+    lines
+      .slice(use, end)
+      .includes('cat "$profile" >"$contents/embedded.provisionprofile"'),
+    "sign-app.sh must write the app's profile as a new file, so it gets no quarantine attribute."
+  );
 
   // An ad hoc build, or one whose profile is gone, never carries a profile
   // from an earlier build.
@@ -176,7 +244,8 @@ test("only a build with a checked profile gets the Keychain entitlements", () =>
     'sh "$root/scripts/check-profile.sh" "$profile" "$bundle_id" "$app"'
   );
   assert.ok(
-    appCheck > appSign,
+    appCheck > appSign &&
+      lines[appCheck - 1] === 'if [ "$use_profile" = true ]; then',
     "sign-app.sh must check the signed app against its profile."
   );
 
@@ -229,8 +298,11 @@ test("the committed profiles are Developer ID profiles for Sage and Sage Local",
   )?.[1];
   assert.ok(localId, "The Makefile no longer sets Sage Local's bundle id.");
   const ids = [appId, localId];
+  // Hidden files, such as the .DS_Store Finder writes, are gitignored.
   assert.deepEqual(
-    readdirSync(join(repoRoot, "scripts/profiles")).sort(),
+    readdirSync(join(repoRoot, "scripts/profiles"))
+      .filter((name) => !name.startsWith("."))
+      .sort(),
     ids.map((id) => `${id}.provisionprofile`).sort(),
     "scripts/profiles must hold one profile for each bundle id, named after it."
   );

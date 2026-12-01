@@ -58,7 +58,7 @@ const fileVaultOffMessage =
 // Touch ID's copy of the journal key never leaves this Mac, so with no
 // password the recovery key is the only way in on a new one.
 const newMacMessage =
-  "The journal key stays in the Keychain on this Mac. On a new Mac, unlock once with your recovery key.";
+  "On a new Mac, Touch ID may not work until you unlock once with your recovery key.";
 
 export function SecuritySettings() {
   const {

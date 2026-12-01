@@ -2,9 +2,11 @@
 # check-profile.sh refuses a provisioning profile that would stop Sage from
 # opening, and an app that doesn't match its profile. Each case writes a
 # fixture profile as a plain property list. A stub security decodes it by
-# copying it, and a stub codesign hands back a fixture certificate and
-# entitlements, so the test never reads the keychain or signs anything. It
-# needs PlistBuddy and BSD date, so it skips outside macOS.
+# copying it and reports its signers, and a stub codesign hands back a fixture
+# certificate and entitlements, so the test never reads the keychain or signs
+# anything. The last cases give the real security the committed Sage Local
+# profile, and a copy with one byte changed. It needs PlistBuddy and BSD date,
+# so it skips outside macOS.
 set -eu
 
 if [ "$(uname -s)" != Darwin ]; then
@@ -31,6 +33,14 @@ mkdir -p "$stubs"
 cat >"$stubs/security" <<'EOF'
 #!/bin/sh
 # The fixture profiles are plain property lists, so decoding one copies it.
+# Asked for the signers, it reports the ones in STUB_SIGNERS, STUB_SIGNER, and
+# STUB_STATUS, in the form security prints.
+if [ "$1 $2 $3 $4 $5 $6" = "cms -D -h 0 -n -i" ]; then
+  printf 'SMIME: \tlevel=0.2; type=signedData; nsigners=%s; \n' "$STUB_SIGNERS"
+  printf '\t\tsigner0.id="%s"; signer0.status=%s; \n' "$STUB_SIGNER" "$STUB_STATUS"
+  printf '\tlevel=0.1; type=data; \n'
+  exit 0
+fi
 if [ "$1 $2 $3 $5" != "cms -D -i -o" ]; then
   echo "security stub: unexpected $*" >&2
   exit 1
@@ -64,6 +74,9 @@ reset() {
   p_extra=""
   p_expires=$(date -u -v+18y +%Y-%m-%dT%H:%M:%SZ)
   p_cert=$(printf '%s' "$leaf" | base64)
+  p_signers=1
+  p_signer="Mac OS X Provisioning Profile Signing"
+  p_status=GoodSignature
 }
 
 write_profile() {
@@ -119,6 +132,7 @@ EOF
 check() {
   write_profile "$work/profile"
   PATH="$stubs:$PATH" STUB_CERT="$a_cert" STUB_ENTITLEMENTS="$work/entitlements.plist" \
+    STUB_SIGNERS="$p_signers" STUB_SIGNER="$p_signer" STUB_STATUS="$p_status" \
     sh "$script" "$work/profile" "$@" >"$work/out" 2>"$work/err"
 }
 
@@ -142,6 +156,26 @@ reset_app
 name="a Developer ID profile for the app"
 expect_pass "$id"
 grep -qF "allows TESTTEAM00.$id until" "$work/out" || fail "$name: expected the expiry, got: $(cat "$work/out")"
+
+name="a profile changed after Apple signed it"
+p_status=DigestMismatch
+expect_refused "has a bad signature (DigestMismatch)" "$id"
+reset
+
+name="a profile signed by a certificate macOS doesn't trust"
+p_status=SigningCertNotTrusted
+expect_refused "has a bad signature (SigningCertNotTrusted)" "$id"
+reset
+
+name="a profile someone other than Apple signed"
+p_signer="Sage Test Signing"
+expect_refused "is signed by 'Sage Test Signing', not Apple" "$id"
+reset
+
+name="a profile with two signers"
+p_signers=2
+expect_refused "has 2 signers, not one" "$id"
+reset
 
 name="another bundle id"
 expect_refused "is for 'TESTTEAM00.$id', not TESTTEAM00.com.example.other" com.example.other
@@ -236,5 +270,42 @@ a_extra="<key>com.apple.security.cs.disable-library-validation</key><true/>"
 write_entitlements
 expect_refused "claims 5 entitlements, not 4" "$id" "$app"
 reset_app
+
+# sign-app.sh signs a scratch file first, to learn which certificate its
+# identity uses before it signs the app.
+signed="$work/signed-file"
+printf 'sage\n' >"$signed"
+
+name="a file signed by a certificate the profile lists"
+expect_pass "$id" --signer "$signed"
+grep -qF "$signed is signed by a certificate $work/profile lists" "$work/out" ||
+  fail "$name: expected success to be named, got: $(cat "$work/out")"
+
+name="a file signed by a certificate the profile doesn't list"
+a_cert="another certificate"
+expect_refused "$signed is signed with a certificate that $work/profile doesn't list" "$id" --signer "$signed"
+reset_app
+
+# The committed profiles, read by the real security command.
+real="$root/scripts/profiles/com.wasimxyz.sage-local.provisionprofile"
+
+name="the committed Sage Local profile"
+sh "$script" "$real" com.wasimxyz.sage-local >"$work/out" 2>"$work/err" ||
+  fail "$name: expected success, got: $(cat "$work/err")"
+
+# One letter of a key name changes, so the profile still decodes and every
+# other check still passes.
+name="the committed Sage Local profile with one byte changed"
+changed="$work/changed.provisionprofile"
+cp "$real" "$changed"
+offset=$(LC_ALL=C grep -abo '<key>AppIDName</key>' "$changed" | head -n 1 | cut -d : -f 1)
+[ -n "$offset" ] || fail "$name: $real has no AppIDName key"
+printf 'X' | dd of="$changed" bs=1 seek=$((offset + 5)) conv=notrunc 2>/dev/null
+cmp -s "$real" "$changed" && fail "$name: the copy didn't change"
+if sh "$script" "$changed" com.wasimxyz.sage-local >"$work/out" 2>"$work/err"; then
+  fail "$name: expected check-profile.sh to refuse it"
+fi
+grep -qF "has a bad signature (DigestMismatch)" "$work/err" ||
+  fail "$name: expected \"has a bad signature (DigestMismatch)\", got: $(cat "$work/err")"
 
 echo "check-profile.test.sh: all cases passed"

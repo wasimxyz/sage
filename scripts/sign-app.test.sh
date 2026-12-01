@@ -32,12 +32,16 @@ log="$work/codesign.log"
 profiles="$work/profiles"
 signed_entitlements="$work/signed-entitlements.plist"
 mkdir -p "$stubs" "$profiles"
-# The stub keeps the entitlements the app was signed with, and hands them and
-# a fixture certificate to check-profile.sh.
+# The stub keeps the entitlements the app was signed with, and hands them, a
+# fixture certificate, and the team in STUB_TEAM to whatever reads a signature.
 cat >"$stubs/codesign" <<'EOF'
 #!/bin/sh
 echo "codesign $*" >>"$STUB_CODESIGN_LOG"
 case "$1 $2" in
+  "-dv "*)
+    echo "TeamIdentifier=$STUB_TEAM" >&2
+    exit 0
+    ;;
   "-d --extract-certificates="*)
     printf '%s' "$STUB_CERT" >"${2#--extract-certificates=}0"
     exit 0
@@ -66,6 +70,13 @@ EOF
 cat >"$stubs/security" <<'EOF'
 #!/bin/sh
 # The fixture profiles are plain property lists, so decoding one copies it.
+# Asked for the signers, it reports one good signature from Apple.
+if [ "$1 $2 $3 $4 $5 $6" = "cms -D -h 0 -n -i" ]; then
+  printf 'SMIME: \tlevel=0.2; type=signedData; nsigners=1; \n'
+  printf '\t\tsigner0.id="Mac OS X Provisioning Profile Signing"; signer0.status=GoodSignature; \n'
+  printf '\tlevel=0.1; type=data; \n'
+  exit 0
+fi
 if [ "$1 $2 $3 $5" != "cms -D -i -o" ]; then
   echo "security stub: unexpected $*" >&2
   exit 1
@@ -130,14 +141,20 @@ EOF
 }
 
 # Run sign-app.sh with the stubs, an empty log, and the identity in $1. The
-# certificate that signs is $2, or the one the profile lists.
+# certificate that signs is $2, or the one the profile lists, and its team is
+# $3, or the profile's.
 run() {
   : >"$log"
   rm -f "$signed_entitlements"
   PATH="$stubs:$PATH" STUB_CODESIGN_LOG="$log" SAGE_SIGN_IDENTITY="$1" \
-    STUB_CERT="${2:-$leaf}" STUB_SIGNED_ENTITLEMENTS="$signed_entitlements" \
-    SAGE_PROFILE_DIR="$profiles" \
+    STUB_CERT="${2:-$leaf}" STUB_TEAM="${3:-TESTTEAM00}" \
+    STUB_SIGNED_ENTITLEMENTS="$signed_entitlements" SAGE_PROFILE_DIR="$profiles" \
     sh "$script" "$app" >"$work/out" 2>"$work/err"
+}
+
+# The line number of the first codesign call in the log that matches $1.
+log_line() {
+  grep -nF -- "$1" "$log" | head -n 1 | cut -d : -f 1
 }
 
 entitlement() {
@@ -217,13 +234,21 @@ grep -q "Contents/MacOS/extra is a program Sage does not know how to sign" "$wor
 
 # With a profile, the app carries it and gets exactly the microphone and the
 # three Keychain entitlements, with its own access group. Then check-profile.sh
-# reads the signed app.
+# reads the signed app. A profile downloaded with a browser has quarantine and
+# download attributes, and the app's copy carries neither.
 make_app profile
 write_profile TESTTEAM00
+xattr -w com.apple.quarantine '0083;00000000;Chrome;' "$profiles/com.example.sage-test.provisionprofile"
+xattr -w com.apple.metadata:kMDItemWhereFroms 'https://developer.apple.com/' "$profiles/com.example.sage-test.provisionprofile"
 id="Developer ID Application: Test (TESTTEAM00)"
 run "$id" || fail "profile: expected success, got: $(cat "$work/err")"
 cmp -s "$profiles/com.example.sage-test.provisionprofile" "$app/Contents/embedded.provisionprofile" ||
   fail "profile: expected the app to carry the profile"
+for attribute in com.apple.quarantine com.apple.metadata:kMDItemWhereFroms; do
+  if xattr -p "$attribute" "$app/Contents/embedded.provisionprofile" >/dev/null 2>&1; then
+    fail "profile: expected the app's profile to have no $attribute"
+  fi
+done
 [ "$(entitlement com.apple.security.device.audio-input)" = true ] ||
   fail "profile: expected the app to keep the microphone"
 [ "$(entitlement com.apple.application-identifier)" = TESTTEAM00.com.example.sage-test ] ||
@@ -235,10 +260,18 @@ cmp -s "$profiles/com.example.sage-test.provisionprofile" "$app/Contents/embedde
   fail "profile: expected one Keychain access group, the app's own"
 [ "$(grep -c '<key>' "$signed_entitlements")" = 4 ] ||
   fail "profile: expected 4 entitlements, got: $(cat "$signed_entitlements")"
-[ "$(sed -n 5p "$log")" = "codesign --verify --deep --strict $app" ] ||
-  fail "profile: expected the app to be signed, then checked, got: $(cat "$log")"
-grep -qF "codesign -d --extract-certificates=" "$log" ||
-  fail "profile: expected check-profile.sh to read the signed app, got: $(cat "$log")"
+# A scratch file is signed and read first, to learn the identity's team and
+# certificate. Then come the app's files, the app, the strict check, and
+# check-profile.sh reading the signed app.
+probe=$(log_line "codesign --force --timestamp=none --sign $id ")
+nested=$(log_line "$contents/")
+app_sign=$(grep -n -- "--sign $id $app\$" "$log" | cut -d : -f 1)
+verify=$(log_line "codesign --verify --deep --strict $app")
+app_read=$(grep -nF "codesign -d --extract-certificates=" "$log" | tail -n 1 | cut -d : -f 1)
+[ -n "$probe" ] && [ "$probe" -lt "$nested" ] ||
+  fail "profile: expected a scratch file to be signed before the app's files, got: $(cat "$log")"
+[ "$nested" -lt "$app_sign" ] && [ "$app_sign" -lt "$verify" ] && [ "$verify" -lt "$app_read" ] ||
+  fail "profile: expected the app to be signed, checked, then read, got: $(cat "$log")"
 grep -qF "carries $profiles/com.example.sage-test.provisionprofile" "$work/out" ||
   fail "profile: expected check-profile.sh to pass the app, got: $(cat "$work/out")"
 grep -c '<key>' "$root/scripts/entitlements/sage.plist" | grep -qx 1 ||
@@ -256,14 +289,34 @@ grep -qF "is for 'OTHERTEAM1.com.example.sage-test', not TESTTEAM00.com.example.
 [ ! -e "$app/Contents/embedded.provisionprofile" ] ||
   fail "profile-refused: expected the app to carry no profile"
 
-# An identity whose certificate the profile doesn't list fails the build,
+# An identity from the profile's team whose certificate the profile doesn't
+# list, such as a renewed one, stops the build before any of the app is signed,
 # because macOS wouldn't open the app.
 make_app profile-other-certificate
 write_profile TESTTEAM00
 if run "$id" "another certificate"; then
   fail "profile-other-certificate: expected the script to fail"
 fi
-grep -qF "is signed with a certificate that $profiles/com.example.sage-test.provisionprofile doesn't list" "$work/err" ||
+grep -qF "$id signs with a certificate that $profiles/com.example.sage-test.provisionprofile doesn't list" "$work/err" ||
   fail "profile-other-certificate: expected the certificate to be named, got: $(cat "$work/err")"
+if grep -qF "$app" "$log"; then
+  fail "profile-other-certificate: expected nothing in the app to be signed, got: $(cat "$log")"
+fi
+[ ! -e "$app/Contents/embedded.provisionprofile" ] ||
+  fail "profile-other-certificate: expected the app to carry no profile"
+
+# An identity from another team, such as a contributor's own, can't use the
+# profile. The app is signed without it, as if there were none, so it opens.
+make_app profile-other-team
+write_profile TESTTEAM00
+other="Developer ID Application: Other (OTHERTEAM1)"
+run "$other" "another certificate" OTHERTEAM1 ||
+  fail "profile-other-team: expected success, got: $(cat "$work/err")"
+grep -qF "$profiles/com.example.sage-test.provisionprofile is for team TESTTEAM00, and $other is not" "$work/out" ||
+  fail "profile-other-team: expected the skipped profile to be named, got: $(cat "$work/out")"
+[ ! -e "$app/Contents/embedded.provisionprofile" ] ||
+  fail "profile-other-team: expected the app to carry no profile"
+grep -qF "codesign --force --timestamp --options runtime --entitlements $root/scripts/entitlements/sage.plist --sign $other $app" "$log" ||
+  fail "profile-other-team: expected the app to get only sage.plist, got: $(cat "$log")"
 
 echo "sign-app.test.sh: all cases passed"
