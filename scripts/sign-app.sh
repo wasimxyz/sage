@@ -12,6 +12,14 @@
 # libraries with a secure timestamp, then the helper programs and the app with
 # the hardened runtime too. Apple says never to sign with --deep, because it
 # gives every file the same options.
+#
+# A Developer ID build whose bundle id has a profile in scripts/profiles (or
+# SAGE_PROFILE_DIR) carries that profile, and the app also gets the Keychain
+# entitlements it allows. An identity from another team signs the app without
+# them, and an identity from the profile's team whose certificate the profile
+# doesn't list stops the build before anything is signed. Any other build gets
+# neither, because macOS won't open an app that claims them without a matching
+# profile.
 set -eu
 
 root="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"
@@ -79,6 +87,10 @@ while IFS='|' read -r path kind; do
   printf '%s|%s\n' "$how" "$path" >>"$plan"
 done <"$work/mach-o"
 
+# A profile an earlier build left goes, so only a build that checks one below
+# carries it.
+rm -f "$contents/embedded.provisionprofile"
+
 if [ -z "$identity" ]; then
   if command -v codesign >/dev/null 2>&1; then
     codesign --force --deep --sign - "$app"
@@ -87,6 +99,50 @@ if [ -z "$identity" ]; then
 fi
 
 bundle_id="$(plutil -extract CFBundleIdentifier raw "$contents/Info.plist")"
+
+# The Keychain entitlements let Touch ID keep the journal key in the data
+# protection keychain. Only an identity from the profile's team, with a
+# certificate the profile lists, can use the profile.
+profile="${SAGE_PROFILE_DIR:-$root/scripts/profiles}/$bundle_id.provisionprofile"
+app_entitlements="$entitlements/sage.plist"
+use_profile=false
+if [ -f "$profile" ]; then
+  sh "$root/scripts/check-profile.sh" "$profile" "$bundle_id"
+  security cms -D -i "$profile" -o "$work/profile.plist"
+  team="$(plutil -extract TeamIdentifier.0 raw "$work/profile.plist")"
+  # Sign a scratch file first, to learn the identity's team and certificate
+  # before any of the app is signed. It needs no secure timestamp.
+  printf 'sage\n' >"$work/probe"
+  codesign --force --timestamp=none --sign "$identity" "$work/probe"
+  signer_team="$(codesign -dv "$work/probe" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+  if [ "$signer_team" = "$team" ]; then
+    if ! sh "$root/scripts/check-profile.sh" "$profile" "$bundle_id" --signer "$work/probe"; then
+      echo "sign-app: $identity signs with a certificate that $profile doesn't list. A new certificate needs new profiles, as docs/release.md explains." >&2
+      exit 1
+    fi
+    use_profile=true
+  else
+    echo "sign-app: $profile is for team $team, and $identity is not, so Touch ID keeps the journal key in the login keychain"
+  fi
+else
+  echo "sign-app: no provisioning profile at $profile, so Touch ID keeps the journal key in the login keychain"
+fi
+
+# The app's entitlements name its own access group, never the profile's
+# wildcard. The profile goes in as a new file, so it doesn't get the quarantine
+# and download attributes a browser gave it, which cp keeps even with -X.
+if [ "$use_profile" = true ]; then
+  app_entitlements="$work/sage.plist"
+  cp "$entitlements/sage.plist" "$app_entitlements"
+  /usr/libexec/PlistBuddy \
+    -c "Add :com.apple.application-identifier string $team.$bundle_id" \
+    -c "Add :com.apple.developer.team-identifier string $team" \
+    -c "Add :keychain-access-groups array" \
+    -c "Add :keychain-access-groups:0 string $team.$bundle_id" \
+    "$app_entitlements"
+  cat "$profile" >"$contents/embedded.provisionprofile"
+fi
+
 signed=0
 while IFS='|' read -r how path; do
   case "$how" in
@@ -117,8 +173,11 @@ done <"$plan"
 # The app last, since its seal covers everything inside it. codesign takes the
 # identifier from the bundle id, which the updater checks.
 codesign --force --timestamp --options runtime \
-  --entitlements "$entitlements/sage.plist" \
+  --entitlements "$app_entitlements" \
   --sign "$identity" "$app"
 
 codesign --verify --deep --strict "$app"
+if [ "$use_profile" = true ]; then
+  sh "$root/scripts/check-profile.sh" "$profile" "$bundle_id" "$app"
+fi
 echo "Signed $signed files and $app with $identity"

@@ -89,6 +89,7 @@ test-scripts:
 	$(HOLD) sh scripts/seed-local.test.sh
 	$(HOLD) sh scripts/private-keywords.test.sh
 	$(HOLD) sh scripts/sign-app.test.sh
+	$(HOLD) sh scripts/check-profile.test.sh
 	$(HOLD) sh scripts/unpack-app.test.sh
 	$(HOLD) sh scripts/notarize.test.sh
 

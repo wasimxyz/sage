@@ -43,6 +43,22 @@ Without `SAGE_SIGN_IDENTITY`, the app stays ad hoc, and steps 2 and 5 skip.
 - **Programs**: Node.js and the programs at the top of `Contents/Resources/ollama/` also get the hardened runtime and an identifier made from the bundle id. Node.js gets `entitlements/node.plist` too, which allows only its JIT.
 - **The app**: signed last, with the hardened runtime and `entitlements/sage.plist`, which allows only the microphone.
 
+When `profiles/` (or `SAGE_PROFILE_DIR`) has a profile named after the app’s bundle id, a Developer ID build also does this:
+
+1. It checks the profile with `check-profile.sh`.
+2. It signs a scratch file, to learn which team and certificate the identity signs with.
+3. If that team isn’t the profile’s, it leaves the profile out and signs the app as if there were none.
+4. If the profile doesn’t list that certificate, it stops before it signs any of the app.
+5. It writes the profile to `Contents/embedded.provisionprofile` as a new file, so the copy doesn’t get the quarantine attribute a browser gave the download.
+6. It signs the app with `sage.plist` plus three Keychain entitlements: the application identifier, the team, and one Keychain access group, `TEAM.<bundle id>`.
+7. It checks the signed app with `check-profile.sh`.
+
+A Developer ID build with no profile, or with one for another team, signs the app with only `sage.plist` and carries no profile. An ad hoc build carries no profile and gets no entitlements. macOS won’t open an app that claims the Keychain entitlements without a profile that allows them.
+
+`check-profile.sh PROFILE BUNDLE_ID [APP]` refuses a profile that Apple didn’t sign or that changed since, isn’t for exactly `TEAM.BUNDLE_ID`, doesn’t allow that Keychain access group, isn’t a Developer ID profile for macOS, or expires in under five years. With an app, it also checks that the app carries that exact profile, that a certificate the profile lists signed it, and that it claims no other entitlements. With `--signer FILE` in place of the app, the one other check is that a certificate the profile lists signed that file.
+
+[Releasing Sage](../docs/release.md#the-provisioning-profiles) explains the profiles.
+
 The script stops on any other program, even in an ad hoc build, so `make package-local` finds a new one long before a release does. Apple’s bundle layout puts programs in `Contents/MacOS` or `Contents/Helpers` and libraries in `Contents/Frameworks`. Ollama’s tree needs its subfolders, so Sage keeps Node.js and Ollama in `Contents/Resources`, as Ollama’s own notarized app does.
 
 `notarize.sh` sends a signed `.app` or DMG to Apple’s notary service, then staples the ticket to it. It reads `SAGE_NOTARY_PROFILE`, a notarytool Keychain profile, or the `SAGE_NOTARY_KEY`, `SAGE_NOTARY_KEY_ID`, and `SAGE_NOTARY_ISSUER` that the release workflow sets. It prints Apple’s log for every submission.
@@ -51,17 +67,18 @@ Apple can’t staple a ZIP, so for an app, `notarize.sh` uploads a ZIP and stapl
 
 On GitHub’s macOS runners, that check also gives an “Internal Xprotect Error” for any app, even a small signed one, and a Mac doesn’t. That means the check itself failed, so `notarize.sh` doesn’t stop on it, and the notary service still runs its own malware scan. It stops on every other finding worse than a warning.
 
-`check-signed-app.sh` checks that Gatekeeper accepts the app and the DMG as notarized, and that the app in the update ZIP carries its ticket. It also runs the signature check the updater runs on a download, with the app’s own team.
+`check-signed-app.sh` checks that Gatekeeper accepts the app and the DMG as notarized, and that the app in the update ZIP carries its ticket. It also runs the signature check the updater runs on a download, with the app’s own team. Last, it runs `check-profile.sh` on the app and on the app in the ZIP, with the checkout’s profile.
 
 `unpack-app.sh` runs only in the release workflow’s sign job, before the certificate is imported. It unpacks the app the build job packed, and stops if the tar holds anything but `Sage.app` or a link in the app points outside it or to nothing. `codesign` writes through links, so such a link could change files on the runner while the key is loaded.
 
 `import-signing-certificate.sh` runs only in the release workflow’s sign job, on a runner that installs no npm package. It puts the certificate in a temporary keychain and writes the notary key beside it, as [Releasing Sage](../docs/release.md#signing-and-notarization) explains.
 
-`make test` runs `security-tests/signing.test.ts`. It checks both entitlements files, that Developer ID signing uses a timestamp and never `--deep`, that the release workflow signs in a job that installs no npm package, even in the scripts it runs, and that third-party actions are pinned.
+`make test` runs `security-tests/signing.test.ts`. It checks both entitlements files, that Developer ID signing uses a timestamp and never `--deep`, that the release workflow signs in a job that installs no npm package, even in the scripts it runs, and that third-party actions are pinned. It also checks that only a build whose profile and identity pass `check-profile.sh`, Apple’s signature included, gets the Keychain entitlements, and reads both committed profiles: their app ids, team, devices, and expiry.
 
 It also runs these tests, which skip on Linux:
 
-- `sign-app.test.sh` runs `sign-app.sh` on a fake app with a stub `codesign`.
+- `sign-app.test.sh` runs `sign-app.sh` on a fake app with a stub `codesign`, with and without a fixture profile, and with an identity from another team or with a certificate the profile doesn’t list.
+- `check-profile.test.sh` gives `check-profile.sh` fixture profiles and apps that would stop Sage from opening. It also checks the committed Sage Local profile, and a copy with one byte changed, with the real `security` command.
 - `unpack-app.test.sh` gives `unpack-app.sh` tars that try to reach outside the app.
 - `notarize.test.sh` runs `notarize.sh` with a stub `syspolicy_check` that prints a runner’s output, and stub notary tools.
 
