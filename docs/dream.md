@@ -94,12 +94,13 @@ Code turns each quote into a line before anything is saved. It drops the quote w
 - it is empty or too long, or has fewer than 2 words
 - it is not in the text the model read, ignoring case, spacing, and punctuation
 
-Otherwise it widens the quote to the whole sentence, or sentences, it sits in. The line is that text as you wrote it, word for word, with a `User:` label left off and runs of spaces made one.
+Otherwise it widens the quote to the whole sentence, or sentences, it sits in. The line is that text as you wrote it, word for word, with a `User:` label and Markdown marks left off and runs of spaces made one.
 
 - **Where a sentence ends**: at a `.`, `!`, or `?` that has a space or the end of the text after it, with any closing quote or bracket, and at every line break.
 - **What does not end one**: a decimal such as 3.5, a name like example.com, an abbreviation such as Dr., St., or e.g., and an initial such as the J. in “J. Smith”. A sentence that does end with one of those runs into the next, which keeps more of your words, never less.
 - **A long sentence**: a line is at most about 400 bytes. A longer sentence is cut at a space around the quote, and an ellipsis marks each end that is cut.
 - **A cut paragraph**: an excerpt or a window can cut a long paragraph in the middle of a sentence. A line from that sentence gets an ellipsis where it was cut, so part of a sentence never reads as the whole one.
+- **Markdown marks**: an entry is Markdown, so a line leaves out the marks at the start of a line (a list item’s `-`, `*`, or `+`, a task’s `[ ]` or `[x]`, a heading’s `#`, and a quote’s `>`) and bold `**` marks. A mark needs a space after it, so a hashtag stays.
 
 Then code drops the sentence when:
 

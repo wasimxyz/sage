@@ -992,7 +992,8 @@ pub fn parseQuotes(
         var chosen: ?struct { sentence: []const u8, start: usize } = null;
         while (quoteAt(haystack, needle, search_from)) |found| {
             search_from = found.next;
-            const sentence = (try sentenceAround(arena, input, spans, found.start, found.end)) orelse continue;
+            const around = (try sentenceAround(arena, input, spans, found.start, found.end)) orelse continue;
+            const sentence = try withoutBold(arena, around);
             if (!passesScope(sentence, scope)) continue;
             chosen = .{ .sentence = sentence, .start = found.start };
             break;
@@ -1263,7 +1264,7 @@ fn sentenceAround(arena: std.mem.Allocator, input: Input, spans: []const Span, q
     if (edges.front) try joined.appendSlice(arena, ellipsis);
     const words_at = joined.items.len;
     for (spans[from_index .. last + 1]) |span| {
-        const piece = try collapseSpaces(arena, withoutLabel(text[span.start..span.end]));
+        const piece = try collapseSpaces(arena, lineText(text, span.start, span.end));
         if (piece.len == 0) continue;
         if (joined.items.len > words_at) try joined.append(arena, ' ');
         try joined.appendSlice(arena, piece);
@@ -1285,6 +1286,58 @@ const Edges = struct { front: bool = false, back: bool = false };
 fn withoutLabel(text: []const u8) []const u8 {
     if (!std.mem.startsWith(u8, text, "User:")) return text;
     return std.mem.trimStart(u8, text["User:".len..], " \t\r\n");
+}
+
+/// `text[from..to]` without a User label, and, when it starts a line, without the
+/// Markdown marks a line can start with. An entry body is Markdown, and "- [ ] "
+/// is not part of the sentence after it.
+fn lineText(text: []const u8, from: usize, to: usize) []const u8 {
+    const label_free = withoutLabel(text[from..to]);
+    if (!startsLine(text, from)) return label_free;
+    return withoutLineMarks(label_free);
+}
+
+/// Whether only spaces or tabs come before `at` on its line.
+fn startsLine(text: []const u8, at: usize) bool {
+    var back = at;
+    while (back > 0) : (back -= 1) {
+        const byte = text[back - 1];
+        if (byte == '\n') return true;
+        if (byte != ' ' and byte != '\t') return false;
+    }
+    return true;
+}
+
+/// `text` without the Markdown marks at its start: a heading's #s, a quote's >,
+/// a list item's -, *, or +, and a task's [ ] or [x]. A mark is followed by a
+/// space, so a hashtag stays.
+fn withoutLineMarks(text: []const u8) []const u8 {
+    var rest = text;
+    while (true) {
+        const mark_len = lineMarkLen(rest);
+        if (mark_len == 0) return rest;
+        rest = std.mem.trimStart(u8, rest[mark_len..], " \t");
+    }
+}
+
+fn lineMarkLen(text: []const u8) usize {
+    if (text.len == 0) return 0;
+    var len: usize = 0;
+    if (std.mem.startsWith(u8, text, "[ ]") or std.mem.startsWith(u8, text, "[x]") or std.mem.startsWith(u8, text, "[X]")) {
+        len = 3;
+    } else if (text[0] == '#') {
+        while (len < text.len and len < 6 and text[len] == '#') len += 1;
+    } else if (text[0] == '>' or text[0] == '-' or text[0] == '*' or text[0] == '+') {
+        len = 1;
+    } else return 0;
+    if (len < text.len and text[len] != ' ' and text[len] != '\t') return 0;
+    return len;
+}
+
+/// `text` without Markdown's bold marks, `**`, with white space collapsed again.
+fn withoutBold(arena: std.mem.Allocator, text: []const u8) ![]const u8 {
+    if (std.mem.indexOf(u8, text, "**") == null) return text;
+    return collapseSpaces(arena, try std.mem.replaceOwned(u8, arena, text, "**", ""));
 }
 
 /// A window of `text[from..to]` of about `max_sentence_bytes` that holds the quote
@@ -1315,7 +1368,7 @@ fn cutAround(arena: std.mem.Allocator, text: []const u8, from: usize, to: usize,
         stop = if (back > start and isSpace(text[back])) back else ollama.utf8SafeEnd(text, start, stop - start);
     }
 
-    const label_free = if (cut_front) text[start..stop] else withoutLabel(text[start..stop]);
+    const label_free = if (cut_front) text[start..stop] else lineText(text, start, stop);
     const middle = try collapseSpaces(arena, label_free);
     if (middle.len == 0) return null;
     var out = std.ArrayList(u8).empty;
@@ -2182,6 +2235,33 @@ test "a quote found twice takes the day of the place that passes" {
     try std.testing.expectEqual(@as(usize, 1), lines.len);
     try std.testing.expectEqualStrings("I moved to Austin last year too.", lines[0].text);
     try std.testing.expectEqualStrings("2026-02-09", lines[0].said_on);
+}
+
+test "a line leaves out the Markdown marks that start a list item, heading, or quote, and bold marks" {
+    // An entry body is Markdown. A task in a list is the sentence after its box.
+    try expectLines(
+        \\{"quotes":["Start the toast for Jason's wedding."]}
+    , "Plans:\n- [ ] Start the toast for Jason's wedding.\n- [x] Book the flight.", .{ .topic = &.{"Jason"} }, &.{"Start the toast for Jason's wedding."});
+    try expectLines(
+        \\{"quotes":["the box of things Marissa left behind."]}
+    , "- **Not sure:** the box of things Marissa left behind.", .{ .topic = &.{"Marissa"} }, &.{"Not sure: the box of things Marissa left behind."});
+    try expectLines(
+        \\{"quotes":["My manager is Priya."]}
+    , "## Work\n1. My manager is Priya.\n2. The office is huge.", .{ .topic = &.{"Priya"} }, &.{"My manager is Priya."});
+    try expectLines(
+        \\{"quotes":["I have lived in Seattle since September."]}
+    , "> I have lived in Seattle since September.", .about, &.{"I have lived in Seattle since September."});
+    try expectLines(
+        \\{"quotes":["Priya and I were the only ones left."]}
+    , "* Priya and I were the only ones left.", .{ .topic = &.{"Priya"} }, &.{"Priya and I were the only ones left."});
+    // A mark needs a space after it, so a hashtag stays, and so does a dash inside
+    // a line.
+    try expectLines(
+        \\{"quotes":["#tbt Priya and I in 2019."]}
+    , "#tbt Priya and I in 2019.", .{ .topic = &.{"Priya"} }, &.{"#tbt Priya and I in 2019."});
+    try expectLines(
+        \\{"quotes":["Priya called - she got the job."]}
+    , "Priya called - she got the job.", .{ .topic = &.{"Priya"} }, &.{"Priya called - she got the job."});
 }
 
 fn expectSentences(text: []const u8, expected: []const []const u8) !void {
