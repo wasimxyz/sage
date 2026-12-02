@@ -73,7 +73,8 @@ pub const RunOptions = struct {
             .icon_path = self.icon_path,
             .update_feed_url = manifestUpdateString("feed_url"),
             .update_public_key = manifestUpdateString("public_key"),
-            .update_check_on_start = manifestUpdateCheckOnStart(),
+            // Sage runs the launch check itself. See `checksForUpdatesAtLaunch`.
+            .update_check_on_start = false,
         };
         const windows = manifestWindowOptions(buffers);
         if (windows.len > 0) {
@@ -151,7 +152,11 @@ fn updateFeedText(local: bool, manifest_text: []const u8) []const u8 {
     return if (local) "" else manifest_text;
 }
 
-fn manifestUpdateCheckOnStart() bool {
+/// Whether Sage checks for updates once per launch. The host never runs this
+/// check: it would show its sheet while the lock screen asks for Touch ID, and
+/// the sheet would open under that prompt. `main.zig` runs it instead, at
+/// launch or right after the first unlock.
+pub fn checksForUpdatesAtLaunch() bool {
     if (comptime !@hasField(@TypeOf(app_manifest), "updates")) return false;
     if (comptime !@hasField(@TypeOf(app_manifest.updates), "check_on_start")) return false;
     return checksForUpdatesOnStart(app_manifest.updates.check_on_start, build_options.automation, build_options.local);
@@ -186,6 +191,12 @@ test "only Debug builds are inspectable unless -Dwebview-inspect says otherwise"
     try std.testing.expect(!webviewInspection(null, .ReleaseFast));
     try std.testing.expect(webviewInspection(true, .ReleaseSafe));
     try std.testing.expect(!webviewInspection(false, .Debug));
+}
+
+test "the host never checks for updates at launch" {
+    var buffers: StateBuffers = .{};
+    const info = (RunOptions{ .app_name = "update-test", .bundle_id = "com.wasimxyz.sage-update-test" }).appInfo(&buffers);
+    try std.testing.expect(!info.update_check_on_start);
 }
 
 test "the app info carries this build's inspection setting" {

@@ -206,6 +206,10 @@ grep -Fq 'return updateFeedText(build_options.local, text);' "$runner_zig" ||
   fail "src/runner.zig does not blank the update feed and key in Sage Local."
 grep -Fq 'checksForUpdatesOnStart(app_manifest.updates.check_on_start, build_options.automation, build_options.local)' "$runner_zig" ||
   fail "src/runner.zig checks for updates at launch in Sage Local."
+grep -Fq '.update_check_on_start = false,' "$runner_zig" ||
+  fail "src/runner.zig lets the host check for updates at launch."
+grep -Fq '.update_check_pending = runner.checksForUpdatesAtLaunch(),' "$main_zig" ||
+  fail "src/main.zig checks for updates at launch in Sage Local."
 if grep -Fq 'sage-local' "$root/app.json"; then
   fail "app.json names Sage Local. The release app's id and name come from it."
 fi

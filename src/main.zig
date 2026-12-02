@@ -404,6 +404,9 @@ const App = struct {
     lock_queue: *LockQueue,
     services: ?native_sdk.platform.PlatformServices = null,
     runtime: ?*native_sdk.Runtime = null,
+    /// True until Sage runs its one update check for this launch. See
+    /// `checkForUpdatesOnceUnlocked`.
+    update_check_pending: bool = false,
     lock_job: ?*LockJob = null,
     /// The recovery key Sage just generated, normalized. It waits here until
     /// `encryption.enable` or `encryption.saveRecoveryKey` is called with the
@@ -494,6 +497,7 @@ const App = struct {
             .on_lock = onSessionLock,
         });
         update_sheet.install();
+        checkForUpdatesOnceUnlocked(self);
         self.syncLockMenu();
         session_lock.install(self.io, self, .{
             .on_lock = onSessionLock,
@@ -1553,6 +1557,17 @@ fn startEveSidecarAfterUnlock(self: *App) void {
     self.eve.startNow();
 }
 
+/// The host would check for updates at launch, while the lock screen asks for
+/// Touch ID, and its "A new version" sheet would open under that prompt. So
+/// Sage runs the launch check here instead, once, as soon as it is unlocked.
+/// A Sage with no lock runs it at launch.
+fn checkForUpdatesOnceUnlocked(self: *App) void {
+    if (!self.update_check_pending or !self.lock.unlocked) return;
+    self.update_check_pending = false;
+    const services = self.services orelse return;
+    services.checkForUpdates(false) catch {};
+}
+
 fn stopAndWipeEveSidecar(self: *App) void {
     self.eve.stop();
     eve_sidecar.wipeWorkflowData(self.io, self.data_dir);
@@ -1677,6 +1692,7 @@ fn handleLockUnlock(context: *anyopaque, invocation: native_sdk.bridge.Invocatio
     session_lock.resetIdleClock();
     self.syncLockMenu();
     startEveSidecarAfterUnlock(self);
+    checkForUpdatesOnceUnlocked(self);
     var writer = std.Io.Writer.fixed(output);
     try writer.writeAll("{\"ok\":true}");
     return writer.buffered();
@@ -1794,6 +1810,7 @@ fn handleLockUnlockRecoveryKey(context: *anyopaque, invocation: native_sdk.bridg
     session_lock.resetIdleClock();
     self.syncLockMenu();
     startEveSidecarAfterUnlock(self);
+    checkForUpdatesOnceUnlocked(self);
     return recoveryUnlockReply(output, touch_id_key_saved);
 }
 
@@ -3497,6 +3514,7 @@ fn unlockAfterPrompt(self: *App, job: *LockJob) void {
         session_lock.resetIdleClock();
         self.syncLockMenu();
         startEveSidecarAfterUnlock(self);
+        checkForUpdatesOnceUnlocked(self);
         job.responder.success(job.request_id, "{\"ok\":true}") catch {};
         return;
     }
@@ -3518,6 +3536,7 @@ fn unlockAfterPrompt(self: *App, job: *LockJob) void {
     session_lock.resetIdleClock();
     self.syncLockMenu();
     startEveSidecarAfterUnlock(self);
+    checkForUpdatesOnceUnlocked(self);
     job.responder.success(job.request_id, "{\"ok\":true}") catch {};
 }
 
@@ -3786,6 +3805,7 @@ pub fn main(init: std.process.Init) !void {
         .ollama_bundled = ollama_bundled,
         .models = ollama.ModelPrefixes.fromEnv(init.environ_map),
         .pull_abort = .{ .io = init.io },
+        .update_check_pending = runner.checksForUpdatesAtLaunch(),
     };
     // The vault and the lock read their rows from the same database; both
     // borrow the store's connection, so the app must not move after this
@@ -6514,6 +6534,89 @@ fn encryptWithPasswordAndTouchId(rig: *EmbedTestRig) ![vault_mod.data_key_len]u8
 fn unlockWithTouchId(rig: *EmbedTestRig) !void {
     try queueLockJob(rig, .unlock, true, null);
     drainLockJobs(&rig.app);
+}
+
+const UpdateCheckProbe = struct {
+    var checks: u32 = 0;
+    var user_initiated: ?bool = null;
+
+    fn check(_: ?*anyopaque, initiated: bool) anyerror!void {
+        checks += 1;
+        user_initiated = initiated;
+    }
+
+    fn use(rig: *EmbedTestRig) void {
+        checks = 0;
+        user_initiated = null;
+        rig.app.services = .{ .context = rig.probe, .wake_fn = WakeProbe.wake, .check_for_updates_fn = check };
+        rig.app.update_check_pending = true;
+    }
+};
+
+test "a locked launch checks for updates after the first unlock, once" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    defer rig.app.eve.clearWorldKey();
+    defer ollama.unload_after_request.store(false, .release);
+    defer restoreProbe(&rig);
+
+    var output: [8192]u8 = undefined;
+    _ = try rig.app.lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
+    _ = try rig.app.lock.setTouchId("{\"enabled\":true}", false, &output);
+    try rig.relaunch();
+    UpdateCheckProbe.use(&rig);
+
+    // Launch: the lock screen is up and Touch ID is asking.
+    try std.testing.expect(!rig.app.lock.unlocked);
+    checkForUpdatesOnceUnlocked(&rig.app);
+    try std.testing.expectEqual(@as(u32, 0), UpdateCheckProbe.checks);
+
+    try unlockWithTouchId(&rig);
+    try expectOkResponse(rig.capture.body());
+    try std.testing.expectEqual(@as(u32, 1), UpdateCheckProbe.checks);
+    try std.testing.expectEqual(@as(?bool, false), UpdateCheckProbe.user_initiated);
+
+    // A later lock and unlock does not check again.
+    sessionLock(&rig.app);
+    _ = try handleLockUnlock(@ptrCast(&rig.app), testInvocation("t-update-pw", "lock.unlock", "{\"password\":\"correct horse\"}"), &output);
+    try std.testing.expectEqual(@as(u32, 1), UpdateCheckProbe.checks);
+}
+
+test "a launch with no lock checks for updates right away" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    defer restoreProbe(&rig);
+    UpdateCheckProbe.use(&rig);
+
+    try std.testing.expect(rig.app.lock.unlocked);
+    checkForUpdatesOnceUnlocked(&rig.app);
+    try std.testing.expectEqual(@as(u32, 1), UpdateCheckProbe.checks);
+    checkForUpdatesOnceUnlocked(&rig.app);
+    try std.testing.expectEqual(@as(u32, 1), UpdateCheckProbe.checks);
+}
+
+test "a recovery key unlock runs the launch update check" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    defer rig.app.eve.clearWorldKey();
+    defer _ = keychain.deleteKey(rig.app.app_id);
+    defer ollama.unload_after_request.store(false, .release);
+    defer restoreProbe(&rig);
+
+    var shown: [vault_mod.recovery_key_display_len]u8 = undefined;
+    try encryptWithTouchIdOnly(&rig, &shown);
+    try rig.relaunch();
+    UpdateCheckProbe.use(&rig);
+    try std.testing.expect(!rig.app.lock.unlocked);
+
+    var output: [8192]u8 = undefined;
+    var payload_buf: [128]u8 = undefined;
+    const payload = try recoveryPayload(&payload_buf, &shown);
+    _ = try handleLockUnlockRecoveryKey(@ptrCast(&rig.app), testInvocation("t-update-recovery", "lock.unlockRecoveryKey", payload), &output);
+    try std.testing.expectEqual(@as(u32, 1), UpdateCheckProbe.checks);
 }
 
 test "a password unlock stores a missing Touch ID copy and leaves one that is there alone" {
