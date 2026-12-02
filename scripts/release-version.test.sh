@@ -21,7 +21,7 @@ for file in \
   frontend/package.json frontend/package-lock.json \
   agent/package.json agent/package-lock.json \
   agent/packages/world-encrypted-local/package.json \
-  eval-viewer/package.json eval-viewer/package-lock.json
+  eval-dashboard/package.json eval-dashboard/package-lock.json
 do
   mkdir -p "$fixture/$(dirname "$file")"
   cp "$root/$file" "$fixture/$file"

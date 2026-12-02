@@ -44,14 +44,14 @@ Each build has its own ports, so Sage, Sage Local, and `make dev` can run at onc
 
 | Command | What it does |
 | --- | --- |
-| `make setup` | Install frontend, agent, and eval-viewer dependencies |
+| `make setup` | Install frontend, agent, and eval-dashboard dependencies |
 | `make dev` | Start the Chat agent, the bundled Ollama, and the app window for development |
 | `make reset-dev` | Delete the dev app’s journal, Keychain item, and local storage, so the next `make dev` opens first-launch setup |
 | `make seed-dev` | Reset the dev app and fill its journal with the entries in `scripts/seed`, dated up to this week. `CHATS=1` also runs Dream and holds five real chats on `qwen3.5:9b` |
 | `make build` | Build the frontend and the release binary in `zig-out/bin/` |
-| `make check` | Check for private keywords, the pinned CLI version, that every version matches `app.json`, `app.json` itself, and the lint and types for the frontend, agent, and eval viewer |
+| `make check` | Check for private keywords, the pinned CLI version, that every version matches `app.json`, `app.json` itself, and the lint and types for the frontend, agent, and eval dashboard |
 | `make check-private-keywords` | Fail when a keyword from your gitignored `.private-keywords` file is in the repo or in a commit no remote has yet. [Scripts](scripts/README.md#private-keywords) has the file format. |
-| `make test` | Run the Zig, frontend, agent, eval-viewer, script, and security tests, and the private keyword check, all at once |
+| `make test` | Run the Zig, frontend, agent, eval-dashboard, script, and security tests, and the private keyword check, all at once |
 | `make test-zig` | Run only the Zig tests |
 | `make test-js` | Run every test but the Zig tests |
 | `make precommit` | Run `make check`, `make test`, and `make package-local` |
@@ -59,9 +59,9 @@ Each build has its own ports, so Sage, Sage Local, and `make dev` can run at onc
 | `make eval SWEEP=smoke` | Check the runner with one person and one setup, for under $1 |
 | `make eval ARGS='--tag example'` | Run only the Sam format-template cases |
 | `make eval-upload` | Upload saved eval reports to Vercel Blob (asks first) |
-| `make eval-viewer-dev` | Start the eval report viewer in development |
-| `make eval-viewer-build` | Build the eval report viewer for production |
-| `make eval-viewer-start` | Serve the production eval report viewer (run `make eval-viewer-build` first) |
+| `make eval-dashboard-dev` | Start the eval dashboard in development |
+| `make eval-dashboard-build` | Build the eval dashboard for production |
+| `make eval-dashboard-start` | Serve the production eval dashboard (run `make eval-dashboard-build` first) |
 | `make screenshots` | Capture each screen in light and dark from a copy of the dev journal, into `zig-out/screenshots`. Run `make seed-dev CHATS=1` first. |
 | `make package` | Build the real Mac `.app` bundle with the Chat agent, Node.js, and Ollama inside. Its app opens your own journal, so use `make package-local` to try changes. It refuses `SAGE_MEMORY=true`. The first run downloads Node.js into `third_party/node/` and Ollama into `third_party/ollama/`, and reuses both after that. |
 | `make package-local` | Build Sage Local in `zig-out/local/Sage Local.app`. It has its own journal, Keychain item, web storage, and ports, so it runs beside your installed Sage and `make dev`. It takes `SAGE_MEMORY=true`. |
@@ -75,7 +75,7 @@ The app is a Zig core built on the Vercel Native SDK, a React frontend, and a No
 - `src/`: the Zig core that owns the window and the database. `src/journal.zig` has the SQLite commands.
 - `frontend/`: the React app with the TipTap editor, built with Vite
 - `agent/`: the eve agent behind Chat, a Node.js program that talks to Ollama
-- `eval-viewer/`: the Next.js app that lists eval reports from Vercel Blob
+- `eval-dashboard/`: the Next.js app that ranks and reads eval reports, from a local folder or Vercel Blob, shows how far to trust the judge, and collects training data
 - `scripts/`: shell scripts that package the app, upload eval reports, reset and seed the dev app, and seed Sage Local
 - `security-tests/`: tests for the token, origin, and packaging rules, run by `make test`
 - `docs/`: how Sage works, including [how to release it](docs/release.md)

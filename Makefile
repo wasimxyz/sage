@@ -1,4 +1,4 @@
-.PHONY: setup check check-native-sdk-version check-private-keywords test test-js test-zig test-frontend test-agent test-eval-viewer test-scripts test-security fe-build build dev reset-dev seed-dev seed-local screenshots eval eval-upload eval-viewer-build eval-viewer-dev eval-viewer-start package package-local app-icon package-archive release-archive precommit
+.PHONY: setup check check-native-sdk-version check-private-keywords test test-js test-zig test-frontend test-agent test-eval-dashboard test-scripts test-security fe-build build dev reset-dev seed-dev seed-local screenshots eval eval-upload eval-dashboard-build eval-dashboard-dev eval-dashboard-start package package-local app-icon package-archive release-archive precommit
 
 # `native build` / `native test` drive this repo's ejected build.zig.
 # Pass the global CLI only when it is actually installed; otherwise
@@ -26,7 +26,7 @@ NATIVE_SDK_VERSION := $(shell cat .native-sdk-version 2>/dev/null)
 setup:
 	npm --prefix frontend install
 	npm --prefix agent install
-	npm --prefix eval-viewer install
+	npm --prefix eval-dashboard install
 
 # Fail before compiling if the global CLI is not the pinned version.
 check-native-sdk-version:
@@ -49,14 +49,14 @@ check: check-private-keywords check-native-sdk-version
 	npm --prefix frontend run typecheck
 	npm --prefix agent run check
 	npm --prefix agent run typecheck
-	npm --prefix eval-viewer run check
-	npm --prefix eval-viewer run typecheck
+	npm --prefix eval-dashboard run check
+	npm --prefix eval-dashboard run typecheck
 
 # `make test` runs every test group at once. scripts/held-output.sh holds each
 # command's output and prints it in one piece when the command ends, because
 # make 3.81 on macOS has no --output-sync. Run one group, such as
 # `make test-zig`, to see its output as it comes.
-TEST_JS_GROUPS := test-frontend test-agent test-eval-viewer test-scripts test-security
+TEST_JS_GROUPS := test-frontend test-agent test-eval-dashboard test-scripts test-security
 HOLD_OUTPUT := HOLD="sh scripts/held-output.sh"
 
 test:
@@ -79,8 +79,8 @@ test-agent:
 	$(HOLD) npm --prefix agent run test:scripts
 	$(HOLD) npm --prefix agent run test:world
 
-test-eval-viewer:
-	$(HOLD) npm --prefix eval-viewer test
+test-eval-dashboard:
+	$(HOLD) npm --prefix eval-dashboard test
 
 test-scripts:
 	$(HOLD) sh scripts/release-version.test.sh
@@ -110,14 +110,14 @@ eval:
 eval-upload:
 	sh scripts/eval-upload.sh
 
-eval-viewer-build:
-	npm --prefix eval-viewer run build
+eval-dashboard-build:
+	npm --prefix eval-dashboard run build
 
-eval-viewer-dev:
-	npm --prefix eval-viewer run dev
+eval-dashboard-dev:
+	npm --prefix eval-dashboard run dev
 
-eval-viewer-start:
-	npm --prefix eval-viewer run start
+eval-dashboard-start:
+	npm --prefix eval-dashboard run start
 
 fe-build:
 	npm --prefix frontend run build

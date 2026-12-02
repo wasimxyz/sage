@@ -428,7 +428,7 @@ function addSoftScore(build: ItemBuild, assertion: RecordedAssertion): void {
     text(assertion.metadata, "checkId") ??
     assertion.name.slice(assertion.name.indexOf(":") + 1);
   if (id === DREAM_SOURCE_SCORE && assertion.name.includes(":")) {
-    // It carries the source and what Dream wrote for the viewer. It is no
+    // It carries the source and what Dream wrote for the dashboard. It is no
     // score, so it adds no note. What it carries is kept even when the judge
     // did not grade the source, because Dream still wrote it.
     const dream = dreamSourceSchema.safeParse(assertion.metadata?.dream);

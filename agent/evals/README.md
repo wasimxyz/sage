@@ -182,7 +182,7 @@ Eval files record results with `lib/record.ts` and nothing else, so the runner c
 - The judge check, calibration, and head-to-head rows go to their own folders under `.runs/`, and no setup report holds them.
 - A pass with a results file writes side files beside it (`details.ts`). The chat pass writes `*.turn-details.jsonl`, one row for each Sage turn, and a pass that calls the judge or the simulated user writes `*.judge-calls.jsonl`, one row for each call, and `*.prompt-parts.jsonl`, each prompt part once per file. `report.ts` joins them into one `<sweep id>__<setup id>__<person>.details.json` for each setup and person.
 
-To add a check, add its id to `CHECK_TIERS`, record it with `recordCheck`, add a test, and add an entry to `eval-viewer/lib/reports/check-info.ts`.
+To add a check, add its id to `CHECK_TIERS`, record it with `recordCheck`, add a test, and add an entry to `eval-dashboard/lib/reports/check-info.ts`.
 
 ## Unit tests
 

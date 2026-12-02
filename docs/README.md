@@ -29,7 +29,7 @@ These pages explain how Sage works once you are past the [README](../README.md).
 - [The cloud judge](evals/judge.md): the judge, the judge check, calibration, and head-to-head judging
 - [Reading reports](evals/reports.md): the report files, every check, the ranking, and fixing runner failures
 - [Eval suite internals](../agent/evals/README.md): the runner’s modules, the eval files, and the shared helpers
-- [Eval viewer](../eval-viewer/README.md): the Next.js app that ranks sweeps and opens reports
+- [Eval dashboard](../eval-dashboard/README.md): the Next.js app that ranks sweeps, opens reports, shows how far to trust the judge, and collects training data
 - Eval fixtures: how to write a case, in `data/README.md` of the eval content, the private sage-evals repo
 
 ## Security

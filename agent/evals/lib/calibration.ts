@@ -6,7 +6,7 @@
  *
  * 1. `agent/scripts/eval/calibration-sample.ts` picks about 40 replies from a
  *    finished sweep and writes `agent/evals/content/calibration/sample-<sweep id>.json`.
- * 2. You grade them in the viewer. Each grade is one line of
+ * 2. You grade them in the dashboard. Each grade is one line of
  *    `agent/evals/content/calibration/grades.jsonl`.
  * 3. `agent/evals/calibration/agreement.eval.ts` grades the same replies with
  *    the judge the sweep names (`judge.model`), and this file compares the two.
@@ -324,7 +324,7 @@ export function loadHumanGrades(path: string): Map<string, HumanGrade> {
   return grades;
 }
 
-/** Adds one grade as a line. The viewer's grading form and the tests use it. */
+/** Adds one grade as a line. The dashboard's grading form and the tests use it. */
 export function appendHumanGrade(path: string, grade: HumanGrade): void {
   const checked = parseHumanGrade(grade);
   appendFileSync(path, `${JSON.stringify(checked)}\n`, "utf8");
@@ -918,7 +918,7 @@ export function calibrationEvals(
             ];
       });
     },
-    "No calibration to run. Use make eval SWEEP=calibration, after you grade a sample in the viewer, so agent/evals/content/calibration/grades.jsonl has lines."
+    "No calibration to run. Use make eval SWEEP=calibration, after you grade a sample in the dashboard, so agent/evals/content/calibration/grades.jsonl has lines."
   );
 }
 
