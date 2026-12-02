@@ -19,9 +19,10 @@
 // otherwise leave rows that the next pass writes a second time.
 //
 // On the Claude plan, the plan's usage limit ends every later cloud call, but
-// the local work goes on, so steps finish with checks not graded and
-// conversations that stopped early. A resume runs those steps again, because
-// a new session tries the plan again.
+// the passes under way go on, so steps finish with checks not graded and
+// conversations that stopped early. The runner runs those steps again once it
+// has waited for the limit to reset, and so does a resume, because a new
+// session tries the plan again.
 //
 // A resume refuses when the sweep file, with its model overrides and
 // defaults, no longer hashes to what the plan recorded, or when the setups or
@@ -520,19 +521,28 @@ export function describeResume(
     `Resuming ${plan.sweepId} (${plan.sweepFile}, started ${plan.createdAt}, run ${plan.sessions} time${plan.sessions === 1 ? "" : "s"} before, ${hours} hours so far).`,
     `Finished, and skipped: ${steps.join(", ")}. Anything else starts from scratch, and the estimate below covers the whole sweep.`,
   ];
-  if (cutShort.length > 0) {
-    const kinds = (["person", "chat", "grade"] as const)
-      .map((kind) => ({
-        count: cutShort.filter((step) => step.kind === kind).length,
-        kind,
-      }))
-      .filter(({ count }) => count > 0)
-      .map(({ count, kind }) => passCount(count, kind));
-    lines.push(
-      `The Claude plan's usage limit cut short ${kinds.join(", ")}, so they run again.`
-    );
+  const cutShortLine = describeCutShort(cutShort);
+  if (cutShortLine !== undefined) {
+    lines.push(cutShortLine);
   }
   return lines;
+}
+
+/** The line that counts the steps the plan's usage limit cut short, or undefined when there are none. */
+export function describeCutShort(
+  cutShort: readonly Step[]
+): string | undefined {
+  if (cutShort.length === 0) {
+    return;
+  }
+  const kinds = (["person", "chat", "grade"] as const)
+    .map((kind) => ({
+      count: cutShort.filter((step) => step.kind === kind).length,
+      kind,
+    }))
+    .filter(({ count }) => count > 0)
+    .map(({ count, kind }) => passCount(count, kind));
+  return `The Claude plan's usage limit cut short ${kinds.join(", ")}, so they run again.`;
 }
 
 // ---------------------------------------------------------------------------

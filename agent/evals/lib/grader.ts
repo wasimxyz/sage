@@ -9,7 +9,8 @@
  * - `claude`: the `claude` CLI on your Claude plan (`claude-cli.ts`). It has no
  *   temperature setting. At most `CLAUDE_MAX_PROCESSES` calls run at once
  *   across the run, and once a call reports the plan's usage limit, every
- *   later call is "not graded: Claude usage limit" (`claude-plan.ts`).
+ *   later call is "not graded: Claude usage limit" until the runner has waited
+ *   for the limit to reset (`claude-plan.ts`).
  * - `gateway`: the Vercel AI Gateway, at temperature 0, with every request
  *   tagged `sage-eval` plus the sweep id.
  *

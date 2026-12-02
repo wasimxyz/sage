@@ -39,6 +39,32 @@ export function blobPathname(
   return `${folder}/${fileName}`;
 }
 
+/** When a report file last changed, from `statSync`. */
+export interface LocalReport {
+  mtimeMs: number;
+}
+
+/** The copy already in Blob, from `head`. */
+export interface StoredReport {
+  uploadedAt: Date;
+}
+
+/**
+ * What the upload does with a report file. A new name is uploaded. A file
+ * that changed after its upload replaces the stored copy, because a resumed
+ * sweep writes its reports again under the same names. Anything else is
+ * skipped, so an older copy of a report never replaces a newer one.
+ */
+export function uploadAction(
+  local: LocalReport,
+  stored: StoredReport | undefined
+): "replace" | "skip" | "upload" {
+  if (stored === undefined) {
+    return "upload";
+  }
+  return local.mtimeMs > stored.uploadedAt.getTime() ? "replace" : "skip";
+}
+
 export function contentTypeFor(filePath: string): string {
   if (filePath.endsWith(".xml")) {
     return "application/xml";

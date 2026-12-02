@@ -4,7 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { blobPathname, contentTypeFor, listReportFiles } from "./upload.ts";
+import {
+  blobPathname,
+  contentTypeFor,
+  listReportFiles,
+  uploadAction,
+} from "./upload.ts";
 
 test("listReportFiles skips gitignore and hidden files", () => {
   const dir = mkdtempSync(join(tmpdir(), "sage-eval-reports-"));
@@ -73,4 +78,25 @@ test("contentTypeFor maps report extensions", () => {
   assert.equal(contentTypeFor("run.report.json"), "application/json");
   assert.equal(contentTypeFor("run.sweep.json"), "application/json");
   assert.equal(contentTypeFor("run.sage.log"), "text/plain; charset=utf-8");
+});
+
+test("uploadAction uploads a new name, replaces a file that changed after its upload, and skips the rest", () => {
+  const uploadedAt = new Date("2026-12-02T13:40:00Z");
+  assert.equal(
+    uploadAction({ mtimeMs: uploadedAt.getTime() }, undefined),
+    "upload"
+  );
+  // A resumed sweep wrote its report again after the first upload.
+  assert.equal(
+    uploadAction({ mtimeMs: uploadedAt.getTime() + 60_000 }, { uploadedAt }),
+    "replace"
+  );
+  assert.equal(
+    uploadAction({ mtimeMs: uploadedAt.getTime() - 60_000 }, { uploadedAt }),
+    "skip"
+  );
+  assert.equal(
+    uploadAction({ mtimeMs: uploadedAt.getTime() }, { uploadedAt }),
+    "skip"
+  );
 });

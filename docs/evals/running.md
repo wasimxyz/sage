@@ -174,7 +174,16 @@ The estimate ignores filters in `ARGS`, so a filtered run costs less than it sho
 
 On AI Gateway, every cloud call reserves its estimated cost in `ledger.jsonl` in the run folder before it runs, and writes the real cost after. Past the cap, the call does not run, and the item is “not graded: spending cap”. At the end, the runner prints the real hours and dollars next to the estimate.
 
-On the Claude plan, a call reserves nothing and writes Claude Code’s API-price estimate after it runs. When a call reaches the plan’s usage limit, it writes `claude-limit.json` in the run folder, and every later cloud call is “not graded: Claude usage limit”. At the end, the runner prints the API-price total as “not billed unless usage credits are on”, and says when the limit was reached.
+On the Claude plan, a call reserves nothing and writes Claude Code’s API-price estimate after it runs. At the end, the runner prints the API-price total as “not billed unless usage credits are on”.
+
+When a call reaches the plan’s usage limit, the runner waits for it to reset:
+
+1. The call writes `claude-limit.json` in the run folder, and every later cloud call is “not graded: Claude usage limit”.
+2. The runner finishes the person it’s on, and the grading under way, then starts no new person.
+3. It waits until 2 minutes past the reset time in Claude Code’s message, or for 30 minutes when it can’t read one.
+4. It runs again each step the limit cut short, then goes on with the rest.
+
+Ctrl-C stops the wait, and a resume goes on later. The line with the real hours says how many of them went to waiting.
 
 ## Resuming a sweep
 
@@ -204,7 +213,7 @@ After a run, `make eval` asks whether to upload `agent/evals/reports/` to a [Ver
 make eval-upload
 ```
 
-The command is safe to repeat. Each file is stored as `sage-evals/<filename>`, and a file whose name already exists is skipped.
+The command is safe to repeat. Each file is stored as `sage-evals/<filename>`, and a file whose name already exists is skipped. A file that changed after its upload replaces the stored copy, as a resumed sweep’s reports do.
 
 Set `BLOB_READ_WRITE_TOKEN` in the shell, `agent/.env`, or `agent/.env.local`. A linked Vercel project can use `BLOB_STORE_ID` and `VERCEL_OIDC_TOKEN` instead. Reports are private unless you set `SAGE_EVAL_BLOB_ACCESS=public`.
 
