@@ -286,7 +286,7 @@ These are listed in the order you are likely to hit them:
 - **“… crashed (exit …)”** or **“… failed: …”**: one unit failed. The sweep goes on, the runner lists these at the end, and it exits with code 1. The pass’s log is in `agent/evals/.runs/<sweep id>/`.
 - **“Entry N summary is encrypted.”**: the eval read an encrypted row. Eval runs use a throwaway journal with encryption off, so something pointed the run at a real data directory.
 - **“not graded: spending cap”**: the sweep passed `spendingCapUsd`, so the rest went ungraded. Raise the cap and run again.
-- **“not graded: Claude usage limit”**: a call reached your Claude plan’s usage limit, so the rest went ungraded. Resume the sweep once the limit resets, and the steps the limit cut short run again. Or use `CLOUD=gateway`.
+- **“not graded: Claude usage limit”**: a call reached your Claude plan’s usage limit, and the run stopped before the limit reset. Resume the sweep, and the steps the limit cut short run again. Or use `CLOUD=gateway`.
 - **“not graded: judge error: …”**: the judge call failed, and the text after it is the message from Claude Code or the gateway. If every item says this, check the sign-in or gateway key and your connection. “Claude Code: Failed to authenticate …” means the sign-in expired, so run `claude auth login`.
 - **Old results after you edit a person’s entries**: the Dream cache key covers the person’s entries, so editing them runs Dream again. If you suspect a bad snapshot, skip it once with `SAGE_EVAL_CACHE=0 make eval` or delete `agent/evals/.cache/`.
 

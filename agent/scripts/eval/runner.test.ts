@@ -2,19 +2,30 @@
 // what happens after the pulls, and the order of the stages.
 
 import assert from "node:assert/strict";
-import { appendFileSync, readFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import test from "node:test";
 
 import { loadCacheKeyParts } from "../../evals/lib/cache.ts";
+import {
+  markPlanLimit,
+  planLimitReached,
+} from "../../evals/lib/claude-plan.ts";
 import { expandSetups, parseSweepFile } from "../../evals/lib/schema.ts";
+import { setupPassFiles } from "./collect.ts";
 import { snapshotDigests } from "./dream.ts";
 import { checkModels } from "./ollama.ts";
 import { createProgress, isDone, newPlanFile } from "./resume.ts";
 import {
   judgeCheckOnce,
   pullMissing,
+  runRounds,
   sweepNameOf,
   thinkingOffWhereImpossible,
 } from "./runner.ts";
@@ -421,4 +432,113 @@ test("a resumed run uses the sweep its plan recorded, and refuses another one na
   assert.equal(sweepNameOf(options("default"), recorded), "screen");
   assert.equal(sweepNameOf(options("screen"), recorded), "screen");
   assert.throws(() => sweepNameOf(options("deep"), recorded), pattern1);
+});
+
+test("past the Claude plan's usage limit, the run waits for the reset and runs again what the limit cut short", async (t) => {
+  const runDir = tempDir(t);
+  const progress = createProgress(runDir);
+  const chat = { kind: "chat", person: "sam", setupId: "a1a1a1a1a1" } as const;
+  const grade = {
+    kind: "grade",
+    person: "sam",
+    setupId: "a1a1a1a1a1",
+  } as const;
+  const limitMessage =
+    "You've hit your session limit · resets 9:20am (America/Los_Angeles)";
+  const ctx = {
+    abort: { aborted: false },
+    runDir,
+    sweep: { cloud: "claude" as const },
+  };
+  const rounds: boolean[] = [];
+  const waits: string[] = [];
+
+  const waited = await runRounds(
+    ctx,
+    progress,
+    () => {
+      // What each round finds: whether sam's chat step still counts as done.
+      rounds.push(isDone(runDir, chat));
+      if (rounds.length === 1) {
+        // The limit is reached during sam's conversation.
+        const files = setupPassFiles(runDir, "a1a1a1a1a1", "sam", "chat");
+        mkdirSync(join(files.transcripts, ".."), { recursive: true });
+        writeFileSync(
+          files.transcripts,
+          `${JSON.stringify({
+            ended: "simulator-error",
+            itemId: "sam/conversation/vent",
+            journal: "own",
+            kind: "conversation",
+            note: "The simulated user failed on turn 2: Claude usage limit",
+            person: "sam",
+            repeat: 1,
+            setupId: "a1a1a1a1a1",
+            turns: [
+              { role: "user", text: "Long day." },
+              { role: "assistant", text: "What made it long?" },
+            ],
+          })}\n`
+        );
+        progress.markDone(chat);
+        progress.markDone(grade);
+        markPlanLimit(runDir, limitMessage, new Date("2026-12-02T15:51:24Z"));
+      } else {
+        progress.markDone(chat);
+        progress.markDone(grade);
+      }
+      return Promise.resolve();
+    },
+    {
+      now: () => new Date("2026-12-02T16:00:00Z"),
+      wait: (until) => {
+        waits.push(until.toISOString());
+        return Promise.resolve(90 * 60_000);
+      },
+    }
+  );
+
+  // The second round found the cut-short step reset, and the limit forgotten.
+  assert.deepEqual(rounds, [false, false]);
+  assert.deepEqual(waits, ["2026-12-02T17:22:00.000Z"]);
+  assert.equal(waited, 90 * 60_000);
+  assert.equal(planLimitReached(runDir), undefined);
+  assert.equal(isDone(runDir, chat), true);
+});
+
+test("the run doesn't wait when Ctrl-C stops it, or when it runs on AI Gateway", async (t) => {
+  const runDir = tempDir(t);
+  const progress = createProgress(runDir);
+  let rounds = 0;
+  const round = () => {
+    rounds += 1;
+    markPlanLimit(runDir, "Claude usage limit");
+    return Promise.resolve();
+  };
+  const abort = { aborted: false };
+  const stopped = await runRounds(
+    { abort, runDir, sweep: { cloud: "claude" } },
+    progress,
+    round,
+    {
+      wait: () => {
+        abort.aborted = true;
+        return Promise.resolve(5000);
+      },
+    }
+  );
+  assert.equal(rounds, 1);
+  assert.equal(stopped, 5000);
+  // The limit stays marked, so the end of the run still reports it.
+  assert.notEqual(planLimitReached(runDir), undefined);
+
+  rounds = 0;
+  const onGateway = await runRounds(
+    { abort: { aborted: false }, runDir, sweep: { cloud: "gateway" } },
+    progress,
+    round,
+    { wait: () => assert.fail("no wait on AI Gateway") }
+  );
+  assert.equal(rounds, 1);
+  assert.equal(onGateway, 0);
 });

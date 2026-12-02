@@ -11,7 +11,12 @@ import {
   CLAUDE_SLOTS_DIR,
   clearPlanLimit,
   markPlanLimit,
+  PLAN_RESET_MARGIN_MS,
+  PLAN_RETRY_MS,
   planLimitReached,
+  planLimitResetAt,
+  planRetryAt,
+  waitUntil,
   withClaudeSlot,
 } from "./claude-plan.ts";
 
@@ -128,4 +133,145 @@ test("a ticket left by a process that ended does not hold up the line", async ()
     await withClaudeSlot(dir, () => Promise.resolve("ran"), { slots: 1 }),
     "ran"
   );
+});
+
+test("the reset time is read from Claude Code's message, in the zone it names", () => {
+  const limit = {
+    at: "2026-12-02T15:51:24.274Z",
+    message:
+      "Claude Code: You've hit your session limit · resets 9:20am (America/Los_Angeles)",
+  };
+  assert.equal(
+    planLimitResetAt(limit)?.toISOString(),
+    "2026-12-02T17:20:00.000Z"
+  );
+  assert.equal(
+    planRetryAt(limit, new Date(limit.at)).toISOString(),
+    "2026-12-02T17:22:00.000Z"
+  );
+});
+
+test("a reset time already past that day is the next day's", () => {
+  const limit = {
+    at: "2026-12-02T23:30:00.000Z",
+    message: "You've hit your session limit · resets 3pm (America/Los_Angeles)",
+  };
+  // 3:30 PM in Los Angeles, so 3 PM comes again tomorrow.
+  assert.equal(
+    planLimitResetAt(limit)?.toISOString(),
+    "2026-12-03T23:00:00.000Z"
+  );
+  const midnight = {
+    at: "2026-12-02T10:00:00.000Z",
+    message: "You've hit your session limit · resets 12am (UTC)",
+  };
+  assert.equal(
+    planLimitResetAt(midnight)?.toISOString(),
+    "2026-12-03T00:00:00.000Z"
+  );
+});
+
+test("a reset with a day is that day, in the next year once it has passed", () => {
+  const weekly = {
+    at: "2026-12-02T15:00:00.000Z",
+    message:
+      "You've hit your weekly limit · resets Dec 8, 9am (America/New_York)",
+  };
+  assert.equal(
+    planLimitResetAt(weekly)?.toISOString(),
+    "2026-12-08T14:00:00.000Z"
+  );
+  const january = {
+    at: "2026-12-30T15:00:00.000Z",
+    message: "You've hit your weekly limit · resets Jan 2 at 9:30pm (UTC)",
+  };
+  assert.equal(
+    planLimitResetAt(january)?.toISOString(),
+    "2027-01-02T21:30:00.000Z"
+  );
+});
+
+test("a message with no zone, or one Intl doesn't know, is read in this Mac's zone", () => {
+  const limit = {
+    at: "2026-07-01T12:00:00.000Z",
+    message: "You've hit your session limit · resets 5pm",
+  };
+  assert.equal(
+    planLimitResetAt(limit, undefined, "Europe/Berlin")?.toISOString(),
+    "2026-07-01T15:00:00.000Z"
+  );
+  assert.equal(
+    planLimitResetAt(
+      { ...limit, message: `${limit.message} (Mars/Olympus)` },
+      undefined,
+      "Europe/Berlin"
+    )?.toISOString(),
+    "2026-07-01T15:00:00.000Z"
+  );
+});
+
+test("with no reset time to read, the run tries again in half an hour", () => {
+  const now = new Date("2026-12-02T15:51:24.000Z");
+  for (const message of [
+    "Claude usage limit",
+    "You've hit your session limit · resets 13pm (UTC)",
+    "You've hit your session limit · resets Foo 3, 9am (UTC)",
+  ]) {
+    const limit = { at: now.toISOString(), message };
+    assert.equal(planLimitResetAt(limit), undefined, message);
+    assert.equal(
+      planRetryAt(limit, now).getTime(),
+      now.getTime() + PLAN_RETRY_MS,
+      message
+    );
+  }
+  // A marker cut short by a crash has no time either, so the wait counts from now.
+  assert.equal(
+    planRetryAt({ at: "", message: "" }, now).getTime(),
+    now.getTime() + PLAN_RETRY_MS
+  );
+});
+
+test("a reset already past by the time the run looks means no wait", () => {
+  const limit = {
+    at: "2026-12-02T15:51:24.274Z",
+    message:
+      "You've hit your session limit · resets 9:20am (America/Los_Angeles)",
+  };
+  const later = new Date("2026-12-02T18:00:00.000Z");
+  assert.equal(planRetryAt(limit, later).getTime(), later.getTime());
+  assert.equal(
+    planRetryAt(limit, new Date("2026-12-02T17:00:00.000Z")).getTime(),
+    Date.parse("2026-12-02T17:20:00.000Z") + PLAN_RESET_MARGIN_MS
+  );
+});
+
+test("a wait sleeps until its time, and Ctrl-C ends it at once", async () => {
+  let clock = 0;
+  const pauses: number[] = [];
+  const fake = {
+    now: () => clock,
+    sleep: (ms: number) => {
+      pauses.push(ms);
+      clock += ms;
+      return Promise.resolve();
+    },
+  };
+  const abort = { aborted: false };
+  assert.equal(await waitUntil(new Date(2500), { abort, ...fake }), 2500);
+  assert.deepEqual(pauses, [1000, 1000, 500]);
+
+  clock = 0;
+  pauses.length = 0;
+  const stopped = await waitUntil(new Date(10_000), {
+    abort,
+    now: fake.now,
+    sleep: (ms: number) => {
+      clock += ms;
+      abort.aborted = clock >= 3000;
+      return Promise.resolve();
+    },
+  });
+  assert.equal(stopped, 3000);
+  assert.equal(await waitUntil(new Date(60_000), { abort, ...fake }), 0);
 });

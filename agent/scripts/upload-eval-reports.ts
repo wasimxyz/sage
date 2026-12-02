@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -9,6 +9,8 @@ import {
   contentTypeFor,
   defaultBlobPrefix,
   listReportFiles,
+  type StoredReport,
+  uploadAction,
 } from "../evals/lib/upload.ts";
 import { loadEvalEnv } from "./eval/env.ts";
 
@@ -46,11 +48,16 @@ async function main(): Promise<void> {
   requireCredentials();
 
   let uploaded = 0;
+  let replaced = 0;
   let skipped = 0;
   for (const filePath of files) {
     const pathname = blobPathname(filePath, prefix);
-    // biome-ignore lint/performance/noAwaitInLoops: one report at a time keeps the log in order and the uploads gentle.
-    if (await blobExists(pathname)) {
+    const action = uploadAction(
+      statSync(filePath),
+      // biome-ignore lint/performance/noAwaitInLoops: one report at a time keeps the log in order and the uploads gentle.
+      await storedReport(pathname)
+    );
+    if (action === "skip") {
       console.log(`skip ${pathname}`);
       skipped += 1;
       continue;
@@ -59,13 +66,21 @@ async function main(): Promise<void> {
     const result = await put(pathname, body, {
       access,
       addRandomSuffix: false,
+      allowOverwrite: action === "replace",
       contentType: contentTypeFor(filePath),
       multipart: body.length > 4 * 1024 * 1024,
     });
-    console.log(`uploaded ${result.pathname}`);
-    uploaded += 1;
+    if (action === "replace") {
+      console.log(`replaced ${result.pathname}`);
+      replaced += 1;
+    } else {
+      console.log(`uploaded ${result.pathname}`);
+      uploaded += 1;
+    }
   }
-  console.log(`Done. uploaded=${uploaded} skipped=${skipped}`);
+  console.log(
+    `Done. uploaded=${uploaded} replaced=${replaced} skipped=${skipped}`
+  );
 }
 
 function requireCredentials(): void {
@@ -86,13 +101,15 @@ function requireCredentials(): void {
   );
 }
 
-async function blobExists(pathname: string): Promise<boolean> {
+/** The stored copy of a report, or undefined when there is none. */
+async function storedReport(
+  pathname: string
+): Promise<StoredReport | undefined> {
   try {
-    await head(pathname);
-    return true;
+    return await head(pathname);
   } catch (error) {
     if (error instanceof BlobNotFoundError) {
-      return false;
+      return;
     }
     throw error;
   }

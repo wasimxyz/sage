@@ -13,7 +13,7 @@ The runner works in stages and prints a heading for each one:
 5. **Judge check.** It runs [the judge check](judge.md#the-judge-check). A failure stops the sweep before anything is pulled, built, or seeded.
 6. **Pull.** It pulls each missing model, then stops the temporary server so Sage can use the port.
 7. **Build.** It builds Sage with automation once for each memory value, under `zig-out/eval-mem0` and `zig-out/eval-mem1`. `zig-out/bin/Sage` stays the `make build` binary, and the runner deletes both builds on exit.
-8. **Run.** It runs one unit for each person, as the next list explains.
+8. **Run.** It runs one unit for each person, as the next list explains. On the Claude plan, it waits out the plan’s usage limit, as [The estimate and the spending cap](running.md#the-estimate-and-the-spending-cap) explains.
 9. **Reports.** It writes the reports, prints the ranking and the real hours and cost, and asks about an upload.
 
 A unit is one person under one Dream snapshot. For each unit, the runner:
