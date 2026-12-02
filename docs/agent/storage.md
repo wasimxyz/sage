@@ -67,6 +67,8 @@ Bridge messages have a size limit, so new events travel in 32 KiB chunks:
 
 Most turns fit in one call. A later turn can insert stream events before a human-in-the-loop answer saved at the end of the last turn, and deleting from `baseSeq` keeps that rewrite correct.
 
+Each reply’s text is saved as Chat shows it, without the draft before a stray `</think>`. [Streaming a turn](frontend.md#streaming-a-turn) explains the draft.
+
 The other fields in the payload follow these rules:
 
 - The title is used only when the call creates the conversation, so a rename or a Dream title is never overwritten.

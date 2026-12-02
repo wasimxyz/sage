@@ -43,6 +43,8 @@ When a header is missing or invalid, the agent falls back:
 
 Before each model call, the agent asks Ollama’s `/api/tags` about the model. It refuses a model that runs in the cloud or is not pulled.
 
+Two middlewares wrap the model. One moves a `<think>…</think>` block in the reply text to thinking. The other, in `lib/reply-drafts.ts`, keeps only the reply in Sage’s earlier replies, without the draft before a stray `</think>`, so the model reads what Chat showed.
+
 ## Tools
 
 Four tools read the journal and past chats through Sage’s agent server:

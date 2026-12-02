@@ -116,6 +116,7 @@ import {
   normalizeChatModelId,
   prefsFromConversation,
 } from "@/lib/chat/model-prefs";
+import { savedEvent, shownMessage } from "@/lib/chat/reply-drafts";
 import {
   historyClientContext,
   isEndedSessionError,
@@ -697,11 +698,10 @@ function ChatTurnSession({
   ]);
 
   const busy = agent.status === "busy";
+  // A reply shows only the text after a stray `</think>`, while it streams
+  // and once it is saved.
   const messages = useMemo(
-    () =>
-      pastMessages.length === 0
-        ? agent.messages
-        : [...pastMessages, ...agent.messages],
+    () => [...pastMessages, ...agent.messages].map(shownMessage),
     [agent.messages, pastMessages]
   );
   // Messages already here when this pane opens do not animate, even if the
@@ -1387,7 +1387,7 @@ async function applyPersistPatch(
     const id = await chatSave({
       baseSeq,
       contextLength: refs.contextLengthRef.current,
-      events: JSON.stringify(nextEvents.slice(baseSeq)),
+      events: JSON.stringify(nextEvents.slice(baseSeq).map(savedEvent)),
       eveSessionId: session?.sessionId ?? null,
       id: refs.idRef.current,
       model: normalizeChatModelId(refs.selectedModelRef.current),
