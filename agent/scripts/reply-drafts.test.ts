@@ -18,9 +18,10 @@ test("the reply is the text after the last </think>", () => {
     "That sounds tiring."
   );
   assert.equal(
-    replyText("One.</think>Two.</think>\n\nThree, the reply."),
+    replyText("One.\n</think>Two.\n  </think>\n\nThree, the reply."),
     "Three, the reply."
   );
+  assert.equal(replyText("</think>\nThe reply."), "The reply.");
 });
 
 test("with nothing after the last </think>, the last piece with text is the reply", () => {
@@ -28,15 +29,20 @@ test("with nothing after the last </think>, the last piece with text is the repl
     replyText("That sounds tiring.\n</think>"),
     "That sounds tiring."
   );
-  assert.equal(replyText("One.</think>Two.\n</think>\n \n"), "Two.");
+  assert.equal(replyText("One.\n</think>Two.\n</think>\n \n"), "Two.");
   assert.equal(replyText("</think>"), "");
   assert.equal(replyText(" </think>\n</think> "), "");
 });
 
-test("an opening <think> is not a stray tag", () => {
-  // extractReasoningMiddleware moves a whole <think>…</think> block to
-  // thinking before this runs, so only a lone <think> could be left.
-  assert.equal(replyText("Say <think> out loud."), "Say <think> out loud.");
+test("a </think> inside a sentence is not a stray tag", () => {
+  const mention =
+    "Models close their thinking with </think> before they answer.";
+  assert.equal(replyText(mention), mention);
+  assert.equal(
+    replyText(`A draft.\n</think>\n\n${mention}`),
+    mention,
+    "a stray tag before it still counts"
+  );
 });
 
 test("dropReplyDrafts keeps only the reply in Sage's earlier replies", async () => {

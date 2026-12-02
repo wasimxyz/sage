@@ -1,22 +1,25 @@
 import type { LanguageModelMiddleware } from "ai";
 
 const closingTag = "</think>";
+// A stray tag starts a line. One inside a sentence is the model writing about it.
+const strayTag = /(?:^|\n)[ \t]*<\/think>/u;
 
 /**
  * The reply in a model's text. With Thinking on, qwen3.5 sometimes writes a
  * draft reply, then a `</think>` with no opening tag, then the reply again.
  * Ollama has already split off the thinking, so the tag arrives as text. The
- * reply is the text after the last `</think>`, or, when nothing follows it,
- * the last piece with text in it. Text with no `</think>` comes back as it is.
+ * reply is the text after the last `</think>` that starts a line, or, when
+ * nothing follows it, the last piece with text in it. Other text comes back
+ * as it is.
  *
  * `frontend/src/lib/chat/reply-drafts.ts` has the same rule for what Chat
  * shows and saves.
  */
 export function replyText(text: string): string {
-  if (!text.includes(closingTag)) {
+  if (!(text.includes(closingTag) && strayTag.test(text))) {
     return text;
   }
-  const pieces = text.split(closingTag);
+  const pieces = text.split(strayTag);
   for (let index = pieces.length - 1; index >= 0; index -= 1) {
     const piece = pieces[index]?.trim() ?? "";
     if (piece.length > 0) {

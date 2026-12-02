@@ -19,9 +19,10 @@ test("the reply is the text after the last </think>", () => {
     "That sounds tiring."
   );
   assert.equal(
-    replyText("One.</think>Two.</think>\n\nThree, the reply."),
+    replyText("One.\n</think>Two.\n  </think>\n\nThree, the reply."),
     "Three, the reply."
   );
+  assert.equal(replyText("</think>\nThe reply."), "The reply.");
 });
 
 test("with nothing after the last </think>, the last piece with text is the reply", () => {
@@ -29,9 +30,20 @@ test("with nothing after the last </think>, the last piece with text is the repl
     replyText("That sounds tiring.\n</think>"),
     "That sounds tiring."
   );
-  assert.equal(replyText("One.</think>Two.\n</think>\n \n"), "Two.");
+  assert.equal(replyText("One.\n</think>Two.\n</think>\n \n"), "Two.");
   assert.equal(replyText("</think>"), "");
   assert.equal(replyText(" </think>\n</think> "), "");
+});
+
+const mention = "Models close their thinking with </think> before they answer.";
+
+test("a </think> inside a sentence is not a stray tag", () => {
+  assert.equal(replyText(mention), mention);
+  assert.equal(
+    replyText(`A draft.\n</think>\n\n${mention}`),
+    mention,
+    "a stray tag before it still counts"
+  );
 });
 
 test("a streaming reply never shows the tag, and swaps the draft for the reply", () => {
@@ -89,10 +101,10 @@ test("shownMessage keeps only the reply in Sage's text parts", () => {
   assert.equal(shownMessage(message), shown);
 });
 
-test("shownMessage leaves your messages and replies with no tag as they are", () => {
+test("shownMessage leaves your messages and replies with no stray tag as they are", () => {
   const yours: EveMessage = {
     id: "m1",
-    parts: [{ text: "Why write </think> here?", type: "text" }],
+    parts: [{ text: "A note.\n</think>\nWhy is that here?", type: "text" }],
     role: "user",
   };
   assert.equal(shownMessage(yours), yours);
@@ -100,6 +112,10 @@ test("shownMessage leaves your messages and replies with no tag as they are", ()
     { id: "p1", state: "done", text: "That sounds tiring.", type: "text" },
   ]);
   assert.equal(shownMessage(plain), plain);
+  const mentions = assistant([
+    { id: "p1", state: "done", text: mention, type: "text" },
+  ]);
+  assert.equal(shownMessage(mentions), mentions);
 });
 
 function event(type: string, data: Record<string, unknown>) {
@@ -144,21 +160,27 @@ test("savedEvent leaves every other event as it is", () => {
       value: "That sounds tiring.",
     }),
     event("content.completed", {
+      kind: "text",
+      partId: "run-1.1",
+      phase: "reply",
+      value: mention,
+    }),
+    event("content.completed", {
       kind: "reasoning",
       partId: "run-1.0",
       phase: "narration",
-      value: "Thinking.</think>",
+      value: "Thinking.\n</think>\nMore thinking.",
     }),
     event("content.completed", {
       kind: "result",
       partId: "run-1.2",
       phase: "reply",
-      value: { note: "</think>" },
+      value: { note: "\n</think>" },
     }),
     event("content.delta", { delta: "A draft.\n</think>", partId: "run-1.1" }),
     event("delivery.consumed", {
       deliveryId: "d1",
-      parts: [{ kind: "text", text: "Why write </think> here?" }],
+      parts: [{ kind: "text", text: "A note.\n</think>\nWhy is that here?" }],
     }),
   ];
   for (const other of others) {

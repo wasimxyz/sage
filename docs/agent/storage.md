@@ -55,6 +55,8 @@ Later saves leave the title alone. [Dream](../dream.md) may replace it with a ge
 
 The same callbacks run when a reopened conversation resumes. The screen skips the write when the title, session, stream index, and events match what is stored, so opening a row does not move it to the top of the list. Saves run one after another through a promise chain, so a save never overtakes the one before it.
 
+Each reply’s finished text, its `content.completed` value, is saved as Chat shows it, without the draft before a stray `</think>`. The streamed deltas are saved as they came, so the `.json` export still holds the draft. [Streaming a turn](frontend.md#streaming-a-turn) explains the draft.
+
 ## The save protocol
 
 Bridge messages have a size limit, so new events travel in 32 KiB chunks:
@@ -66,8 +68,6 @@ Bridge messages have a size limit, so new events travel in 32 KiB chunks:
 5. When `done` arrives, the core deletes stored rows with `seq >= baseSeq` and inserts the new events.
 
 Most turns fit in one call. A later turn can insert stream events before a human-in-the-loop answer saved at the end of the last turn, and deleting from `baseSeq` keeps that rewrite correct.
-
-Each reply’s text is saved as Chat shows it, without the draft before a stray `</think>`. [Streaming a turn](frontend.md#streaming-a-turn) explains the draft.
 
 The other fields in the payload follow these rules:
 
@@ -119,7 +119,7 @@ An eve upgrade that changes the session format ends every saved session at once,
 
 The saved log then holds two sessions, each from its `session.started`. Chat draws the earlier one as history above the new one, as [Resuming a conversation](#resuming-a-conversation) explains.
 
-The transcript sent as context is eve’s `transcriptOf` for each saved session: what you sent and Sage’s replies, without thinking, tool calls, or the text before a tool call. `frontend/src/lib/chat/session-recovery.ts` has the details.
+The transcript sent as context is eve’s `transcriptOf` for each saved session: what you sent and Sage’s replies, without thinking, tool calls, the text before a tool call, or the draft before a stray `</think>`. `frontend/src/lib/chat/session-recovery.ts` has the details.
 
 ## Searching transcripts
 

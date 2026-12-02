@@ -78,6 +78,26 @@ test("buildHistoryTranscript lists what you and Sage said in every session", () 
   );
 });
 
+test("buildHistoryTranscript leaves out the draft before a stray </think>", () => {
+  const events = convertChatEvents([
+    {
+      data: { message: "A note.\n</think>\nStill mine." },
+      type: "message.received",
+    },
+    {
+      data: { message: "A draft.\n</think>\n\nYou slept well." },
+      type: "message.completed",
+    },
+  ]);
+  assert.equal(
+    buildHistoryTranscript(events),
+    [
+      "**User**\nA note.\n</think>\nStill mine.",
+      "**Assistant**\nYou slept well.",
+    ].join("\n\n")
+  );
+});
+
 test("buildHistoryTranscript keeps the newest turns past the limit", () => {
   const long = "word ".repeat(1200);
   const events = convertChatEvents([
