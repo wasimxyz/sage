@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import { Badge } from "@/components/ui/badge";
 import { seriesColor } from "@/lib/series-color.ts";
 import { cn } from "@/lib/utils";
 
@@ -29,7 +30,7 @@ export function SeriesDot({
   );
 }
 
-/** A rounded-full pill for one setting, with an optional coloured dot. */
+/** A shadcn badge for one setting, with an optional coloured dot. */
 export function Chip({
   children,
   className,
@@ -43,15 +44,16 @@ export function Chip({
   tone?: ChipTone;
 }) {
   return (
-    <span
+    <Badge
       className={cn(
-        "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-[3px] text-xs leading-[1.35] whitespace-nowrap",
+        "h-auto gap-1.5 rounded-full px-2.5 py-[3px] leading-[1.35] font-normal",
         toneClass[tone],
         className
       )}
+      variant="outline"
     >
       {colorIndex === undefined ? null : <SeriesDot colorIndex={colorIndex} />}
       {children}
-    </span>
+    </Badge>
   );
 }

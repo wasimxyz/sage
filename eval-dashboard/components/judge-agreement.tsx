@@ -1,9 +1,12 @@
 import Link from "next/link";
+import { type ChartRow, RowChart } from "@/components/charts/row-chart";
 import {
   DataTable,
   firstCell,
   lastCell,
+  TBody,
   Td,
+  THead,
   Th,
   Tr,
 } from "@/components/data-table";
@@ -31,53 +34,32 @@ const checksTip =
 const disagreeTip =
   "Each check that went the other way, and each score 2 or more points apart. Open one to read the reply, then fix your grade or the rubric.";
 
-const fillClass = {
-  fair: "bg-series-5",
-  good: "bg-pass",
-  none: "bg-muted",
-  poor: "bg-worse",
+const fillColor = {
+  fair: "var(--series-5)",
+  good: "var(--pass)",
+  none: "var(--muted)",
+  poor: "var(--worse)",
 } as const;
 
-const rowGrid =
-  "grid grid-cols-[104px_minmax(0,1fr)_40px] items-center gap-2.5 sm:grid-cols-[150px_minmax(0,1fr)_44px]";
+/** The bands behind the bars: Poor below 0.4, Fair to 0.6, Good above. */
+const bands = [
+  { fill: "var(--fail-soft)", from: 0, label: bandLabel.poor, to: 0.4 },
+  { fill: "var(--warn-soft)", from: 0.4, label: bandLabel.fair, to: 0.6 },
+  { fill: "var(--pass-soft)", from: 0.6, label: bandLabel.good, to: 1 },
+];
 
-function BandHeader() {
-  return (
-    <div
-      aria-hidden="true"
-      className={cn(rowGrid, "text-subtle-foreground mt-3 text-[11px]")}
-    >
-      <span />
-      <span className="flex h-3.5">
-        <span className="bg-fail-soft border-card flex-[4] border-r pl-1">
-          {bandLabel.poor}
-        </span>
-        <span className="bg-warn-soft border-card flex-[2] border-r pl-1">
-          {bandLabel.fair}
-        </span>
-        <span className="bg-pass-soft flex-[4] pl-1">{bandLabel.good}</span>
-      </span>
-      <span />
-    </div>
-  );
-}
-
-function KappaBar({ row }: { row: KappaRow }) {
-  return (
-    <div className={cn(rowGrid, "h-7 text-[13px]")} title={row.title}>
-      <span className="truncate">{row.label}</span>
-      <span
-        aria-hidden="true"
-        className="bg-muted block h-2.5 overflow-hidden rounded-[3px]"
-      >
-        <span
-          className={cn("block h-full rounded-[3px]", fillClass[row.band])}
-          style={{ width: `${row.width}%` }}
-        />
-      </span>
-      <span className="text-right font-semibold tabular-nums">{row.text}</span>
-    </div>
-  );
+function chartRow(row: KappaRow): ChartRow {
+  return {
+    key: row.id,
+    label: row.label,
+    mark: {
+      color: fillColor[row.band],
+      kind: "bar",
+      value: row.kappa === null ? null : row.width / 100,
+    },
+    right: row.text,
+    tip: { lines: [row.title], title: row.label },
+  };
 }
 
 /** How closely the judge's 1 to 5 scores follow yours, one bar for each rubric item, over bands for Poor, Fair, and Good. */
@@ -107,12 +89,17 @@ export function KappaPanel({
           The report has no rubric scores to compare.
         </p>
       ) : (
-        <>
-          <BandHeader />
-          {rows.map((row) => (
-            <KappaBar key={row.id} row={row} />
-          ))}
-        </>
+        <RowChart
+          ariaLabel="How closely the judge's scores match yours, for each rubric item"
+          bands={bands}
+          barSize={10}
+          className="mt-3"
+          domain={[0, 1]}
+          narrow={{ label: 104, right: 44, rightStrong: 40 }}
+          rows={rows.map(chartRow)}
+          track="transparent"
+          wide={{ label: 150, right: 48, rightStrong: 44 }}
+        />
       )}
     </Panel>
   );
@@ -138,15 +125,15 @@ export function CheckAgreementPanel({
         </p>
       ) : (
         <DataTable minWidth={380}>
-          <thead>
-            <tr>
+          <THead>
+            <Tr className="hover:bg-transparent">
               <Th className={firstCell}>Check</Th>
               <Th className="text-right">Agree</Th>
               <Th className="text-right">Missed</Th>
               <Th className={cn("text-right", lastCell)}>False alarm</Th>
-            </tr>
-          </thead>
-          <tbody>
+            </Tr>
+          </THead>
+          <TBody>
             {rows.map((row) => (
               <Tr key={row.id}>
                 <Td className={firstCell}>{row.label}</Td>
@@ -171,7 +158,7 @@ export function CheckAgreementPanel({
                 </Td>
               </Tr>
             ))}
-          </tbody>
+          </TBody>
         </DataTable>
       )}
     </Panel>
@@ -197,15 +184,15 @@ export function DisagreementPanel({
         </p>
       ) : (
         <DataTable minWidth={420}>
-          <thead>
-            <tr>
+          <THead>
+            <Tr className="hover:bg-transparent">
               <Th className={firstCell}>Reply</Th>
               <Th>On</Th>
               <Th>You</Th>
               <Th className={lastCell}>Judge</Th>
-            </tr>
-          </thead>
-          <tbody>
+            </Tr>
+          </THead>
+          <TBody>
             {rows.map((row) => (
               <Tr key={`${row.id}-${row.reply}-${row.you}-${row.judge}`}>
                 <Td className={firstCell}>
@@ -225,7 +212,7 @@ export function DisagreementPanel({
                 <Td className={lastCell}>{row.judge}</Td>
               </Tr>
             ))}
-          </tbody>
+          </TBody>
         </DataTable>
       )}
     </Panel>

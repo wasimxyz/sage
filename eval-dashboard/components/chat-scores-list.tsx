@@ -1,5 +1,11 @@
 import { JudgeBody } from "@/components/judge-detail";
 import { Badge } from "@/components/ui/badge";
+import { Card } from "@/components/ui/card";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import {
   Empty,
   EmptyDescription,
@@ -34,32 +40,36 @@ export function ChatScoresList({ scores }: { scores: ChatScore[] }) {
 function ChatScoreRow({ score }: { score: ChatScore }) {
   const judgeScore = score.judge?.score;
   return (
-    <details className="bg-card rounded-lg border">
-      <summary className="grid w-full list-none grid-cols-1 gap-2 px-4 py-3 text-left text-sm md:grid-cols-[7rem_7rem_1fr_4rem] md:items-center [&::-webkit-details-marker]:hidden">
-        <span className="font-mono font-medium">{score.id}</span>
-        <Badge variant={score.failed ? "destructive" : "secondary"}>
-          {score.failed ? "failed" : "passed"}
-        </Badge>
-        <span className="text-muted-foreground truncate">
-          {judgeScore === undefined
-            ? "no judge score"
-            : `factuality ${judgeScore}`}
-        </span>
-        <span className="text-muted-foreground font-mono md:text-right">
-          {formatTime(score.time)}
-        </span>
-      </summary>
-      <div className="flex flex-col gap-3 border-t px-4 py-3 text-sm">
-        {score.judge === undefined ? (
-          <p className="text-muted-foreground">
-            {score.message.length > 0
-              ? score.message
-              : "No judge score was recorded for this turn."}
-          </p>
-        ) : (
-          <JudgeBody judge={score.judge} />
-        )}
-      </div>
-    </details>
+    <Card className="gap-0 rounded-lg py-0">
+      <Collapsible>
+        <CollapsibleTrigger className="grid w-full grid-cols-1 gap-2 px-4 py-3 text-left text-sm md:grid-cols-[7rem_7rem_1fr_4rem] md:items-center">
+          <span className="font-mono font-medium">{score.id}</span>
+          <Badge variant={score.failed ? "destructive" : "secondary"}>
+            {score.failed ? "failed" : "passed"}
+          </Badge>
+          <span className="text-muted-foreground truncate">
+            {judgeScore === undefined
+              ? "no judge score"
+              : `factuality ${judgeScore}`}
+          </span>
+          <span className="text-muted-foreground font-mono md:text-right">
+            {formatTime(score.time)}
+          </span>
+        </CollapsibleTrigger>
+        <CollapsibleContent>
+          <div className="flex flex-col gap-3 border-t px-4 py-3 text-sm">
+            {score.judge === undefined ? (
+              <p className="text-muted-foreground">
+                {score.message.length > 0
+                  ? score.message
+                  : "No judge score was recorded for this turn."}
+              </p>
+            ) : (
+              <JudgeBody judge={score.judge} />
+            )}
+          </div>
+        </CollapsibleContent>
+      </Collapsible>
+    </Card>
   );
 }

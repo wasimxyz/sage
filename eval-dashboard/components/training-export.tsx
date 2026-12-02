@@ -1,9 +1,9 @@
 "use client";
 
 import { type ReactNode, useCallback, useId, useMemo, useState } from "react";
-
 import { InfoTip } from "@/components/info-tip";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import {
@@ -179,9 +179,10 @@ export function ExportPanel({
   }, []);
   const exportLabel = `Export ${counts.rows} ${counts.rows === 1 ? "example" : "examples"}`;
   return (
-    <section
+    <Card
       aria-labelledby="export-title"
-      className="bg-card flex min-w-0 flex-[2_1_360px] flex-col gap-3.5 rounded-[14px] border px-[22px] py-5"
+      className="flex min-w-0 flex-[2_1_360px] flex-col gap-3.5 px-[22px] py-5"
+      role="region"
     >
       <h2 className="text-[17px] leading-snug font-semibold" id="export-title">
         Export
@@ -265,16 +266,19 @@ export function ExportPanel({
           {exportLabel}
         </Button>
       ) : (
-        <a
-          className={cn(
-            buttonVariants({ variant: "default" }),
-            "h-[42px] text-sm font-semibold"
-          )}
-          download={fileName}
-          href={`/training/export?${query.toString()}`}
+        <Button
+          className="h-[42px] text-sm font-semibold"
+          nativeButton={false}
+          render={
+            <a
+              download={fileName}
+              href={`/training/export?${query.toString()}`}
+            />
+          }
+          size="lg"
         >
           {exportLabel}
-        </a>
+        </Button>
       )}
       <div className="text-muted-foreground -mt-1.5 flex flex-col gap-1 text-xs">
         {counts.leftOut > 0 ? (
@@ -294,6 +298,6 @@ export function ExportPanel({
           </span>
         ) : null}
       </div>
-    </section>
+    </Card>
   );
 }

@@ -36,7 +36,7 @@ function PointCard({ active, payload }: CardProps) {
     return null;
   }
   return (
-    <div className="bg-foreground text-background rounded-lg px-3 py-2 text-xs shadow-[0_8px_24px_rgba(24,32,27,0.2)]">
+    <div className="bg-foreground text-background rounded-lg px-3 py-2 text-xs shadow-[0_8px_24px_rgba(0,0,0,0.2)]">
       {title}
     </div>
   );

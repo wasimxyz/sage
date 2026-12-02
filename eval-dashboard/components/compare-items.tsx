@@ -9,6 +9,11 @@ import { FilterSelect } from "@/components/filter-select";
 import { Panel } from "@/components/panel";
 import { SegmentedLinks } from "@/components/segmented";
 import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
+import {
   type ComparedItem,
   type CompareQuery,
   type FilterOptions,
@@ -47,14 +52,14 @@ function Row({
 }) {
   const labels = outcomeColumnLabels(pair, outcome);
   return (
-    <details className="group border-line border-t">
-      <summary
-        className={`hover:bg-row-hover grid grid-cols-1 items-center gap-x-2 gap-y-0.5 px-[22px] py-2.5 text-[13px] sm:gap-y-0 [&::-webkit-details-marker]:hidden ${columns}`}
+    <Collapsible className="group border-line border-t">
+      <CollapsibleTrigger
+        className={`hover:bg-row-hover grid grid-cols-1 items-center gap-x-2 gap-y-0.5 px-[22px] py-2.5 text-[13px] sm:gap-y-0 ${columns} w-full text-left`}
       >
         <span className="flex min-w-0 items-center gap-1.5 font-semibold">
           <ChevronRightIcon
             aria-hidden="true"
-            className="text-faint size-3.5 flex-none transition-transform group-open:rotate-90"
+            className="text-faint size-3.5 flex-none transition-transform group-data-[open]:rotate-90"
           />
           <span className="truncate">
             {itemTitle({ itemId: pair.itemId, kind: pair.kind })}
@@ -74,15 +79,17 @@ function Row({
         <span className="text-subtle-foreground pl-5 sm:pl-0">
           {labels.length > 0 ? labels.join(", ") : "—"}
         </span>
-      </summary>
-      <CompareItemDetail
-        a={a}
-        b={b}
-        outcome={outcome}
-        pair={pair}
-        training={training}
-      />
-    </details>
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <CompareItemDetail
+          a={a}
+          b={b}
+          outcome={outcome}
+          pair={pair}
+          training={training}
+        />
+      </CollapsibleContent>
+    </Collapsible>
   );
 }
 

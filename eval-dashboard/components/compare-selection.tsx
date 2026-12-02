@@ -10,10 +10,9 @@ import {
   useState,
 } from "react";
 
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { compareHref } from "@/lib/reports/sweep-view.ts";
-import { cn } from "@/lib/utils";
 
 // Two ticks in the ranking pick the setups "Compare selected" opens. The
 // header's button and the table's checkboxes share the choice here.
@@ -93,12 +92,14 @@ export function CompareSelectedButton() {
         {hint(selected.length)}
       </span>
       {a !== undefined && b !== undefined ? (
-        <Link
-          className={cn(buttonVariants(), buttonClass)}
-          href={compareHref(sweepId, a, b)}
+        <Button
+          className={buttonClass}
+          nativeButton={false}
+          render={<Link href={compareHref(sweepId, a, b)} />}
+          size="lg"
         >
           Compare selected
-        </Link>
+        </Button>
       ) : (
         <Button className={buttonClass} disabled>
           Compare selected

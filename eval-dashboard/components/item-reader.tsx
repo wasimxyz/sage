@@ -4,7 +4,6 @@ import {
   CircleAlertIcon,
 } from "lucide-react";
 import Link from "next/link";
-
 import { Chip } from "@/components/chip";
 import { MetaItem, PageHeader } from "@/components/page-header";
 import { ReaderAside } from "@/components/reader-aside";
@@ -16,7 +15,8 @@ import {
 } from "@/components/reader-training";
 import { ReportProblem } from "@/components/report-problem";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
 import { dreamViewHref } from "@/lib/reports/dream-view.ts";
 import { formatUsd } from "@/lib/reports/format.ts";
 import { groupExchanges, itemKey, itemTitle } from "@/lib/reports/item-view.ts";
@@ -55,14 +55,21 @@ function NavLinks({ nav }: { nav: ReaderNav }) {
           <ChevronLeftIcon aria-hidden="true" />
         </Button>
       ) : (
-        <Link
-          aria-label={text.previous}
-          className={cn(buttonVariants({ variant: "outline" }), previousClass)}
-          href={nav.previous}
-          title={`${text.previous} (K)`}
+        <Button
+          className={previousClass}
+          nativeButton={false}
+          render={
+            <Link
+              aria-label={text.previous}
+              href={nav.previous}
+              title={`${text.previous} (K)`}
+            />
+          }
+          size="lg"
+          variant="outline"
         >
           <ChevronLeftIcon aria-hidden="true" />
-        </Link>
+        </Button>
       )}
       {nav.next === undefined ? (
         <Button
@@ -74,14 +81,15 @@ function NavLinks({ nav }: { nav: ReaderNav }) {
           <ChevronRightIcon aria-hidden="true" />
         </Button>
       ) : (
-        <Link
-          className={cn(buttonVariants(), "h-10 gap-1.5 px-3.5 font-semibold")}
-          href={nav.next}
-          title={`${text.next} (J)`}
+        <Button
+          className="h-10 gap-1.5 px-3.5 font-semibold"
+          nativeButton={false}
+          render={<Link href={nav.next} title={`${text.next} (J)`} />}
+          size="lg"
         >
           {text.next}
           <ChevronRightIcon aria-hidden="true" />
-        </Link>
+        </Button>
       )}
     </div>
   );
@@ -205,10 +213,12 @@ export function ItemReader({
       <div className="flex flex-wrap items-start gap-5">
         <div className="flex min-w-0 flex-[2_1_520px] flex-col gap-4">
           {groups.length === 0 ? (
-            <p className="bg-card text-muted-foreground rounded-[14px] border px-4 py-[22px] text-[13px] sm:px-6">
-              This item holds no messages. Its checks are in the panel beside
-              it.
-            </p>
+            <Card className="text-muted-foreground gap-0 px-4 py-[22px] text-[13px] sm:px-6">
+              <p>
+                This item holds no messages. Its checks are in the panel beside
+                it.
+              </p>
+            </Card>
           ) : (
             groups.map((group) => (
               <ReaderExchange

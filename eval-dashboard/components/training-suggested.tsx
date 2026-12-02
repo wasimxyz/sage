@@ -1,10 +1,10 @@
 import Link from "next/link";
-
 import { AutoSubmitForm } from "@/components/filter-form";
 import { FilterSelect } from "@/components/filter-select";
 import { PageHeader } from "@/components/page-header";
 import { Panel } from "@/components/panel";
 import { AcceptButton } from "@/components/training-buttons";
+import { Card } from "@/components/ui/card";
 import { formatScore } from "@/lib/reports/format.ts";
 import { expectLabel, itemShortId } from "@/lib/reports/item-view.ts";
 import { itemHref } from "@/lib/reports/sweep-view.ts";
@@ -90,37 +90,38 @@ export function SuggestedView({
       ) : (
         <ul className="flex flex-col gap-3">
           {shown.map((row) => (
-            <li
-              className="bg-card flex flex-wrap items-start justify-between gap-x-6 gap-y-3 rounded-xl border px-[22px] py-4"
-              key={`${row.setupId}-${row.itemId}-${row.repeat}-${row.turn}`}
-            >
-              <div className="min-w-0 flex-[1_1_420px]">
-                <div className="text-faint text-xs">
-                  <Link
-                    className="text-foreground hover:text-ring text-[13px] font-semibold"
-                    href={itemHref(row.sweepId, row.setupId, row)}
-                  >
-                    {itemShortId(row.itemId)}
-                  </Link>{" "}
-                  {row.person}
-                  {row.expect.length > 0 ? `, ${expectLabel(row.expect)}` : ""}
-                  {", "}
-                  {row.setup}
-                  {", rubric mean "}
-                  {formatScore(row.rubricMean)}
+            <li key={`${row.setupId}-${row.itemId}-${row.repeat}-${row.turn}`}>
+              <Card className="flex-row flex-wrap items-start justify-between gap-x-6 gap-y-3 px-[22px] py-4">
+                <div className="min-w-0 flex-[1_1_420px]">
+                  <div className="text-faint text-xs">
+                    <Link
+                      className="text-foreground hover:text-ring text-[13px] font-semibold"
+                      href={itemHref(row.sweepId, row.setupId, row)}
+                    >
+                      {itemShortId(row.itemId)}
+                    </Link>{" "}
+                    {row.person}
+                    {row.expect.length > 0
+                      ? `, ${expectLabel(row.expect)}`
+                      : ""}
+                    {", "}
+                    {row.setup}
+                    {", rubric mean "}
+                    {formatScore(row.rubricMean)}
+                  </div>
+                  <p className="mt-1.5 line-clamp-4 font-serif text-base leading-[1.55] whitespace-pre-wrap">
+                    {row.reply}
+                  </p>
                 </div>
-                <p className="mt-1.5 line-clamp-4 font-serif text-base leading-[1.55] whitespace-pre-wrap">
-                  {row.reply}
-                </p>
-              </div>
-              <AcceptButton
-                disabledReason={disabledReason}
-                itemId={row.itemId}
-                repeat={row.repeat}
-                setupId={row.setupId}
-                sweepId={row.sweepId}
-                turn={row.turn}
-              />
+                <AcceptButton
+                  disabledReason={disabledReason}
+                  itemId={row.itemId}
+                  repeat={row.repeat}
+                  setupId={row.setupId}
+                  sweepId={row.sweepId}
+                  turn={row.turn}
+                />
+              </Card>
             </li>
           ))}
         </ul>

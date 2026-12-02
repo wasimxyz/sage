@@ -7,10 +7,10 @@ import {
   useState,
   useTransition,
 } from "react";
-
+import { ChoiceSelect } from "@/components/choice-select";
 import { InfoTip } from "@/components/info-tip";
 import { Button } from "@/components/ui/button";
-import { NativeSelect } from "@/components/ui/native-select";
+import { Card } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 
@@ -190,8 +190,8 @@ export function TrainingPanel({ training }: { training: TrainingControls }) {
     );
   }, [draft, run, save, turn]);
 
-  const handleReply = useCallback((event: ChangeEvent<HTMLSelectElement>) => {
-    setSelected(Number(event.target.value));
+  const handleReply = useCallback((value: string) => {
+    setSelected(Number(value));
     setMessage(undefined);
   }, []);
   const handleDraft = useCallback(
@@ -211,9 +211,10 @@ export function TrainingPanel({ training }: { training: TrainingControls }) {
     note = "Not saved yet";
   }
   return (
-    <section
+    <Card
       aria-labelledby="training-title"
-      className="bg-card flex flex-col gap-3 rounded-[14px] border px-4 py-[18px] sm:px-6"
+      className="flex flex-col gap-3 px-4 py-[18px] sm:px-6"
+      role="region"
     >
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex items-center">
@@ -235,18 +236,15 @@ export function TrainingPanel({ training }: { training: TrainingControls }) {
       {replies.length > 1 ? (
         <div className="text-muted-foreground flex items-center gap-2 text-[13px]">
           <span aria-hidden="true">Reply</span>
-          <NativeSelect
-            aria-label="Reply"
-            className="bg-card text-foreground dark:bg-card h-9 w-auto max-w-full rounded-lg px-2.5 text-[13px] font-medium"
-            onChange={handleReply}
-            value={selected}
-          >
-            {replies.map((candidate, index) => (
-              <option key={candidate.turn} value={index}>
-                {candidate.label}
-              </option>
-            ))}
-          </NativeSelect>
+          <ChoiceSelect
+            label="Reply"
+            onValueChange={handleReply}
+            options={replies.map((candidate, index) => ({
+              label: candidate.label,
+              value: String(index),
+            }))}
+            value={String(selected)}
+          />
         </div>
       ) : null}
       <div className="flex flex-wrap gap-2">
@@ -292,6 +290,6 @@ export function TrainingPanel({ training }: { training: TrainingControls }) {
           </div>
         </>
       ) : null}
-    </section>
+    </Card>
   );
 }

@@ -7,7 +7,9 @@ import {
   DataTable,
   firstCell,
   lastCell,
+  TBody,
   Td,
+  THead,
   Th,
   Tr,
 } from "@/components/data-table";
@@ -343,8 +345,8 @@ export function RankingPanel({
         </p>
       ) : (
         <DataTable minWidth={showSpread ? 1180 : 1100}>
-          <thead>
-            <tr>
+          <THead>
+            <Tr className="hover:bg-transparent">
               <Th className={cn(firstCell, "w-11")} scope="col">
                 <span className="sr-only">Select</span>
               </Th>
@@ -408,9 +410,9 @@ export function RankingPanel({
                 Swap growth
               </SortHead>
               <CostHead cloud={summary.cloud} {...head} />
-            </tr>
-          </thead>
-          <tbody>
+            </Tr>
+          </THead>
+          <TBody>
             {sorted.map((row) => (
               <RankingRowView
                 countedMax={countedMax}
@@ -422,7 +424,7 @@ export function RankingPanel({
                 sweepId={sweepId}
               />
             ))}
-          </tbody>
+          </TBody>
         </DataTable>
       )}
     </Panel>

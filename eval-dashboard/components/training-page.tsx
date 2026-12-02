@@ -9,7 +9,7 @@ import {
   SuggestedView,
   type SuggestionRow,
 } from "@/components/training-suggested";
-import { buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { loadSweep, loadSweepList } from "@/lib/load-reports";
 import type {
   SetupReport,
@@ -43,7 +43,6 @@ import {
   reportKey,
   trainingFolder,
 } from "@/lib/training-data.ts";
-import { cn } from "@/lib/utils";
 
 export interface TrainingSearch {
   setup?: string;
@@ -136,21 +135,25 @@ async function MarksView({
         actions={
           list.length === 0 ? undefined : (
             <span className="inline-flex items-center gap-0.5">
-              <Link
-                className={cn(
-                  buttonVariants({ variant: "outline" }),
-                  "bg-card dark:bg-card h-10 px-4 text-[13px] font-semibold"
-                )}
-                href={
-                  newest === null
-                    ? "/training?view=suggested"
-                    : `/training?view=suggested&sweep=${encodeURIComponent(newest.id)}`
+              <Button
+                className="bg-card dark:bg-card h-10 px-4 text-[13px] font-semibold"
+                nativeButton={false}
+                render={
+                  <Link
+                    href={
+                      newest === null
+                        ? "/training?view=suggested"
+                        : `/training?view=suggested&sweep=${encodeURIComponent(newest.id)}`
+                    }
+                  />
                 }
+                size="lg"
+                variant="outline"
               >
                 {suggestions > 0
                   ? `Review ${suggestions} suggested ${suggestions === 1 ? "reply" : "replies"}`
                   : "Review suggested replies"}
-              </Link>
+              </Button>
               <InfoTip label="About suggestions">{suggestionTip}</InfoTip>
             </span>
           )

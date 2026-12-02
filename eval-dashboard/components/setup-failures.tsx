@@ -4,7 +4,9 @@ import {
   DataTable,
   firstCell,
   lastCell,
+  TBody,
   Td,
+  THead,
   Th,
   Tr,
 } from "@/components/data-table";
@@ -51,8 +53,8 @@ function Item({
 function FailureTable({ rows }: { rows: readonly FailureRow[] }) {
   return (
     <DataTable minWidth={900}>
-      <thead>
-        <tr>
+      <THead>
+        <Tr className="hover:bg-transparent">
           <Th className={cn(firstCell, "w-[230px]")} scope="col">
             Check
           </Th>
@@ -65,9 +67,9 @@ function FailureTable({ rows }: { rows: readonly FailureRow[] }) {
           <Th className={lastCell} scope="col">
             Why it failed
           </Th>
-        </tr>
-      </thead>
-      <tbody>
+        </Tr>
+      </THead>
+      <TBody>
         {rows.map((row) => (
           <Tr key={`${row.itemId}#${row.repeat}#${row.exchange}#${row.check}`}>
             <Td className={firstCell}>
@@ -89,7 +91,7 @@ function FailureTable({ rows }: { rows: readonly FailureRow[] }) {
             </Td>
           </Tr>
         ))}
-      </tbody>
+      </TBody>
     </DataTable>
   );
 }
@@ -97,8 +99,8 @@ function FailureTable({ rows }: { rows: readonly FailureRow[] }) {
 function ItemTable({ rows }: { rows: readonly ItemRow[] }) {
   return (
     <DataTable minWidth={760}>
-      <thead>
-        <tr>
+      <THead>
+        <Tr className="hover:bg-transparent">
           <Th className={cn(firstCell, "w-[330px]")} scope="col">
             Item
           </Th>
@@ -111,9 +113,9 @@ function ItemTable({ rows }: { rows: readonly ItemRow[] }) {
           <Th className={lastCell} scope="col">
             Graded
           </Th>
-        </tr>
-      </thead>
-      <tbody>
+        </Tr>
+      </THead>
+      <TBody>
         {rows.map((row) => (
           <Tr key={row.key}>
             <Td className={firstCell}>
@@ -142,7 +144,7 @@ function ItemTable({ rows }: { rows: readonly ItemRow[] }) {
             </Td>
           </Tr>
         ))}
-      </tbody>
+      </TBody>
     </DataTable>
   );
 }

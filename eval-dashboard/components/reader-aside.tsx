@@ -1,6 +1,7 @@
 import { GradeList } from "@/components/grade-list";
 import { InfoTip } from "@/components/info-tip";
 import { JudgeCallView } from "@/components/turn-details";
+import { Card } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { expectLabel } from "@/lib/reports/item-view.ts";
 import {
@@ -178,7 +179,10 @@ export function ReaderAside({
 }) {
   const { journalErrors, rows, whole } = asideRows(item);
   return (
-    <aside className="bg-card min-w-0 flex-[1_1_340px] overflow-hidden rounded-[14px] border">
+    <Card
+      className="min-w-0 flex-[1_1_340px] gap-0 overflow-hidden py-0"
+      role="complementary"
+    >
       <Tabs className="gap-0" defaultValue="grades">
         <TabsList
           aria-label="Details"
@@ -217,6 +221,6 @@ export function ReaderAside({
           <JudgePanel details={details} item={item} />
         </TabsContent>
       </Tabs>
-    </aside>
+    </Card>
   );
 }

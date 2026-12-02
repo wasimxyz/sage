@@ -1,3 +1,7 @@
+"use client";
+
+import { Bar, BarChart } from "recharts";
+
 import {
   Card,
   CardContent,
@@ -5,8 +9,72 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import {
+  type ChartConfig,
+  ChartContainer,
+  ChartTooltip,
+  ChartTooltipContent,
+} from "@/components/ui/chart";
 import { formatTime } from "@/lib/reports/format.ts";
 import type { EvalReport } from "@/lib/reports/types.ts";
+
+const bins = 14;
+
+const chartConfig = {
+  count: { color: "var(--primary)", label: "Passed runs" },
+} satisfies ChartConfig;
+
+interface Bin {
+  count: number;
+  range: string;
+}
+
+function binsOf(values: readonly number[]): Bin[] {
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const span = max - min || 1;
+  const counts = Array.from({ length: bins }, () => 0);
+  for (const value of values) {
+    const index = Math.min(bins - 1, Math.floor(((value - min) / span) * bins));
+    counts[index] = (counts[index] ?? 0) + 1;
+  }
+  return counts.map((count, index) => ({
+    count,
+    range: `${formatTime(min + (index / bins) * span)}–${formatTime(min + ((index + 1) / bins) * span)}`,
+  }));
+}
+
+function Histogram({ values }: { values: readonly number[] }) {
+  if (values.length === 0) {
+    return <div className="bg-muted h-14 rounded-md" />;
+  }
+  return (
+    <ChartContainer
+      aria-label="Passed eval durations"
+      className="aspect-auto h-14 w-full"
+      config={chartConfig}
+      role="img"
+    >
+      <BarChart
+        barCategoryGap={2}
+        data={binsOf(values)}
+        margin={{ bottom: 0, left: 0, right: 0, top: 4 }}
+      >
+        <ChartTooltip
+          content={<ChartTooltipContent labelKey="range" nameKey="count" />}
+          cursor={false}
+        />
+        <Bar
+          dataKey="count"
+          fill="var(--color-count)"
+          fillOpacity={0.75}
+          isAnimationActive={false}
+          radius={1}
+        />
+      </BarChart>
+    </ChartContainer>
+  );
+}
 
 export function DurationHistograms({ report }: { report: EvalReport }) {
   return (
@@ -30,52 +98,5 @@ export function DurationHistograms({ report }: { report: EvalReport }) {
         );
       })}
     </div>
-  );
-}
-
-function Histogram({ values }: { values: number[] }) {
-  if (values.length === 0) {
-    return <div className="bg-muted h-14 rounded-md" />;
-  }
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const bins = 14;
-  const width = 240;
-  const height = 52;
-  const counts = Array.from({ length: bins }, () => 0);
-  const span = max - min || 1;
-  for (const value of values) {
-    let index = Math.floor(((value - min) / span) * bins);
-    if (index >= bins) {
-      index = bins - 1;
-    }
-    counts[index] = (counts[index] ?? 0) + 1;
-  }
-  const maxCount = Math.max(...counts);
-  const barWidth = width / bins;
-  return (
-    <svg
-      className="h-14 w-full"
-      preserveAspectRatio="none"
-      viewBox={`0 0 ${width} ${height}`}
-    >
-      <title>Passed eval durations</title>
-      {counts.map((count, index) => {
-        const barHeight =
-          maxCount === 0 ? 0 : (count / maxCount) * (height - 4);
-        const binStart = min + (index / bins) * span;
-        return (
-          <rect
-            className="fill-primary/75"
-            height={barHeight.toFixed(1)}
-            key={binStart}
-            rx="1"
-            width={(barWidth - 2).toFixed(1)}
-            x={(index * barWidth + 1).toFixed(1)}
-            y={(height - barHeight).toFixed(1)}
-          />
-        );
-      })}
-    </svg>
   );
 }

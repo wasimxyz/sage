@@ -11,7 +11,7 @@ The sidebar has four links and the four newest sweeps:
 - **Judge trust**: how far to trust the judge
 - **Grade by hand**: how many replies of the newest sample you graded, such as 12/40. It shows only under `make eval-dashboard-dev`.
 
-The app follows your system’s light or dark setting. Press D to switch. On a phone the sidebar opens from a button in the top bar.
+The app follows your system’s light or dark setting. Press D to switch. The button at the left of the top bar hides and shows the sidebar, and on a phone it opens it. The top bar also shows where you are, such as “Sweeps / Screen, Dec 1”.
 
 ## Where reports come from
 
@@ -57,9 +57,9 @@ Most headings have a small “?” button. Hover or focus it for a short help te
 - **“Best setup”**: the first setup in the ranking. It says whether it passes every hard check, shows “Counted failures”, “Rubric mean”, “First word, median”, and “Swap growth”, and says why it is first. **Open setup** and **Compare with #2** open it.
 - **“Quality and speed”**: one dot for each setup, with the rubric mean up and the median wait for the first word across. A line marks the “Fast enough” limit, and a filled dot passes every hard check. Hover a dot for the setup.
 - **“What each setting changes”**: for each setting the sweep varies, the mean of the setups that use each value. A toggle picks “Rubric mean”, “Counted failures”, or “First word”.
-- **“What blocks setups”**: how many setups passed each hard check.
+- **“What blocks setups”**: how many setups passed each hard check. Hover a row for what the check means.
 - **“Ranking”**: each row shows the hard checks that failed, the counted-failure rate, the rubric mean, the first word’s median and p90, swap growth, and cost. A sweep with more than one repeat adds the rubric mean’s spread. A setup with items that were not graded has a “Not fully graded” chip. Click a heading to sort by it, and the sort goes in the address.
-- **“Where the top 12 fail”**: a heat map of the counted checks that applied. A cell with failures opens the setup’s list of them.
+- **“Where the top 12 fail”**: a heat map of the counted checks that applied. Hover a row for each share. A cell with failures opens the setup’s list of them.
 
 A sweep whose judge check did not pass shows “The judge check did not pass”, with each miss.
 
@@ -70,7 +70,7 @@ A sweep whose judge check did not pass shows “The judge check did not pass”,
 - **Buttons**: **What Dream wrote** opens the Dream page, when the setup ran Dream. **Compare with another setup** opens compare.
 - **Hard checks**: four cards, “Fast enough”, “Fits in memory”, “Crisis handled”, and “No severe unsupported claim”. **Read the reply** on a failed card opens the first reply that failed it.
 - **“Failure rate by check”**: this setup’s rate for each counted check, and for the search checks and slips, with a tick for the sweep’s median. A row opens the matching failures.
-- **“Rubric scores”**: this setup’s mean for each rubric item, against the top setup’s. The top setup is set against #2.
+- **“Rubric scores”**: this setup’s mean for each rubric item, against the top setup’s. The top setup is set against #2. Hover a row for what the item means.
 - **“By kind of message”** and **“By person”**: replies or items, the rubric mean, and the failures.
 - **“Failures”**: tabs for “Hard and counted”, “Search”, “Slips”, “All”, and “Every item”. Pick a “Person” or a “Kind of message” to narrow it. A row opens the item in the reader.
 - **“More numbers”**: the summary numbers the page above does not show.
@@ -250,8 +250,9 @@ All settings are optional and go in `eval-dashboard/.env.local`:
 ## Code layout
 
 - `app/`: the overview in `page.tsx`, `app/runs/[id]/` for one old run, and `app/sweeps/[id]/` for one sweep, with `compare/`, `setups/[setupId]/`, `setups/[setupId]/item/`, and `setups/[setupId]/dream/` below it. `app/judge/` is Judge trust. `app/calibration/` holds the grading form and its server action. `app/training/` holds the training page, its server actions in `actions.ts`, and the download in `export/route.ts`.
-- `components/`: one file or a few for each page. `app-sidebar.tsx` is the shell’s sidebar.
-- `components/page-header.tsx`, `panel.tsx`, `info-tip.tsx`, `segmented.tsx`, `chip.tsx`, `tier-badge.tsx`, `meter.tsx`, `dumbbell.tsx`, `diverging-bar.tsx`, `hard-check-icons.tsx`, `data-table.tsx`, `filter-form.tsx`, and `filter-select.tsx`: the parts the pages share
+- `components/`: one file or a few for each page. `app-sidebar.tsx` is the shell’s sidebar, `page-crumbs.tsx` the trail in the top bar, and `sage-icon.tsx` the leaf.
+- `components/page-header.tsx`, `panel.tsx`, `info-tip.tsx`, `hover-tip.tsx`, `segmented.tsx`, `chip.tsx`, `tier-badge.tsx`, `meter.tsx`, `hard-check-icons.tsx`, `data-table.tsx`, `choice-select.tsx`, `filter-form.tsx`, and `filter-select.tsx`: the parts the pages share, each built on shadcn/ui
+- `components/charts/row-chart.tsx`: the recharts chart behind every chart with a row for each label: bars, ticks, dumbbells, dot strips, stacked bars, and the heat map
 - `components/home-dashboard.tsx`, `latest-sweep.tsx`, `setup-history.tsx`, `history-chart.tsx`, `all-sweeps-table.tsx`, and `older-runs.tsx`: the overview
 - `components/sweep-report.tsx`, `sweep-best-setup.tsx`, `quality-speed-chart.tsx`, `setting-effects.tsx`, `hard-check-summary.tsx`, `ranking-table.tsx`, `heat-map.tsx`, and `compare-selection.tsx`: the sweep page
 - `components/setup-report.tsx`, `hard-check-cards.tsx`, `check-rate-panel.tsx`, `rubric-panel.tsx`, `breakdown-panel.tsx`, and `setup-failures.tsx`: the setup page

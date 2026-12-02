@@ -10,6 +10,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { type ReactNode, useEffect } from "react";
 
+import { SageIcon } from "@/components/sage-icon";
 import {
   Sidebar,
   SidebarContent,
@@ -18,12 +19,13 @@ import {
   SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
+  SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
+  SidebarRail,
   useSidebar,
 } from "@/components/ui/sidebar";
 import type { RecentSweep } from "@/lib/reports/sweep-view.ts";
-import { cn } from "@/lib/utils";
 
 export interface AppSidebarProps {
   /** Replies graded and replies in the newest sample. Leave it out to show no count. */
@@ -35,32 +37,9 @@ export interface AppSidebarProps {
   trainingCount?: number;
 }
 
-/** The leaf mark next to the name. */
-export function LeafLogo({ className }: { className?: string }) {
-  return (
-    <svg
-      aria-hidden="true"
-      className={cn("text-leaf", className)}
-      fill="none"
-      height="24"
-      stroke="currentColor"
-      strokeLinecap="round"
-      strokeWidth="1.8"
-      viewBox="0 0 24 24"
-      width="24"
-    >
-      <path d="M4.5 19.5c0-8.3 6.2-15 15-15 0 8.3-6.2 15-15 15z" />
-      <path d="M4.5 19.5 13 11" />
-    </svg>
-  );
-}
-
 function isUnder(pathname: string, base: string): boolean {
   return pathname === base || pathname.startsWith(`${base}/`);
 }
-
-const navButtonClass =
-  "h-9 gap-2.5 rounded-lg px-2.5 text-sm font-normal text-sidebar-foreground hover:bg-sidebar-accent/70 data-active:font-semibold";
 
 function NavItem({
   active,
@@ -79,22 +58,20 @@ function NavItem({
     <SidebarMenuItem>
       <SidebarMenuButton
         aria-current={active ? "page" : undefined}
-        className={navButtonClass}
         isActive={active}
         render={<Link href={href} />}
       >
         {icon}
         <span>{label}</span>
-        {count === undefined ? null : (
-          <span className="text-muted-foreground ml-auto text-xs font-normal tabular-nums">
-            {count}
-          </span>
-        )}
       </SidebarMenuButton>
+      {count === undefined ? null : (
+        <SidebarMenuBadge>{count}</SidebarMenuBadge>
+      )}
     </SidebarMenuItem>
   );
 }
 
+/** shadcn's app sidebar: Sage's leaf and name, the pages, and the newest sweeps. The toggle hides it completely. */
 export function AppSidebar({
   gradeProgress,
   recentSweeps,
@@ -116,73 +93,74 @@ export function AppSidebar({
     isUnder(pathname, "/runs");
   return (
     <Sidebar collapsible="offcanvas">
-      <SidebarHeader className="px-3.5 pt-5">
-        <Link
-          className="flex items-center gap-2.5 rounded-lg px-2.5 py-1"
-          href="/"
-        >
-          <LeafLogo />
-          <span className="text-base font-bold tracking-[-0.01em]">
-            Sage evals
-          </span>
-        </Link>
+      <SidebarHeader>
+        <SidebarMenu>
+          <SidebarMenuItem>
+            <SidebarMenuButton render={<Link href="/" />} size="lg">
+              <span className="flex size-8 flex-none items-center justify-center">
+                <SageIcon className="size-5!" />
+              </span>
+              <span className="truncate text-base font-semibold tracking-[-0.01em]">
+                Sage evals
+              </span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        </SidebarMenu>
       </SidebarHeader>
-      <SidebarContent className="gap-5 px-3.5 pt-4">
-        <nav aria-label="Main">
-          <SidebarMenu className="gap-0.5">
-            <NavItem
-              active={onSweepsPage}
-              href="/"
-              icon={<TextAlignStartIcon aria-hidden="true" strokeWidth={1.8} />}
-              label="Sweeps"
-            />
-            <NavItem
-              active={isUnder(pathname, "/training")}
-              count={
-                trainingCount === undefined ? undefined : String(trainingCount)
-              }
-              href="/training"
-              icon={<DatabaseIcon aria-hidden="true" strokeWidth={1.8} />}
-              label="Training data"
-            />
-            <NavItem
-              active={isUnder(pathname, "/judge")}
-              href="/judge"
-              icon={<ScaleIcon aria-hidden="true" strokeWidth={1.8} />}
-              label="Judge trust"
-            />
-            {showGrading ? (
+      <SidebarContent>
+        <SidebarGroup>
+          <SidebarGroupContent>
+            <SidebarMenu aria-label="Main">
               <NavItem
-                active={isUnder(pathname, "/calibration")}
-                count={
-                  gradeProgress === undefined
-                    ? undefined
-                    : `${gradeProgress.done}/${gradeProgress.total}`
-                }
-                href="/calibration"
-                icon={<PencilIcon aria-hidden="true" strokeWidth={1.8} />}
-                label="Grade by hand"
+                active={onSweepsPage}
+                href="/"
+                icon={<TextAlignStartIcon aria-hidden="true" />}
+                label="Sweeps"
               />
-            ) : null}
-          </SidebarMenu>
-        </nav>
+              <NavItem
+                active={isUnder(pathname, "/training")}
+                count={
+                  trainingCount === undefined
+                    ? undefined
+                    : String(trainingCount)
+                }
+                href="/training"
+                icon={<DatabaseIcon aria-hidden="true" />}
+                label="Training data"
+              />
+              <NavItem
+                active={isUnder(pathname, "/judge")}
+                href="/judge"
+                icon={<ScaleIcon aria-hidden="true" />}
+                label="Judge trust"
+              />
+              {showGrading ? (
+                <NavItem
+                  active={isUnder(pathname, "/calibration")}
+                  count={
+                    gradeProgress === undefined
+                      ? undefined
+                      : `${gradeProgress.done}/${gradeProgress.total}`
+                  }
+                  href="/calibration"
+                  icon={<PencilIcon aria-hidden="true" />}
+                  label="Grade by hand"
+                />
+              ) : null}
+            </SidebarMenu>
+          </SidebarGroupContent>
+        </SidebarGroup>
         {recentSweeps.length > 0 ? (
-          <SidebarGroup className="p-0">
-            <SidebarGroupLabel className="text-faint h-auto px-2.5 pb-1.5 text-xs font-normal">
-              Recent sweeps
-            </SidebarGroupLabel>
+          <SidebarGroup>
+            <SidebarGroupLabel>Recent sweeps</SidebarGroupLabel>
             <SidebarGroupContent>
-              <SidebarMenu className="gap-0.5">
+              <SidebarMenu>
                 {recentSweeps.map((sweep) => {
                   const active = isUnder(pathname, sweep.href);
                   return (
                     <SidebarMenuItem key={sweep.id}>
                       <SidebarMenuButton
                         aria-current={active ? "page" : undefined}
-                        className={cn(
-                          navButtonClass,
-                          "data-active:border-sidebar-border data-active:bg-card border border-transparent"
-                        )}
                         isActive={active}
                         render={<Link href={sweep.href} />}
                       >
@@ -196,6 +174,7 @@ export function AppSidebar({
           </SidebarGroup>
         ) : null}
       </SidebarContent>
+      <SidebarRail />
     </Sidebar>
   );
 }

@@ -1,9 +1,8 @@
-import { InfoTip } from "@/components/info-tip";
-import { Meter } from "@/components/meter";
+import { RowChart } from "@/components/charts/row-chart";
 import { Panel } from "@/components/panel";
 import type { HardCheckCount } from "@/lib/reports/sweep-view.ts";
 
-/** How many setups of the sweep passed each hard check. */
+/** How many setups of the sweep passed each hard check. Hover a row for what the check means. */
 export function HardCheckSummary({
   counts,
 }: {
@@ -14,44 +13,43 @@ export function HardCheckSummary({
     <Panel
       className="flex-[2_1_340px]"
       tip={{
-        content: `Hard checks must pass. A setup fails one when a single reply breaks it, or when its speed or memory is over the limit. The bar shows how many of the ${total} ${total === 1 ? "setup" : "setups"} passed each one.`,
+        content: `Hard checks must pass. A setup fails one when a single reply breaks it, or when its speed or memory is over the limit. The bar shows how many of the ${total} ${total === 1 ? "setup" : "setups"} passed each one. Hover a row for what the check means.`,
         label: "About hard checks",
       }}
       title="What blocks setups"
     >
-      <div className="flex flex-col gap-3.5">
-        {counts.map((count) => (
-          <div key={count.id}>
-            <div className="mb-1.5 flex items-center justify-between gap-3 text-[13px]">
-              <span className="flex items-center">
-                {count.label}
-                <InfoTip label={`About ${count.label}`}>{count.help}</InfoTip>
-              </span>
-              <span className="text-muted-foreground tabular-nums">
-                <b className="text-foreground font-semibold">{count.passed}</b>{" "}
-                of {count.total} pass
-              </span>
-            </div>
-            <Meter
-              className="bg-fail-soft"
-              label={`${count.label}: ${count.passed} of ${count.total} setups pass`}
-              max={count.total}
-              size="lg"
-              tone="pass"
-              value={count.passed}
-            />
-          </div>
-        ))}
-        <div className="text-faint flex gap-4 text-xs">
-          <span className="inline-flex items-center gap-1.5">
-            <span className="bg-pass size-2.5 rounded-[3px]" />
-            Pass
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="bg-fail-soft size-2.5 rounded-[3px]" />
-            Fail
-          </span>
-        </div>
+      <RowChart
+        ariaLabel="How many setups passed each hard check"
+        barSize={10}
+        domain={[0, Math.max(1, total)]}
+        narrow={{ label: 132, right: 84, rightStrong: 22 }}
+        rowHeight={36}
+        rows={counts.map((count) => ({
+          key: count.id,
+          label: count.label,
+          mark: { color: "var(--pass)", kind: "bar", value: count.passed },
+          right: String(count.passed),
+          rightNote: `of ${count.total} pass`,
+          tip: {
+            lines: [
+              `${count.passed} of ${count.total} setups pass`,
+              count.help,
+            ],
+            title: count.label,
+          },
+        }))}
+        track="var(--fail-soft)"
+        wide={{ label: 170, right: 96, rightStrong: 24 }}
+      />
+      <div className="text-faint mt-2 flex gap-4 text-xs">
+        <span className="inline-flex items-center gap-1.5">
+          <span className="bg-pass size-2.5 rounded-[3px]" />
+          Pass
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="bg-fail-soft size-2.5 rounded-[3px]" />
+          Fail
+        </span>
       </div>
     </Panel>
   );

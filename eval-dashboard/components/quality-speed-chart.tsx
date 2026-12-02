@@ -117,7 +117,7 @@ function PointCard({ active, payload }: CardProps) {
     hardText = `Fails ${failed} hard ${failed === 1 ? "check" : "checks"}`;
   }
   return (
-    <div className="bg-foreground text-background w-[210px] rounded-lg px-3 py-2.5 text-xs leading-normal shadow-[0_8px_24px_rgba(24,32,27,0.2)]">
+    <div className="bg-foreground text-background w-[210px] rounded-lg px-3 py-2.5 text-xs leading-normal shadow-[0_8px_24px_rgba(0,0,0,0.2)]">
       <div className="text-[13px] font-semibold">
         #{point.rank} {point.model.length > 0 ? point.model : point.setupId}
       </div>

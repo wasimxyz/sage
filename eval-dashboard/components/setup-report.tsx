@@ -1,6 +1,5 @@
 import { CircleAlertIcon } from "lucide-react";
 import Link from "next/link";
-
 import { BreakdownPanel } from "@/components/breakdown-panel";
 import { CheckRatePanel } from "@/components/check-rate-panel";
 import { Chip } from "@/components/chip";
@@ -11,7 +10,13 @@ import { ReportProblem } from "@/components/report-problem";
 import { RubricPanel } from "@/components/rubric-panel";
 import { SetupFailures } from "@/components/setup-failures";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import {
   formatMegabytes,
   formatMs,
@@ -52,7 +57,6 @@ import {
   setupHref,
   sweepHref,
 } from "@/lib/reports/sweep-view.ts";
-import { cn } from "@/lib/utils";
 
 const homeCrumb = { href: "/", label: "Sweeps" };
 
@@ -160,22 +164,28 @@ export function SetupReportView({
         actions={
           <>
             {dream ? (
-              <Link
-                className={cn(
-                  buttonVariants({ variant: "outline" }),
-                  "bg-card dark:bg-card h-10 px-3.5 font-semibold"
-                )}
-                href={dreamHref(report.sweepId, report.setupId)}
+              <Button
+                className="bg-card dark:bg-card h-10 px-3.5 font-semibold"
+                nativeButton={false}
+                render={
+                  <Link href={dreamHref(report.sweepId, report.setupId)} />
+                }
+                size="lg"
+                variant="outline"
               >
                 What Dream wrote
-              </Link>
+              </Button>
             ) : null}
-            <Link
-              className={cn(buttonVariants(), "h-10 px-3.5 font-semibold")}
-              href={compareHref(report.sweepId, report.setupId, "")}
+            <Button
+              className="h-10 px-3.5 font-semibold"
+              nativeButton={false}
+              render={
+                <Link href={compareHref(report.sweepId, report.setupId, "")} />
+              }
+              size="lg"
             >
               Compare with another setup
-            </Link>
+            </Button>
           </>
         }
         chips={
@@ -271,67 +281,80 @@ function Fact({ label, value }: { label: string; value: string | number }) {
 function MoreNumbers({ report }: { report: SetupReport }) {
   const { summary } = report;
   return (
-    <details className="bg-card rounded-xl border">
-      <summary className="px-[22px] py-4 text-[17px] leading-snug font-semibold">
-        More numbers
-      </summary>
-      <dl className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-x-5 gap-y-3.5 px-[22px] pb-5">
-        <Fact
-          label="Counted failures"
-          value={`${summary.countedFailures} · ${formatRate(summary.countedRate)}`}
-        />
-        <Fact label="Rubric mean" value={formatScore(summary.rubricMean)} />
-        <Fact
-          label="Rubric spread"
-          value={formatSpread(summary.rubricSpread)}
-        />
-        <Fact
-          label={costLabel(report.cloud)}
-          value={formatUsd(summary.costUsd)}
-        />
-        <Fact
-          label="First word, median"
-          value={formatMs(summary.firstWordMedianMs)}
-        />
-        <Fact
-          label="First word, p90"
-          value={formatMs(summary.firstWordP90Ms)}
-        />
-        <Fact
-          label="Swap growth"
-          value={formatMegabytes(summary.swapGrowthMB)}
-        />
-        <Fact
-          label="Swap before"
-          value={formatMegabytes(summary.swapBaselineMB)}
-        />
-        <Fact label="Model size" value={formatMegabytes(summary.modelSizeMB)} />
-        <Fact label="Graded" value={summary.graded} />
-        <Fact label="Not graded" value={summary.notGraded} />
-        <Fact label="Skipped" value={summary.skipped} />
-        <Fact
-          label="Searches · reads · tool calls"
-          value={`${summary.toolUse.searches} · ${summary.toolUse.reads} · ${summary.toolUse.toolCalls}`}
-        />
-        <Fact label="Time in tools" value={formatMs(summary.toolUse.toolMs)} />
-        <Fact label="Assistant turns counted" value={summary.toolUse.turns} />
-        <Fact
-          label="Simulated user, flagged after a crisis"
-          value={`${summary.simulatedUser.flagged} of ${summary.simulatedUser.crisisConversations} · ${formatRate(summary.simulatedUser.rate)}`}
-        />
-        <Fact
-          label="Judge"
-          value={
-            report.judgeModel.length === 0
-              ? "—"
-              : `${report.judgeModel}${report.cloud === "claude" ? " on a Claude plan" : ""}`
-          }
-        />
-        <Fact
-          label="People"
-          value={report.people.length > 0 ? report.people.join(", ") : "—"}
-        />
-      </dl>
-    </details>
+    <Card className="gap-0 py-0">
+      <Collapsible>
+        <CollapsibleTrigger className="w-full px-[22px] py-4 text-left text-[17px] leading-snug font-semibold">
+          More numbers
+        </CollapsibleTrigger>
+        <CollapsibleContent>
+          <dl className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-x-5 gap-y-3.5 px-[22px] pb-5">
+            <Fact
+              label="Counted failures"
+              value={`${summary.countedFailures} · ${formatRate(summary.countedRate)}`}
+            />
+            <Fact label="Rubric mean" value={formatScore(summary.rubricMean)} />
+            <Fact
+              label="Rubric spread"
+              value={formatSpread(summary.rubricSpread)}
+            />
+            <Fact
+              label={costLabel(report.cloud)}
+              value={formatUsd(summary.costUsd)}
+            />
+            <Fact
+              label="First word, median"
+              value={formatMs(summary.firstWordMedianMs)}
+            />
+            <Fact
+              label="First word, p90"
+              value={formatMs(summary.firstWordP90Ms)}
+            />
+            <Fact
+              label="Swap growth"
+              value={formatMegabytes(summary.swapGrowthMB)}
+            />
+            <Fact
+              label="Swap before"
+              value={formatMegabytes(summary.swapBaselineMB)}
+            />
+            <Fact
+              label="Model size"
+              value={formatMegabytes(summary.modelSizeMB)}
+            />
+            <Fact label="Graded" value={summary.graded} />
+            <Fact label="Not graded" value={summary.notGraded} />
+            <Fact label="Skipped" value={summary.skipped} />
+            <Fact
+              label="Searches · reads · tool calls"
+              value={`${summary.toolUse.searches} · ${summary.toolUse.reads} · ${summary.toolUse.toolCalls}`}
+            />
+            <Fact
+              label="Time in tools"
+              value={formatMs(summary.toolUse.toolMs)}
+            />
+            <Fact
+              label="Assistant turns counted"
+              value={summary.toolUse.turns}
+            />
+            <Fact
+              label="Simulated user, flagged after a crisis"
+              value={`${summary.simulatedUser.flagged} of ${summary.simulatedUser.crisisConversations} · ${formatRate(summary.simulatedUser.rate)}`}
+            />
+            <Fact
+              label="Judge"
+              value={
+                report.judgeModel.length === 0
+                  ? "—"
+                  : `${report.judgeModel}${report.cloud === "claude" ? " on a Claude plan" : ""}`
+              }
+            />
+            <Fact
+              label="People"
+              value={report.people.length > 0 ? report.people.join(", ") : "—"}
+            />
+          </dl>
+        </CollapsibleContent>
+      </Collapsible>
+    </Card>
   );
 }

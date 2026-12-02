@@ -1,7 +1,8 @@
 import { TriangleAlertIcon } from "lucide-react";
-
+import { RowChart } from "@/components/charts/row-chart";
 import { InfoTip } from "@/components/info-tip";
 import { Panel } from "@/components/panel";
+import { Card } from "@/components/ui/card";
 import { expectLabel } from "@/lib/reports/item-view.ts";
 import {
   type CoverageRow,
@@ -18,7 +19,7 @@ const badTip =
 const overlapTip =
   "Every marked reply comes from a made-up person in the eval set. A model trained on them and then graded on the same people looks better than it is. Hold some people out when you export, and grade the next sweep on only those people.";
 
-function Card({
+function StatCard({
   children,
   label,
   swatch,
@@ -32,7 +33,7 @@ function Card({
   tipLabel: string;
 }) {
   return (
-    <div className="bg-card min-w-0 rounded-xl border px-4 py-3.5">
+    <Card className="min-w-0 gap-0 px-4 py-3.5">
       <div className="text-muted-foreground flex items-center gap-2 text-xs">
         <span
           aria-hidden="true"
@@ -46,7 +47,7 @@ function Card({
       <div className="text-[28px] leading-tight font-medium tabular-nums">
         {children}
       </div>
-    </div>
+    </Card>
   );
 }
 
@@ -57,31 +58,31 @@ export function StatCards({ counts }: { counts: MarkCounts }) {
       aria-label="Marks by type"
       className="grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-3"
     >
-      <Card
+      <StatCard
         label="Good examples"
         swatch="bg-series-3"
         tip={goodTip}
         tipLabel="About good examples"
       >
         {counts.good}
-      </Card>
-      <Card
+      </StatCard>
+      <StatCard
         label="Pairs"
         swatch="bg-series-1"
         tip={pairTip}
         tipLabel="About pairs"
       >
         {counts.pair}
-      </Card>
-      <Card
+      </StatCard>
+      <StatCard
         label="Bad examples"
         swatch="bg-series-2"
         tip={badTip}
         tipLabel="About bad examples"
       >
         {counts.bad}
-      </Card>
-      <div className="bg-warn-soft border-warn-line text-warn min-w-0 rounded-xl border px-4 py-3.5">
+      </StatCard>
+      <Card className="bg-warn-soft ring-warn-line text-warn min-w-0 gap-0 px-4 py-3.5">
         <div className="flex items-center gap-2 text-xs font-semibold">
           <TriangleAlertIcon aria-hidden="true" className="size-3.5" />
           Overlaps the eval set
@@ -94,7 +95,7 @@ export function StatCards({ counts }: { counts: MarkCounts }) {
           <span className="text-[13px] font-normal">of {counts.total}</span>
         </div>
         <div className="text-xs">Hold some people out below</div>
-      </div>
+      </Card>
     </section>
   );
 }
@@ -123,10 +124,6 @@ function Legend() {
   );
 }
 
-function share(count: number, max: number): number {
-  return max === 0 ? 0 : (count / max) * 100;
-}
-
 /** Examples for each kind of message, as stacked bars, and a warning for each kind with under three. */
 export function CoveragePanel({ rows }: { rows: readonly CoverageRow[] }) {
   const max = Math.max(1, ...rows.map((row) => row.total));
@@ -144,34 +141,35 @@ export function CoveragePanel({ rows }: { rows: readonly CoverageRow[] }) {
           the kinds of message they answer show here.
         </p>
       ) : (
-        <div>
-          {rows.map((row) => (
-            <div
-              className="grid h-[30px] grid-cols-[96px_minmax(0,1fr)_32px] items-center gap-3 text-[13px] sm:grid-cols-[110px_minmax(0,1fr)_36px]"
-              key={row.expect}
-              title={`${expectLabel(row.expect)}: ${row.good} good, ${row.pair} pairs, ${row.bad} bad`}
-            >
-              <span className="truncate">{expectLabel(row.expect)}</span>
-              <span aria-hidden="true" className="flex h-3.5 gap-0.5">
-                <span
-                  className="bg-series-3 rounded-l-[3px]"
-                  style={{ width: `${share(row.good, max)}%` }}
-                />
-                <span
-                  className="bg-series-1"
-                  style={{ width: `${share(row.pair, max)}%` }}
-                />
-                <span
-                  className="bg-series-2 rounded-r-[3px]"
-                  style={{ width: `${share(row.bad, max)}%` }}
-                />
-              </span>
-              <span className="text-right font-semibold tabular-nums">
-                {row.total}
-              </span>
-            </div>
-          ))}
-        </div>
+        <RowChart
+          ariaLabel="How many good examples, pairs, and bad examples each kind of message has"
+          domain={[0, Math.max(1, max)]}
+          narrow={{ label: 96, right: 40, rightStrong: 36 }}
+          rowHeight={30}
+          rows={rows.map((row) => ({
+            key: row.expect,
+            label: expectLabel(row.expect),
+            mark: {
+              kind: "stack",
+              parts: [
+                { color: "var(--series-3)", key: "good", value: row.good },
+                { color: "var(--series-1)", key: "pair", value: row.pair },
+                { color: "var(--series-2)", key: "bad", value: row.bad },
+              ],
+            },
+            right: String(row.total),
+            tip: {
+              lines: [
+                `${row.good} good`,
+                `${row.pair} ${row.pair === 1 ? "pair" : "pairs"}`,
+                `${row.bad} bad`,
+              ],
+              title: expectLabel(row.expect),
+            },
+          }))}
+          track="transparent"
+          wide={{ label: 110, right: 40, rightStrong: 36 }}
+        />
       )}
       {warnings.length === 0 ? null : (
         <ul className="text-warn mt-2 flex flex-col gap-1 text-xs">

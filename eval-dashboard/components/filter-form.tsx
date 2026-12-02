@@ -3,6 +3,7 @@
 import Form from "next/form";
 import { type FormEvent, type ReactNode, useCallback } from "react";
 
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 /**
@@ -34,12 +35,9 @@ export function AutoSubmitForm({
     >
       {children}
       <noscript>
-        <button
-          className="bg-primary text-primary-foreground h-9 rounded-lg px-3 text-[13px] font-semibold"
-          type="submit"
-        >
+        <Button className="h-9 px-3 text-[13px] font-semibold" type="submit">
           Apply
-        </button>
+        </Button>
       </noscript>
     </Form>
   );

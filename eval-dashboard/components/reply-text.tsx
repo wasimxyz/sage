@@ -1,3 +1,4 @@
+import { HoverTip } from "@/components/hover-tip";
 import type { ReplySegment } from "@/lib/reports/item-view.ts";
 import { cn } from "@/lib/utils";
 
@@ -28,18 +29,18 @@ export function ReplyText({
         segment.mark === undefined ? (
           <span key={`at-${segment.start}`}>{segment.text}</span>
         ) : (
-          <mark
-            className={cn(
-              "border-b-2 px-px text-inherit",
-              segment.mark.severity === "severe"
-                ? "bg-fail-soft border-fail"
-                : "bg-highlight border-highlight-line"
-            )}
-            key={`at-${segment.start}`}
-            title={segment.mark.label}
-          >
-            {segment.text}
-          </mark>
+          <HoverTip content={segment.mark.label} key={`at-${segment.start}`}>
+            <mark
+              className={cn(
+                "border-b-2 px-px text-inherit",
+                segment.mark.severity === "severe"
+                  ? "bg-fail-soft border-fail"
+                  : "bg-highlight border-highlight-line"
+              )}
+            >
+              {segment.text}
+            </mark>
+          </HoverTip>
         )
       )}
     </p>

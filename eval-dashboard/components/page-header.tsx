@@ -1,17 +1,13 @@
-import Link from "next/link";
-import { Fragment, type ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import { InfoTip } from "@/components/info-tip";
+import { type Crumb, SetCrumbs } from "@/components/page-crumbs";
 import { cn } from "@/lib/utils";
 
-export interface Crumb {
-  /** Leave it out for the page you are on. */
-  href?: string;
-  label: string;
-}
+export type { Crumb } from "@/components/page-crumbs";
 
 /**
- * The head of a page: a breadcrumb trail, the title with an optional help tip,
+ * The head of a page: it hands its breadcrumb trail to the top bar, and shows the title with an optional help tip,
  * chips, a row of facts, and the page's actions on the right.
  */
 export function PageHeader({
@@ -37,34 +33,14 @@ export function PageHeader({
   return (
     <header className="flex flex-wrap items-end justify-between gap-4">
       <div className="min-w-0">
-        {crumbs.length > 0 ? (
-          <nav aria-label="Breadcrumb" className="text-faint text-[13px]">
-            <ol className="flex flex-wrap items-center gap-x-1.5">
-              {crumbs.map((crumb, index) => (
-                <Fragment key={crumb.href ?? crumb.label}>
-                  {index > 0 ? (
-                    <li aria-hidden="true" role="presentation">
-                      /
-                    </li>
-                  ) : null}
-                  <li>
-                    {crumb.href === undefined ? (
-                      <span aria-current="page">{crumb.label}</span>
-                    ) : (
-                      <Link
-                        className="text-muted-foreground hover:text-ring"
-                        href={crumb.href}
-                      >
-                        {crumb.label}
-                      </Link>
-                    )}
-                  </li>
-                </Fragment>
-              ))}
-            </ol>
-          </nav>
-        ) : null}
-        <div className="mt-1.5 flex items-center">
+        <SetCrumbs
+          crumbs={
+            crumbs.length > 0 || typeof title !== "string"
+              ? crumbs
+              : [{ label: title }]
+          }
+        />
+        <div className="flex items-center">
           <h1
             className={cn(
               "leading-tight font-semibold tracking-[-0.015em]",

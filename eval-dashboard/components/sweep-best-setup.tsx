@@ -3,7 +3,7 @@ import Link from "next/link";
 
 import { Chip } from "@/components/chip";
 import { InfoTip } from "@/components/info-tip";
-import { buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { checkLabel } from "@/lib/reports/check-info.ts";
 import {
   formatMegabytes,
@@ -153,23 +153,29 @@ export function BestSetupPanel({
       )}
       <div className="flex flex-wrap gap-2">
         {readable ? (
-          <Link
-            className={cn(buttonVariants(), "h-10 px-3.5 font-semibold")}
-            href={setupHref(sweepId, entry.setupId)}
+          <Button
+            className="h-10 px-3.5 font-semibold"
+            nativeButton={false}
+            render={<Link href={setupHref(sweepId, entry.setupId)} />}
+            size="lg"
           >
             Open setup
-          </Link>
+          </Button>
         ) : null}
         {second !== undefined && readable && second.state === "ok" ? (
-          <Link
-            className={cn(
-              buttonVariants({ variant: "outline" }),
-              "bg-card dark:bg-card h-10 px-3.5 font-semibold"
-            )}
-            href={compareHref(sweepId, entry.setupId, second.entry.setupId)}
+          <Button
+            className="bg-card dark:bg-card h-10 px-3.5 font-semibold"
+            nativeButton={false}
+            render={
+              <Link
+                href={compareHref(sweepId, entry.setupId, second.entry.setupId)}
+              />
+            }
+            size="lg"
+            variant="outline"
           >
             Compare with #2
-          </Link>
+          </Button>
         ) : null}
       </div>
     </section>

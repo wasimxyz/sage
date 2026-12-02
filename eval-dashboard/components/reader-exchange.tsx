@@ -2,6 +2,12 @@ import { Chip } from "@/components/chip";
 import { GradeList } from "@/components/grade-list";
 import { InfoTip } from "@/components/info-tip";
 import { hasMarks, ReplyText } from "@/components/reply-text";
+import { Card } from "@/components/ui/card";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import { WhatSageDid } from "@/components/what-sage-did";
 import { detailsOfTurn, whatSageDid } from "@/lib/reports/details-view.ts";
 import {
@@ -50,8 +56,11 @@ function ReplyGrades({
   }
   const failed = gradeView(rows).failed.length;
   return (
-    <details className="border-border rounded-lg border" open={failed > 0}>
-      <summary className="flex items-center gap-2 px-3 py-2 text-[13px] font-semibold">
+    <Collapsible
+      className="border-border rounded-lg border"
+      defaultOpen={failed > 0}
+    >
+      <CollapsibleTrigger className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] font-semibold">
         Grades for this reply
         {failed > 0 ? (
           <Chip tone="fail">{failed} failed</Chip>
@@ -60,11 +69,13 @@ function ReplyGrades({
             No check failed
           </span>
         )}
-      </summary>
-      <div className="border-border border-t px-3 py-3">
-        <GradeList journalErrors={turn.journalErrors} rows={rows} />
-      </div>
-    </details>
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <div className="border-border border-t px-3 py-3">
+          <GradeList journalErrors={turn.journalErrors} rows={rows} />
+        </div>
+      </CollapsibleContent>
+    </Collapsible>
   );
 }
 
@@ -139,7 +150,10 @@ export function ReaderExchange({
   const badges = exchangeBadges(item, exchange);
   const notes = exchangeNotes(item, exchange);
   return (
-    <section className="bg-card flex flex-col gap-[18px] rounded-[14px] border px-4 py-[22px] sm:px-6">
+    <Card
+      className="flex flex-col gap-[18px] px-4 py-[22px] sm:px-6"
+      role="region"
+    >
       {multi || badges.length > 0 ? (
         <div className="flex flex-wrap items-center gap-2">
           {multi ? (
@@ -188,6 +202,6 @@ export function ReaderExchange({
           ))}
         </ul>
       ) : null}
-    </section>
+    </Card>
   );
 }

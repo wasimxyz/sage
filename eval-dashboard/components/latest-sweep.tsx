@@ -1,12 +1,11 @@
 import Link from "next/link";
-
 import { Panel } from "@/components/panel";
-import { buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
 import { formatHours, formatRate, formatScore } from "@/lib/reports/format.ts";
 import { sweepHeadline, topSetupParts } from "@/lib/reports/overview-view.ts";
 import type { SweepListItem } from "@/lib/reports/sweep-types.ts";
 import { sweepHref } from "@/lib/reports/sweep-view.ts";
-import { cn } from "@/lib/utils";
 
 function Stat({
   children,
@@ -36,10 +35,7 @@ export function LatestSweep({
   const { outcome } = item;
   if (outcome.kind !== "ok") {
     return (
-      <section
-        aria-label="Latest sweep"
-        className="bg-card rounded-xl border px-6 py-5"
-      >
+      <Card aria-label="Latest sweep" className="gap-0 px-6 py-5" role="region">
         <div className="text-muted-foreground text-[13px]">Latest sweep</div>
         <Link
           className="hover:text-ring mt-0.5 block text-[22px] font-semibold tracking-[-0.01em]"
@@ -53,7 +49,7 @@ export function LatestSweep({
             : "Could not read this sweep. "}
           {outcome.message}
         </p>
-      </section>
+      </Card>
     );
   }
   const headline = sweepHeadline(outcome.value);
@@ -65,9 +61,10 @@ export function LatestSweep({
       : `, finished in ${formatHours(headline.hours)}`;
   }
   return (
-    <section
+    <Card
       aria-label="Latest sweep"
-      className="bg-card flex flex-wrap items-center gap-x-10 gap-y-5 rounded-xl border px-6 py-5"
+      className="flex flex-row flex-wrap items-center gap-x-10 gap-y-5 px-6 py-5"
+      role="region"
     >
       <div className="min-w-0 flex-[1_1_280px]">
         <div className="text-muted-foreground text-[13px]">Latest sweep</div>
@@ -110,13 +107,15 @@ export function LatestSweep({
         </Stat>
         <Stat label="Best rubric mean">{formatScore(headline.bestRubric)}</Stat>
       </div>
-      <Link
-        className={cn(buttonVariants(), "h-10 px-4 font-semibold")}
-        href={sweepHref(item.id)}
+      <Button
+        className="h-10 px-4 font-semibold"
+        nativeButton={false}
+        render={<Link href={sweepHref(item.id)} />}
+        size="lg"
       >
         Open ranking
-      </Link>
-    </section>
+      </Button>
+    </Card>
   );
 }
 

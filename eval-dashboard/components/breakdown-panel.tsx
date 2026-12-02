@@ -1,3 +1,4 @@
+import { DataTable, TBody, Td, THead, Th, Tr } from "@/components/data-table";
 import { Meter } from "@/components/meter";
 import { Panel } from "@/components/panel";
 import { formatScore } from "@/lib/reports/format.ts";
@@ -56,35 +57,37 @@ export function BreakdownPanel({
           This report has nothing to group.
         </p>
       ) : (
-        <table className="w-full table-fixed border-collapse text-[13px]">
-          <thead>
-            <tr className="text-faint border-line border-b text-xs">
-              <th className={cn(firstCol, "pb-1.5 text-left font-normal")}>
+        <DataTable className="table-fixed" minWidth={0}>
+          <THead>
+            <Tr className="hover:bg-transparent">
+              <Th className={cn(firstCol, "text-faint font-normal")}>
                 {firstLabel}
-              </th>
-              <th className={cn(countCol, "pb-1.5 text-right font-normal")}>
+              </Th>
+              <Th className={cn(countCol, "text-faint text-right font-normal")}>
                 {countLabel}
-              </th>
-              <th className="pb-1.5 pl-3 text-left font-normal">Rubric mean</th>
-              <th className={cn(failureCol, "pb-1.5 text-right font-normal")}>
+              </Th>
+              <Th className="text-faint pl-3 font-normal">Rubric mean</Th>
+              <Th
+                className={cn(failureCol, "text-faint text-right font-normal")}
+              >
                 Failures
-              </th>
-            </tr>
-          </thead>
-          <tbody>
+              </Th>
+            </Tr>
+          </THead>
+          <TBody>
             {rows.map((row) => (
-              <tr className="h-[30px]" key={row.key}>
-                <th
-                  className="truncate text-left font-normal"
+              <Tr className="border-0" key={row.key}>
+                <Th
+                  className="text-foreground truncate py-1.5 text-[13px] font-normal"
                   scope="row"
                   title={row.label}
                 >
                   {row.label}
-                </th>
-                <td className="text-muted-foreground text-right tabular-nums">
+                </Th>
+                <Td className="text-muted-foreground py-1.5 text-right tabular-nums">
                   {row.n}
-                </td>
-                <td className="pl-3">
+                </Td>
+                <Td className="py-1.5 pl-3">
                   {row.rubricMean === null ? (
                     <span className="text-faint">none</span>
                   ) : (
@@ -98,19 +101,19 @@ export function BreakdownPanel({
                       </span>
                     </span>
                   )}
-                </td>
-                <td
+                </Td>
+                <Td
                   className={cn(
-                    "text-right tabular-nums",
+                    "py-1.5 text-right tabular-nums",
                     marked.has(row.key) && "text-fail font-bold"
                   )}
                 >
                   {row.failures}
-                </td>
-              </tr>
+                </Td>
+              </Tr>
             ))}
-          </tbody>
-        </table>
+          </TBody>
+        </DataTable>
       )}
       {note === undefined ? null : (
         <p className="text-muted-foreground mt-1.5 text-xs">{note}</p>

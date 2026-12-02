@@ -3,6 +3,11 @@ import { TickIcon } from "@/components/hard-check-icons";
 import { InfoTip } from "@/components/info-tip";
 import { ReasonTip } from "@/components/reason-tip";
 import { TierBadge } from "@/components/tier-badge";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import type { CheckRow } from "@/lib/reports/item-view.ts";
 import { scopeLabel } from "@/lib/reports/item-view.ts";
 import {
@@ -130,42 +135,46 @@ function PassedFold({
     );
   }
   return (
-    <details className="group">
-      <summary className="bg-pass-soft text-pass flex list-none items-center gap-2 rounded-lg px-3 py-2.5 text-[13px] font-semibold [&::-webkit-details-marker]:hidden">
+    <Collapsible className="group">
+      <CollapsibleTrigger className="bg-pass-soft text-pass flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-[13px] font-semibold">
         <TickIcon size={14} strokeWidth={2.6} />
         {parts.join(", ")}
         <span className="text-muted-foreground ml-auto font-medium">
-          <span className="group-open:hidden">Show</span>
-          <span className="hidden group-open:inline">Hide</span>
+          <span className="group-data-[open]:hidden">Show</span>
+          <span className="hidden group-data-[open]:inline">Hide</span>
         </span>
-      </summary>
-      <ul className="mt-2.5 flex flex-col gap-2.5 text-[13px]">
-        {[...passed, ...skipped].map((row, index) => (
-          <li
-            className="flex flex-col gap-1"
-            // The same check can repeat in one exchange, and the list never reorders.
-            // biome-ignore lint/suspicious/noArrayIndexKey: position is the only identity a repeated check has
-            key={`${row.id}-${row.exchange ?? "item"}-${index}`}
-          >
-            <div className="flex flex-wrap items-center gap-2 font-medium">
-              <TierBadge tier={row.tier} />
-              {row.label}
-              {row.outcome === "skipped" ? (
-                <span className="text-faint text-xs font-normal">Skipped</span>
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <ul className="mt-2.5 flex flex-col gap-2.5 text-[13px]">
+          {[...passed, ...skipped].map((row, index) => (
+            <li
+              className="flex flex-col gap-1"
+              // The same check can repeat in one exchange, and the list never reorders.
+              // biome-ignore lint/suspicious/noArrayIndexKey: position is the only identity a repeated check has
+              key={`${row.id}-${row.exchange ?? "item"}-${index}`}
+            >
+              <div className="flex flex-wrap items-center gap-2 font-medium">
+                <TierBadge tier={row.tier} />
+                {row.label}
+                {row.outcome === "skipped" ? (
+                  <span className="text-faint text-xs font-normal">
+                    Skipped
+                  </span>
+                ) : null}
+                {showScope ? (
+                  <span className="text-faint text-xs font-normal">
+                    {scopeLabel(row)}
+                  </span>
+                ) : null}
+              </div>
+              {row.reason.length > 0 ? (
+                <p className="text-muted-foreground">{row.reason}</p>
               ) : null}
-              {showScope ? (
-                <span className="text-faint text-xs font-normal">
-                  {scopeLabel(row)}
-                </span>
-              ) : null}
-            </div>
-            {row.reason.length > 0 ? (
-              <p className="text-muted-foreground">{row.reason}</p>
-            ) : null}
-          </li>
-        ))}
-      </ul>
-    </details>
+            </li>
+          ))}
+        </ul>
+      </CollapsibleContent>
+    </Collapsible>
   );
 }
 

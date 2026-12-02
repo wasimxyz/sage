@@ -6,6 +6,14 @@ import { FailuresList, parseFailureFilter } from "@/components/failures-list";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { infraFailureCount } from "@/lib/reports/assemble.ts";
 import { formatClock, formatDuration, passRate } from "@/lib/reports/format.ts";
 import type { EvalReport } from "@/lib/reports/types.ts";
@@ -181,32 +189,34 @@ function FixtureTable({ report }: { report: EvalReport }) {
   return (
     <>
       <div className="overflow-x-auto">
-        <table className="w-full caption-bottom text-sm">
-          <thead>
-            <tr className="border-b">
-              <th className="text-muted-foreground h-10 px-2 text-left font-medium">
+        <Table className="w-full caption-bottom text-sm">
+          <TableHeader>
+            <TableRow className="border-b">
+              <TableHead className="text-muted-foreground h-10 px-2 text-left font-medium">
                 Scenario
-              </th>
-              <th className="text-muted-foreground h-10 px-2 text-left font-medium">
+              </TableHead>
+              <TableHead className="text-muted-foreground h-10 px-2 text-left font-medium">
                 Type
-              </th>
-              <th className="text-muted-foreground h-10 px-2 text-left font-medium">
+              </TableHead>
+              <TableHead className="text-muted-foreground h-10 px-2 text-left font-medium">
                 Entries
-              </th>
-              <th className="text-muted-foreground h-10 px-2 text-left font-medium">
+              </TableHead>
+              <TableHead className="text-muted-foreground h-10 px-2 text-left font-medium">
                 Matched to a failing prompt
-              </th>
-            </tr>
-          </thead>
-          <tbody>
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
             {report.scenarios.map((scenario) => (
-              <tr className="border-b" key={scenario.id}>
-                <td className="p-2 font-mono font-medium">{scenario.id}</td>
-                <td className="p-2">
+              <TableRow className="border-b" key={scenario.id}>
+                <TableCell className="p-2 font-mono font-medium">
+                  {scenario.id}
+                </TableCell>
+                <TableCell className="p-2">
                   <Badge variant="outline">{scenario.kind}</Badge>
-                </td>
-                <td className="p-2">{scenario.entries}</td>
-                <td className="text-muted-foreground p-2">
+                </TableCell>
+                <TableCell className="p-2">{scenario.entries}</TableCell>
+                <TableCell className="text-muted-foreground p-2">
                   {scenario.matchedPrompts.length > 0 ? (
                     <div className="flex flex-col gap-1">
                       {scenario.matchedPrompts.map((prompt) => (
@@ -218,11 +228,11 @@ function FixtureTable({ report }: { report: EvalReport }) {
                       no failing prompt matched this theme
                     </span>
                   )}
-                </td>
-              </tr>
+                </TableCell>
+              </TableRow>
             ))}
-          </tbody>
-        </table>
+          </TableBody>
+        </Table>
       </div>
       {report.unmatchedPrompts.length > 0 ? (
         <p className="text-muted-foreground text-xs">

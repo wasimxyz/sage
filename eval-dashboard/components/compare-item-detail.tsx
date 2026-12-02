@@ -5,6 +5,12 @@ import {
 } from "@/components/compare-pair-controls";
 import { GradeList } from "@/components/grade-list";
 import { ReplyText } from "@/components/reply-text";
+import { Card } from "@/components/ui/card";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import {
   type ComparedItem,
   type ItemOutcome,
@@ -93,14 +99,16 @@ function Replies({ item }: { item: ReportItem }) {
     );
   }
   return (
-    <details className="border-border rounded-lg border">
-      <summary className="text-muted-foreground px-3 py-2 text-xs font-medium">
+    <Collapsible className="border-border rounded-lg border">
+      <CollapsibleTrigger className="text-muted-foreground w-full px-3 py-2 text-left text-xs font-medium">
         Conversation, {exchangeCount(turns)} exchanges
-      </summary>
-      <div className="border-border flex flex-col gap-3 border-t px-3 py-3">
-        {body(turns, true)}
-      </div>
-    </details>
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <div className="border-border flex flex-col gap-3 border-t px-3 py-3">
+          {body(turns, true)}
+        </div>
+      </CollapsibleContent>
+    </Collapsible>
   );
 }
 
@@ -170,7 +178,7 @@ export function CompareItemDetail({
   const message = source === undefined ? undefined : firstUserMessage(source);
   const prefer = preferredSide(outcome);
   return (
-    <div className="border-border mx-[22px] mb-3 overflow-hidden rounded-xl border">
+    <Card className="mx-[22px] mb-3 gap-0 overflow-hidden py-0">
       <div className="bg-sidebar border-border flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 border-b px-4 py-3">
         <span className="text-[13px]">
           <b className="font-semibold">{pair.itemId.split("/").at(-1)}</b>
@@ -216,6 +224,6 @@ export function CompareItemDetail({
           </Link>
         )}
       </div>
-    </div>
+    </Card>
   );
 }

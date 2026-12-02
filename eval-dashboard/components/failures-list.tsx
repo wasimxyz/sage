@@ -7,6 +7,12 @@ import {
 } from "@/components/judge-detail";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import {
   Empty,
   EmptyDescription,
@@ -130,39 +136,46 @@ function NoFailuresInCategory() {
 function FailureRow({ failure }: { failure: FailureRecord }) {
   const typeLabel = failureTypeLabel[failure.type] ?? failure.type;
   return (
-    <details className="bg-card rounded-lg border">
-      <summary className="grid w-full list-none grid-cols-1 gap-2 px-4 py-3 text-left text-sm md:grid-cols-[7rem_7rem_1fr_4rem] md:items-center [&::-webkit-details-marker]:hidden">
-        <span className="font-mono font-medium">{failure.id}</span>
-        <Badge
-          variant={failure.type === "call_failed" ? "destructive" : "outline"}
-        >
-          {typeLabel}
-        </Badge>
-        <span className="text-muted-foreground truncate">
-          {failure.message}
-        </span>
-        <span className="text-muted-foreground font-mono md:text-right">
-          {formatTime(failure.time)}
-        </span>
-      </summary>
-      <div className="flex flex-col gap-3 border-t px-4 py-3 text-sm">
-        <FailureBody failure={failure} />
-        {failure.badges.length > 0 ? (
-          <div className="flex flex-wrap gap-2">
-            {failure.badges.map((badge) => (
-              <Badge
-                key={badge.label}
-                variant={badge.passed ? "secondary" : "destructive"}
-              >
-                {badge.label}
-                {badge.score === undefined ? "" : ` · ${badge.score}`}
-                <span className="text-muted-foreground"> {badge.severity}</span>
-              </Badge>
-            ))}
+    <Card className="gap-0 rounded-lg py-0">
+      <Collapsible>
+        <CollapsibleTrigger className="grid w-full grid-cols-1 gap-2 px-4 py-3 text-left text-sm md:grid-cols-[7rem_7rem_1fr_4rem] md:items-center">
+          <span className="font-mono font-medium">{failure.id}</span>
+          <Badge
+            variant={failure.type === "call_failed" ? "destructive" : "outline"}
+          >
+            {typeLabel}
+          </Badge>
+          <span className="text-muted-foreground truncate">
+            {failure.message}
+          </span>
+          <span className="text-muted-foreground font-mono md:text-right">
+            {formatTime(failure.time)}
+          </span>
+        </CollapsibleTrigger>
+        <CollapsibleContent>
+          <div className="flex flex-col gap-3 border-t px-4 py-3 text-sm">
+            <FailureBody failure={failure} />
+            {failure.badges.length > 0 ? (
+              <div className="flex flex-wrap gap-2">
+                {failure.badges.map((badge) => (
+                  <Badge
+                    key={badge.label}
+                    variant={badge.passed ? "secondary" : "destructive"}
+                  >
+                    {badge.label}
+                    {badge.score === undefined ? "" : ` · ${badge.score}`}
+                    <span className="text-muted-foreground">
+                      {" "}
+                      {badge.severity}
+                    </span>
+                  </Badge>
+                ))}
+              </div>
+            ) : null}
           </div>
-        ) : null}
-      </div>
-    </details>
+        </CollapsibleContent>
+      </Collapsible>
+    </Card>
   );
 }
 

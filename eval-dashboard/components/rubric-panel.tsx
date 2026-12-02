@@ -1,5 +1,4 @@
-import { Dumbbell } from "@/components/dumbbell";
-import { InfoTip } from "@/components/info-tip";
+import { type ChartRow, RowChart } from "@/components/charts/row-chart";
 import { Panel } from "@/components/panel";
 import { formatScore } from "@/lib/reports/format.ts";
 import {
@@ -12,30 +11,55 @@ function tickText(value: number): string {
   return String(Number(value.toFixed(3)));
 }
 
-function Row({ domain, row }: { domain: RubricDomain; row: RubricVersus }) {
+function chartRow(row: RubricVersus): ChartRow {
+  const lines = [
+    row.mean === null ? "No score" : `This setup ${formatScore(row.mean)}`,
+  ];
+  if (row.other !== null) {
+    lines.push(`Compared with ${formatScore(row.other)}`);
+  }
+  if (row.hint.length > 0) {
+    lines.push(row.hint);
+  }
+  return {
+    key: row.id,
+    label: row.label,
+    mark: {
+      a: row.other,
+      b: row.mean,
+      dotColor: "var(--series-1)",
+      kind: "dumbbell",
+      lineColor: "var(--input)",
+    },
+    right: row.mean === null ? "—" : formatScore(row.mean),
+    tip: { lines, title: row.label },
+  };
+}
+
+function Rows({
+  domain,
+  rows,
+  withTicks,
+}: {
+  domain: RubricDomain;
+  rows: readonly RubricVersus[];
+  withTicks: boolean;
+}) {
   return (
-    <div className="grid h-8 grid-cols-[minmax(0,150px)_minmax(0,1fr)_40px] items-center gap-2.5 text-[13px] sm:grid-cols-[162px_minmax(0,1fr)_40px]">
-      <span className="flex items-center">
-        <span className="truncate">{row.label}</span>
-        {row.hint.length > 0 ? (
-          <InfoTip label={`About ${row.label}`}>{row.hint}</InfoTip>
-        ) : null}
-      </span>
-      {row.mean === null ? (
-        <span className="text-faint text-xs">No score</span>
-      ) : (
-        <Dumbbell
-          dot={row.mean}
-          label={`${row.label}: ${formatScore(row.mean)}${row.other === null ? "" : `, compared with ${formatScore(row.other)}`}`}
-          max={domain.max}
-          min={domain.min}
-          ring={row.other}
-        />
-      )}
-      <span className="text-right font-semibold tabular-nums">
-        {formatScore(row.mean)}
-      </span>
-    </div>
+    <RowChart
+      ariaLabel="This setup's mean for each rubric item, against another setup's"
+      domain={[domain.min, domain.max]}
+      narrow={{ label: 132, right: 44, rightStrong: 40 }}
+      rowHeight={32}
+      rows={rows.map(chartRow)}
+      ticks={
+        withTicks
+          ? domain.ticks.map((value) => ({ label: tickText(value), value }))
+          : undefined
+      }
+      track="transparent"
+      wide={{ label: 162, right: 48, rightStrong: 44 }}
+    />
   );
 }
 
@@ -84,7 +108,7 @@ export function RubricPanel({
       className="flex-[2_1_340px]"
       right={<Legend against={against} />}
       tip={{
-        content: `The judge scores each reply from 1 to 5 on nine things, and each conversation on three more. Here the scores are averaged and shown from 0 to 1.${against === undefined ? "" : ` The ring is #${against}, ${against === 1 ? "the best setup in the sweep, so the gap shows how far this one has to go" : "the next best setup, so the gap shows how far ahead this one is"}.`}`,
+        content: `The judge scores each reply from 1 to 5 on nine things, and each conversation on three more. Here the scores are averaged and shown from 0 to 1. Hover a row for what the item means.${against === undefined ? "" : ` The ring is #${against}, ${against === 1 ? "the best setup in the sweep, so the gap shows how far this one has to go" : "the next best setup, so the gap shows how far ahead this one is"}.`}`,
         label: "About rubric scores",
       }}
       title="Rubric scores"
@@ -95,33 +119,15 @@ export function RubricPanel({
         </p>
       ) : (
         <>
-          <div>
-            {replies.map((row) => (
-              <Row domain={domain} key={row.id} row={row} />
-            ))}
-            {rest.length > 0 ? (
-              <>
-                <h3 className="text-muted-foreground mt-2 mb-0.5 text-xs font-semibold">
-                  Scored on whole conversations
-                </h3>
-                {rest.map((row) => (
-                  <Row domain={domain} key={row.id} row={row} />
-                ))}
-              </>
-            ) : null}
-            <div
-              aria-hidden="true"
-              className="text-faint grid grid-cols-[minmax(0,150px)_minmax(0,1fr)_40px] gap-2.5 text-[11px] sm:grid-cols-[162px_minmax(0,1fr)_40px]"
-            >
-              <span />
-              <span className="mx-1.5 flex justify-between">
-                {domain.ticks.map((tick) => (
-                  <span key={tick}>{tickText(tick)}</span>
-                ))}
-              </span>
-              <span />
-            </div>
-          </div>
+          <Rows domain={domain} rows={replies} withTicks={rest.length === 0} />
+          {rest.length > 0 ? (
+            <>
+              <h3 className="text-muted-foreground mt-2 mb-0.5 text-xs font-semibold">
+                Scored on whole conversations
+              </h3>
+              <Rows domain={domain} rows={rest} withTicks />
+            </>
+          ) : null}
           {lowest.length === 0 ? null : (
             <p className="text-muted-foreground mt-3 text-xs">
               Lowest: {lowest.map((row) => row.label).join(" and ")}.

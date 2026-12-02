@@ -1,9 +1,9 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { type ChangeEvent, useCallback } from "react";
+import { useCallback } from "react";
 
-import { NativeSelect } from "@/components/ui/native-select";
+import { ChoiceSelect } from "@/components/choice-select";
 import {
   type PickerChange,
   type PickerState,
@@ -18,9 +18,6 @@ export interface PickerSide {
   setups: readonly SetupChoice[];
   sweepId: string;
 }
-
-const selectClass =
-  "bg-card text-foreground dark:bg-card h-9 rounded-lg px-2.5 text-[13px] font-medium";
 
 function Side({
   letter,
@@ -37,13 +34,11 @@ function Side({
 }) {
   const key = letter.toLowerCase() as "a" | "b";
   const handleSweep = useCallback(
-    (event: ChangeEvent<HTMLSelectElement>) =>
-      onChange({ kind: "sweep", side: key, value: event.target.value }),
+    (value: string) => onChange({ kind: "sweep", side: key, value }),
     [key, onChange]
   );
   const handleSetup = useCallback(
-    (event: ChangeEvent<HTMLSelectElement>) =>
-      onChange({ kind: "setup", side: key, value: event.target.value }),
+    (value: string) => onChange({ kind: "setup", side: key, value }),
     [key, onChange]
   );
   const options = sweeps.some((sweep) => sweep.id === side.sweepId)
@@ -59,31 +54,28 @@ function Side({
       >
         {letter}
       </span>
-      <NativeSelect
-        aria-label={`Sweep ${letter}`}
-        className={cn(selectClass, "w-auto max-w-full")}
-        onChange={handleSweep}
+      <ChoiceSelect
+        label={`Sweep ${letter}`}
+        onValueChange={handleSweep}
+        options={options.map((sweep) => ({
+          label: sweep.label,
+          value: sweep.id,
+        }))}
         value={side.sweepId}
-      >
-        {options.map((sweep) => (
-          <option key={sweep.id} value={sweep.id}>
-            {sweep.label}
-          </option>
-        ))}
-      </NativeSelect>
-      <NativeSelect
-        aria-label={`Setup ${letter}`}
-        className={cn(selectClass, "min-w-0 flex-1")}
-        onChange={handleSetup}
+      />
+      <ChoiceSelect
+        className="flex-1"
+        label={`Setup ${letter}`}
+        onValueChange={handleSetup}
+        options={[
+          { label: "Choose a setup", value: "" },
+          ...side.setups.map((setup) => ({
+            label: setup.label,
+            value: setup.id,
+          })),
+        ]}
         value={setupId ?? ""}
-      >
-        <option value="">Choose a setup</option>
-        {side.setups.map((setup) => (
-          <option key={setup.id} value={setup.id}>
-            {setup.label}
-          </option>
-        ))}
-      </NativeSelect>
+      />
     </div>
   );
 }

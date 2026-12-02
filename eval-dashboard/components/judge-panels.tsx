@@ -1,9 +1,9 @@
 import { TriangleAlertIcon } from "lucide-react";
 import Link from "next/link";
-
 import { CrossIcon, TickIcon } from "@/components/hard-check-icons";
+import { HoverTip } from "@/components/hover-tip";
 import { Panel } from "@/components/panel";
-import { buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import {
   type JudgeCheckEntry,
   judgeCheckTotals,
@@ -75,19 +75,20 @@ export function PlantedProblems({
           <ul className="flex gap-1.5">
             {history.map((entry) => (
               <li className="flex-1" key={entry.id}>
-                <Link
-                  aria-label={entry.title}
-                  className={cn(
-                    "flex h-[26px] items-center justify-center rounded-[5px]",
-                    entry.passed
-                      ? "bg-pass-soft text-pass"
-                      : "bg-fail-soft text-fail"
-                  )}
-                  href={entry.href}
-                  title={entry.title}
-                >
-                  {entry.passed ? <TickIcon /> : <CrossIcon />}
-                </Link>
+                <HoverTip content={entry.title}>
+                  <Link
+                    aria-label={entry.title}
+                    className={cn(
+                      "flex h-[26px] items-center justify-center rounded-[5px]",
+                      entry.passed
+                        ? "bg-pass-soft text-pass"
+                        : "bg-fail-soft text-fail"
+                    )}
+                    href={entry.href}
+                  >
+                    {entry.passed ? <TickIcon /> : <CrossIcon />}
+                  </Link>
+                </HoverTip>
               </li>
             ))}
           </ul>
@@ -164,15 +165,14 @@ export function GradePanel({
             : "Grade a sample of replies yourself. The judge check and the agreement check compare the judge with these grades."}
         </p>
         {canGrade && progress !== undefined ? (
-          <Link
-            className={cn(
-              buttonVariants({ variant: "default" }),
-              "h-10 px-4 text-[13px] font-semibold"
-            )}
-            href="/calibration"
+          <Button
+            className="h-10 px-4 text-[13px] font-semibold"
+            nativeButton={false}
+            render={<Link href="/calibration" />}
+            size="lg"
           >
             Grade replies
-          </Link>
+          </Button>
         ) : null}
         {canGrade ? null : (
           <p className="text-muted-foreground text-[13px]">

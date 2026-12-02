@@ -1,7 +1,11 @@
 import { ChevronRightIcon } from "lucide-react";
-
 import { InfoTip } from "@/components/info-tip";
 import { StepsSection } from "@/components/turn-details";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import type {
   SageStep,
   TurnDetailsView,
@@ -21,31 +25,33 @@ function Words({ step, title }: { step: SageStep; title: string }) {
     step.durationMs === null ? title : `${title}, ${formatMs(step.durationMs)}`;
   const { text } = step;
   return (
-    <details className="group">
-      <summary className="list-none [&::-webkit-details-marker]:hidden">
+    <Collapsible className="group">
+      <CollapsibleTrigger className="w-full text-left [&::-webkit-details-marker]:hidden">
         <span className="flex items-center gap-1 font-semibold">
           <ChevronRightIcon
             aria-hidden="true"
-            className="text-faint size-3.5 flex-none transition-transform group-open:rotate-90"
+            className="text-faint size-3.5 flex-none transition-transform group-data-[open]:rotate-90"
           />
           {named}
         </span>
         {text === undefined || text.length === 0 ? null : (
-          <span className="text-muted-foreground mt-0.5 block pl-[18px] group-open:hidden">
+          <span className="text-muted-foreground mt-0.5 block pl-[18px] group-data-[open]:hidden">
             “{excerptOf(text)}”
           </span>
         )}
-      </summary>
-      {text === undefined || text.length === 0 ? (
-        <p className="text-muted-foreground mt-0.5 pl-[18px] italic">
-          The text was not saved.
-        </p>
-      ) : (
-        <p className="text-subtle-foreground mt-1 pl-[18px] whitespace-pre-wrap">
-          {text}
-        </p>
-      )}
-    </details>
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        {text === undefined || text.length === 0 ? (
+          <p className="text-muted-foreground mt-0.5 pl-[18px] italic">
+            The text was not saved.
+          </p>
+        ) : (
+          <p className="text-subtle-foreground mt-1 pl-[18px] whitespace-pre-wrap">
+            {text}
+          </p>
+        )}
+      </CollapsibleContent>
+    </Collapsible>
   );
 }
 

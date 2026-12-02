@@ -1,6 +1,13 @@
 import Link from "next/link";
-
 import { PassRateBadge } from "@/components/pass-rate";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { formatClockTime, passRate } from "@/lib/reports/format.ts";
 import { groupRunsByDate } from "@/lib/reports/matrix.ts";
 import type { RunSummary } from "@/lib/reports/types.ts";
@@ -14,35 +21,35 @@ export function RecentRuns({ runs }: { runs: RunSummary[] }) {
         <div className="flex flex-col gap-2" key={group.key}>
           <h4 className="text-muted-foreground text-[13px]">{group.label}</h4>
           <div className="overflow-x-auto">
-            <table className="w-full caption-bottom text-sm">
-              <thead>
-                <tr className="border-b">
-                  <th className="text-muted-foreground h-10 px-2 text-left font-medium">
+            <Table className="w-full caption-bottom text-sm">
+              <TableHeader>
+                <TableRow className="border-b">
+                  <TableHead className="text-muted-foreground h-10 px-2 text-left font-medium">
                     Started
-                  </th>
-                  <th className="text-muted-foreground h-10 px-2 text-left font-medium">
+                  </TableHead>
+                  <TableHead className="text-muted-foreground h-10 px-2 text-left font-medium">
                     Dream
-                  </th>
-                  <th className="text-muted-foreground h-10 px-2 text-left font-medium">
+                  </TableHead>
+                  <TableHead className="text-muted-foreground h-10 px-2 text-left font-medium">
                     Chat
-                  </th>
-                  <th className="text-muted-foreground h-10 px-2 text-left font-medium">
+                  </TableHead>
+                  <TableHead className="text-muted-foreground h-10 px-2 text-left font-medium">
                     Embedding
-                  </th>
-                  <th className="text-muted-foreground h-10 px-2 text-left font-medium">
+                  </TableHead>
+                  <TableHead className="text-muted-foreground h-10 px-2 text-left font-medium">
                     Tests
-                  </th>
-                  <th className="text-muted-foreground h-10 px-2 text-left font-medium">
+                  </TableHead>
+                  <TableHead className="text-muted-foreground h-10 px-2 text-left font-medium">
                     Pass rate
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {group.runs.map((run) => (
                   <RunRow key={run.id} run={run} />
                 ))}
-              </tbody>
-            </table>
+              </TableBody>
+            </Table>
           </div>
         </div>
       ))}
@@ -53,19 +60,19 @@ export function RecentRuns({ runs }: { runs: RunSummary[] }) {
 function RunRow({ run }: { run: RunSummary }) {
   const rate = passRate(run.passed, run.total);
   return (
-    <tr className="hover:bg-muted/50 relative border-b">
-      <td className="p-2">
+    <TableRow className="hover:bg-muted/50 relative border-b">
+      <TableCell className="p-2">
         <Link className="after:absolute after:inset-0" href={`/runs/${run.id}`}>
           {formatClockTime(run.startedAt)}
         </Link>
-      </td>
-      <td className="p-2 font-mono">{run.dreamModel}</td>
-      <td className="p-2 font-mono">{run.chatModel}</td>
-      <td className="p-2 font-mono">{run.embedModel}</td>
-      <td className="p-2">{run.total}</td>
-      <td className="p-2">
+      </TableCell>
+      <TableCell className="p-2 font-mono">{run.dreamModel}</TableCell>
+      <TableCell className="p-2 font-mono">{run.chatModel}</TableCell>
+      <TableCell className="p-2 font-mono">{run.embedModel}</TableCell>
+      <TableCell className="p-2">{run.total}</TableCell>
+      <TableCell className="p-2">
         <PassRateBadge rate={rate} />
-      </td>
-    </tr>
+      </TableCell>
+    </TableRow>
   );
 }

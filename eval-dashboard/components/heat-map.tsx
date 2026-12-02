@@ -1,5 +1,4 @@
-import Link from "next/link";
-
+import { RowChart } from "@/components/charts/row-chart";
 import { Panel } from "@/components/panel";
 import { formatRate } from "@/lib/reports/format.ts";
 import { failuresHref, tabOfCheck } from "@/lib/reports/setup-view.ts";
@@ -20,8 +19,12 @@ const levelClass = [
   "bg-heat-6",
 ] as const;
 
+/** The width of the setup names, so the column heads line up with the cells. */
+const labelWidth = 250;
+const columns = { label: labelWidth, right: 0, rightStrong: 0 };
+
 const tip =
-  "How often each setup failed each counted check. Darker means more failures. Hover a cell for the exact share. A cell with failures opens the setup's list of them.";
+  "How often each setup failed each counted check. Darker means more failures. Hover a row for each share. A cell with failures opens the setup's list of them.";
 
 function Legend() {
   return (
@@ -69,85 +72,64 @@ export function HeatMapPanel({
         </p>
       ) : (
         <div className="relative overflow-x-auto">
-          <table
-            className="w-full border-separate border-spacing-[3px]"
-            style={{ minWidth: 260 + heat.columns.length * 72 }}
-          >
-            <thead>
-              <tr>
-                <th className="w-[250px] max-w-[250px]" scope="col">
-                  <span className="sr-only">Setup</span>
-                </th>
-                {heat.columns.map((column) => (
-                  <th
-                    className="text-muted-foreground min-w-14 align-bottom text-[11px] leading-tight font-normal"
-                    key={column.id}
-                    scope="col"
-                  >
-                    <span className="flex min-h-[30px] items-end text-left">
-                      {column.label}
-                    </span>
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {heat.rows.map((row) => (
-                <tr key={row.setupId}>
-                  <th
-                    className="max-w-[250px] truncate pr-2 text-left text-xs font-normal"
-                    scope="row"
-                  >
-                    <Link
-                      className="hover:text-ring"
-                      href={setupHref(sweepId, row.setupId)}
-                    >
-                      <span className="text-faint tabular-nums">
-                        {row.rank}
-                      </span>
-                      &nbsp; {row.label}
-                    </Link>
-                  </th>
-                  {row.cells.map((cell, index) => {
-                    const column = heat.columns[index];
-                    const title = cellTitle(column?.label ?? "", cell);
-                    const swatch = cn(
-                      "block h-6 rounded-[3px]",
-                      cell.rate === null
-                        ? "border-line border border-dashed"
-                        : levelClass[cell.level]
-                    );
-                    return (
-                      <td className="p-0" key={column?.id ?? index}>
-                        {cell.failures > 0 && column !== undefined ? (
-                          <Link
-                            className={cn(
-                              swatch,
-                              "hover:ring-foreground/40 hover:ring-2"
-                            )}
-                            href={failuresHref(
-                              setupHref(sweepId, row.setupId),
-                              {
+          <div style={{ minWidth: labelWidth + heat.columns.length * 72 }}>
+            <div
+              aria-hidden="true"
+              className="text-muted-foreground mb-1 grid items-end gap-[3px] text-[11px] leading-tight"
+              style={{
+                gridTemplateColumns: `${labelWidth}px repeat(${heat.columns.length}, minmax(0, 1fr))`,
+              }}
+            >
+              <span />
+              {heat.columns.map((column) => (
+                <span className="flex min-h-[30px] items-end" key={column.id}>
+                  {column.label}
+                </span>
+              ))}
+            </div>
+            <RowChart
+              ariaLabel="How often each of the top setups failed each counted check"
+              barSize={24}
+              domain={[0, 1]}
+              narrow={columns}
+              rows={heat.rows.map((row) => {
+                const page = setupHref(sweepId, row.setupId);
+                return {
+                  href: page,
+                  key: row.setupId,
+                  label: `${row.rank}  ${row.label}`,
+                  mark: {
+                    cells: row.cells.map((cell, index) => {
+                      const column = heat.columns[index];
+                      return {
+                        fill:
+                          cell.rate === null
+                            ? "var(--line)"
+                            : `var(--heat-${cell.level})`,
+                        href:
+                          cell.failures > 0 && column !== undefined
+                            ? failuresHref(page, {
                                 check: column.id,
                                 tab: tabOfCheck(column.id),
-                              }
-                            )}
-                            title={title}
-                          >
-                            <span className="sr-only">{title}</span>
-                          </Link>
-                        ) : (
-                          <span className={swatch} title={title}>
-                            <span className="sr-only">{title}</span>
-                          </span>
-                        )}
-                      </td>
-                    );
-                  })}
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                              })
+                            : undefined,
+                        title: cellTitle(column?.label ?? "", cell),
+                      };
+                    }),
+                    kind: "cells",
+                  },
+                  tip: {
+                    lines: row.cells.map((cell, index) =>
+                      cellTitle(heat.columns[index]?.label ?? "", cell)
+                    ),
+                    title: `#${row.rank} ${row.label}`,
+                  },
+                };
+              })}
+              track="transparent"
+              wide={columns}
+            />
+          </div>
         </div>
       )}
     </Panel>

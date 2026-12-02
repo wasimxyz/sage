@@ -1,3 +1,8 @@
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import { contextLabel, contextTurns } from "@/lib/reports/calibration.ts";
 import { jsonPreview } from "@/lib/reports/item-view.ts";
 
@@ -12,19 +17,23 @@ export function CalibrationContext({
     return null;
   }
   return (
-    <details className="rounded-md border">
-      <summary className="px-3 py-2 text-sm font-medium">
+    <Collapsible className="rounded-md border">
+      <CollapsibleTrigger className="w-full px-3 py-2 text-left text-sm font-medium">
         Context ({entries.map(([key]) => contextLabel(key)).join(", ")})
-      </summary>
-      <div className="flex flex-col gap-4 border-t px-3 py-3 text-sm">
-        {entries.map(([key, value]) => (
-          <div className="flex flex-col gap-1" key={key}>
-            <p className="text-muted-foreground text-xs">{contextLabel(key)}</p>
-            <ContextValue value={value} />
-          </div>
-        ))}
-      </div>
-    </details>
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <div className="flex flex-col gap-4 border-t px-3 py-3 text-sm">
+          {entries.map(([key, value]) => (
+            <div className="flex flex-col gap-1" key={key}>
+              <p className="text-muted-foreground text-xs">
+                {contextLabel(key)}
+              </p>
+              <ContextValue value={value} />
+            </div>
+          ))}
+        </div>
+      </CollapsibleContent>
+    </Collapsible>
   );
 }
 

@@ -1,3 +1,4 @@
+import { Badge } from "@/components/ui/badge";
 import { type CheckTier, tierLabel } from "@/lib/reports/check-info.ts";
 import { cn } from "@/lib/utils";
 
@@ -19,14 +20,14 @@ export function TierBadge({
   tier: CheckTier;
 }) {
   return (
-    <span
+    <Badge
       className={cn(
-        "inline-flex items-center rounded-[5px] px-[7px] py-px text-[11px] leading-[1.45] font-semibold",
+        "h-auto rounded-[5px] px-[7px] py-px text-[11px] leading-[1.45] font-semibold",
         tierClass[tier],
         className
       )}
     >
       {tierLabel[tier]}
-    </span>
+    </Badge>
   );
 }

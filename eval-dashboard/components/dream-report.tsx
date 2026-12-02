@@ -1,14 +1,20 @@
 import { XIcon } from "lucide-react";
 import Link from "next/link";
-
+import { RowChart } from "@/components/charts/row-chart";
 import { AutoSubmitForm } from "@/components/filter-form";
 import { FilterSelect } from "@/components/filter-select";
 import { GradeList } from "@/components/grade-list";
+import { HoverTip } from "@/components/hover-tip";
 import { InfoTip } from "@/components/info-tip";
-import { Meter } from "@/components/meter";
 import { PageHeader } from "@/components/page-header";
 import { ReportProblem } from "@/components/report-problem";
 import { JudgeSection } from "@/components/turn-details";
+import { Card } from "@/components/ui/card";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import {
   Empty,
   EmptyDescription,
@@ -50,16 +56,16 @@ const kindTip =
 const cacheTip =
   "The judge's grade was reused from an earlier run, because nothing it depends on has changed.";
 
-const cardClass = "rounded-xl border px-4 py-3.5";
+const cardClass = "gap-0 px-4 py-3.5";
 
 function Cards({ stats }: { stats: DreamStats }) {
   return (
     <section className="flex flex-wrap gap-3">
-      <div
+      <Card
         className={cn(
           cardClass,
           "min-w-0 flex-[1_1_150px] sm:flex-[1_1_200px]",
-          stats.severe > 0 ? "bg-fail-panel border-fail-line" : "bg-card"
+          stats.severe > 0 ? "bg-fail-panel ring-fail-line" : undefined
         )}
       >
         <div
@@ -83,11 +89,11 @@ function Cards({ stats }: { stats: DreamStats }) {
         <div className="text-[28px] leading-tight font-medium tabular-nums">
           {stats.severe}
         </div>
-      </div>
-      <div
+      </Card>
+      <Card
         className={cn(
           cardClass,
-          "bg-card min-w-0 flex-[1_1_150px] sm:flex-[1_1_200px]"
+          "min-w-0 flex-[1_1_150px] sm:flex-[1_1_200px]"
         )}
       >
         <div className="text-muted-foreground flex items-center text-[13px]">
@@ -97,11 +103,11 @@ function Cards({ stats }: { stats: DreamStats }) {
         <div className="text-[28px] leading-tight font-medium tabular-nums">
           {stats.other}
         </div>
-      </div>
-      <div
+      </Card>
+      <Card
         className={cn(
           cardClass,
-          "bg-card min-w-0 flex-[1_1_150px] sm:flex-[1_1_200px]"
+          "min-w-0 flex-[1_1_150px] sm:flex-[1_1_200px]"
         )}
       >
         <div className="text-muted-foreground text-[13px]">Sources checked</div>
@@ -111,8 +117,8 @@ function Cards({ stats }: { stats: DreamStats }) {
         {stats.notGraded > 0 ? (
           <div className="text-warn text-xs">{stats.notGraded} not graded</div>
         ) : null}
-      </div>
-      <div className={cn(cardClass, "bg-card min-w-0 flex-[2_1_340px]")}>
+      </Card>
+      <Card className={cn(cardClass, "min-w-0 flex-[2_1_340px]")}>
         <div className="text-muted-foreground mb-2 flex items-center text-[13px]">
           By what Dream wrote
           <InfoTip label="About this chart">{kindTip}</InfoTip>
@@ -120,26 +126,32 @@ function Cards({ stats }: { stats: DreamStats }) {
         {stats.byKind.length === 0 ? (
           <p className="text-faint text-[13px]">Dream wrote nothing here.</p>
         ) : (
-          stats.byKind.map((kind) => (
-            <div
-              className="grid h-6 grid-cols-[90px_minmax(0,1fr)_64px] items-center gap-2.5 text-[13px] sm:grid-cols-[110px_minmax(0,1fr)_64px]"
-              key={kind.kind}
-            >
-              <span className="truncate">{kind.label}</span>
-              <Meter
-                className="h-2 w-full"
-                label={`${kind.label}: ${kind.withClaims} of ${kind.total} had an unsupported claim`}
-                max={Math.max(kind.total, 1)}
-                tone="bar"
-                value={kind.withClaims}
-              />
-              <span className="text-muted-foreground text-right tabular-nums">
-                {kind.withClaims} of {kind.total}
-              </span>
-            </div>
-          ))
+          <RowChart
+            ariaLabel="How many of each kind of item had an unsupported claim"
+            barSize={8}
+            domain={[0, 1]}
+            narrow={{ label: 96, right: 64, rightStrong: 0 }}
+            rowHeight={24}
+            rows={stats.byKind.map((kind) => ({
+              key: kind.kind,
+              label: kind.label,
+              mark: {
+                color: "var(--bar)",
+                kind: "bar",
+                value: kind.withClaims / Math.max(kind.total, 1),
+              },
+              rightNote: `${kind.withClaims} of ${kind.total}`,
+              tip: {
+                lines: [
+                  `${kind.withClaims} of ${kind.total} had an unsupported claim`,
+                ],
+                title: kind.label,
+              },
+            }))}
+            wide={{ label: 110, right: 64, rightStrong: 0 }}
+          />
         )}
-      </div>
+      </Card>
     </section>
   );
 }
@@ -244,22 +256,25 @@ function Written({
           segment.claim === undefined ? (
             <span key={`at-${segment.start}`}>{segment.text}</span>
           ) : (
-            <mark
-              className={cn(
-                "border-b-2 text-inherit",
-                severity.get(segment.claim) === "severe"
-                  ? "bg-fail-soft border-fail"
-                  : "bg-highlight border-highlight-line"
-              )}
-              key={`at-${segment.start}`}
-              title={
+            <HoverTip
+              content={
                 severity.get(segment.claim) === "severe"
                   ? "Severe unsupported claim"
                   : "Unsupported claim"
               }
+              key={`at-${segment.start}`}
             >
-              {segment.text}
-            </mark>
+              <mark
+                className={cn(
+                  "border-b-2 text-inherit",
+                  severity.get(segment.claim) === "severe"
+                    ? "bg-fail-soft border-fail"
+                    : "bg-highlight border-highlight-line"
+                )}
+              >
+                {segment.text}
+              </mark>
+            </HoverTip>
           )
         )}
       </p>
@@ -414,14 +429,16 @@ function SourceDetail({
           </p>
         ) : null}
         {checks.length > 0 ? (
-          <details className="border-border rounded-lg border">
-            <summary className="text-muted-foreground px-3 py-2 text-xs font-medium">
+          <Collapsible className="border-border rounded-lg border">
+            <CollapsibleTrigger className="text-muted-foreground w-full px-3 py-2 text-left text-xs font-medium">
               {checks.length} {checks.length === 1 ? "check" : "checks"}
-            </summary>
-            <div className="border-border border-t px-3 py-3">
-              <GradeList rows={checks} />
-            </div>
-          </details>
+            </CollapsibleTrigger>
+            <CollapsibleContent>
+              <div className="border-border border-t px-3 py-3">
+                <GradeList rows={checks} />
+              </div>
+            </CollapsibleContent>
+          </Collapsible>
         ) : null}
         {judged === undefined ? null : (
           <JudgeSection

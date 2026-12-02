@@ -4,7 +4,9 @@ import {
   DataTable,
   firstCell,
   lastCell,
+  TBody,
   Td,
+  THead,
   Th,
   Tr,
 } from "@/components/data-table";
@@ -79,8 +81,8 @@ export function MarksPanel({
         </p>
       ) : (
         <DataTable minWidth={860}>
-          <thead>
-            <tr>
+          <THead>
+            <Tr className="hover:bg-transparent">
               <Th className={cn(firstCell, "w-[100px]")}>Type</Th>
               <Th>Item</Th>
               <Th>Kind</Th>
@@ -90,9 +92,9 @@ export function MarksPanel({
               <Th className={lastCell}>
                 <span className="sr-only">Unmark</span>
               </Th>
-            </tr>
-          </thead>
-          <tbody>
+            </Tr>
+          </THead>
+          <TBody>
             {rows.map((row) => (
               <Tr key={row.id}>
                 <Td className={cn(firstCell, "py-2.5")}>
@@ -130,7 +132,7 @@ export function MarksPanel({
                 </Td>
               </Tr>
             ))}
-          </tbody>
+          </TBody>
         </DataTable>
       )}
     </Panel>

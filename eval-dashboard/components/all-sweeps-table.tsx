@@ -1,14 +1,16 @@
 import Link from "next/link";
-
 import { Chip } from "@/components/chip";
 import {
   DataTable,
   firstCell,
   lastCell,
+  TBody,
   Td,
+  THead,
   Th,
   Tr,
 } from "@/components/data-table";
+import { HoverTip } from "@/components/hover-tip";
 import { InfoTip } from "@/components/info-tip";
 import { Meter } from "@/components/meter";
 import { Panel } from "@/components/panel";
@@ -88,7 +90,7 @@ function SweepRow({ item }: { item: SweepListItem }) {
       <Td>
         <div className="flex items-center gap-2.5">
           <Meter
-            className="bg-fail-soft w-20"
+            className="[&_[data-slot=progress-track]]:bg-fail-soft w-20"
             label={`${headline.passedHard} of ${headline.setups} setups pass every hard check`}
             max={headline.setups}
             tone="pass"
@@ -113,9 +115,14 @@ function SweepRow({ item }: { item: SweepListItem }) {
           lastCell,
           "text-muted-foreground text-right whitespace-nowrap tabular-nums"
         )}
-        title={outcome.value.cloud === "claude" ? "At API prices" : undefined}
       >
-        {formatUsd(outcome.value.actual.costUsd)}
+        {outcome.value.cloud === "claude" ? (
+          <HoverTip content="At API prices">
+            <span>{formatUsd(outcome.value.actual.costUsd)}</span>
+          </HoverTip>
+        ) : (
+          formatUsd(outcome.value.actual.costUsd)
+        )}
       </Td>
     </Tr>
   );
@@ -148,8 +155,8 @@ export function AllSweepsTable({
         </p>
       ) : (
         <DataTable minWidth={960}>
-          <thead>
-            <tr>
+          <THead>
+            <Tr className="hover:bg-transparent">
               <Th className={firstCell} scope="col">
                 Sweep
               </Th>
@@ -194,13 +201,13 @@ export function AllSweepsTable({
                   </InfoTip>
                 </span>
               </Th>
-            </tr>
-          </thead>
-          <tbody>
+            </Tr>
+          </THead>
+          <TBody>
             {items.map((item) => (
               <SweepRow item={item} key={item.id} />
             ))}
-          </tbody>
+          </TBody>
         </DataTable>
       )}
     </Panel>

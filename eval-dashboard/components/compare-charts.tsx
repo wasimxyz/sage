@@ -1,5 +1,4 @@
-import { DivergingBar } from "@/components/diverging-bar";
-import { Dumbbell } from "@/components/dumbbell";
+import { type ChartRow, RowChart } from "@/components/charts/row-chart";
 import { Panel } from "@/components/panel";
 import type {
   ChangeGroup,
@@ -8,30 +7,28 @@ import type {
 } from "@/lib/reports/compare.ts";
 import { formatScore } from "@/lib/reports/format.ts";
 import type { RubricDomain } from "@/lib/reports/setup-view.ts";
-import { cn } from "@/lib/utils";
 
-const rowGrid =
-  "grid grid-cols-[minmax(0,120px)_minmax(0,1fr)_56px] items-center gap-3 sm:grid-cols-[180px_minmax(0,1fr)_62px]";
-
-function ChangeBarRow({ range, row }: { range: number; row: ChangeRow }) {
-  const delta = row.delta ?? 0;
-  let tone = "text-muted-foreground";
-  if (row.points !== "0.0" && row.points !== "—") {
-    tone = delta < 0 ? "text-better-text" : "text-fail";
+function pointsColor(row: ChangeRow): string {
+  if (row.points === "0.0" || row.points === "—") {
+    return "var(--muted-foreground)";
   }
-  return (
-    <div className={cn(rowGrid, "h-[26px] text-[13px]")} title={row.title}>
-      <span className="truncate">{row.label}</span>
-      {row.delta === null ? (
-        <span aria-hidden="true" />
-      ) : (
-        <DivergingBar label={row.title} range={range} value={row.delta} />
-      )}
-      <span className={cn("text-right font-semibold tabular-nums", tone)}>
-        {row.points}
-      </span>
-    </div>
-  );
+  return (row.delta ?? 0) < 0 ? "var(--better-text)" : "var(--fail)";
+}
+
+function changeRow(row: ChangeRow): ChartRow {
+  const delta = row.delta ?? 0;
+  return {
+    key: row.id,
+    label: row.label,
+    mark: {
+      color: delta < 0 ? "var(--better)" : "var(--worse)",
+      kind: "diverging",
+      value: row.delta,
+    },
+    right: row.points,
+    rightColor: pointsColor(row),
+    tip: { lines: [row.title], title: row.label },
+  };
 }
 
 function Legend() {
@@ -66,7 +63,6 @@ export function FailureChangePanel({
   range: number;
   sentence: string;
 }) {
-  const points = Math.round(range * 100);
   return (
     <Panel
       className="flex-[3_1_560px]"
@@ -86,37 +82,37 @@ export function FailureChangePanel({
           No check was graded on both sides.
         </p>
       ) : (
-        <>
-          {groups.map((group) => (
-            <div className="mt-3" key={group.name}>
-              <h3 className="text-muted-foreground mb-0.5 text-xs font-semibold">
-                {group.name}
-              </h3>
-              {group.rows.map((row) => (
-                <ChangeBarRow key={row.id} range={range} row={row} />
-              ))}
-            </div>
-          ))}
-          <div
-            aria-hidden="true"
-            className={cn(rowGrid, "text-faint mt-1 text-[11px]")}
-          >
-            <span />
-            <span className="flex justify-between">
-              <span>−{points}</span>
-              <span>0</span>
-              <span>+{points}</span>
-            </span>
-            <span />
+        groups.map((group, index) => (
+          <div className="mt-3" key={group.name}>
+            <h3 className="text-muted-foreground mb-0.5 text-xs font-semibold">
+              {group.name}
+            </h3>
+            <RowChart
+              ariaLabel={`${group.name}: how much more or less often B failed each check than A`}
+              barSize={14}
+              domain={[-range, range]}
+              narrow={{ label: 120, right: 56, rightStrong: 52 }}
+              rowHeight={26}
+              rows={group.rows.map(changeRow)}
+              ticks={
+                index === groups.length - 1
+                  ? [
+                      { label: `−${Math.round(range * 100)}`, value: -range },
+                      { label: "0", value: 0 },
+                      { label: `+${Math.round(range * 100)}`, value: range },
+                    ]
+                  : undefined
+              }
+              track="transparent"
+              wide={{ label: 180, right: 62, rightStrong: 58 }}
+              zero
+            />
           </div>
-        </>
+        ))
       )}
     </Panel>
   );
 }
-
-const rubricGrid =
-  "grid grid-cols-[minmax(0,110px)_minmax(0,1fr)_46px] items-center gap-2.5 sm:grid-cols-[136px_minmax(0,1fr)_46px]";
 
 function changeText(delta: number | null): string {
   if (delta === null) {
@@ -128,40 +124,32 @@ function changeText(delta: number | null): string {
   return `${delta < 0 ? "−" : "+"}${Math.abs(delta).toFixed(2)}`;
 }
 
-function RubricRow({
-  domain,
-  row,
-}: {
-  domain: RubricDomain;
-  row: RubricDelta;
-}) {
-  const title = `${row.label}: A ${formatScore(row.a)}, B ${formatScore(row.b)}`;
+function rubricRow(row: RubricDelta): ChartRow {
   const better = (row.delta ?? 0) >= 0;
-  let tone = "text-muted-foreground";
+  let color = "var(--muted-foreground)";
   if (row.delta !== null && Math.abs(row.delta) >= 0.005) {
-    tone = better ? "text-better-text" : "text-fail";
+    color = better ? "var(--better-text)" : "var(--fail)";
   }
-  return (
-    <div className={cn(rubricGrid, "h-8 text-[13px]")} title={title}>
-      <span className="truncate">{row.label}</span>
-      {row.b === null ? (
-        <span className="text-faint text-xs">No score in B</span>
-      ) : (
-        <Dumbbell
-          dot={row.b}
-          dotClassName="bg-foreground"
-          label={title}
-          max={domain.max}
-          min={domain.min}
-          ring={row.a}
-          tone={better ? "better" : "worse"}
-        />
-      )}
-      <span className={cn("text-right font-semibold tabular-nums", tone)}>
-        {changeText(row.delta)}
-      </span>
-    </div>
-  );
+  return {
+    key: row.id,
+    label: row.label,
+    mark: {
+      a: row.a,
+      b: row.b,
+      dotColor: "var(--foreground)",
+      kind: "dumbbell",
+      lineColor: better ? "var(--better)" : "var(--worse)",
+    },
+    right: changeText(row.delta),
+    rightColor: color,
+    tip: {
+      lines: [
+        `A ${formatScore(row.a)}`,
+        row.b === null ? "No score in B" : `B ${formatScore(row.b)}`,
+      ],
+      title: row.label,
+    },
+  };
 }
 
 function RubricLegend() {
@@ -187,6 +175,33 @@ function RubricLegend() {
 
 function tickText(value: number): string {
   return String(Number(value.toFixed(3)));
+}
+
+function RubricRows({
+  domain,
+  rows,
+  withTicks,
+}: {
+  domain: RubricDomain;
+  rows: readonly RubricDelta[];
+  withTicks: boolean;
+}) {
+  return (
+    <RowChart
+      ariaLabel="Each rubric item's mean in A as a ring and in B as a dot"
+      domain={[domain.min, domain.max]}
+      narrow={{ label: 110, right: 50, rightStrong: 46 }}
+      rowHeight={32}
+      rows={rows.map(rubricRow)}
+      ticks={
+        withTicks
+          ? domain.ticks.map((value) => ({ label: tickText(value), value }))
+          : undefined
+      }
+      track="transparent"
+      wide={{ label: 136, right: 50, rightStrong: 46 }}
+    />
+  );
 }
 
 /** Each rubric item's mean in A as a ring and in B as a dot. A blue line means B scored higher, a red one lower. */
@@ -216,31 +231,19 @@ export function RubricChangePanel({
         </p>
       ) : (
         <div className="mt-3.5">
-          {replies.map((row) => (
-            <RubricRow domain={domain} key={row.id} row={row} />
-          ))}
+          <RubricRows
+            domain={domain}
+            rows={replies}
+            withTicks={rest.length === 0}
+          />
           {rest.length > 0 ? (
             <>
               <h3 className="text-muted-foreground mt-2 mb-0.5 text-xs font-semibold">
                 Scored on whole conversations
               </h3>
-              {rest.map((row) => (
-                <RubricRow domain={domain} key={row.id} row={row} />
-              ))}
+              <RubricRows domain={domain} rows={rest} withTicks />
             </>
           ) : null}
-          <div
-            aria-hidden="true"
-            className={cn(rubricGrid, "text-faint text-[11px]")}
-          >
-            <span />
-            <span className="mx-1.5 flex justify-between">
-              {domain.ticks.map((tick) => (
-                <span key={tick}>{tickText(tick)}</span>
-              ))}
-            </span>
-            <span />
-          </div>
         </div>
       )}
     </Panel>

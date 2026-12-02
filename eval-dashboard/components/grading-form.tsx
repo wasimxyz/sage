@@ -10,7 +10,9 @@ import {
 
 import { saveGrade } from "@/app/calibration/actions";
 import { CalibrationContext } from "@/components/calibration-context";
+import { HoverTip } from "@/components/hover-tip";
 import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
@@ -343,7 +345,7 @@ function ProgressBar({
 }) {
   const share = progress.total === 0 ? 0 : progress.done / progress.total;
   return (
-    <div className="bg-card flex flex-col gap-2.5 rounded-xl border px-[22px] py-4">
+    <Card className="flex flex-col gap-2.5 px-[22px] py-4">
       <div className="flex flex-wrap items-baseline justify-between gap-2 text-[13px]">
         <p className="text-muted-foreground">
           <span className="text-foreground font-semibold tabular-nums">
@@ -376,7 +378,7 @@ function ProgressBar({
           style={{ width: `${share * 100}%` }}
         />
       </div>
-    </div>
+    </Card>
   );
 }
 
@@ -392,9 +394,10 @@ function ItemList({
   onSelect: (position: number) => void;
 }) {
   return (
-    <nav
+    <Card
       aria-label="Items"
-      className="bg-card rounded-xl border p-2 md:max-h-[75vh] md:overflow-y-auto"
+      className="gap-0 p-2 md:max-h-[75vh] md:overflow-y-auto"
+      role="navigation"
     >
       <ul className="flex flex-col gap-0.5">
         {items.map((entry, position) => (
@@ -408,7 +411,7 @@ function ItemList({
           />
         ))}
       </ul>
-    </nav>
+    </Card>
   );
 }
 
@@ -431,11 +434,11 @@ function ItemButton({
   );
   return (
     <li>
-      <button
+      <Button
         aria-current={current ? "true" : undefined}
-        className="hover:bg-accent/70 aria-[current=true]:bg-accent flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] aria-[current=true]:font-semibold"
+        className="aria-[current=true]:bg-accent h-auto w-full justify-start gap-2 px-2 py-1.5 text-left text-[13px] font-normal aria-[current=true]:font-semibold"
         onClick={handleClick}
-        type="button"
+        variant="ghost"
       >
         <span
           aria-hidden="true"
@@ -453,7 +456,7 @@ function ItemButton({
           {entry.expect.length > 0 ? entry.expect : entry.kind}
         </span>
         <span className="sr-only">{stateName[state]}</span>
-      </button>
+      </Button>
     </li>
   );
 }
@@ -496,14 +499,15 @@ function ItemForm({
   total: number;
 }) {
   return (
-    <section
+    <Card
       aria-label="Reply to grade"
-      className="bg-card flex min-w-0 flex-wrap gap-x-6 gap-y-5 rounded-xl border px-[22px] py-5"
+      className="flex min-w-0 flex-row flex-wrap gap-x-6 gap-y-5 px-[22px] py-5"
+      role="region"
     >
       <div className="flex min-w-0 flex-[1_1_320px] flex-col gap-3">
-        <p className="text-faint text-xs" title={item.id}>
-          {contextLine(item)}
-        </p>
+        <HoverTip content={item.id}>
+          <p className="text-faint w-fit text-xs">{contextLine(item)}</p>
+        </HoverTip>
         {item.context === undefined ? null : (
           <CalibrationContext context={item.context} />
         )}
@@ -591,7 +595,7 @@ function ItemForm({
           </div>
         </div>
       </div>
-    </section>
+    </Card>
   );
 }
 

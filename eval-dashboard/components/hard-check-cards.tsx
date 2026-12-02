@@ -1,7 +1,7 @@
 import Link from "next/link";
-
 import { CrossIcon, TickIcon } from "@/components/hard-check-icons";
 import { InfoTip } from "@/components/info-tip";
+import { Card } from "@/components/ui/card";
 import type { HardCheckCard } from "@/lib/reports/setup-view.ts";
 import { cn } from "@/lib/utils";
 
@@ -37,7 +37,7 @@ function CardBody({ card }: { card: HardCheckCard }) {
   );
 }
 
-const cardClass = "rounded-xl border px-4 py-3.5";
+const cardClass = "gap-0 px-4 py-3.5";
 
 /**
  * The four hard checks, one card each. A card that failed turns red, and for a
@@ -50,11 +50,11 @@ export function HardCheckCards({ cards }: { cards: readonly HardCheckCard[] }) {
       className="grid grid-cols-[repeat(auto-fit,minmax(240px,1fr))] gap-3"
     >
       {cards.map((card) => {
-        const tone = card.ok ? "bg-card" : "bg-fail-panel border-fail-line";
+        const tone = card.ok ? "" : "bg-fail-panel ring-fail-line";
         // The tip is a button, so the card cannot be a link around it. The link
         // is the detail line.
         return (
-          <div className={cn(cardClass, tone)} key={card.id}>
+          <Card className={cn(cardClass, tone)} key={card.id}>
             <CardBody card={card} />
             {card.failure === undefined ? null : (
               <Link
@@ -64,7 +64,7 @@ export function HardCheckCards({ cards }: { cards: readonly HardCheckCard[] }) {
                 Read the reply
               </Link>
             )}
-          </div>
+          </Card>
         );
       })}
     </section>
