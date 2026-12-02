@@ -46,7 +46,7 @@ Each call records Claude Code’s estimate of what it would cost at API prices, 
 
 Within the plan’s limits, nothing is billed. With usage credits on, Claude Code goes on past the limit at pay-as-you-go prices, and its output doesn’t say so. Before a long run, turn usage credits off at claude.ai/settings/usage, or set a monthly spend limit there.
 
-The plan’s usage limits are shared with your own Claude Code use. A two-setup screen night makes thousands of judge calls, which can be more than a plan allows, most of all on Pro.
+The plan’s usage limits are shared with your own Claude Code use. A screen night makes about 270 judge calls by the estimate. A deep night makes many more, which can be more than a plan allows, most of all on Pro.
 
 When a call reaches the limit, every later cloud call in the run is “not graded: Claude usage limit”, and the local work finishes. A `--resume` doesn’t grade those calls again, because their steps finished. Run the sweep again once the limit resets.
 
