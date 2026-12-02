@@ -25,7 +25,7 @@ Sound and transcript text are never written to a file, logged, or sent to the we
 
 Sage makes few connections outside this Mac, and none of them carry your entries, chats, memories, or sound:
 
-- **The update feed**: Sage fetches `native-update.json` from GitHub Releases when it starts and when you choose **Check for updates**. When you install an update, it downloads the update ZIP. [Releasing Sage](../release.md#how-installed-copies-update) has the steps.
+- **The update feed**: Sage fetches `native-update.json` from GitHub Releases when it starts, or when you first unlock it, and when you choose **Check for updates**. When you install an update, it downloads the update ZIP. [Releasing Sage](../release.md#how-installed-copies-update) has the steps.
 - **Ollama model downloads**: when you press Download in Settings or setup, the bundled Ollama pulls the model files from Ollama’s registry. The request names the model.
 - **The speech model**: when you press Download in Settings > Models, or start dictating without the model, macOS downloads its English speech model. macOS does this, not Sage, and no sound goes with it.
 

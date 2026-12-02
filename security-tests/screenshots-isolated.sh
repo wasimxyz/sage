@@ -187,6 +187,10 @@ kill "$other_pid" 2>/dev/null || true
 # window the script captures.
 grep -Fq 'checksForUpdatesOnStart(app_manifest.updates.check_on_start, build_options.automation, build_options.local)' "$runner_zig" ||
   fail "src/runner.zig checks for updates at launch in automation builds."
+grep -Fq '.update_check_on_start = false,' "$runner_zig" ||
+  fail "src/runner.zig lets the host check for updates at launch."
+grep -Fq '.update_check_pending = runner.checksForUpdatesAtLaunch(),' "$main_zig" ||
+  fail "src/main.zig checks for updates at launch in automation builds."
 
 # Window state follows SAGE_DATA_DIR, so the copy never moves your app's window.
 grep -Fq 'env_map.get("SAGE_DATA_DIR")' "$runner_zig" ||
