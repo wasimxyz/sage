@@ -208,6 +208,39 @@ test("startEveServer fails with the log when the server exits early", async (t) 
   );
 });
 
+// eve 1.5 prints the ready line first. Right after it, it can print hundreds of
+// lines as it retries workflow runs that earlier servers left in the root.
+const floodedServerScript = `
+const http = require("node:http");
+const server = http.createServer((req, res) => res.end("{}"));
+server.listen(0, "127.0.0.1", () => {
+  console.log("[DEV] ready at http://127.0.0.1:" + server.address().port + "/");
+  for (let i = 0; i < 500; i++) {
+    console.log("[world-local] Queue delivery failed at the transport (loop 1), retrying " + i);
+  }
+});
+process.on("SIGTERM", () => server.close(() => process.exit(0)));
+`;
+
+test("startEveServer finds the ready line when hundreds of lines follow it", async (t) => {
+  const dir = tempDir(t);
+  fakeEve(dir, floodedServerScript);
+  const server = await startEveServer({
+    agentDir: dir,
+    base: { PATH: process.env.PATH ?? "" },
+    logFile: join(dir, "eve.log"),
+    ollamaBaseUrl: "http://127.0.0.1:11436/api",
+    root: dir,
+    startTimeoutMs: 5000,
+    withWorkflowGuard: false,
+  });
+  try {
+    assert.match(server.url, pattern1);
+  } finally {
+    await server.stop();
+  }
+});
+
 test("healthOk is false when nothing answers", async () => {
   assert.equal(await healthOk("http://127.0.0.1:1"), false);
 });

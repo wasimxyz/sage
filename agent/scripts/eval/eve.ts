@@ -117,6 +117,15 @@ export function parseListeningPort(logText: string): number | null {
   return port === undefined ? null : Number(port);
 }
 
+/** The whole log, or "" before the server writes one. */
+function readWholeLog(logFile: string): string {
+  try {
+    return readFileSync(logFile, "utf8");
+  } catch {
+    return "";
+  }
+}
+
 /** Health is public, so this probe sends no Authorization header. */
 export async function healthOk(url: string): Promise<boolean> {
   try {
@@ -187,7 +196,10 @@ export async function startEveServer(
   let url: string | null = null;
   const listening = await waitFor(
     () => {
-      const port = parseListeningPort(readLogTail(options.logFile, 200));
+      // The whole log, not its tail. eve prints the ready line first, and
+      // retrying runs that earlier servers left in the root can print hundreds
+      // of lines before the next look.
+      const port = parseListeningPort(readWholeLog(options.logFile));
       if (port !== null) {
         url = `http://127.0.0.1:${port}`;
       }
