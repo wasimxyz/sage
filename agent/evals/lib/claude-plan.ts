@@ -6,7 +6,8 @@
  *   `claude-limit.json`, and every later call in the run is "not graded:
  *   Claude usage limit" without starting `claude`. The runner removes the
  *   marker when a session starts, so the steps a `--resume` runs try the plan
- *   again. A step that finished with calls not graded stays finished.
+ *   again. A resume also runs again each finished step that the limit cut
+ *   short (`stepsCutShortByPlanLimit` in `resume.ts`).
  * - The process slots. At most `CLAUDE_MAX_PROCESSES` `claude` processes run
  *   at once across the run. Each uses a few hundred MB, and the grade pool can
  *   ask for about 34 calls at once, which would swap against Ollama while a
@@ -37,8 +38,10 @@ export const CLAUDE_SLOTS_DIR = "claude-slots";
 export const CLAUDE_QUEUE_DIR = "claude-queue";
 /** How many `claude` processes may run at once in one sweep. */
 export const CLAUDE_MAX_PROCESSES = 4;
+/** Why a call failed at the limit. The simulated user's note gives it with no "not graded: ". */
+export const PLAN_LIMIT_REASON = "Claude usage limit";
 /** The reason of every call skipped after the limit. */
-export const NOT_GRADED_PLAN_LIMIT = "not graded: Claude usage limit";
+export const NOT_GRADED_PLAN_LIMIT = `not graded: ${PLAN_LIMIT_REASON}`;
 const SLOT_WAIT_MIN_MS = 50;
 const SLOT_WAIT_SPREAD_MS = 100;
 /** A ticket name: the time, padded so names sort by it, the process, and a random id. */

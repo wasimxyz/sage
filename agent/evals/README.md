@@ -47,6 +47,7 @@ A unit is one person under one Dream snapshot. `unit.ts`:
 - A `Step` is `judge-check`, `person`, `chat`, or `grade`. `markDone` writes `done/<kind>/.../<name>.json`, and nothing marks a pass that crashed or was stopped.
 - `resetStep` deletes what an unfinished step left before it runs again. A chat step also takes the grades of the same setup and person, because the grade eval would read stale rows.
 - `pendingWork` says what a unit has left. With only grading left, `runGradeOnly` runs with no Sage, from the manifest `runWithSage` saved.
+- `stepsCutShortByPlanLimit` finds the finished steps that the Claude plan’s usage limit cut short: a check “not graded: Claude usage limit” in a pass’s results, or a conversation that the simulated user ended at the limit. A chat step brings its grade step. `openRun` counts them as left, and the runner resets them after you confirm, so a resume you turn down deletes nothing.
 
 ### Sweeps with no Sage
 

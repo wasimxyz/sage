@@ -186,9 +186,11 @@ make eval ARGS='--resume <sweep id>'
 
 The sweep id is the name of a folder in `agent/evals/.runs/`. Leave `--sweep` out, because the run’s `plan.json` names its sweep file. The run keeps its id, its folder, and its ledger, so the cap and the hours count across sessions.
 
-A new session forgets the plan’s usage limit, so the steps a resume runs call the plan again. A step that finished with calls “not graded: Claude usage limit” stays finished, so run the sweep again to grade those. Pass the same `CLOUD` as the first session.
+A new session forgets the plan’s usage limit, so the steps a resume runs call the plan again. Pass the same `CLOUD` as the first session.
 
 A resume skips every step that finished: the judge check, each person pass, and each setup’s chat and grade passes. A step that did not finish starts again from scratch, after the runner deletes what it left. When a setup’s replies were saved, only its grade pass runs again, and no Sage starts.
+
+A resume also runs again each step that the plan’s usage limit cut short. That is a pass with a check “not graded: Claude usage limit”, or a chat pass with a conversation that the simulated user ended at the limit. The runner counts them before it asks to go on, and deletes what they left only once you say yes.
 
 A resume stops with exit code 2 when the run has no `plan.json`, when the sweep changed, or when the setups or people are not the ones the run started with. The sweep’s hash covers the file, any model list set in the environment, `CLOUD`, and every default. `--dry-run` with `--resume` checks all of this and prints what finished.
 

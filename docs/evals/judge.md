@@ -48,7 +48,7 @@ Within the plan’s limits, nothing is billed. With usage credits on, Claude Cod
 
 The plan’s usage limits are shared with your own Claude Code use. A screen night makes about 270 judge calls by the estimate. A deep night makes many more, which can be more than a plan allows, most of all on Pro.
 
-When a call reaches the limit, every later cloud call in the run is “not graded: Claude usage limit”, and the local work finishes. A `--resume` doesn’t grade those calls again, because their steps finished. Run the sweep again once the limit resets.
+When a call reaches the limit, every later cloud call in the run is “not graded: Claude usage limit”, and the local work finishes. Once the limit resets, resume the sweep. A resume runs again each step that the limit cut short, as [Resuming a sweep](running.md#resuming-a-sweep) explains.
 
 ### On AI Gateway
 

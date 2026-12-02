@@ -40,7 +40,7 @@ The simulated user runs where the judge does. On the Claude plan it is Claude So
 
 It never sees Sage’s tool calls, the rubric, the labels, the fact sheet, or the journal.
 
-Its calls share the judge’s spending ledger, and on the Claude plan its process slots and usage limit. Once the plan’s limit is reached, each later conversation ends as `simulator-error`.
+Its calls share the judge’s spending ledger, and on the Claude plan its process slots and usage limit. Once the plan’s limit is reached, each later conversation ends as `simulator-error`, and a resume runs it again.
 
 On AI Gateway, `simulatedUser.gateway` names the providers it may use. The runner drops any provider whose output price is over `maxOutputPricePerM`, $0.50 per million tokens by default, counting peak-hours pricing at its peak. The calls go cheapest first, and they share the judge’s spending cap.
 

@@ -28,6 +28,7 @@ import {
   readPlanFile,
   resetStep,
   savedManifestPath,
+  stepsCutShortByPlanLimit,
   sweepHash,
   writePlanFile,
 } from "./resume.ts";
@@ -503,4 +504,204 @@ test("a resume says what finished, and what it spent time on so far", (t) => {
     judgeCheck: false,
     person: 0,
   });
+});
+
+// ---------------------------------------------------------------------------
+// Steps the plan's usage limit cut short
+// ---------------------------------------------------------------------------
+
+const cutShortPattern =
+  /The Claude plan's usage limit cut short 1 person pass, 2 chat passes, 3 grade passes, so they run again\./u;
+
+/** A results row with one judge check, graded or not graded for the reason given. */
+function resultRow(reason: string): string {
+  return `${JSON.stringify({
+    assertions: [
+      {
+        message: reason,
+        metadata: {
+          checkId: "no-severe-unsupported",
+          reason,
+          ...(reason.startsWith("not graded") ? { notGraded: true } : {}),
+        },
+        name: "hard:no-severe-unsupported",
+        score: 0,
+        severity: "soft",
+      },
+    ],
+    completedAt: "2026-11-15T10:01:00.000Z",
+    id: "chat/conversations/0000",
+    metadata: { person: "sam" },
+    startedAt: "2026-11-15T10:00:00.000Z",
+    verdict: "passed",
+  })}\n`;
+}
+
+/** A conversation's transcript row that ended as given. */
+function conversationRow(
+  setupId: string,
+  ended: string,
+  note?: string
+): string {
+  return `${JSON.stringify({
+    ended,
+    itemId: "sam/conversation/vent",
+    journal: "own",
+    kind: "conversation",
+    ...(note === undefined ? {} : { note }),
+    person: "sam",
+    repeat: 1,
+    setupId,
+    turns: [
+      { role: "user", text: "Long day." },
+      { role: "assistant", text: "What made it long?" },
+    ],
+  })}\n`;
+}
+
+function writeFile(path: string, body: string): void {
+  mkdirSync(join(path, ".."), { recursive: true });
+  writeFileSync(path, body);
+}
+
+test("a resume finds the finished steps the Claude plan's usage limit cut short, and only those", (t) => {
+  const runDir = tempDir(t);
+  const limit = "not graded: Claude usage limit";
+  const limitNote = "The simulated user failed on turn 2: Claude usage limit";
+
+  // sam's person pass: a summary check the limit left not graded.
+  writeFile(
+    personPassFiles(runDir, DREAM_KEY, "sam").results,
+    resultRow(limit)
+  );
+  markDone(runDir, personStep);
+  // jo's person pass: graded.
+  writeFile(
+    personPassFiles(runDir, DREAM_KEY, "jo").results,
+    resultRow("No unsupported claims.")
+  );
+  markDone(runDir, { ...personStep, person: "jo" });
+
+  // sam on SETUP: the simulated user stopped at the limit, and the grades went with it.
+  const samChat = setupPassFiles(runDir, SETUP, "sam", "chat");
+  writeFile(samChat.results, resultRow("2 words."));
+  writeFile(
+    samChat.transcripts,
+    conversationRow(SETUP, "simulator-error", limitNote)
+  );
+  writeFile(
+    setupPassFiles(runDir, SETUP, "sam", "grade").results,
+    resultRow("N/A: left out because the simulated user failed")
+  );
+  markDone(runDir, chatStep);
+  markDone(runDir, gradeStep);
+
+  // jo on SETUP: the replies are whole, but grading reached the limit.
+  const joChat = setupPassFiles(runDir, SETUP, "jo", "chat");
+  writeFile(joChat.results, resultRow("40 words."));
+  writeFile(joChat.transcripts, conversationRow(SETUP, "done"));
+  writeFile(
+    setupPassFiles(runDir, SETUP, "jo", "grade").results,
+    resultRow(limit)
+  );
+  markDone(runDir, { ...chatStep, person: "jo" });
+  markDone(runDir, { ...gradeStep, person: "jo" });
+
+  // sam on OTHER_SETUP: a check in the chat pass reached the limit.
+  const otherChat = setupPassFiles(runDir, OTHER_SETUP, "sam", "chat");
+  writeFile(otherChat.results, resultRow(limit));
+  writeFile(otherChat.transcripts, conversationRow(OTHER_SETUP, "done"));
+  writeFile(
+    setupPassFiles(runDir, OTHER_SETUP, "sam", "grade").results,
+    resultRow("Fine.")
+  );
+  markDone(runDir, { ...chatStep, setupId: OTHER_SETUP });
+  markDone(runDir, { ...gradeStep, setupId: OTHER_SETUP });
+
+  // jo on OTHER_SETUP: other failures are results, so they stay finished.
+  const joOther = setupPassFiles(runDir, OTHER_SETUP, "jo", "chat");
+  writeFile(joOther.results, resultRow("12 words."));
+  writeFile(
+    joOther.transcripts,
+    conversationRow(
+      OTHER_SETUP,
+      "simulator-error",
+      "The simulated user failed on turn 3: gateway is down"
+    )
+  );
+  writeFile(
+    setupPassFiles(runDir, OTHER_SETUP, "jo", "grade").results,
+    resultRow("not graded: spending cap")
+  );
+  markDone(runDir, { ...chatStep, person: "jo", setupId: OTHER_SETUP });
+  markDone(runDir, { ...gradeStep, person: "jo", setupId: OTHER_SETUP });
+
+  const cutShort = stepsCutShortByPlanLimit(runDir);
+  assert.deepEqual(cutShort, [
+    personStep,
+    chatStep,
+    { ...chatStep, setupId: OTHER_SETUP },
+    { ...gradeStep, person: "jo" },
+    gradeStep,
+    { ...gradeStep, setupId: OTHER_SETUP },
+  ]);
+  // Nothing is deleted until the runner resets the steps.
+  for (const step of cutShort) {
+    assert.equal(isDone(runDir, step), true);
+  }
+});
+
+test("a step with no marker is not cut short: it starts from scratch anyway", (t) => {
+  const runDir = tempDir(t);
+  writeFile(
+    setupPassFiles(runDir, SETUP, "sam", "chat").transcripts,
+    conversationRow(
+      SETUP,
+      "simulator-error",
+      "The simulated user failed on turn 2: Claude usage limit"
+    )
+  );
+  writeFile(
+    personPassFiles(runDir, DREAM_KEY, "sam").results,
+    resultRow("not graded: Claude usage limit")
+  );
+  assert.deepEqual(stepsCutShortByPlanLimit(runDir), []);
+  assert.deepEqual(stepsCutShortByPlanLimit(join(runDir, "nowhere")), []);
+});
+
+test("a resume counts the cut-short steps as left, says so, and their reset runs them again", (t) => {
+  const runDir = tempDir(t);
+  markDone(runDir, { kind: "judge-check" });
+  markDone(runDir, personStep);
+  markDone(runDir, { ...personStep, person: "jo" });
+  markDone(runDir, chatStep);
+  markDone(runDir, { ...chatStep, setupId: OTHER_SETUP });
+  markDone(runDir, gradeStep);
+  markDone(runDir, { ...gradeStep, setupId: OTHER_SETUP });
+  markDone(runDir, { ...gradeStep, person: "jo" });
+  const cutShort = [
+    personStep,
+    chatStep,
+    { ...chatStep, setupId: OTHER_SETUP },
+    gradeStep,
+    { ...gradeStep, setupId: OTHER_SETUP },
+    { ...gradeStep, person: "jo" },
+  ];
+  const plan = newPlanFile("run-1", current, new Date("2026-11-15T10:00:00Z"));
+  const left = doneCounts(runDir, cutShort);
+  assert.deepEqual(left, { chat: 0, grade: 0, judgeCheck: true, person: 1 });
+  const lines = describeResume(plan, left, cutShort);
+  assert.equal(lines.length, 3);
+  assert.match(lines[2] ?? "", cutShortPattern);
+  assert.equal(describeResume(plan, left).length, 2);
+
+  for (const step of cutShort) {
+    resetStep(runDir, step);
+  }
+  // Once reset, the same steps are no longer counted, with or without the list.
+  assert.deepEqual(doneCounts(runDir), left);
+  assert.deepEqual(doneCounts(runDir, cutShort), left);
+  for (const step of cutShort) {
+    assert.equal(isDone(runDir, step), false);
+  }
 });
