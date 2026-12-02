@@ -84,6 +84,12 @@ A packaged Sage does not start its Chat server while the lock is on, with or wit
 
 A session lock stops packaged Chat and clears the world key from the Node.js process, and unlocking starts Chat again. In `make dev`, Sage cannot stop the separate `eve dev` process, but Sage’s agent server refuses its requests while locked.
 
+## Updates and the lock
+
+A Sage that starts locked checks for updates only after the first unlock, with the password, Touch ID, or the recovery key. Otherwise “A new version of Sage is available” would open under the Touch ID prompt. A Sage with no lock checks at launch.
+
+The Native SDK host never runs this check itself. `checksForUpdatesAtLaunch` in `src/runner.zig` decides whether Sage checks, and `checkForUpdatesOnceUnlocked` in `src/main.zig` runs it once per launch. Later locks and unlocks don’t check again, and **Check for updates** works while locked.
+
 ## Dictation and the lock
 
 Dictation ends whenever Sage locks, with the reason `locked`. That covers the lock turning on, the idle lock, **Sage > Lock**, the Mac or display sleeping, and the screen saver starting. Sleep, the display, and the screen saver end it even when the lock is off, because they run the same code.

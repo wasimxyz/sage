@@ -38,6 +38,12 @@ A bug in the `make screenshots` cleanup once sent SIGTERM to every process the u
 - `bridge-response.txt` holds only the last answer, and the page's own calls overwrite it.
 - Report the exit code and the number of captures.
 
+## Provisioning profiles
+
+- `profiles/` holds one Developer ID profile per bundle id. Replace them only with new ones from Apple, and run `check-profile.sh` on each.
+- A new signing certificate needs new profiles, committed before the first release it signs. `docs/release.md` has the steps.
+- Only `sign-app.sh` adds the Keychain entitlements, and only next to a checked profile that lists the identity's certificate. An app that claims them without one doesn't open.
+
 ## Rules
 
 - `security-tests/` greps several of these scripts. Run `make test` after you reword one.

@@ -84,9 +84,31 @@ Keep a backup of the `.p12` and the `.p8` outside the repository, like the updat
 
 A signed copy of Sage accepts an update only when the same team signed it. So every release must come from the same Apple Developer team, or installed copies can never update again. Copies from before the first signed release have no team to check, so they accept the first signed update.
 
+### The provisioning profiles
+
+Touch ID keeps its copy of the journal key in the data protection keychain only when the app carries a provisioning profile that allows Sage’s Keychain entitlements, as [The Touch ID Keychain mirror](security/keychain.md#the-data-protection-keychain) explains. `scripts/profiles/` holds one Developer ID profile for each bundle id: `com.wasimxyz.sage.provisionprofile` and `com.wasimxyz.sage-local.provisionprofile`. They aren’t secret, because every release carries one at `Contents/embedded.provisionprofile`.
+
+macOS checks the profile when Sage is installed and at every launch:
+
+- **An expired profile** stops Sage from opening, and the updater can’t fix that. Apple makes Developer ID profiles last 18 years, and the current ones expire on 2044-11-26.
+- **A new certificate** needs new profiles, because each profile lists the certificates that may sign the app. Commit them before the first release signed with that certificate. Until then, `sign-app.sh` stops before it signs anything.
+- **A release without the profile** can’t read a journal key that Touch ID has already moved. So `check-signed-app.sh` stops a release that doesn’t carry the checkout’s profile.
+
+To make the profiles:
+
+1. In Certificates, Identifiers & Profiles, add an explicit App ID for each bundle id, with no capabilities.
+2. Under Profiles, click +, choose **Developer ID**, then the profile type **Mac** and the App ID.
+3. Choose the Developer ID Application certificate in `MACOS_CERTIFICATE_P12`, then name, generate, and download the profile.
+4. Save each one as `scripts/profiles/<bundle id>.provisionprofile`.
+5. Run `sh scripts/check-profile.sh scripts/profiles/com.wasimxyz.sage.provisionprofile com.wasimxyz.sage`, and the same for Sage Local.
+
+The portal shows the certificate’s end date as “Available for Download Until”. The profile’s own expiry is in the file, and `check-profile.sh` prints it. It also checks Apple’s signature, so a profile that changed after the download fails.
+
 ### Sign a build on your Mac
 
-`make package-archive` and `make package-local` sign ad hoc unless `SAGE_SIGN_IDENTITY` names a Developer ID Application identity in your keychain. To try a signed and notarized build, store a notarytool profile once, then build Sage Local and notarize it:
+`make package-archive` and `make package-local` sign ad hoc unless `SAGE_SIGN_IDENTITY` names a Developer ID Application identity in your keychain. A Developer ID build from Sage’s team also carries its bundle id’s profile from `scripts/profiles/`, so a signed Sage Local reaches the data protection keychain too. A build another team signs leaves the profile out, so Touch ID uses the login keychain.
+
+To try a signed and notarized build, store a notarytool profile once, then build Sage Local and notarize it:
 
 ```sh
 xcrun notarytool store-credentials sage-notary --key AuthKey_XXXXXXXXXX.p8 --key-id KEYID --issuer ISSUERID
@@ -146,7 +168,7 @@ The `sign` job:
 
 8. Downloads the tar and unpacks it with `scripts/unpack-app.sh`, which stops if the tar holds anything but `Sage.app` or a link in the app points outside it.
 9. Puts the certificate in a temporary keychain with `scripts/import-signing-certificate.sh`.
-10. Runs `make release-archive`, which signs and notarizes the app and the DMG, builds the update ZIP from the notarized app, and checks that Gatekeeper accepts all three.
+10. Runs `make release-archive`, which signs and notarizes the app and the DMG, builds the update ZIP from the notarized app, and checks that Gatekeeper accepts all three and that both apps carry the [provisioning profile](#the-provisioning-profiles).
 11. Deletes the temporary keychain and the `.p8`, even when an earlier step failed.
 12. Uploads the DMG and the update ZIP.
 
@@ -183,7 +205,7 @@ Updates replace the app in place, so keep Sage in a folder you can write to.
 
 ## How installed copies update
 
-Sage fetches the feed from `https://github.com/wasimxyz/sage/releases/latest/download/native-update.json` when it starts, and stays quiet unless a newer version exists. You can also choose **Check for updates** in the Sage menu. Sage Local, the build that `make package-local` makes, has no update feed, so it checks nothing and has no **Check for updates** item.
+Sage fetches the feed from `https://github.com/wasimxyz/sage/releases/latest/download/native-update.json` when it starts, and stays quiet unless a newer version exists. A Sage that starts locked waits until you unlock it, as [The app lock](security/lock.md#updates-and-the-lock) explains. You can also choose **Check for updates** in the Sage menu. Sage Local, the build that `make package-local` makes, has no update feed, so it checks nothing and has no **Check for updates** item.
 
 When a newer version exists, Sage offers **Install Update**. It checks the feed signature against the public key in the app, downloads the ZIP, and checks the ZIP’s size and SHA-256 against the signed feed.
 

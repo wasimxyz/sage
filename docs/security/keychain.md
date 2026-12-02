@@ -21,6 +21,8 @@ The copy lives in one of two keychains, each under its own account:
 
 The separate accounts keep a request for one copy from ever matching the other.
 
+Release builds carry a profile from `scripts/profiles/`, and so does Sage Local when you sign it with a Developer ID from Sage’s team, as [Releasing Sage](../release.md#the-provisioning-profiles) explains. `make dev`, test builds, ad hoc builds, and builds another team signs don’t.
+
 ## The data protection keychain
 
 Here the item has two settings:
@@ -74,6 +76,8 @@ Apple says items marked this device only “do not migrate to a new device”. S
 
 - With a password, unlock once with it, and Sage stores a new copy.
 - With no password, unlock once with your recovery key, which stores a new copy too.
+
+With encryption on, Touch ID on, and no password, Settings > Security says so ahead of time: “On a new Mac, Touch ID may not work until you unlock once with your recovery key.” It says “may” because a build without a provisioning profile keeps the copy in the login keychain, and that file can be copied to a new Mac.
 
 After a password unlock, Sage stores the copy only when the Keychain says it is missing. It asks with a request that cannot show a Touch ID prompt, and leaves the copy alone when the answer is unclear.
 
