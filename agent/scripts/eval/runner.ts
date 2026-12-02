@@ -163,6 +163,7 @@ import {
   ResumeError,
   readPlanFile,
   type Step,
+  stepsCutShortByPlanLimit,
   sweepHash,
   writePlanFile,
 } from "./resume.ts";
@@ -954,6 +955,8 @@ async function loadRun(
 }
 
 interface OpenedRun {
+  /** Finished steps that the Claude plan's usage limit cut short. A resume runs them again. */
+  cutShort: Step[];
   planFile: PlanFile;
   progress: Progress;
   runDir: string;
@@ -991,8 +994,14 @@ function openRun(
   } catch (error) {
     throw stopFrom(error, false);
   }
+  const cutShort =
+    options.resume === undefined ? [] : stepsCutShortByPlanLimit(runDir);
   if (options.resume !== undefined) {
-    for (const line of describeResume(planFile, doneCounts(runDir))) {
+    for (const line of describeResume(
+      planFile,
+      doneCounts(runDir, cutShort),
+      cutShort
+    )) {
       log(line);
     }
   }
@@ -1000,6 +1009,7 @@ function openRun(
   const sweepFile = join(runDir, "sweep.json");
   writeFileSync(sweepFile, resolvedSweepJson(loaded.sweep));
   return {
+    cutShort,
     planFile,
     progress: createProgress(runDir),
     runDir,
@@ -1060,7 +1070,7 @@ async function sweepBody(
   const planned = await planSweep(options, loaded);
   const { peopleById, resolved } = planned;
   const { sweep } = loaded;
-  const { planFile, progress, runDir, sweepFile, sweepId } = openRun(
+  const { cutShort, planFile, progress, runDir, sweepFile, sweepId } = openRun(
     options,
     planned,
     recorded
@@ -1120,6 +1130,10 @@ async function sweepBody(
     throw new Stop("", 2);
   }
   await confirmRun(options);
+  // Only now, so a resume you turn down deletes nothing.
+  for (const step of cutShort) {
+    progress.reset(step);
+  }
 
   // The check goes before any local work, so a judge that misses a planted
   // failure costs a few cents and not a night.
