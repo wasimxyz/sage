@@ -93,7 +93,7 @@ jobs:
         run: |
           npm --prefix frontend ci
           npm --prefix agent ci
-          npm --prefix eval-viewer ci
+          npm --prefix eval-dashboard ci
       - run: native validate app.json
       - run: make check
       - run: make test

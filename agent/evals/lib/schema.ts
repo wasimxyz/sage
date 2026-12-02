@@ -1,7 +1,7 @@
 /**
  * Contracts for the eval suite.
  *
- * Every later piece (runner, loader, eval files, grader, viewer) builds on the
+ * Every later piece (runner, loader, eval files, grader, dashboard) builds on the
  * shapes in this file: the vocabularies, the sweep file, `case.yaml`, the
  * transcript rows that connect generation to grading, what the judge returns,
  * the reports, and the environment variables each pass reads.

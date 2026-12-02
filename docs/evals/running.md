@@ -12,13 +12,13 @@ This page explains how to run `make eval`: what you need, your first run, the co
 
 ## The eval content
 
-The people, the Chat and Dream prompts, the judge-check items, the calibration grades, and the sweep files live in the private sage-evals repo. Sage doesn’t ship them. The runner reads them from `agent/evals/content/`, which git ignores:
+The people, the Chat and Dream prompts, the judge-check items, the calibration grades, the training marks, and the sweep files live in the private sage-evals repo. Sage doesn’t ship them. The runner reads them from `agent/evals/content/`, which git ignores:
 
 ```sh
 git clone https://github.com/wasimxyz/sage-evals.git agent/evals/content
 ```
 
-To share one copy across checkouts and worktrees, set `SAGE_EVAL_CONTENT` to its folder in `agent/.env.local`. The viewer reads the same variable from `eval-viewer/.env.local`.
+To share one copy across checkouts and worktrees, set `SAGE_EVAL_CONTENT` to its folder in `agent/.env.local`. The dashboard reads the same variable from `eval-dashboard/.env.local`, and saves your grades to its `calibration` folder and your training marks to its `training` folder.
 
 - Without the content, `make eval` stops with exit code 2 and says where the content goes. Tests that read it skip, so `make test` still passes on a fresh clone and in CI.
 - Each setup report records the content commit in `contentCommit`, next to Sage’s `gitCommit`. It is `unknown` when the folder is not a checkout of its own, and ends in `+dirty` when the checkout has changes.
@@ -206,7 +206,7 @@ The command is safe to repeat. Each file is stored as `sage-evals/<filename>`, a
 
 Set `BLOB_READ_WRITE_TOKEN` in the shell, `agent/.env`, or `agent/.env.local`. A linked Vercel project can use `BLOB_STORE_ID` and `VERCEL_OIDC_TOKEN` instead. Reports are private unless you set `SAGE_EVAL_BLOB_ACCESS=public`.
 
-The [eval viewer](../../eval-viewer/README.md) reads the uploaded reports.
+The [eval dashboard](../../eval-dashboard/README.md) reads the uploaded reports.
 
 ## Unit tests
 

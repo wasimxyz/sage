@@ -473,7 +473,7 @@ export async function main(argv: readonly string[]): Promise<number> {
     console.log(`Wrote ${path}`);
     console.log(describeSample(sample));
     console.log(
-      "Grade the replies in the viewer (make eval-viewer-dev). Each grade is a line in agent/evals/content/calibration/grades.jsonl."
+      "Grade the replies in the dashboard (make eval-dashboard-dev). Each grade is a line in agent/evals/content/calibration/grades.jsonl."
     );
     return 0;
   } catch (error) {

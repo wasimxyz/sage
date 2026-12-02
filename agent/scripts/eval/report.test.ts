@@ -1011,7 +1011,7 @@ test("summarize on nothing is all zeros", () => {
   assert.deepEqual(summary.hardFailures, []);
 });
 
-test("the sweep summary ranks setups and the files are named for the viewer", (t) => {
+test("the sweep summary ranks setups and the files are named for the dashboard", (t) => {
   const clean = assemble([
     row({
       assertions: [check("counted", "journal-right", { passed: true })],
@@ -1072,7 +1072,7 @@ test("the sweep summary ranks setups and the files are named for the viewer", (t
   );
   assert.ok(
     sweepSummaryFileName(sweepId).startsWith("2026-11-10"),
-    "the viewer dates a sweep from its id"
+    "the dashboard dates a sweep from its id"
   );
   const roundTrip = parseSweepSummary(
     JSON.parse(readFileSync(join(dir, sweepSummaryFileName(sweepId)), "utf8"))
@@ -1257,7 +1257,7 @@ test("the report item carries the Dream source: what Dream wrote and each claim"
   assert.equal(item.dream.sourceText, DREAM_SOURCE.sourceText);
   assert.deepEqual(item.dream.written, DREAM_SOURCE.written);
   assert.deepEqual(item.dream.unsupportedClaims, claims);
-  // It is data for the viewer, not a score: no note, and it saves and loads.
+  // It is data for the dashboard, not a score: no note, and it saves and loads.
   assert.equal(item.note, undefined);
   const saved = parseSetupReport(plain(report));
   assert.deepEqual(saved.items[0]?.dream, item.dream);

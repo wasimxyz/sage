@@ -136,7 +136,7 @@ The packaged app carries a pinned Ollama. `scripts/fetch-ollama.sh` holds its ve
 
 A release starts with a version bump and ends with a tag on `main`.
 
-1. Set the new version everywhere. It must be three numbers, such as `0.1.1`, because the updater rejects anything else. The files are `app.json`, `build.zig.zon`, `frontend/package.json`, `agent/package.json`, `agent/packages/world-encrypted-local/package.json`, and `eval-viewer/package.json`, plus the matching entries in each `package-lock.json`. `make check` runs `scripts/release-version.sh`, which lists every file that disagrees with `app.json`.
+1. Set the new version everywhere. It must be three numbers, such as `0.1.1`, because the updater rejects anything else. The files are `app.json`, `build.zig.zon`, `frontend/package.json`, `agent/package.json`, `agent/packages/world-encrypted-local/package.json`, and `eval-dashboard/package.json`, plus the matching entries in each `package-lock.json`. `make check` runs `scripts/release-version.sh`, which lists every file that disagrees with `app.json`.
 2. Merge the change to `main`.
 3. Tag the merge commit and push the tag:
 

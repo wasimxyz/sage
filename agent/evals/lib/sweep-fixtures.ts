@@ -1,5 +1,5 @@
 /**
- * Made-up sweeps for the tests of calibration, head-to-head, and the viewer
+ * Made-up sweeps for the tests of calibration, head-to-head, and the dashboard
  * of finished sweeps. Not a test file itself. It builds the files a finished
  * sweep leaves in `agent/evals/reports/`, with items small enough to read.
  */

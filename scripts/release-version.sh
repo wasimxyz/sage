@@ -35,8 +35,8 @@ lock("frontend/package-lock.json");
 pkg("agent/package.json");
 lock("agent/package-lock.json", "packages/world-encrypted-local");
 pkg("agent/packages/world-encrypted-local/package.json");
-pkg("eval-viewer/package.json");
-lock("eval-viewer/package-lock.json");
+pkg("eval-dashboard/package.json");
+lock("eval-dashboard/package-lock.json");
 console.log(rows.join("\n"));
 ' "$root")
 

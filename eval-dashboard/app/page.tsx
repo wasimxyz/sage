@@ -1,0 +1,35 @@
+import { HomeDashboard } from "@/components/home-dashboard";
+import { loadRunSummaries, loadSweepList } from "@/lib/load-reports";
+
+type Search = Record<string, string | string[] | undefined>;
+
+function first(value: string | string[] | undefined): string | undefined {
+  const text = Array.isArray(value) ? value[0] : value;
+  return text === undefined || text.length === 0 ? undefined : text;
+}
+
+export default async function Page({
+  searchParams,
+}: {
+  searchParams: Promise<Search>;
+}) {
+  const search = await searchParams;
+  const [runs, sweeps] = await Promise.all([
+    loadRunSummaries(),
+    loadSweepList(),
+  ]);
+  return (
+    <HomeDashboard
+      now={new Date()}
+      runs={runs}
+      search={{
+        dates: first(search.dates),
+        embed: first(search.embed),
+        file: first(search.file),
+        setup: first(search.setup),
+        setupfile: first(search.setupfile),
+      }}
+      sweeps={sweeps}
+    />
+  );
+}
