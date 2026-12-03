@@ -68,7 +68,7 @@ A unit is one person under one Dream snapshot. `unit.ts`:
 
 Each file turns `case.yaml` references into eve evals. A pass runs the files its folder names:
 
-- `person/`: `extraction`, `summaries`, `retrieval`, and `dream-accuracy`
+- `person/`: `summaries`, `retrieval`, and `dream-accuracy`
 - `chat/`: `facts`, `openers`, and `conversations`. They send every turn with `sendTurn` and write transcript rows.
 - `grade/`: `replies` and `conversations` read those rows and call the judge. `head-to-head` runs only in the `head-to-head` sweep.
 - `judge-check/`: `dream`, `replies`, and `conversations`, one eval for each labeled item. They take no person and no setup.
@@ -106,7 +106,6 @@ Eval files never call `send` themselves. `sendTurn` in `lib/turn.ts` passes the 
 
 - `checks.ts` and `conversation-checks.ts`: which checks and rubric items apply to a reply or a conversation turn. The judge answers what these say and nothing else.
 - `search-checks.ts`, `slips.ts`, and `tool-names.ts`: the search checks, the pattern slips, and which tool calls count as searches
-- `rank.ts`: how current and stale fact wordings rank
 
 **The judge**
 

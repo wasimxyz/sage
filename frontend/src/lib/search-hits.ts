@@ -1,4 +1,7 @@
+import type { MemorySearchHit } from "@/bridge";
 import type { Section } from "@/components/journal-context";
+
+const whitespacePattern = /\s+/gu;
 
 export type SearchTab = "all" | "conversations" | "journal" | "memories";
 
@@ -79,4 +82,32 @@ export function visibleHits<J, C, M>(
     })),
     ...memoryHits.map((result) => ({ kind: "memory" as const, result })),
   ];
+}
+
+/**
+ * Where a Memories hit opens: About you for topic 0, or the topic's pane.
+ */
+export function memoryHitTarget(
+  hit: Pick<MemorySearchHit, "topicId">
+): { tab: "about" } | { tab: "topics"; topicId: number } {
+  return hit.topicId === 0
+    ? { tab: "about" }
+    : { tab: "topics", topicId: hit.topicId };
+}
+
+/**
+ * The line under a Memories hit's name. A name match needs none. Another name
+ * says so, and a note is told from a line.
+ */
+export function memoryHitDetail(
+  hit: Pick<MemorySearchHit, "excerpt" | "matched">
+): string {
+  const excerpt = hit.excerpt.trim().replace(whitespacePattern, " ");
+  if (hit.matched === "name" || excerpt.length === 0) {
+    return "";
+  }
+  if (hit.matched === "otherName") {
+    return `Also called ${excerpt}`;
+  }
+  return hit.matched === "note" ? `Your notes: ${excerpt}` : excerpt;
 }

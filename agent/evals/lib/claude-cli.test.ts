@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -27,6 +27,22 @@ const signInPattern = /claude auth login/u;
 const notOnPathPattern = /not on PATH/u;
 const needsSystemPattern = /needs a system prompt/u;
 const oneUserMessagePattern = /one user message, not assistant messages/u;
+
+/** Waits for a file a child process writes once it has started. */
+function waitForFile(path: string, timeoutMs = 10_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  return new Promise((resolve, reject) => {
+    const poll = setInterval(() => {
+      if (existsSync(path)) {
+        clearInterval(poll);
+        resolve();
+      } else if (Date.now() > deadline) {
+        clearInterval(poll);
+        reject(new Error(`${path} did not appear within ${timeoutMs} ms`));
+      }
+    }, 10);
+  });
+}
 
 /** Claude Code's result line, as `claude -p --output-format json` prints it. */
 function result(overrides: Partial<ClaudeResult> = {}): string {
@@ -354,7 +370,9 @@ test("an aborted process that ignores SIGTERM is killed before the call gives up
   const run = spawnClaude({
     args: [
       "-e",
-      `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); process.on("SIGTERM", () => {}); setTimeout(() => {}, 10000);`,
+      // It ignores SIGTERM before it writes its pid, and the rename makes the
+      // whole file appear at once.
+      `const fs = require("node:fs"); process.on("SIGTERM", () => {}); fs.writeFileSync(${JSON.stringify(`${pidFile}.tmp`)}, String(process.pid)); fs.renameSync(${JSON.stringify(`${pidFile}.tmp`)}, ${JSON.stringify(pidFile)}); setTimeout(() => {}, 10000);`,
     ],
     command: process.execPath,
     cwd: tmpdir(),
@@ -363,7 +381,10 @@ test("an aborted process that ignores SIGTERM is killed before the call gives up
     killGraceMs: 200,
     signal: controller.signal,
   });
-  setTimeout(() => controller.abort(), 300);
+  // A fixed delay could end the process before it started on a busy machine,
+  // so the abort waits until it has written its pid.
+  await waitForFile(pidFile);
+  controller.abort();
   await assert.rejects(run, (error) => (error as Error).name === "AbortError");
   // The call gave up only once the process it started had exited.
   assert.ok(processIsGone(Number(readFileSync(pidFile, "utf8"))));

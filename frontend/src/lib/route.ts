@@ -1,7 +1,7 @@
-export type MemoriesTab = "events" | "facts";
+export type MemoriesTab = "about" | "topics";
 
 export function isMemoriesTab(value: unknown): value is MemoriesTab {
-  return value === "events" || value === "facts";
+  return value === "about" || value === "topics";
 }
 
 export const settingsTabs = ["agent", "models", "security", "data"] as const;
@@ -16,12 +16,13 @@ export type ChatView = "new" | number;
 
 /**
  * Where Sage is. A journal route with no id is a new entry that has not
- * saved yet.
+ * saved yet. A Memories route has a `topicId` only on the Topics tab, where it
+ * is the topic whose pane is open.
  */
 export type Route =
   | { entryId: number | null; section: "journal" }
   | { chat: ChatView; section: "chat" }
-  | { section: "memories"; tab: MemoriesTab }
+  | { section: "memories"; tab: MemoriesTab; topicId: number | null }
   | { section: "settings"; tab: SettingsTab };
 
 const idPattern = /^[1-9]\d*$/u;
@@ -52,12 +53,13 @@ export function parseHash(hash: string): Route {
     return defaultRoute;
   }
   const parts = path.split("/");
-  if (parts.length > 2) {
+  // Only a topic's pane goes a level deeper: `#/memories/topics/<id>`.
+  if (parts.length > 3 || (parts.length === 3 && !isTopicPath(parts))) {
     return defaultRoute;
   }
   // `#/home`, the old first screen, is not a route any more, so it falls to
   // the default with any other unknown hash.
-  const [head, idPart] = parts;
+  const [head, idPart, extra] = parts;
   if (head === "journal") {
     return parseJournalRoute(idPart);
   }
@@ -65,7 +67,7 @@ export function parseHash(hash: string): Route {
     return parseChatRoute(idPart);
   }
   if (head === "memories") {
-    return parseMemoriesRoute(idPart);
+    return parseMemoriesRoute(idPart, extra);
   }
   if (head === "settings") {
     return parseSettingsRoute(idPart);
@@ -78,7 +80,12 @@ export function toHash(route: Route): string {
     return route.entryId === null ? "/journal" : `/journal/${route.entryId}`;
   }
   if (route.section === "memories") {
-    return route.tab === "facts" ? "/memories" : `/memories/${route.tab}`;
+    if (route.tab === "about") {
+      return "/memories";
+    }
+    return route.topicId === null
+      ? "/memories/topics"
+      : `/memories/topics/${route.topicId}`;
   }
   if (route.section === "settings") {
     return route.tab === "agent" ? "/settings" : `/settings/${route.tab}`;
@@ -176,6 +183,7 @@ export function routeFromState(input: {
   chatId: number | null;
   entryId: number | null;
   memoriesTab: MemoriesTab;
+  memoriesTopicId: number | null;
   section: "chat" | "journal" | "memories";
   settingsOpen: boolean;
   settingsTab: SettingsTab;
@@ -187,7 +195,11 @@ export function routeFromState(input: {
     return { entryId: input.entryId, section: "journal" };
   }
   if (input.section === "memories") {
-    return { section: "memories", tab: input.memoriesTab };
+    return {
+      section: "memories",
+      tab: input.memoriesTab,
+      topicId: input.memoriesTab === "topics" ? input.memoriesTopicId : null,
+    };
   }
   return { chat: input.chatId ?? "new", section: "chat" };
 }
@@ -209,14 +221,34 @@ function parseChatRoute(idPart: string | undefined): Route {
   return chat === null ? defaultRoute : { chat, section: "chat" };
 }
 
-function parseMemoriesRoute(idPart: string | undefined): Route {
-  if (idPart === undefined || idPart === "facts" || idPart === "profile") {
-    return { section: "memories", tab: "facts" };
+function parseMemoriesRoute(
+  idPart: string | undefined,
+  topicPart: string | undefined
+): Route {
+  if (topicPart !== undefined) {
+    const topicId = parseId(topicPart);
+    return topicId === null
+      ? defaultRoute
+      : { section: "memories", tab: "topics", topicId };
   }
-  if (idPart === "events") {
-    return { section: "memories", tab: "events" };
+  // Facts and Profile became About you, and Events became Topics. Old hashes
+  // land on the tab that took their place.
+  if (
+    idPart === undefined ||
+    idPart === "about" ||
+    idPart === "facts" ||
+    idPart === "profile"
+  ) {
+    return { section: "memories", tab: "about", topicId: null };
+  }
+  if (idPart === "topics" || idPart === "events") {
+    return { section: "memories", tab: "topics", topicId: null };
   }
   return defaultRoute;
+}
+
+function isTopicPath(parts: string[]): boolean {
+  return parts[0] === "memories" && parts[1] === "topics";
 }
 
 function parseSettingsRoute(idPart: string | undefined): Route {

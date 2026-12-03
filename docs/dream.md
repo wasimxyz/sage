@@ -1,6 +1,6 @@
 # Dream
 
-This page explains Dream, the job that catches up on entries and chats that changed since its last run. It covers what Dream does in each build, how you start it, and what the sidebar shows while it runs. The code is `src/dream.zig`, and the sidebar button is `frontend/src/components/dream-nav.tsx`.
+This page explains Dream, the job that catches up on entries and chats that changed since its last run. It covers what Dream does in each build, how you start it, and what the sidebar shows while it runs. The code is `src/dream.zig`, with `src/topics.zig` for the names and lines steps, and the sidebar button is `frontend/src/components/dream-nav.tsx`.
 
 ## What Dream does
 
@@ -8,16 +8,134 @@ Dream does different work depending on whether the build has memory on. [Memorie
 
 In every build, Dream:
 
-- Refreshes stale embeddings for each changed entry
-- Writes a short summary of each changed entry and embeds it. Chat ranks these summaries when it searches by meaning, so an entry with no summary cannot show up in that search. A search by date still lists it.
+- Refreshes stale embeddings for each changed entry, in chunks of about 1,200 bytes
+- Writes a short summary of each changed entry and embeds it. Chat ranks each entry by the better of its summary and its chunks, so an entry with no summary can still show up in a search by meaning. A search by date lists it either way.
 - Writes a short title for each changed chat from its last four User and Sage messages. It skips chats you renamed.
 - Writes a summary of each changed chat and embeds it. Chat lists these summaries when it looks up the chats from a time.
 - Embeds the User and Sage messages of each chat that the Chat screen hasn’t indexed yet, up to 1,024 per chat. [Chat storage](agent/storage.md#the-message-index) explains the index.
 
 In a memory build, Dream also:
 
-- Extracts up to 8 profile sentences, 12 facts, and 12 events from each changed entry and chat
-- Embeds each new fact and event. Profile sentences are not embedded.
+- Lists the people, places, pets, and projects that each changed entry or chat names, and records which sources mention which topic, as [Reading names](#reading-names) explains
+- Picks the sentences in each changed entry or chat where you say something lasting about yourself, as [About you](#about-you) explains
+- Picks the sentences that say something lasting about each topic that has a page, as [Writing lines](#writing-lines) explains
+
+## Embedding prefixes
+
+`nomic-embed-text` reads a stored passage and a search query differently, and Ollama adds nothing to tell them apart. So Sage puts a prefix in front of each text it embeds:
+
+- `search_document: ` for an entry chunk, an entry summary, a chat message, a chat summary, and a line Dream picks for a topic page or About you
+- `search_query: ` for the query of a search of entries, chats, or topics, and for the newest message when Chat recalls memory before a turn
+
+Another embedding model gets no prefix.
+
+A change to the prefixes means embedding everything again. Migration `0027_embed_prefixes.sql` did that for the first ones: it cleared the chunk and chat message vectors, and set each stored summary’s `embed_version` to 0.
+
+The pass that runs when Sage loads your entries embeds them again, with no model but the embedding model. A summary keeps its text, and only its vector is made again, so Dream does not summarize the entry again. Until then, search skips that summary and counts it as one it can’t compare.
+
+## No more extraction
+
+Dream used to ask the summary model for profile sentences, facts, and events from each changed source. It no longer does. Entries and chats are the record of what happened, and a page holds your own sentences from them, as [Memories](agent/memories.md#what-sage-remembers) explains.
+
+The facts and events a journal already holds are not read again. The ones you pinned, edited, or added move into your notes once after unlock, and the rest are deleted, as [Memories](agent/memories.md#your-old-facts-and-events) explains. Their rows stay in the file until then.
+
+## Reading names
+
+In a memory build, Dream lists the names in each changed entry or chat. A name is a person, a place, a pet, or a project. [Memories](agent/memories.md#topics-and-mentions) says what Sage keeps from them.
+
+- **What it reads**: only your own words, which are an entry whole or the User messages of a chat. Sage cuts the text into windows of about 8 KiB at paragraph breaks, asks about each, and joins the answers. A source of more than 32 windows is read up to there.
+- **The shape of the answer**: Sage sends a JSON schema in the request’s `format`. The prompt shows the same schema and three examples, one of them empty. A window lists at most 24 names, each with a kind and up to 3 other names the text gives it.
+- **Steady settings**: temperature 0, a fixed seed, and a cap of 1,024 tokens on the reply. Sage adds the labels `Text:` and `JSON:` around the window, so a prompt file cannot leave them out.
+- **What Sage keeps**: a name only when its window holds it as a whole word. A name that starts with a capital must match the capitals, so Will is not the verb in “I will go”. A possessive such as “Mom’s” holds the name Mom.
+- **Words without spaces**: Han characters and kana each count as a word, as they do in search, so a Chinese or Japanese name needs no spaces around it. A space in a name matches a line break or several spaces too.
+- **What Sage drops**: an other name that its window does not hold, and the names I, me, Sage, and User. A reply that holds no names, or none the text holds, ends with no topics.
+
+Sage then matches each kept name to a topic it already has. A name matches a topic’s name or other name, ignoring case and a possessive. Hidden topics count too, and a hidden topic’s name adds no mention and makes no new topic.
+
+A name that matches nothing makes a new topic, with the other names the text gave it. One write then does the rest, for that source alone:
+
+1. It replaces the source’s mentions. Each is dated by the entry’s date, or by the local day of the chat’s newest User message, or the day the chat began when its messages carry no time.
+2. It deletes each topic Dream made that no source mentions now, with its other names. A topic you pinned or hid stays, and so does one you made.
+3. It marks the source as read by this step.
+
+The write is dropped when the source was saved after Dream read it, and the source stays pending for the next Dream. A lock or a delete during the step drops the item too, so a source is never marked read after half its text.
+
+## Writing lines
+
+In a memory build, a topic has a page when it is not hidden and at least 3 sources mention it, or when you pinned it. [Memories](agent/memories.md#topic-pages-and-about-you) says what a page holds. Dream picks lines for each mention of such a topic, one model call per mention. A mention is a topic and one source.
+
+A line is one of your own sentences. The model only picks sentences, by quoting them, and never writes one. A model that rewrites a line can swap its subject, as when “With Marissa, I let myself believe” comes back as “Marissa let herself believe.” Code cannot catch that.
+
+1. Sage builds the excerpt: the paragraphs of the source’s own words that name the topic or one of its other names, up to about 1,500 bytes. It finds a name by the rules of the [names step](#reading-names). An excerpt with no paragraph ends the step for that mention, with no call.
+2. It sends the topic’s name and other names, the day the source was written, and the excerpt. A source’s own words are an entry whole, or the User messages of a chat.
+3. The model answers with up to 3 quotes: sentences copied word for word from the excerpt that say something lasting about the topic, such as who they are, what they do, how they relate to you, their plans, or a change in their life. It skips what happened in one moment.
+4. Code turns each quote into a line, as [From quote to line](#from-quote-to-line) explains.
+5. Sage embeds each line that passes, as a stored passage, and one write merges them into the page.
+
+Each request has the same settings as the names step: a JSON schema in `format`, temperature 0, a fixed seed, and a cap of 512 tokens on the reply. The schema is `{ "quotes": [string] }`, with at most 3 quotes. The prompt shows the schema and three examples, one of them empty and one that skips a sentence about a single moment.
+
+The prompt says to copy each quote exactly, and that an empty list is a fine answer. Sage adds the `The text is dated`, `Topic:`, `Text:`, and `JSON:` labels, so a prompt file cannot leave them out.
+
+## About you
+
+In a memory build, Dream also reads each changed entry or chat for sentences where you say something lasting about yourself. They become suggestions on the About you tab. Chat reads only the ones you add, as [Memories](agent/memories.md#about-you) explains.
+
+- **What it reads**: only your own words. A source of more than one window of about 8 KiB gets one call for each window, up to 3, and most sources get one.
+- **The request**: the same as for [Writing lines](#writing-lines), with no topic. The prompt asks for sentences where you say something lasting about your work, where you live, people close to you, what you care about, your plans, or a change in your life. It skips what happened in one moment.
+- **The checks**: the same as for a topic’s lines, except that a sentence needs a first-person word instead of a name.
+- **When it is done**: a source with no words of yours needs no call, and still marks the step done. `dream_state.about_version` records the version of the step that last read each source.
+
+A source gives at most 9 suggestions. A sentence you dismissed does not come back, and a sentence you already added gains this source as one more source that says it.
+
+## From quote to line
+
+Code turns each quote into a line before anything is saved. It drops the quote when:
+
+- it is empty or too long, or has fewer than 2 words
+- it is not in the text the model read, ignoring case, spacing, and punctuation
+
+Otherwise it widens the quote to the whole sentence, or sentences, it sits in. The line is that text as you wrote it, word for word, with a `User:` label and Markdown marks left off and runs of spaces made one.
+
+- **Where a sentence ends**: at a `.`, `!`, or `?` that has a space or the end of the text after it, with any closing quote or bracket, and at every line break.
+- **What does not end one**: a decimal such as 3.5, a name like example.com, an abbreviation such as Dr., St., or e.g., and an initial such as the J. in “J. Smith”. A sentence that does end with one of those runs into the next, which keeps more of your words, never less.
+- **A long sentence**: a line is at most about 400 bytes. A longer sentence is cut at a space around the quote, and an ellipsis marks each end that is cut.
+- **A cut paragraph**: an excerpt or a window can cut a long paragraph in the middle of a sentence. A line from that sentence gets an ellipsis where it was cut, so part of a sentence never reads as the whole one.
+- **Markdown marks**: an entry is Markdown, so a line leaves out the marks at the start of a line (a list item’s `-`, `*`, or `+`, a task’s `[ ]` or `[x]`, a heading’s `#`, and a quote’s `>`) and bold `**` marks. A mark needs a space after it, so a hashtag stays.
+
+Then code drops the sentence when:
+
+- it is a topic’s line and does not name the topic. It must hold the topic’s name or an other name as a whole word. A name that starts with a capital must match the capitals, and “Mom’s” holds the name Mom.
+- it is an About you line and has no first-person word: *I*, *I’m*, *I’ve*, *I’d*, *I’ll*, *me*, *my*, *mine*, or *myself*
+- it repeats a sentence of the same reply, ignoring case, spacing, and punctuation
+- it is the same sentence as a line you hid, or the first sentence of a Dream line you edited and then hid, ignoring case, spacing, and punctuation
+
+When the text holds the quote more than once, code takes the first place whose sentence names the topic, or has a first-person word for About you. “Said she loves the garden” can sit in Mom’s sentence first and in Priya’s after it.
+
+A line keeps your own *not*, *might*, and *if*, because nothing in it is reworded. “I might move to Austin” stays exactly that.
+
+The model never writes a date. Code sets a line’s day:
+
+- A line from an entry takes the entry’s date.
+- A line from a chat takes the local day of the message where its quote starts, or the day the chat’s mention is dated when that message has no time.
+- The line keeps its own time words, such as “last summer,” so Chat can read them against the day.
+
+## Merging lines
+
+Dream only adds. The model never sees a line a page already has, and nothing it writes replaces one.
+
+Two lines are the same only when they are the same sentence, ignoring case, spacing, and punctuation. A line that says the same in other words is a line of its own. After the checks, one write does the rest for the mention:
+
+1. It deletes this source’s support for the topic’s lines.
+2. It compares each new sentence with the topic’s lines that are not hidden, and with the first sentence of each line you edited. A sentence that is the same adds this source, its day, and itself as the quote as support for that line.
+3. Any other sentence is inserted with this source as its only support.
+4. It deletes each Dream line that no source supports now, unless you pinned or hid it, and each line you wrote stays.
+5. It marks the mention as read.
+
+A source supports a line once, so a sentence that appears twice in one source makes one line. Reading a source’s names again deletes that source’s support everywhere first, because the mentions are replaced, and the lines are written again after. [Memories](agent/memories.md#how-your-edits-stay-after-dream) explains what stays.
+
+A line keeps a vector, made from its sentence, so that `facts__search_memories` can find a page by meaning. The vector plays no part in merging.
+
+The write is dropped, and the mention stays pending, when the source was saved since the job began, the topic’s `version` moved because you renamed, merged, or edited it, the topic was hidden or its mention is gone, or data was deleted. A lock or a delete ends the job before it writes.
 
 ## What counts as changed
 
@@ -27,33 +145,48 @@ An entry or chat is pending when its `updated_at` is newer than the time Dream l
 - Saving a chat bumps its `updated_at` only when the transcript changes. Reopening a chat or changing its model does not.
 - A chat with no User or Sage text is skipped until its transcript changes.
 
-Dream also repairs sources whose embeddings or summaries are missing, for example after Settings > Data deletes them. That repair does not extract memories again.
+Dream also repairs sources whose embeddings or summaries are missing, for example after Settings > Data deletes them. That repair does not read names or lines again.
+
+In a memory build, a source is pending for names too, in two cases:
+
+- Its text changed, so Dream reads its names again.
+- No Dream has read its names, or one read them with an older version of the names step. `dream_state.scan_version` records the version.
+
+The second case is how a journal that already had entries gets its topics. A build with memory off lists no names work, so the sidebar dot clears in it.
+
+The About you step is pending in the same two cases, and its version is `dream_state.about_version`.
+
+A mention is pending for lines when its topic has a page and its `lines_at`, the time its excerpt was last turned into lines, is empty or older than its source’s `updated_at`. A mention waits while its source still waits on the names step, because that step replaces it. A mention with no excerpt, and a source with no words of yours, are marked done with no call, so nothing stays pending for ever. A build with memory off lists no lines or About you work.
 
 ## How a run works
 
 1. You click Dream in the sidebar and confirm.
 2. `dream.start` checks that Ollama is running and that the summary and embedding models are pulled.
-3. Sage lists the pending entries and chats, entries first, and answers with how many there are in all.
-4. A worker thread handles one item at a time, and the loop thread saves each result.
+3. Sage lists the pending entries and chats, entries first, and the mentions that wait for lines, and answers with how many there are in all.
+4. A worker thread handles one item at a time, and the loop thread saves each result. Sources go first. Then Dream lists the mentions that wait for lines, which the sources just read may have made, and works through them. The total grows to hold them.
 5. The sidebar shows Dreaming… with a ring that fills from `dream:progress` events, and hovering the row shows the percent complete.
-6. A message reports how many facts and events Dream saved, and how many items failed.
+6. A message reports how many lines Dream saved, how many topics it found, and how many items failed. It reads like “Dream finished. Saved 12 lines and found 3 topics.” A count of zero is left out, and a run that did nothing says “Dream finished. Nothing new.” The run’s `dream:finished` event carries `{ topics, lines, failures }`.
 
-Sage lists at most 4,096 sources at a time, because the store refuses a longer list. When a batch runs out, it lists the next one after the last source of the batch, so one run reaches every pending source. A source that fails stays pending for the next Dream.
+The line work runs even when no source is pending.
 
-The summary model is `qwen3.5:9b` unless `SAGE_SUMMARY_MODEL` names another one. Each call has its own time limit: 10 seconds for the status check, 2 minutes for an embedding or a title, and 5 minutes for a summary or an extraction.
+Sage lists at most 4,096 sources at a time, and at most 4,096 mentions at a time, because the store refuses a longer list. When a batch runs out, it lists the next one after the last item of the batch, so one run reaches every pending item. An item that fails stays pending for the next Dream.
+
+The summary model is `qwen3.5:9b` unless `SAGE_SUMMARY_MODEL` names another one. Each call has its own time limit: 10 seconds for the status check, 2 minutes for an embedding or a title, and 5 minutes for a summary, one window of names, or one call to pick sentences.
 
 ## Swapping the prompts in eval builds
 
-Dream’s prompts are four constants in `src/ollama.zig`: the entry summary, the chat summary, the chat title, and the memory extraction. A build compiled with `-Dautomation=true`, like the one `make eval` runs, can replace them. Packaged builds and `make dev` cannot.
+Dream’s prompts are six constants in `src/ollama.zig`: the entry summary, the chat summary, the chat title, the names, the sentences for a topic’s lines, and the sentences for About you. A build compiled with `-Dautomation=true`, like the one `make eval` runs, can replace them. Packaged builds and `make dev` cannot.
 
 `SAGE_EVAL_DREAM_PROMPTS` names a folder. It may hold any of these files:
 
 - `summary.md`: the entry summary prompt
 - `chat-summary.md`: the chat summary prompt
 - `chat-title.md`: the chat title prompt
-- `extract.md`: the memory extraction prompt
+- `names.md`: the names prompt
+- `lines.md`: the prompt that picks the sentences for a topic’s lines
+- `about.md`: the prompt that picks the sentences for About you
 
-Each file replaces the matching prompt, and a missing file keeps the built-in one. Sage reads the folder once, at startup, so the prompts hold for the whole run.
+Each file replaces the matching prompt, and a missing file keeps the built-in one. `names.md` replaces the prompt text only. The JSON schema in `format` stays fixed, and Sage still adds the `Text:` and `JSON:` labels, so a file cannot leave them out. So do `lines.md` and `about.md`, which also keep the line that names the day the text is dated and, for a topic, the `Topic:` line. Sage reads the folder once, at startup, so the prompts hold for the whole run.
 
 Sage cuts any spaces and newlines off the end of a file and adds one blank line, as the built-in prompts end. A file with or without a final newline gives the same prompt.
 
@@ -67,6 +200,8 @@ The eval suite sets the variable for you. A sweep lists folders from `agent/eval
 
 While Dream is idle, a blue dot sits at the right edge of the Dream item when there is work to do. `dream.status` counts that work with the same query `dream.start` uses, so the dot matches what a run would do.
 
+In a memory build the dot also shows names, About you suggestions, and topic lines Dream has not made yet, as [What counts as changed](#what-counts-as-changed) explains.
+
 Edits to entries and chats do not reach the Dream provider, so it asks again every 15 seconds. The dot can take that long to appear after an edit. A hidden window skips the check and runs it once when it comes back.
 
 Hover Dream to see when it last finished. While Dream runs, a ring takes the dot’s place and fills as Dream works, and hovering shows the percent complete, such as “42% complete”.
@@ -76,13 +211,13 @@ Hover Dream to see when it last finished. While Dream runs, a ring takes the dot
 - **Local AI is down**: Dream reads the same check as Chat, every 4s. When that check says local AI is down, clicking Dream opens a dialog titled “Local AI isn’t running”, with a “Start local AI” button. Once local AI answers, the dialog asks you to confirm the Dream.
 - **A model is missing**: Dream stops with a message such as “The summary model is not downloaded. Download qwen3.5:9b in Settings › Models.”
 - **Sage is locked**: `dream.start` and `dream.status` answer “Sage is locked.”
-- **Sage locks during a Dream**: the Dream stops with “Dream stopped because Sage locked.” The item in flight finishes, but Dream drops its result. Items done before the lock stay saved, and the next Dream does the rest.
+- **Sage locks during a Dream**: the Dream stops with “Dream stopped because Sage locked.” The model call in flight finishes, but Dream drops its result and makes no call after it, including the next window of a source and the next call for lines. Items done before the lock stay saved, and the next Dream does the rest.
 
 The Dream dialog, the Chat screen, and Settings > Models can start local AI for you, as [Models](models.md#when-ollama-is-not-running) explains.
 
 ## When data is deleted
 
-Every action in Settings > Data cancels a running Dream. A Dream item that started before a delete does not write the deleted rows back. Deleting an entry or a chat also deletes the memories Dream wrote from it, as [Memories](agent/memories.md#when-you-delete-a-journal-entry-or-a-chat) explains.
+Every action in Settings > Data cancels a running Dream. A Dream item that started before a delete does not write the deleted rows back. Deleting an entry or a chat also deletes the memories, mentions, and support for lines that Dream wrote from it, as [Memories](agent/memories.md#when-you-delete-a-journal-entry-or-a-chat) explains.
 
 ## Bridge commands
 

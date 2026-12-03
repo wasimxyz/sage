@@ -26,7 +26,6 @@ A run has three passes for each person:
 
 These eval files make up the passes:
 
-- **Extraction** (`person/extraction.eval.ts`): memory search finds each fact and event in the answer key. Memory-off setups skip it.
 - **Summaries** (`person/summaries.eval.ts`): each entry has a summary, and the judge scores it.
 - **Retrieval** (`person/retrieval.eval.ts`): journal search puts the expected entry first.
 - **Dream accuracy** (`person/dream-accuracy.eval.ts`): nothing Dream wrote says more than its source, as [Grading Dream](dream.md) explains.

@@ -7,8 +7,6 @@
  *
  * - an entry summary (source: the entry)
  * - a chat summary and a chat title (source: the chat)
- * - profile sentences, facts, and events (source: an entry or a chat; memory
- *   builds only)
  *
  * The judge sees one source next to everything Dream wrote from it, plus the
  * person's fact sheet as the truth, and returns each unsupported claim with a
@@ -52,11 +50,8 @@ import type {
   DreamSourceReport,
   UnsupportedClaim,
 } from "./schema.ts";
-import { memoryOn } from "./setup.ts";
 import { evalDataDir } from "./store.ts";
 
-export const MEMORY_OFF_REASON =
-  "Memory is off in this setup, so Dream wrote no facts, events, or profile.";
 export const NOTHING_WRITTEN_REASON = "Dream wrote nothing from this source.";
 
 const ENCRYPTED_PREFIX = "sage:v1:";
@@ -75,28 +70,9 @@ export interface DreamChatRow {
   titleLocked: boolean;
 }
 
-export interface DreamFactRow {
-  fact: string;
-  id: number;
-  kind: "fact" | "profile";
-  sourceId: number;
-  sourceType: string;
-  subject: string;
-}
-
-export interface DreamEventRow {
-  event: string;
-  id: number;
-  occurredAt: string;
-  sourceId: number;
-  sourceType: string;
-}
-
 export interface DreamRows {
   chats: DreamChatRow[];
   entrySummaries: { entryId: number; summary: string }[];
-  events: DreamEventRow[];
-  facts: DreamFactRow[];
 }
 
 function plain(value: unknown, what: string): string {
@@ -221,13 +197,10 @@ function readChats(db: DatabaseSync): DreamChatRow[] {
 }
 
 /**
- * Everything Dream wrote, read from `app.db` with the file opened read-only.
- * With `memory: false` the facts, events, and profile are not read at all.
+ * Everything Dream wrote that the judge grades, read from `app.db` with the
+ * file opened read-only: entry summaries, and chat summaries and titles.
  */
-export function readDreamRows(
-  dbPath: string,
-  options: { memory: boolean }
-): DreamRows {
+export function readDreamRows(dbPath: string): DreamRows {
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
     const entrySummaries = (
@@ -240,42 +213,7 @@ export function readDreamRows(
       entryId: numberOf(row.entryId),
       summary: plain(row.summary, `Entry ${String(row.entryId)} summary`),
     }));
-    const chats = readChats(db);
-    if (!options.memory) {
-      return { chats, entrySummaries, events: [], facts: [] };
-    }
-    const facts = (
-      db
-        .prepare(
-          "SELECT id, kind, subject, fact, source_type AS sourceType, source_id AS sourceId FROM semantic_fact WHERE hidden = 0 ORDER BY id"
-        )
-        .all() as Record<string, unknown>[]
-    ).map(
-      (row): DreamFactRow => ({
-        fact: plain(row.fact, `Fact ${String(row.id)}`),
-        id: numberOf(row.id),
-        kind: row.kind === "profile" ? "profile" : "fact",
-        sourceId: numberOf(row.sourceId),
-        sourceType: String(row.sourceType),
-        subject: plain(row.subject, `Fact ${String(row.id)} subject`),
-      })
-    );
-    const events = (
-      db
-        .prepare(
-          "SELECT id, event, occurred_at AS occurredAt, source_type AS sourceType, source_id AS sourceId FROM episodic_event WHERE hidden = 0 ORDER BY id"
-        )
-        .all() as Record<string, unknown>[]
-    ).map(
-      (row): DreamEventRow => ({
-        event: plain(row.event, `Event ${String(row.id)}`),
-        id: numberOf(row.id),
-        occurredAt: String(row.occurredAt ?? ""),
-        sourceId: numberOf(row.sourceId),
-        sourceType: String(row.sourceType),
-      })
-    );
-    return { chats, entrySummaries, events, facts };
+    return { chats: readChats(db), entrySummaries };
   } finally {
     db.close();
   }
@@ -351,45 +289,27 @@ const KIND_ORDER: readonly DreamItemKind[] = [
   "summary",
   "chat-summary",
   "chat-title",
-  "profile",
-  "fact",
-  "event",
 ];
 
 function byKind(a: DreamWritten, b: DreamWritten): number {
   return KIND_ORDER.indexOf(a.itemKind) - KIND_ORDER.indexOf(b.itemKind);
 }
 
-/** A fact as it is shown: `Subject: sentence`. */
+/**
+ * A fact as the judge reads it: `Subject: sentence`. Dream wrote facts before
+ * topics, and a judge-check item can still hold one.
+ */
 export function factWrittenText(subject: string, fact: string): string {
   return `${subject}: ${fact}`;
 }
 
-/** An event as it is shown: `date: sentence`, or the sentence alone with no date. */
+/** An event as the judge reads it: `date: sentence`, or the sentence alone with no date. */
 export function eventWrittenText(occurredAt: string, event: string): string {
   return occurredAt.length > 0 ? `${occurredAt}: ${event}` : event;
 }
 
-function factText(row: DreamFactRow): string {
-  return row.kind === "profile"
-    ? row.fact
-    : factWrittenText(row.subject, row.fact);
-}
-
-function eventText(row: DreamEventRow): string {
-  return eventWrittenText(row.occurredAt, row.event);
-}
-
 const entryKey = (journalId: number): string => `entry:${journalId}`;
 const chatKey = (chatId: number): string => `chat:${chatId}`;
-
-/** The key of the source a fact or event row came from, or undefined for a row the user added. */
-function sourceKey(type: string, id: number): string | undefined {
-  if (type === "entry") {
-    return entryKey(id);
-  }
-  return type === "conversation" ? chatKey(id) : undefined;
-}
 
 /** What Dream wrote for a chat itself: its summary and its title. */
 function chatWritten(chat: DreamChatRow): DreamWritten[] {
@@ -407,10 +327,8 @@ function chatWritten(chat: DreamChatRow): DreamWritten[] {
 /** Everything Dream wrote, by source key (`entry:<journal id>` or `chat:<id>`). */
 function writtenBySource(rows: DreamRows): Map<string, DreamWritten[]> {
   const written = new Map<string, DreamWritten[]>();
-  const add = (key: string | undefined, item: DreamWritten): void => {
-    if (key !== undefined) {
-      written.set(key, [...(written.get(key) ?? []), item]);
-    }
+  const add = (key: string, item: DreamWritten): void => {
+    written.set(key, [...(written.get(key) ?? []), item]);
   };
   for (const row of rows.entrySummaries) {
     add(entryKey(row.entryId), { itemKind: "summary", text: row.summary });
@@ -420,27 +338,14 @@ function writtenBySource(rows: DreamRows): Map<string, DreamWritten[]> {
       add(chatKey(chat.id), item);
     }
   }
-  for (const row of rows.facts) {
-    add(sourceKey(row.sourceType, row.sourceId), {
-      itemKind: row.kind === "profile" ? "profile" : "fact",
-      text: factText(row),
-    });
-  }
-  for (const row of rows.events) {
-    add(sourceKey(row.sourceType, row.sourceId), {
-      itemKind: "event",
-      text: eventText(row),
-    });
-  }
   return written;
 }
 
 /**
  * Groups everything Dream wrote by its source. Entries come first, in the
  * order given, then chats by id. A source Dream wrote nothing from is left
- * out. Rows from a source that is not in the person's journal, and rows the
- * user added, are ignored. Rows are in id order, and the stable sort keeps
- * that order within a kind.
+ * out, and so is a summary of an entry that is not in the person's journal.
+ * The stable sort keeps the order of the rows within a kind.
  */
 export function groupDreamSources(
   rows: DreamRows,
@@ -779,7 +684,7 @@ export interface DreamAccuracyDeps {
   listChatIds?: () => number[];
   loadManifest?: () => Manifest;
   /** Reads what Dream wrote. Defaults to `readDreamRows`. */
-  readRows?: (dbPath: string, options: { memory: boolean }) => DreamRows;
+  readRows?: (dbPath: string) => DreamRows;
 }
 
 function defaultDbPath(): string {
@@ -799,15 +704,13 @@ function chatIdsAtImport(deps: DreamAccuracyDeps): number[] {
 /**
  * One eval per source: each entry of the person's journal, and each chat in
  * the database. Entries are known from the files. Chats are not, so they are
- * found in the database at import, and a missing database means none. With
- * memory off, a skipped marker stands for the memory half.
+ * found in the database at import, and a missing database means none.
  */
 export function dreamAccuracyEvals(
   { pass, person }: PersonPass,
   deps: DreamAccuracyDeps = {}
 ): EvalDefinition[] {
   const env = deps.env ?? process.env;
-  const memory = memoryOn(pass.setup);
   const tags = tagsFor(person, "dream-accuracy");
   const makeRef = (sourceId: string): ItemRef =>
     makeItem(
@@ -833,8 +736,7 @@ export function dreamAccuracyEvals(
         })
       );
       const rows = (deps.readRows ?? readDreamRows)(
-        (deps.dbPath ?? defaultDbPath)(),
-        { memory }
+        (deps.dbPath ?? defaultDbPath)()
       );
       return groupDreamSources(rows, entries);
     });
@@ -895,19 +797,6 @@ export function dreamAccuracyEvals(
         chatSourceId(chatId),
         `${person.id}: Dream output from chat ${chatId}`
       )
-    );
-  }
-  if (!memory && evals.length > 0) {
-    const marker = makeRef("memory");
-    evals.push(
-      defineEval({
-        description: `${person.id}: Dream memory items (memory off)`,
-        metadata: itemMetadata(marker),
-        tags,
-        test(t) {
-          t.skip(MEMORY_OFF_REASON);
-        },
-      })
     );
   }
   return evals;

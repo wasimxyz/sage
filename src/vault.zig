@@ -87,6 +87,34 @@ pub fn aadEpisodicOrigin(buf: []u8, id: i64) []u8 {
     return std.fmt.bufPrint(buf, "episodic_event:origin:{d}", .{id}) catch unreachable;
 }
 
+pub fn aadTopicName(buf: []u8, id: i64) []u8 {
+    return std.fmt.bufPrint(buf, "topic:name:{d}", .{id}) catch unreachable;
+}
+
+pub fn aadTopicAlias(buf: []u8, id: i64) []u8 {
+    return std.fmt.bufPrint(buf, "topic_alias:alias:{d}", .{id}) catch unreachable;
+}
+
+/// A topic's line, the wording Dream wrote before the first edit, the quote
+/// that supports a line from one source, and a topic's note. Each label names
+/// its row, so a ciphertext moved to another row does not open. A note's label
+/// names its topic, and 0 is About you.
+pub fn aadTopicLineText(buf: []u8, id: i64) []u8 {
+    return std.fmt.bufPrint(buf, "topic_line:text:{d}", .{id}) catch unreachable;
+}
+
+pub fn aadTopicLineOrigin(buf: []u8, id: i64) []u8 {
+    return std.fmt.bufPrint(buf, "topic_line:origin:{d}", .{id}) catch unreachable;
+}
+
+pub fn aadTopicLineQuote(buf: []u8, line_id: i64, source_type: []const u8, source_id: i64) []u8 {
+    return std.fmt.bufPrint(buf, "topic_line_source:quote:{d}:{s}:{d}", .{ line_id, source_type, source_id }) catch unreachable;
+}
+
+pub fn aadTopicNote(buf: []u8, topic_id: i64) []u8 {
+    return std.fmt.bufPrint(buf, "topic_note:note:{d}", .{topic_id}) catch unreachable;
+}
+
 const enabled_key = "enc.enabled";
 const rewrite_pending_key = "enc.rewrite_pending";
 const disable_pending_key = "enc.disable_pending";

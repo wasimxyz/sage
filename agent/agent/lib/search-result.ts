@@ -7,9 +7,14 @@ interface Nearest {
 
 // What Sage's journal search sends back. `total`, `unsummarized`, and
 // `nearest` come only with a date range, so a missing count reads as 0.
+// `unsummarized` counts the entries in the range that have neither a summary
+// nor embedded text, so there is nothing for a search by meaning to read.
+// `keywordOnly` is true when Sage could not embed the query, so the entries
+// matched the words of the query alone.
 interface Reply {
   belowCutoff: number;
   entries: unknown[];
+  keywordOnly: boolean;
   matched: number;
   nearest: Nearest | null;
   total: number;
@@ -46,6 +51,7 @@ export function readReply(payload: unknown): Reply {
   return {
     belowCutoff: whole(field(payload, "belowCutoff")),
     entries: Array.isArray(entries) ? entries : [],
+    keywordOnly: field(payload, "keywordOnly") === true,
     matched: whole(field(payload, "matched")),
     nearest:
       nearest === null || nearest === undefined
@@ -59,6 +65,11 @@ export function readReply(payload: unknown): Reply {
     unsummarized: whole(field(payload, "unsummarized")),
   };
 }
+
+// Tells the model that the answer came from the query's words alone, and what
+// to do about it.
+const keywordOnlyNote =
+  "Search by meaning isn't working right now, so this found entries by the words in the query only. Try the exact words the user would have written.";
 
 // "3 entries", or "3 more entries" with an adjective.
 function countEntries(count: number, adjective = ""): string {
@@ -93,7 +104,7 @@ function searchNotes(reply: Reply, range: DateRange): string[] {
   if (reply.total === 0) {
     return [emptyRangeNote(range, reply.nearest)];
   }
-  const notes: string[] = [];
+  const notes: string[] = reply.keywordOnly ? [keywordOnlyNote] : [];
   const shown = reply.entries.length;
   if (reply.belowCutoff > 0) {
     notes.push(
@@ -107,10 +118,11 @@ function searchNotes(reply: Reply, range: DateRange): string[] {
       `Showing ${shown} of ${reply.matched} matches. Narrow when to see the rest.`
     );
   }
-  if (reply.unsummarized > 0) {
+  // A search by words reads entries that have no summary or embedded text.
+  if (reply.unsummarized > 0 && !reply.keywordOnly) {
     const one = reply.unsummarized === 1;
     notes.push(
-      `${countEntries(reply.unsummarized)} in this range ${one ? "has" : "have"} no summary yet, so search by meaning can't see ${one ? "it" : "them"}. Dream in the sidebar adds ${one ? "it" : "them"}.`
+      `${countEntries(reply.unsummarized)} in this range ${one ? "isn't" : "aren't"} indexed yet, so search by meaning can't see ${one ? "it" : "them"}. Dream in the sidebar adds ${one ? "it" : "them"}.`
     );
   }
   if (reply.unreadable > 0) {
@@ -156,19 +168,23 @@ export function shapeRangeResult(input: {
   };
 }
 
-// A search by meaning with no dates is a plain list of entries. When it comes
-// back empty, the note says why, so the model does not send the user to Dream
-// for entries that were summarized but matched too weakly.
+// A search with no dates is a plain list of entries. When it comes back empty,
+// the note says why, so the model does not send the user to Dream for entries
+// that were summarized but matched too weakly. When Sage could only match
+// words, the list comes with a note that says so.
 export function shapeQueryResult(payload: unknown): unknown {
   const entries = field(payload, "entries");
   if (!Array.isArray(entries)) {
     return payload;
   }
-  if (entries.length > 0) {
+  const reply = readReply(payload);
+  if (entries.length > 0 && !reply.keywordOnly) {
     return entries;
   }
-  const reply = readReply(payload);
-  const notes: string[] = [];
+  const notes: string[] = reply.keywordOnly ? [keywordOnlyNote] : [];
+  if (reply.keywordOnly && entries.length === 0) {
+    notes.push("No entry holds those words.");
+  }
   if (reply.belowCutoff > 0) {
     notes.push(
       `${countEntries(reply.belowCutoff)} didn't match closely enough to show. Try other words.`

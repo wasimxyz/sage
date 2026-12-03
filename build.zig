@@ -324,9 +324,14 @@ pub fn build(b: *std.Build) void {
     const default_test_shards: u32 = @intCast(@min(std.Thread.getCpuCount() catch 1, 8));
     const test_shards = b.option(u32, "test-shards", "Run the app tests in this many processes at once (default: the CPU count, up to 8)") orelse default_test_shards;
     if (test_shards == 0) std.debug.panic("-Dtest-shards must be at least 1", .{});
+    // Builds and runs only the app tests whose name holds this text. The search
+    // timing test uses it: it runs only with SAGE_SEARCH_BENCH=1, and wants an
+    // optimized build such as -Doptimize=ReleaseSafe, so it has its own filter.
+    const test_filter = b.option([]const u8, "test-filter", "Run only the app tests whose name holds this text");
     const tests = b.addTest(.{
         .root_module = test_mods.app,
         .test_runner = .{ .path = b.path("src/test_runner.zig"), .mode = .server },
+        .filters = if (test_filter) |text| &.{text} else &.{},
     });
     const test_step = b.step("test", "Run tests");
     for (0..test_shards) |shard| {

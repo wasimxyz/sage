@@ -15,7 +15,6 @@ import {
   gradeDreamSource,
   groupDreamSources,
   listChatIds,
-  MEMORY_OFF_REASON,
   NOTHING_WRITTEN_REASON,
   readDreamRows,
   recordDreamGrade,
@@ -41,7 +40,6 @@ const sourceJournalEntryLostPattern =
   /^Source \(a journal entry\):\n2026-09-03, "Lost Mia"/u;
 const whatTheAppWrotePattern =
   /What the app wrote from this source:\n\[summary\]\nMia died today\./u;
-const factMiaWasThePattern = /\[fact\]\nMia: Was the author's best friend\./u;
 const factSheetForSamPattern = /# Fact sheet for sam/u;
 const miaFormerBestFriendPattern =
   /- Mia: former best friend, she\/her, alive\. Note: 'Lost Mia' means the friendship ended/u;
@@ -50,7 +48,6 @@ const bigTheFriendshipWithPattern =
 const miaDiedPattern = /Mia died/u;
 const whatTheAppWrotePattern2 = /What the app wrote from this source/u;
 const samDreamOutputFromPattern = /sam: Dream output from entry 1/u;
-const memoryOffPattern = /memory off/u;
 
 const encryptedPattern = /encrypted/u;
 
@@ -116,8 +113,6 @@ function tempDb(): string {
     CREATE TABLE chat_conversation (id INTEGER PRIMARY KEY, title TEXT NOT NULL, title_locked INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE chat_summary (conversation_id INTEGER PRIMARY KEY, summary TEXT NOT NULL);
     CREATE TABLE chat_event (conversation_id INTEGER NOT NULL, seq INTEGER NOT NULL, event TEXT NOT NULL, PRIMARY KEY (conversation_id, seq));
-    CREATE TABLE semantic_fact (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, subject TEXT NOT NULL, fact TEXT NOT NULL, source_type TEXT NOT NULL, source_id INTEGER NOT NULL, hidden INTEGER NOT NULL DEFAULT 0);
-    CREATE TABLE episodic_event (id INTEGER PRIMARY KEY, event TEXT NOT NULL, occurred_at TEXT NOT NULL, source_type TEXT NOT NULL, source_id INTEGER NOT NULL, hidden INTEGER NOT NULL DEFAULT 0);
   `);
   const summary = db.prepare(
     "INSERT INTO entry_summary (entry_id, summary) VALUES (?, ?)"
@@ -163,20 +158,6 @@ function tempDb(): string {
     3,
     JSON.stringify({ data: { message: null }, type: "message.completed" })
   );
-  const fact = db.prepare(
-    "INSERT INTO semantic_fact (id, kind, subject, fact, source_type, source_id, hidden) VALUES (?, ?, ?, ?, ?, ?, ?)"
-  );
-  fact.run(1, "profile", "user", "Writes to think.", "entry", 101, 0);
-  fact.run(2, "fact", "Mia", "Was the author's best friend.", "entry", 101, 0);
-  fact.run(3, "fact", "Mia", "A hidden fact.", "entry", 101, 1);
-  fact.run(4, "fact", "Sam", "Added by the user.", "user", 0, 0);
-  fact.run(5, "fact", "Mia", "Came up in a chat.", "conversation", 7, 0);
-  fact.run(6, "fact", "Zed", "From an unknown entry.", "entry", 555, 0);
-  const events = db.prepare(
-    "INSERT INTO episodic_event (id, event, occurred_at, source_type, source_id, hidden) VALUES (?, ?, ?, ?, ?, ?)"
-  );
-  events.run(1, "Lost Mia.", "2026-09-03", "entry", 101, 0);
-  events.run(2, "Went for a run.", "", "entry", 102, 0);
   db.close();
   return path;
 }
@@ -295,23 +276,12 @@ function asList<T>(value: T | T[]): T[] {
 // Reading and grouping
 // ---------------------------------------------------------------------------
 
-test("readDreamRows reads summaries, chats, facts, and events, without hidden rows", () => {
-  const rows = readDreamRows(tempDb(), { memory: true });
+test("readDreamRows reads entry summaries and chats", () => {
+  const rows = readDreamRows(tempDb());
   assert.deepEqual(
     rows.entrySummaries.map((row) => row.entryId),
     [101, 102, 999]
   );
-  assert.deepEqual(
-    rows.facts.map((row) => [row.id, row.kind]),
-    [
-      [1, "profile"],
-      [2, "fact"],
-      [4, "fact"],
-      [5, "fact"],
-      [6, "fact"],
-    ]
-  );
-  assert.equal(rows.events.length, 2);
   const [chat] = rows.chats;
   assert.equal(chat.id, 7);
   assert.equal(chat.summary, "The user misses Mia.");
@@ -323,12 +293,24 @@ test("readDreamRows reads summaries, chats, facts, and events, without hidden ro
   assert.equal(rows.chats[1].summary, null);
 });
 
-test("with memory off the facts and events are not read", () => {
-  const rows = readDreamRows(tempDb(), { memory: false });
-  assert.deepEqual(rows.facts, []);
-  assert.deepEqual(rows.events, []);
-  assert.equal(rows.entrySummaries.length, 3);
-  assert.equal(rows.chats.length, 2);
+test("the old fact and event tables are not read", () => {
+  // A journal that still has them, as one from before topics does.
+  const path = tempDb();
+  const db = new DatabaseSync(path);
+  db.exec(`
+    CREATE TABLE semantic_fact (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, subject TEXT NOT NULL, fact TEXT NOT NULL, source_type TEXT NOT NULL, source_id INTEGER NOT NULL, hidden INTEGER NOT NULL DEFAULT 0);
+    INSERT INTO semantic_fact (id, kind, subject, fact, source_type, source_id) VALUES (1, 'fact', 'Mia', 'Was the author''s best friend.', 'entry', 101);
+  `);
+  db.close();
+  const sources = groupDreamSources(readDreamRows(path), [
+    { ...MIA, journalId: 101 },
+  ]);
+  assert.deepEqual(
+    sources[0].written.map((item) => item.itemKind),
+    ["summary"]
+  );
+  // And a journal without them reads as well.
+  assert.equal(readDreamRows(tempDb()).entrySummaries.length, 3);
 });
 
 test("an encrypted row stops the read", () => {
@@ -338,7 +320,7 @@ test("an encrypted row stops the read", () => {
     "sage:v1:ciphertext"
   );
   db.close();
-  assert.throws(() => readDreamRows(path, { memory: false }), encryptedPattern);
+  assert.throws(() => readDreamRows(path), encryptedPattern);
 });
 
 test("listChatIds lists chats, and gives an empty list for a missing or unreadable file", () => {
@@ -401,7 +383,7 @@ test("chatMessageOf reads eve 1.0 User and Sage messages", () => {
 });
 
 test("everything Dream wrote is grouped under its source", () => {
-  const rows = readDreamRows(tempDb(), { memory: true });
+  const rows = readDreamRows(tempDb());
   const sources = groupDreamSources(rows, [
     { ...MIA, journalId: 101 },
     { ...RUN, journalId: 102 },
@@ -418,34 +400,25 @@ test("everything Dream wrote is grouped under its source", () => {
   const [mia, run, chat] = sources;
   assert.deepEqual(
     mia.written.map((item) => [item.itemKind, item.text]),
-    [
-      ["summary", "Mia died today."],
-      ["profile", "Writes to think."],
-      ["fact", "Mia: Was the author's best friend."],
-      ["event", "2026-09-03: Lost Mia."],
-    ]
+    [["summary", "Mia died today."]]
   );
   assert.match(mia.sourceText, lostMiaLostMiaPattern);
   assert.deepEqual(
     run.written.map((item) => [item.itemKind, item.text]),
-    [
-      ["summary", "A five mile run."],
-      ["event", "Went for a run."],
-    ]
+    [["summary", "A five mile run."]]
   );
   assert.deepEqual(
     chat.written.map((item) => [item.itemKind, item.text]),
     [
       ["chat-summary", "The user misses Mia."],
       ["chat-title", "Talking about Mia"],
-      ["fact", "Mia: Came up in a chat."],
     ]
   );
   assert.equal(chat.sourceText, "User: I miss Mia.\n\nSage: That sounds hard.");
 });
 
-test("rows the user added, rows from unknown sources, and a renamed chat's title are left out", () => {
-  const rows = readDreamRows(tempDb(), { memory: true });
+test("a summary of an unknown entry and a renamed chat's title are left out", () => {
+  const rows = readDreamRows(tempDb());
   const sources = groupDreamSources(rows, [
     { ...MIA, journalId: 101 },
     { ...RUN, journalId: 102 },
@@ -454,11 +427,7 @@ test("rows the user added, rows from unknown sources, and a renamed chat's title
     source.written.map((item) => item.text)
   );
   assert.equal(
-    text.some((line) => line.includes("Added by the user")),
-    false
-  );
-  assert.equal(
-    text.some((line) => line.includes("unknown entry")),
+    text.some((line) => line.includes("does not have")),
     false
   );
   assert.equal(text.includes("My own title"), false);
@@ -469,7 +438,7 @@ test("rows the user added, rows from unknown sources, and a renamed chat's title
 });
 
 test("a source Dream wrote nothing from is left out", () => {
-  const rows = readDreamRows(tempDb(), { memory: false });
+  const rows = readDreamRows(tempDb());
   const sources = groupDreamSources(rows, [
     { ...MIA, journalId: 101 },
     { ...RUN, journalId: 4242 },
@@ -485,12 +454,11 @@ test("a source Dream wrote nothing from is left out", () => {
 });
 
 test("the judge sees the source, then each written item under its kind, and a fact sheet with no journal", () => {
-  const rows = readDreamRows(tempDb(), { memory: true });
+  const rows = readDreamRows(tempDb());
   const [mia] = groupDreamSources(rows, [{ ...MIA, journalId: 101 }]);
   const text = formatSourceForJudge(mia);
   assert.match(text, sourceJournalEntryLostPattern);
   assert.match(text, whatTheAppWrotePattern);
-  assert.match(text, factMiaWasThePattern);
 
   const sheet = formatFactSheet(person);
   assert.match(sheet, factSheetForSamPattern);
@@ -522,7 +490,7 @@ test("claims split by severity", () => {
   assert.equal(other.length, 2);
 });
 
-const [mia] = groupDreamSources(readDreamRows(tempDb(), { memory: false }), [
+const [mia] = groupDreamSources(readDreamRows(tempDb()), [
   { ...MIA, journalId: 101 },
 ]);
 const ref = makeItem(
@@ -982,7 +950,7 @@ test("a graded source keeps its thinking in the cache, and a cache hit logs it a
 
 function buildEvals(options: { grader: Grader; memory: "off" | "on" }) {
   const dbPath = tempDb();
-  const reads: { memory: boolean }[] = [];
+  const reads: string[] = [];
   const evals = dreamAccuracyEvals(
     { pass: passFor(options.memory), person },
     {
@@ -990,9 +958,9 @@ function buildEvals(options: { grader: Grader; memory: "off" | "on" }) {
       dbPath: () => dbPath,
       grader: options.grader,
       loadManifest: () => manifest,
-      readRows: (path, readOptions) => {
-        reads.push(readOptions);
-        return readDreamRows(path, readOptions);
+      readRows: (path) => {
+        reads.push(path);
+        return readDreamRows(path);
       },
     }
   );
@@ -1029,7 +997,7 @@ test("an entry eval grades its source and records the hard and counted checks", 
   const { recorded, t } = fakeContext();
   await evals[0].test(t);
   assert.equal(calls.length, 1);
-  assert.match(calls[0].item, factMiaWasThePattern);
+  assert.match(calls[0].item, whatTheAppWrotePattern);
   // The fact sheet is the context, and the journal is not.
   assert.match(calls[0].context ?? "", factSheetForSamPattern);
   assert.equal((calls[0].context ?? "").includes("# Journal"), false);
@@ -1041,45 +1009,41 @@ test("an entry eval grades its source and records the hard and counted checks", 
   );
 });
 
-test("with memory off the memory half is not read and a skipped marker stands for it", async () => {
-  const { calls, grader } = fakeGrader(() => judged([]));
-  const { evals, reads } = buildEvals({ grader, memory: "off" });
-  assert.equal(evals.length, 5);
-  const marker = evals.at(-1);
-  assert.ok(marker);
-  assert.equal(marker.metadata?.itemId, "sam/dream/memory");
-  assert.match(marker.description ?? "", memoryOffPattern);
-  assert.throws(
-    () => marker.test(fakeContext().t),
-    (error) => {
-      assert.ok(error instanceof Skipped);
-      assert.equal(error.message, MEMORY_OFF_REASON);
-      return true;
-    }
-  );
+test("memory off and memory on grade the same sources, with no skipped marker", async () => {
+  const { grader } = fakeGrader(() => judged([]));
+  const off = buildEvals({ grader, memory: "off" });
+  const on = buildEvals({ grader, memory: "on" });
+  for (const { evals } of [off, on]) {
+    assert.equal(evals.length, 4);
+    assert.equal(
+      evals.some(
+        (definition) => definition.metadata?.itemId === "sam/dream/memory"
+      ),
+      false
+    );
+  }
+  await Promise.all([
+    off.evals[0].test(fakeContext().t),
+    on.evals[0].test(fakeContext().t),
+  ]);
+  assert.equal(off.reads.length, 1);
+  assert.equal(on.reads.length, 1);
+});
 
-  const { recorded, t } = fakeContext();
-  await evals[0].test(t);
-  assert.deepEqual(reads, [{ memory: false }]);
-  assert.equal(recorded.length, 3);
+test("an entry eval's judge call holds only what Dream still writes", async () => {
+  const { calls, grader } = fakeGrader(() => judged([]));
+  const { evals } = buildEvals({ grader, memory: "on" });
+  await evals[0].test(fakeContext().t);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].item.includes("[fact]"), false);
   assert.equal(calls[0].item.includes("[event]"), false);
-});
-
-test("with memory on there is no skipped marker, and facts are read", async () => {
-  const { grader } = fakeGrader(() => judged([]));
-  const { evals, reads } = buildEvals({ grader, memory: "on" });
-  assert.equal(evals.length, 4);
-  await evals[0].test(fakeContext().t);
-  assert.deepEqual(reads, [{ memory: true }]);
+  assert.equal(calls[0].item.includes("[profile]"), false);
 });
 
 test("a source Dream wrote nothing from is skipped, not failed", async () => {
   const dbPath = tempDb();
   const db = new DatabaseSync(dbPath);
   db.exec("DELETE FROM entry_summary WHERE entry_id = 102");
-  db.exec("DELETE FROM episodic_event WHERE source_id = 102");
   db.close();
   const { grader } = fakeGrader(() => judged([]));
   const evals = dreamAccuracyEvals(

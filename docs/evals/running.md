@@ -56,7 +56,7 @@ In an agent’s shell (`CLAUDECODE` is set), `make eval` prints “make eval is 
 - `--resume <sweep id>`: goes on with a sweep that stopped, as [Resuming a sweep](#resuming-a-sweep) explains
 - `--compare <sweep id>`: names the finished sweep that `head-to-head` compares, or whose sample `calibration` uses
 - `--cloud <claude|gateway>`: what `CLOUD` sets
-- `--tag <tag>` and `--exclude-tag <tag>`: run only, or skip, evals with this tag. Repeat them for more tags. An eval carries its person’s tags and its kind (`extraction`, `summaries`, `retrieval`, `dream-accuracy`, or `chat`), and an opener’s evals also carry `openers` and the opener’s own tags.
+- `--tag <tag>` and `--exclude-tag <tag>`: run only, or skip, evals with this tag. Repeat them for more tags. An eval carries its person’s tags and its kind (`summaries`, `retrieval`, `dream-accuracy`, or `chat`), and an opener’s evals also carry `openers` and the opener’s own tags.
 - `--timeout <ms>`: the time each eval gets, ten minutes by default
 - `--strict`, `--verbose`, and `--skip-report`: passed to `eve eval` as they are
 - `--help`: prints the usage
@@ -93,7 +93,7 @@ Every key is optional. An unknown key or a value of the wrong type stops the run
 
 | Key | Default | What it sets |
 | --- | --- | --- |
-| `summaryModels` | `[qwen3.5:9b]` | Dream’s summary and extraction models |
+| `summaryModels` | `[qwen3.5:9b]` | Dream’s summary model |
 | `embedModels` | `[nomic-embed-text]` | Embedding models |
 | `dreamPrompts` | `[baseline]` | Dream prompts. `baseline` is the built-in prompts, and any other value is a folder in `agent/evals/content/dream-prompts/`. |
 | `prompts` | `[baseline]` | Chat prompts, as [Chat prompts](runs.md#chat-prompts) explains |
@@ -102,7 +102,7 @@ Every key is optional. An unknown key or a value of the wrong type stops the run
 | `contextLengths` | `[32768]` | Context lengths in tokens |
 | `memory` | `[off]` | `off` or `on`, as [Memory off and on](runs.md#memory-off-and-on) explains |
 | `repeats` | `1` | How many times each Chat question runs |
-| `tests` | `[person, facts]` | `person` (extraction, summaries, retrieval), `dream-accuracy`, `facts`, `openers`, and `conversations`. `calibration` and `head-to-head` run alone. |
+| `tests` | `[person, facts]` | `person` (summaries, retrieval), `dream-accuracy`, `facts`, `openers`, and `conversations`. `calibration` and `head-to-head` run alone. |
 | `compare` | none | The finished sweep that `head-to-head` or `calibration` reads. `--compare` wins over it. |
 | `compareTop` | `3` | How many top setups `head-to-head` compares: 2 or 3 |
 | `tags` | `[]` | The people, openers, and conversations to cover. An item runs when its own tags or its person’s match, and no tags covers everything. |
@@ -164,7 +164,7 @@ On the Claude plan, a `claude` process gets only `HOME`, `PATH`, `USER`, `LOGNAM
 Before it asks, the runner prints an estimate with these lines:
 
 - **Dream**: the runs the cache cannot answer, at 30 seconds per entry with memory off and 60 with memory on
-- **Person checks**: extraction, summaries, retrieval, and Dream accuracy, which counts about 20 seconds per entry
+- **Person checks**: summaries, retrieval, and Dream accuracy, which counts about 20 seconds per entry
 - **Chat**: the time per reply from the newest report for that chat model, or 25 seconds with thinking off and 60 with it on. A conversation counts at its `maxTurns`, plus 5 seconds per turn for the simulated user.
 - **Setup**: builds, Sage starts, Chat server starts, and model loads
 - **Cloud**: the dollars for the judge and the simulated user, from AI Gateway’s public price list. A model with no listed price gets a default price, and the line says so. On the Claude plan, the line counts the calls and their tokens, and prices them at Anthropic’s API prices from the same list, “not billed unless usage credits are on”.

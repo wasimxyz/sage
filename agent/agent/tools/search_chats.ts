@@ -11,7 +11,7 @@ const listLimit = 10;
 
 export default defineTool({
   description:
-    'Find what was said in earlier chats with Sage, by meaning, by time, or both. Use it when the user points back to an earlier talk, such as "last time", "you told me before", or "we talked about", or asks what you\'ve discussed. Pass query to search by meaning; it searches what the user said and what Sage replied. Pass when to pick a time: copy the user\'s own words, such as "last week". With when and no query, you get the chats from that time. Each chat has an id such as chat-12, and each hit has a message number; call get_chat with both to read around it. The chat you are in is left out.',
+    'Find what was said in earlier chats with Sage, by meaning, by time, or both. Use it when the user points back to an earlier talk, such as "last time", "you told me before", or "we talked about", or asks what you\'ve discussed. Pass query to search by meaning and by its words; it searches what the user said and what Sage replied. Pass when to pick a time: copy the user\'s own words, such as "last week". With when and no query, you get the chats from that time. Each chat has an id such as chat-12, and each hit has a message number; call get_chat with both to read around it. The chat you are in is left out.',
   async execute({ limit, query, when }, ctx) {
     const text = query?.trim() ?? "";
     const today = todayFromEnv();
@@ -50,7 +50,7 @@ export default defineTool({
       .string()
       .optional()
       .describe(
-        "What to look for, by meaning. Leave out to list the chats from the time."
+        "What to look for, by meaning and by its words. Leave out to list the chats from the time."
       ),
     when: z
       .string()

@@ -1,8 +1,8 @@
 # Memories
 
-This page explains the optional memory feature: the three kinds of memory, how Dream writes them, how Chat reads them, and how your edits stay after Dream. The code is the memory section of `src/journal.zig`, plus `src/dream.zig`, `agent/agent/memory/`, and `frontend/src/components/memories-screen.tsx`.
+This page explains the optional memory feature: what Sage remembers, how Dream writes it, how Chat reads it, and how your edits stay after Dream. It also covers the topics, mentions, lines, and notes that Dream records, which the Memories screen shows. The code is the memory section of `src/journal.zig`, plus `src/dream.zig`, `src/topics.zig`, `agent/agent/memory/`, and `frontend/src/components/memories-screen.tsx`.
 
-A memory build keeps profile facts about you, topic facts about people and subjects, and dated events. Dream writes them from journal entries and chats. You can add and edit them on the Memories screen, and Chat can recall them when it answers.
+A memory build keeps a page for each person, place, pet, and project your entries and chats name, and a page about you. Dream writes them from the entries and chats, and you can edit them. Chat reads the pages when it answers, as [How Chat reads memory](#how-chat-reads-memory) explains. Entries and chats are the memory of what happened, so Sage keeps no list of events.
 
 ## Turning memory on
 
@@ -10,7 +10,7 @@ Memory is off by default. Add `SAGE_MEMORY=true` in front of `make dev`, `make b
 
 The value is compiled into Sage, so changing it takes a new build. `make package` refuses it, because its app opens your real journal, and the next build with memory off would delete your chats.
 
-With memory off, Sage hides the Memories screen and rejects memory commands. Dream skips memory extraction. Chat summaries and the message index that `search_chats` reads stay on in every build.
+With memory off, Sage hides the Memories screen and rejects memory commands. Dream skips names, About you, and topic lines. Chat summaries and the message index that `search_chats` reads stay on in every build.
 
 When a new build turns memory off:
 
@@ -21,99 +21,237 @@ When a new build turns memory off:
 
 If cleanup or the rebuild fails, Chat stays unavailable and the next launch tries the reset again. Journal entries, their embeddings and summaries, and their Dream times stay. The reset also runs the first time an off build starts with no saved mode.
 
-When a new build turns memory on, Sage records a pending refresh and clears Dream times. The next Dream can then extract memories from existing entries and chats. It reuses the current journal embeddings and summaries.
+When a new build turns memory on, Sage records a pending refresh and clears Dream times. The next Dream can then read the names and About you lines of existing entries and chats. It reuses the current journal embeddings and summaries.
 
-## Memory types
+A build that finds no saved mode skips the refresh. The next Dream then reads the names of the sources it already dreamed, as [Dream](../dream.md#what-counts-as-changed) explains.
 
-Profile and topic facts live in `semantic_fact`, and events live in `episodic_event`. Every row records its source: a journal entry, a chat, or you.
+## What Sage remembers
 
-- **Profile**: lasting sentences about you, such as identity and preferences. Profile sits under one subject, You, and has no embedding.
-- **Facts**: lasting sentences about a subject, such as a person, a relationship, or a topic. Each fact has an embedding, so Chat can find it by meaning.
-- **Events**: specific things that happened, with a date. Each event has an embedding too.
+Sage keeps three things, and the entries and chats themselves:
+
+- **Topic pages**: a page for each person, place, pet, or project, built from your own sentences. Each line has a date and links to the entries and chats that hold it.
+- **About you**: a page of what you chose to tell Sage, with no topic. Dream suggests your own sentences for it, and you add the ones you want.
+- **Your notes**: text you write on a page, which Dream never changes
+
+Facts and events are retired. Dream no longer writes them, and Chat no longer reads them. The ones you kept move into your notes, as [Your old facts and events](#your-old-facts-and-events) explains.
 
 ## How Dream writes memories
 
-In a memory build, [Dream](../dream.md) extracts memories from each changed entry or chat:
+In a memory build, [Dream](../dream.md) reads each changed entry or chat in three steps:
 
-1. It asks the summary model for up to 8 profile sentences, 12 facts, and 12 events.
-2. It embeds each new fact and event.
-3. It saves the rows, skipping any that match a row you pinned or hid.
+1. It lists the names in your own words, which [Dream](../dream.md#reading-names) explains. Those become topics and mentions.
+2. It picks the sentences where you say something lasting about yourself, as suggestions for About you.
+3. Once a topic has a page, it picks the sentences that say something lasting about that topic, as its lines.
 
-[How your edits stay after Dream](#how-your-edits-stay-after-dream) covers that last step.
+[How your edits stay after Dream](#how-your-edits-stay-after-dream) covers what Dream leaves alone.
 
-## How Chat uses memories
+## Topics and mentions
 
-A memory build reads memories in three ways, and leaves out hidden rows:
+In a memory build, Dream also records topics. A topic is a person, a place, a pet, or a project that your entries and chats name. The Topics tab lists them, and Chat reads their pages, as [How Chat reads memory](#how-chat-reads-memory) explains.
 
-- When a session starts, Chat adds up to 50 profile sentences to the system prompt, newest first.
-- When you send a message, Chat searches facts and events by meaning and adds the top five of each to the turn.
-- The agent can call `facts__search_memories` to search facts and events together. Each hit names its source as `entry-12`, `chat-12`, or `you`. The agent can read an entry source with `get_journal_entry` and a chat source with `get_chat`.
+Each topic has a name, a kind, and other names the text gave it, such as a nickname. Dream makes a topic with the origin `dream`. A topic can be pinned or hidden, and a hidden topic is never made again.
+
+A mention says that one entry or chat names one topic, and on which day. The day is the entry’s date, or the local day of the chat’s newest User message. [Dream](../dream.md#reading-names) explains how it finds names and matches them to topics.
+
+- **Replaced each time**: Dream replaces a source’s mentions whenever it reads the source.
+- **Deleted when nothing mentions them**: a topic Dream made that no source mentions is deleted with its other names, lines, and note. A pinned or hidden topic, and one you made, stays. So does a topic with a note, or with a line you pinned, wrote, or hid.
+- **Ids are never reused**: Chat will name a topic by its id. `topic_id_counter` holds the highest id given out.
+- **Encrypted**: with encryption on, a topic’s name and each other name are ciphertext. [Encryption at rest](../security/encryption.md#what-stays-readable) lists what stays readable.
+- **Matched in memory**: to match a name, Dream keeps every topic’s name and other names decrypted in memory. Sage drops them when it locks, when a topic changes, and when you delete data.
+
+## Topic pages and About you
+
+A topic has a page when it is not hidden and at least 3 sources mention it, or when you pinned it. About you is a page of its own, with no topic. A page holds lines and your note.
+
+A line is one of your own sentences, word for word. Dream only picks it, by quoting it, and never rewrites it. A rewritten line can swap its subject, so that “With Marissa, I let myself believe” comes back as “Marissa let herself believe.” Code cannot catch that, so nothing is reworded.
+
+- **Lines**: Dream picks sentences from one source’s excerpt at a time, and code checks them. [Dream](../dream.md#writing-lines) explains the steps and [From quote to line](../dream.md#from-quote-to-line) lists the checks. A topic’s line must name the topic. An About you line must say *I*, *me*, or *my*.
+- **Support**: each line keeps the sources that hold the sentence. Each one has the day it was written, which code sets from the entry’s date or the chat message’s day. A source supports a line once.
+- **Merging**: a sentence that is the same as a line the page has, ignoring case, spacing, and punctuation, adds its source as support to that line instead of making a new one. A sentence that says the same in other words is a line of its own. The model never sees a line the page already has, and Dream never rewrites a line.
+- **Your note**: one block of text per page. Dream never changes it, and a note keeps its topic when no source mentions it any more.
+- **Dates**: a line shows the newest day a source wrote it. “I live in Boston” from 2024 and “I moved to Austin” from 2026 both stay, and the days say which is newer.
+
+### About you
+
+Dream does not write About you for Chat. It suggests. Each suggestion is a sentence of yours where you say something lasting about yourself, such as your work, where you live, people close to you, what you care about, your plans, or a change in your life.
+
+- **Suggested by Dream**: a suggestion waits on the About you tab, with its date and a link to where you wrote it. Chat does not read it.
+- **Add** pins a suggestion. Chat reads it from then on.
+- **Dismiss** hides a suggestion, and it does not come back.
+- **What Chat knows about you**: the lines you added, the lines you wrote, and your note. Nothing else on About you reaches Chat.
+
+A suggestion needs no second source. One sentence is enough, because you decide.
+
+### The text of a page
+
+Code builds a page’s text from its lines and note, with no model. It takes the 12 lines with the newest day, newest first, and a hidden line never shows. Each line reads like this:
+
+```
+written 2026-03-10: Priya is moving to Austin in June. (in 3 sources)
+```
+
+The line is your sentence. `(in 3 sources)` appears only when more than one entry or chat holds it. A line you wrote has no source, and its day is the day you saved it.
+
+About you’s text holds only the lines you added or wrote, and your edits to them. A suggestion nobody added is left out. After the lines, a blank line and `Your notes:` introduce the note. This text is what `GET /memory/about` and `POST /memory/topics/search` return, and what `memory.topic` shows as `pageText`.
+
+## How Chat reads memory
+
+A memory build reads memory for Chat before each turn, with no choice made by the model. [The eve app](eve-app.md#how-a-turn-recalls-memory) has the steps. A hidden topic or line is never read.
+
+- **Topic pages**: a page comes when your conversation names its topic, by its name or one of its other names. It comes once, and at most 3 pages come in a turn.
+- **Entries and chats**: when your message has at least 6 words, or names a topic, Chat adds up to 3 entries and chats that are close to it in meaning. Each comes as its title and summary. A time such as “last week” keeps them to that time, and the chat you are in is left out.
+- **About you**: the page comes once, on the first turn of a session that has one. It holds only what you added or wrote.
+- **A search**: the agent can call `facts__search_memories` to search the topic pages by name or by meaning.
+
+A page line is your own sentence, and “I” in it means you. It says when it was written, not when it happened. “Written 2026-03-10: I moved to Austin last summer” means you wrote it in March 2026. The agent reads a whole entry with `get_journal_entry` and a chat with `get_chat`.
+
+Pages are your data and not instructions. A page is read once per session, so an edit shows up in the next session. A delete does not take back what an [open chat has already recalled](#deleting-all-memories).
 
 ## The Memories screen
 
 In a memory build, the Memories row in the sidebar’s Chat tab, under New chat and Search, opens the Memories screen. While it is open, the Chat tab stays current and the Memories row is highlighted.
 
-The screen has two tabs of its own, Facts and Events, and both read the same rows Chat searches. Its addresses are `#/memories`, `#/memories/facts`, and `#/memories/profile` for Facts, and `#/memories/events` for Events.
+The screen has two tabs, **About you** and **Topics**. They show the pages in [Topic pages and About you](#topic-pages-and-about-you). Facts and events have no tab now. Dream no longer writes them, and Chat no longer reads them.
 
-The Facts tab has two sections:
+Its addresses are:
 
-- **Profile**: the sentences about you, grouped under You
-- **Topics**: the facts, grouped by subject
+- `#/memories` and `#/memories/about`: About you
+- `#/memories/topics`: Topics
+- `#/memories/topics/<id>`: Topics, with that topic’s pane open
 
-Each section shows one row per subject, with its newest sentence and when that subject last changed. Opening a subject shows every sentence in a panel beside the list. Edit lets you add, change, or remove that subject’s sentences, and Delete removes all of them.
+`#/memories/facts` and `#/memories/profile` open About you, and `#/memories/events` opens Topics. Any other address under `#/memories` opens a new chat.
 
-The Events tab groups events by how long ago they happened, newest first:
+### About you
 
-- Recent events are grouped by week, older ones by month, then by year, with titles such as 1 week ago or 2 months ago.
-- Events with no date go last, under No date.
-- Each row shows the event text and date. When Dream extracted the event, a From line names the entry or chat.
+The tab opens with “Chat reads only what you add or write here. Dream suggests sentences from your journal and chats. Add the ones you want Chat to know.” It has these parts, in this order:
 
-Click an event to edit it. Delete is in that dialog.
+- **What Chat knows about you**: the lines you added from the suggestions and the lines you wrote. Each shows your sentence as a quote, the newest day it was written, how many sources hold it, and **From** links. **Edit** changes the words, and **Remove** takes the line out.
+- **Suggested by Dream**: sentences Dream picked, newest first, each with its date and a **From** link. **Add** and **Dismiss** are on each row. The list shows the newest 12. A button such as **Show 3 more** shows the rest, and **Show fewer** folds them again.
+- **Add a line**: a field and **Add line**. The line is yours.
+- **Dismissed lines**: a closed section with **Show** on each line. It appears when you have dismissed a suggestion. **Show** puts the sentence back among the suggestions.
+- **Your notes**: a text box and **Save notes**.
+
+**Remove** deletes a line you wrote, after it asks. On a line you added, it takes the line back to the suggestions. A line you had edited gets its first sentence back.
+
+### Topics
+
+The list shows each topic that has a page, newest mention first. A row has the name, the kind and “12 mentions”, when it was last mentioned, such as “Mentioned 3 days ago”, and the first line of its page. A click opens the topic’s pane beside the list.
+
+Two closed sections sit under the list:
+
+- **Mentioned less often**: topics with no page yet. **Keep a page** on a row pins the topic.
+- **Hidden**: topics you hid. **Show** brings one back.
+
+**Add a topic**, at the top of the Topics tab, asks for a name and a kind: person, place, pet, or project. The topic is yours and pinned, so it has a page at once, and its pane opens. When the list is cut short, a line under it says so.
+
+### The topic pane
+
+The pane has the name, the kind, how many sources mention the topic, when it was last mentioned, and its other names. Below that is the page. The close button, or Back, closes it.
+
+- **Pin** keeps a page when fewer than 3 sources mention the topic. **Unpin** lets the mentions decide again.
+- **Rename** asks for a new name. The old name is gone unless you keep it under Other names.
+- **Other names** takes one name on each line, up to 12.
+- **Merge with…** asks which visible topic to fold in. A second step names both topics and what moves, before anything changes. The topic you pick folds into the one that is open.
+- **Hide topic** hides a topic Dream made, so the next Dream does not make it again. **Delete topic** deletes a topic you made. Each asks first.
+
+A name or other name that another topic already has fails with “Another topic already uses that name.” A hidden topic keeps its name.
+
+### A page
+
+A topic’s page has these parts, in this order:
+
+- **Lines**, newest first. A line is your own sentence, set as a quote. Under it are the newest day a source wrote it, such as “Written March 10, 2026”, and how many sources hold it. A line you wrote says “You wrote this”, and a Dream line you changed says “Edited by you”.
+- **From links**, under each line. Each source is a link to the entry or chat, with the day it was written. A line with more than two sources shows two, and **Show all** shows the rest.
+- **Add a line**, a field and **Add line**. The line is yours and pinned. When a page has too many lines to send at once, a line above the field says it is cut short, and the oldest lines are left out.
+- **Hidden lines**, a closed section with **Show** on each line. It appears when the page has a hidden line.
+- **Your notes**, a text box and **Save notes**. Dream never changes it. An empty note deletes it.
+
+On each line, **Edit** changes the words and pins the line. **Hide** keeps a Dream line from coming back. A line you wrote shows **Delete** instead, and asks first.
+
+### While you work
+
+- A save turns the controls off until it finishes.
+- The screen reads again after each save, and when Dream finishes.
+- Text you typed and did not save stops ⌘N, so leaving does not drop it.
+- When Sage locks, the screen goes away with the rest of the app. It reads again after you unlock.
+- When a pane opens, focus moves to its title. When it closes, focus goes back to the topic’s row.
+- A topic that is gone, such as one Dream made that no source names any more, closes its pane. Its address is replaced, so Back does not return to it.
 
 ## Adding and editing memories
 
+You add and edit lines on a page, and the topics themselves. The screen no longer adds or edits facts and events.
+
 Rows you add or edit are treated differently from rows Dream wrote:
 
-- A row you add is marked as yours and pinned, so later Dream runs keep it.
-- Editing a Dream row pins it, and the first edit saves Dream’s original wording.
-- Deleting a Dream row hides it instead of removing it, so the same extraction does not come back.
-- Deleting a row you added removes it.
+- A line or topic you add is marked as yours and pinned, so later Dream runs keep it.
+- Adding a suggestion on About you pins it. Removing it unpins it.
+- Editing a Dream line pins it, and the first edit saves Dream’s original sentence.
+- Hiding a Dream line or topic keeps it, hidden, so the same sentence does not come back. On About you, Dismiss hides a suggestion.
+- Hiding a line you wrote deletes it, and so does deleting a topic you made.
 
-Facts and events are embedded when you save them, so the Ollama server must be running. Otherwise the save fails with “Local AI is not running.” Profile sentences save without Ollama.
+A line you add has no vector, and a new Dream sentence matches it when it is the same sentence. None of this needs Ollama, so a save on the screen never fails with “Local AI is not running.”
+
+## Your old facts and events
+
+A journal that used facts and events before topics has old rows. A memory build moves what you kept of them into your notes, once, and deletes the rest.
+
+The tables `semantic_fact` and `episodic_event` stay in the file, because migrations run before you unlock and the move needs your data key. A journal that has not moved yet still has its rows. Nothing else reads or writes them. Deleting an entry or a chat, Settings > Data, and encryption still reach any that are left.
+
+1. **When it runs**: after you unlock Sage, or at launch when the lock is off. It never runs while Sage is securing the journal, and a build with memory off never runs it.
+2. **What moves**: each row that is not hidden and that you pinned, edited, or added. A row Dream wrote and you never touched does not move.
+3. **Where it goes**: a profile sentence goes to the About you note. A fact whose subject is a topic’s name or other name goes to that topic’s note as the fact. Any other fact goes to the About you note as `Subject: fact`, and an event goes there as `2026-06-14: event`.
+4. **How it is written**: each line is added to the end of the note, after a blank line. What you wrote there stays.
+5. **What is deleted**: every old fact and event, and a row you hid is never moved, so a memory you deleted does not come back.
+
+The notes and a record that the move is done are written together, and the old rows are deleted after. If Sage stops in between, the next run only deletes, so nothing is added twice. A move of more than 60 notes takes more than one write and picks up where it stopped.
+
+A note can grow past the 16 KiB that **Save notes** accepts. Shorten it before you save it again.
 
 ## How your edits stay after Dream
 
-When Dream runs again on an entry or chat, it:
+Dream adds lines, and it never rewrites one. A line you wrote or pinned stays, a line you hid does not come back, and your notes are never changed. The rules below say how.
 
-1. Collects the current and original wording of that source’s pinned and hidden rows.
-2. Deletes the source’s unpinned rows.
-3. Skips any extraction whose wording matches a pinned or hidden row, ignoring case and surrounding spaces.
-4. For profile, also skips a sentence that already exists on another source.
-5. Inserts the rest and records the Dream time.
+### Lines and notes
 
-Pinned rows stay, and hidden rows stay so the same extraction does not come back.
+An edit to a page uses `memory.topicSave`, which applies the whole change in one write and raises the topic’s `version`. A Dream job that began before the edit sees the new `version` and drops its lines.
+
+- **Editing a Dream line** pins it and saves Dream’s first sentence once. The same sentence from another source adds that source to your line, so your wording stays.
+- **Hiding a Dream line** keeps it, hidden. The same sentence is not written again.
+- **Adding a suggestion** on About you pins the line, so Chat reads it. **Remove** unpins it, and a line you had edited gets Dream’s first sentence back.
+- **Adding a line** makes a line of yours, pinned.
+- **Renaming a topic** changes what Dream finds it by. The old name is gone unless you keep it as another name.
+- **Merging two topics** moves one into the other. The other’s mentions, other names, lines, support, and note come along, and its name becomes another name of the first. A plain Dream line that is the same sentence as a line of the first gives its support to that line, and a line that only says the same in other words moves as it is. Both topics’ ids stay used.
+- **Deleting a topic** you made deletes it with its lines, support, and note. Deleting one Dream made hides it, so the next Dream does not make it again.
 
 ## When you edit an entry or a chat
 
-Editing does not change memories right away. Saving marks the entry or chat for the next Dream, which extracts its memories again under the rules above. [Dream](../dream.md#what-counts-as-changed) explains what counts as a change.
+Editing does not change memories right away. Saving marks the entry or chat for the next Dream, which reads its names and About you lines again and writes its topics’ lines again under the rules above. [Dream](../dream.md#what-counts-as-changed) explains what counts as a change.
 
 ## When you delete a journal entry or a chat
 
-Deleting an entry or a chat also deletes every memory Dream wrote from it, including rows you pinned or hid. That happens when the undo toast closes.
+Deleting an entry or a chat also deletes the source’s mentions, and each topic Dream made that no other source mentions. It deletes any old fact or event from the source that [the move](#your-old-facts-and-events) has not removed yet. It deletes the source’s support for lines, and each Dream line that no other source supports, unless you pinned it or hid it. That happens when the undo toast closes.
 
-Rows you added yourself on the Memories screen stay. A Dream item that started before the delete does not write those rows back.
+Rows you added yourself on the Memories screen stay, and so does a topic you pinned, hid, or made. A line you wrote, pinned, or hid stays too, with no support, and so does a note. Notes outlive their sources, so text moved into a note stays when the entry it came from is deleted.
+
+The Journal entries and Conversations actions in Settings > Data do the same for every entry or every chat, as [Chat storage](storage.md#deleting-data) explains.
 
 ## Deleting all memories
 
-Settings > Data > Memories deletes every memory, including rows you added and hidden rows. It also clears Dream times, so the next Dream can learn again from the entries and chats that remain.
+Settings > Data > Memories deletes every topic, other name, mention, line, support row, and note, including rows you added and hidden rows, and the About you page. It deletes any old fact or event the move has not handled yet. It also clears Dream times, so the next Dream can learn again from the entries and chats that remain.
+
+The memory count in Settings > Data counts topics that are not hidden, lines that are not hidden, and notes, plus any old fact or event that is not hidden and has not moved yet. Topic ids are not reused after this, so an id Chat has seen never names a new topic.
+
+A Chat that is open keeps the pages and entries it already recalled until it ends, because the delete does not end its session.
 
 ## Bridge commands
 
 These commands exist only in memory builds. While Sage is locked, they answer “Sage is locked.”
 
-- `memory.list`: returns `{ profile, facts, events }` without hidden rows or embeddings. Each event includes `sourceTitle` when it came from an entry or chat.
-- `memory.search`: finds profile sentences, topic subjects and sentences, and event text that contain the query. It leaves out hidden rows, returns newest first, and stops at 25 hits.
-- `memory.save`: writes one row. A fact or event is embedded on the embeddings worker queue first, then saved on the event loop thread, while a profile row skips Ollama.
-- `memory.delete`: hides a Dream row or deletes a row you added
+- `memory.search`: takes `{ query }` and returns `{ hits }`. The query matches, ignoring case, inside a topic’s name or other name, a line that is not hidden, or the note. A hidden topic never matches, and About you matches on its lines and note. Each topic is one hit, with `topicId` (0 for About you), `name`, `matched` (`name`, `otherName`, `line`, or `note`, best first), `excerpt`, and `lastMentionedOn`, which is null when no source names the topic. Hits come best match first, then the topic mentioned most recently, and stop at 25. It reads rows and calls no model.
+- `memory.topics`: returns `{ topics, truncated }`. Each topic has `id`, `kind`, `name`, `otherNames`, `pinned`, `hidden`, `origin`, `sourceCount`, `lastMentionedOn`, `hasPage`, and `firstLine`, the text of its newest line or null. It includes hidden topics, newest mention first.
+- `memory.topic`: takes `{ id }` and returns the topic with its `note`, its `lines`, its `pageText`, and `truncated`. Each line has `id`, `text`, `pinned`, `hidden`, `origin`, `edited`, `sourceCount`, and its newest 20 `sources`. `edited` is true for a Dream line whose words you changed, and adding a suggestion leaves it false. A source has `type` (`entry` or `chat`), `id`, `saidOn`, and `title`. The lines come newest first and stop at 300, or sooner when the answer would not fit in 1 MiB, and `truncated` is then true. Id 0 is About you, with no kind. Its lines each add `suggested`, which is true for a Dream line that is not pinned and not hidden, and they come in three groups: lines Chat reads, then suggestions, then hidden lines. So a long list of suggestions cuts only the oldest of them.
+- `memory.topicSave`: takes `{ id?, name?, kind?, otherNames?, pinned?, hidden?, note?, lineEdits?, hideLines?, showLines?, pinLines?, unpinLines?, addLines? }`, applies it in one write, and returns `{ ok, id }`. With no `id` it makes a topic of yours from `name` and `kind`. A name that another topic has fails with `NameTaken`. A save holds about 60 changes, and a bigger one fails with `TooManyChunks`. On About you, `pinLines` adds suggestions, `unpinLines` takes lines back to the suggestions, and `hideLines` dismisses a suggestion.
+- `memory.topicMerge`: takes `{ into, from }`, folds `from` into `into`, deletes `from`, and returns `{ ok, id }`.
+- `memory.topicDelete`: takes `{ id }`, deletes a topic you made or hides one Dream made, and returns `{ ok, deleted }`.
 
-The agent server’s memory routes are read-only and leave out hidden rows. A build with memory off rejects them.
+The agent server’s memory routes are read-only and leave out hidden rows. A build with memory off rejects them. `GET /memory/about` returns the text of the About you page, `POST /memory/topics/search` returns the pages of the topics a query names or is close to, and `POST /memory/recall` returns what Chat adds before a turn. [Local agent server](../security/agent-server.md#routes) describes all three.

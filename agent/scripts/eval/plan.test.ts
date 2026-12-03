@@ -163,21 +163,18 @@ test("resolveTests keeps eval ids that have files and reports the rest", (t) => 
   for (const dir of ["person", "chat", "grade"]) {
     mkdirSync(join(evals, dir), { recursive: true });
   }
-  writeFileSync(join(evals, "person", "extraction.eval.ts"), "");
+  writeFileSync(join(evals, "person", "summaries.eval.ts"), "");
   writeFileSync(join(evals, "person", "retrieval.eval.ts"), "");
   writeFileSync(join(evals, "chat", "facts.eval.ts"), "");
   writeFileSync(join(evals, "grade", "replies.eval.ts"), "");
   const resolved = resolveTests(["person", "facts", "openers"], evals);
   assert.deepEqual(resolved.prefixes.person, [
-    "person/extraction",
+    "person/summaries",
     "person/retrieval",
   ]);
   assert.deepEqual(resolved.prefixes.chat, ["chat/facts"]);
   assert.deepEqual(resolved.prefixes.grade, ["grade/replies"]);
-  assert.deepEqual(resolved.missing.sort(), [
-    "chat/openers",
-    "person/summaries",
-  ]);
+  assert.deepEqual(resolved.missing, ["chat/openers"]);
 });
 
 test("facts and openers share one grade eval, so each reply is graded once", (t) => {
@@ -306,12 +303,7 @@ test("the dream sweep runs the person pass and Dream accuracy for each memory va
   assert.deepEqual(resolved.prefixes, {
     chat: [],
     grade: [],
-    person: [
-      "person/extraction",
-      "person/summaries",
-      "person/retrieval",
-      "person/dream-accuracy",
-    ],
+    person: ["person/summaries", "person/retrieval", "person/dream-accuracy"],
   });
   assert.equal(needsChat(resolved.prefixes), false);
 

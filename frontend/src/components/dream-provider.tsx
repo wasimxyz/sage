@@ -24,6 +24,7 @@ import {
 import { useOllama } from "@/components/ollama-provider";
 import { useVisiblePoll } from "@/hooks/use-visible-poll";
 import { formatDreamError, ollamaDownDreamMessage } from "@/lib/dream-errors";
+import { dreamFinishMessage } from "@/lib/dream-finish";
 import { type OllamaStartLoad, ollamaStartFailed } from "@/lib/ollama-start";
 import { commitAll } from "@/lib/pending-deletes";
 
@@ -62,22 +63,6 @@ export function useDream(): DreamContextValue {
     throw new Error("DreamProvider is missing.");
   }
   return value;
-}
-
-function finishMessage(
-  facts: number,
-  events: number,
-  failures: number
-): string {
-  if (failures > 0) {
-    return failures === 1
-      ? `Dream finished with 1 failure. Saved ${facts} facts and ${events} events.`
-      : `Dream finished with ${failures} failures. Saved ${facts} facts and ${events} events.`;
-  }
-  if (facts === 0 && events === 0) {
-    return "Dream finished. No new memories.";
-  }
-  return `Dream finished. Saved ${facts} facts and ${events} events.`;
 }
 
 export function DreamProvider({ children }: { children: ReactNode }) {
@@ -220,7 +205,7 @@ export function DreamProvider({ children }: { children: ReactNode }) {
           setLastDreamedAt(new Date().toISOString());
         }
         toast.success(
-          finishMessage(payload.facts, payload.events, payload.failures)
+          dreamFinishMessage(payload.topics, payload.lines, payload.failures)
         );
         getDreamStatus()
           .then((status) => {

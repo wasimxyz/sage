@@ -9,7 +9,9 @@ With encryption on, these fields are stored as ciphertext:
 - Entry titles, bodies, and summaries
 - The text stored next to each entry embedding
 - Chat titles, each chat event, chat summaries, and the text next to each chat embedding
-- Facts, events, and each memory’s `origin_text`
+- Old facts and events, and the `origin_text` of each, until the move into your notes deletes them
+- Each topic’s name and other names, which Dream finds in entries and chats
+- Each line on a topic’s page or on About you, the sentence Dream picked before you edited it, the copy of the sentence kept with each source, and your notes
 - Chat instructions from Settings > Agent
 
 The file stays unreadable until you unlock Sage with the same password or Touch ID as the app lock, or with a recovery key if you made one. In a packaged app, Chat’s session files under `.eve/.workflow-data` are encrypted too, as [Chat workflow files](#chat-workflow-files) explains.
@@ -85,6 +87,16 @@ A rewrite also checks every prefixed field. It encrypts any value that is not va
 SQL cannot match text inside ciphertext, so search decrypts in memory instead. Journal search pages through every entry, decrypts each title and body, and matches there. Chat search does the same for chat titles and the user and assistant text in each event.
 
 Both return newest first and stop at 25 results, and chat search keeps at most 3 message hits per conversation. Each search reads the whole journal and every saved transcript, which is fast enough at personal-journal sizes.
+
+The Memories tab of the search dialog works the same way. `memory.search` decrypts each topic’s name and other names, each line that is not hidden, and each note, matches the query there, and keeps nothing. It stops at 25 hits.
+
+Chat’s search by words works the same way, and it keeps nothing on disk:
+
+- It decrypts the title and body of each entry in the date range, and the text stored with each indexed chat message, one page at a time.
+- It counts the words of the query in that text, scores each entry or message, and drops the text.
+- It builds no index and writes no table or file, so the words are as unreadable on disk as the rest. A test checks that no database file holds a plaintext word after a search.
+
+`src/search.zig` does the counting, and the loop thread does the reading, because only that thread touches SQLite. On a journal of 5,000 entries of about 2,000 bytes and 2,000 chat messages, one search of entries takes about 110 ms in a ReleaseSafe build, which is the build Sage ships, and 70 ms in a ReleaseFast build. Both numbers are from an M2 Pro. The words take about 75 ms and 45 ms of that, and the vectors take the rest. One search of chats takes about 20 ms and 8 ms. [Testing](testing.md#the-search-timing-test) says how to run the timing again.
 
 ## Unlocking
 
@@ -169,11 +181,18 @@ These stay unencrypted on purpose, so the date-sorted sidebar, search by meaning
 - Dates and word counts
 - When each chat message was saved (`chat_event.saved_at`). A chat search by time filters on it before it decrypts anything.
 - For a chat from before Sage kept those times, the latest moment one of its messages could have been saved (`chat_conversation.unstamped_until`)
-- Embedding and summary vectors
+- Embedding and summary vectors, and `entry_summary.embed_version`, the number of the recipe that made a summary’s vector
 - Chat session ids, event positions, model names, Thinking settings, and context lengths
 - The highest entry id and chat id Sage has used (`entry_id_counter` and `chat_id_counter`)
+- Each topic’s kind, origin, pinned and hidden flags, version, and times, and the highest topic id Sage has used (`topic_id_counter`)
+- Which entry or chat mentions which topic, and the day it was written (`topic_mention`)
+- The version of the names step and of the About you step that last read each source (`dream_state.scan_version` and `dream_state.about_version`)
+- When each mention was last turned into lines (`topic_mention.lines_at`)
+- A line’s origin, pinned and hidden flags, and times, its vector, and which entry or chat supports it and the day that source wrote it (`topic_line_source.said_on`). Each line’s vector is made from its text.
+- Which topic has a note, and when it changed (`topic_note`)
+- Whether the old facts and events were moved into your notes (`app_setting`, key `memory.moved_to_notes`)
 
-Someone holding the file can see when and how much you wrote and when you chatted, and can run searches against the vectors. They cannot read the words or the chat transcripts.
+Someone holding the file can see when and how much you wrote and when you chatted, and can run searches against the vectors. They can also see how many topics you have, which entries and chats mention the same one, and on which days. They can see how many lines a topic has and which sources say each, and run searches against the line vectors. They cannot read the words, the topic names, the lines, the quotes, the notes, or the chat transcripts.
 
 Export writes entries and chat transcripts as plaintext files in the folder you pick, even when encryption is on. Sage does not track or encrypt those files afterward, as [Chat storage](../agent/storage.md#exporting-conversations) explains.
 

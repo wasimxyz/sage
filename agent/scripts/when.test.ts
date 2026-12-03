@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   describeToday,
+  findWhen,
   rangeFromWhen,
   resolveWhen,
   todayFromEnv,
@@ -300,4 +301,129 @@ test("rangeFromWhen is null for no words and throws for unreadable ones", () => 
     () => rangeFromWhen("whenever", sunday),
     couldNotReadWheneverPattern
   );
+});
+
+const yearStartPattern = /^\d{4}-01-01$/u;
+const yearEndPattern = /^\d{4}-12-31$/u;
+
+function found(text: string, today = sunday): string {
+  const range = findWhen(text, today);
+  return range === null ? "none" : `${range.from}..${range.to}`;
+}
+
+test("findWhen finds a time in free text", () => {
+  assert.equal(
+    found("What did I say about Maya last week?"),
+    "2026-10-12..2026-10-18"
+  );
+  assert.equal(
+    found("anything in October worth reading?"),
+    "2026-10-01..2026-10-31"
+  );
+  assert.equal(found("how was it during March"), "2026-03-01..2026-03-31");
+  assert.equal(
+    found("What happened yesterday with the landlord"),
+    "2026-10-24..2026-10-24"
+  );
+  assert.equal(found("what did I do on Tuesday?"), "2026-10-20..2026-10-20");
+  assert.equal(
+    found("I felt great this month, didn't I"),
+    "2026-10-01..2026-10-25"
+  );
+  assert.equal(
+    found("the move, three weeks ago, remember?"),
+    "2026-09-28..2026-10-04"
+  );
+  assert.equal(found("what about 2 days ago"), "2026-10-23..2026-10-23");
+  assert.equal(
+    found("a couple of weeks ago I was low"),
+    "2026-10-05..2026-10-11"
+  );
+});
+
+test("findWhen takes the longest phrase, and the earliest one", () => {
+  assert.equal(
+    found("since last March how have I been"),
+    "2026-03-01..2026-10-25"
+  );
+  assert.equal(
+    found("in the past few days I slept badly"),
+    "2026-10-23..2026-10-25"
+  );
+  assert.equal(
+    found("from 2026-03-01 to 2026-03-15 what happened"),
+    "2026-03-01..2026-03-15"
+  );
+  assert.equal(
+    found("last week or last month, whichever"),
+    "2026-10-12..2026-10-18"
+  );
+  assert.equal(found("In 2025 and in 2024"), "2025-01-01..2025-12-31");
+});
+
+test("findWhen leaves out words that only read as a time", () => {
+  for (const text of [
+    "I sat down and had a talk with sun and mon",
+    "I may go to the march and sat there",
+    "it was a long fall into winter and spring",
+    "in the morning I feel better",
+    "I hope to write in 1500 words",
+    "today I feel low",
+    "recently I started running",
+    "last time we spoke you said so",
+    "the last thing I said",
+    "since you asked",
+    "what did the doctor say",
+    "",
+  ]) {
+    assert.equal(found(text), "none", text);
+  }
+});
+
+test("findWhen leaves out a time that names part of something else", () => {
+  // "the last day of school" is a day of the school year, not today.
+  for (const text of [
+    "how did I feel on the last day of school",
+    "the last week of the trip was hard",
+    "last week of October I was sick",
+    "the last month of my pregnancy",
+  ]) {
+    assert.equal(found(text), "none", text);
+  }
+  // A time that only bounds another is not the time meant either.
+  for (const text of [
+    "the day before yesterday was rough",
+    "I felt fine before last week",
+    "after last week's fight I stayed quiet",
+  ]) {
+    assert.equal(found(text), "none", text);
+  }
+  // A whole phrase with "of" inside still reads, and so does one a mark ends.
+  assert.equal(
+    found("in the summer of 2019 I moved"),
+    "2019-06-01..2019-08-31"
+  );
+  assert.equal(found("in may of 2024 I hiked"), "2024-05-01..2024-05-31");
+  assert.equal(found("last week, of all times"), "2026-10-12..2026-10-18");
+  assert.equal(found("at the end of last year"), "2025-01-01..2025-12-31");
+});
+
+test("findWhen reads dates and ignores case and punctuation", () => {
+  assert.equal(
+    found("On 2026-03-14, what happened?"),
+    "2026-03-14..2026-03-14"
+  );
+  assert.equal(found("what happened (2026-03-14)"), "2026-03-14..2026-03-14");
+  assert.equal(
+    found("What happened IN MARCH, exactly?"),
+    "2026-03-01..2026-03-31"
+  );
+  assert.equal(found('"last week" was rough'), "2026-10-12..2026-10-18");
+});
+
+test("findWhen uses today's date from the environment when none is given", () => {
+  const range = findWhen("last year");
+  assert.ok(range !== null);
+  assert.match(range.from, yearStartPattern);
+  assert.match(range.to, yearEndPattern);
 });
