@@ -125,6 +125,7 @@ Eval files never call `send` themselves. `sendTurn` in `lib/turn.ts` passes the 
 - `record.ts` and `recorder.ts`: how eval files write results, and the eve reporter that appends them, as [The results convention](#the-results-convention) explains
 - `details.ts`: the side files beside each results file (`*.turn-details.jsonl`, `*.judge-calls.jsonl`, and `*.prompt-parts.jsonl`), which `report.ts` joins into the details files, as [The results convention](#the-results-convention) explains
 - `pass.ts`, `skip.ts`, and `upload.ts`: the shared start-up, a skipped placeholder, and the Vercel Blob names
+- `download.ts`: which stored reports `make eval-download` saves, and how. The runner doesn’t use it: only `agent/scripts/download-eval-reports.ts` does.
 - `sweep-fixtures.ts`: made-up finished sweeps and a fake judge for tests
 
 The runner also uses scripts in `agent/scripts/`: `seed-dataset.ts`, `seed-chats.ts`, `automation.ts`, and `upload-eval-reports.ts`. `eval-cache.ts` prints a person’s Dream cache key, such as `node --experimental-strip-types agent/scripts/eval-cache.ts key --person sam-example --memory on`. It needs the Ollama on `127.0.0.1:11436` for model digests, or its key won’t match a run’s.

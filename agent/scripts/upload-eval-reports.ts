@@ -8,7 +8,9 @@ import {
   blobPathname,
   contentTypeFor,
   defaultBlobPrefix,
+  isBlobVariable,
   listReportFiles,
+  requireBlobCredentials,
   type StoredReport,
   uploadAction,
 } from "../evals/lib/upload.ts";
@@ -20,16 +22,8 @@ import { loadEvalEnv } from "./eval/env.ts";
 loadEvalEnv(
   fileURLToPath(new URL("..", import.meta.url)),
   process.env,
-  isUploadVariable
+  isBlobVariable
 );
-
-function isUploadVariable(name: string): boolean {
-  return (
-    name.startsWith("BLOB_") ||
-    name.startsWith("SAGE_EVAL_") ||
-    name === "VERCEL_OIDC_TOKEN"
-  );
-}
 
 const reportsDir =
   process.env.SAGE_EVAL_REPORTS ??
@@ -45,7 +39,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  requireCredentials();
+  requireBlobCredentials(process.env);
 
   let uploaded = 0;
   let replaced = 0;
@@ -80,24 +74,6 @@ async function main(): Promise<void> {
   }
   console.log(
     `Done. uploaded=${uploaded} replaced=${replaced} skipped=${skipped}`
-  );
-}
-
-function requireCredentials(): void {
-  const token = process.env.BLOB_READ_WRITE_TOKEN;
-  const storeId = process.env.BLOB_STORE_ID;
-  const oidc = process.env.VERCEL_OIDC_TOKEN;
-  if (
-    (token !== undefined && token.length > 0) ||
-    (storeId !== undefined &&
-      storeId.length > 0 &&
-      oidc !== undefined &&
-      oidc.length > 0)
-  ) {
-    return;
-  }
-  throw new Error(
-    "Set BLOB_READ_WRITE_TOKEN, or BLOB_STORE_ID and VERCEL_OIDC_TOKEN from a connected Vercel Blob store."
   );
 }
 

@@ -1,4 +1,4 @@
-.PHONY: setup check check-native-sdk-version check-private-keywords test test-js test-zig test-frontend test-agent test-eval-dashboard test-scripts test-security fe-build build dev reset-dev seed-dev seed-local screenshots eval eval-upload eval-dashboard-build eval-dashboard-dev eval-dashboard-start package package-local app-icon package-archive release-archive precommit
+.PHONY: setup check check-native-sdk-version check-private-keywords test test-js test-zig test-frontend test-agent test-eval-dashboard test-scripts test-security fe-build build dev reset-dev seed-dev seed-local screenshots eval eval-upload eval-download eval-dashboard-build eval-dashboard-dev eval-dashboard-start package package-local app-icon package-archive release-archive precommit
 
 # `native build` / `native test` drive this repo's ejected build.zig.
 # Pass the global CLI only when it is actually installed; otherwise
@@ -109,6 +109,9 @@ eval:
 
 eval-upload:
 	sh scripts/eval-upload.sh
+
+eval-download:
+	sh scripts/eval-download.sh
 
 eval-dashboard-build:
 	npm --prefix eval-dashboard run build

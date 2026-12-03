@@ -1,6 +1,6 @@
 # Running evals
 
-This page explains how to run `make eval`: what you need, your first run, the commands and options, the sweep files, the settings, and how to resume or upload a run. [Evals](README.md) explains what the suite grades.
+This page explains how to run `make eval`: what you need, your first run, the commands and options, the sweep files, the settings, and how to resume a run or upload and download its reports. [Evals](README.md) explains what the suite grades.
 
 ## What you need
 
@@ -140,7 +140,7 @@ A setup has a stable 10-character id that does not depend on key order. The runn
 
 ## Environment
 
-`make eval` and `make eval-upload` load `agent/.env`, then `agent/.env.local`. A variable already set in the shell keeps its value.
+`make eval`, `make eval-upload`, and `make eval-download` load `agent/.env`, then `agent/.env.local`. A variable already set in the shell keeps its value.
 
 | Variable | Default | Role |
 | --- | --- | --- |
@@ -218,6 +218,18 @@ The command is safe to repeat. Each file is stored as `sage-evals/<filename>`, a
 Set `BLOB_READ_WRITE_TOKEN` in the shell, `agent/.env`, or `agent/.env.local`. A linked Vercel project can use `BLOB_STORE_ID` and `VERCEL_OIDC_TOKEN` instead. Reports are private unless you set `SAGE_EVAL_BLOB_ACCESS=public`.
 
 The [eval dashboard](../../eval-dashboard/README.md) reads the uploaded reports.
+
+## Downloading reports
+
+To copy the uploaded reports to this Mac, such as on a new Mac or after you remove the worktree that ran them:
+
+```sh
+make eval-download
+```
+
+It saves each file under `sage-evals/` to `agent/evals/reports/`, or to the folder in `SAGE_EVAL_REPORTS`. A report that isn’t there is downloaded. A stored copy uploaded after the local file last changed replaces it, and a newer local file is kept.
+
+Each saved file gets its upload time as its change time, so a later `make eval-upload` or `make eval-download` skips it. It needs the same Blob settings as the upload, and it doesn’t ask first.
 
 ## Unit tests
 

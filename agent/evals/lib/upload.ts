@@ -65,6 +65,39 @@ export function uploadAction(
   return local.mtimeMs > stored.uploadedAt.getTime() ? "replace" : "skip";
 }
 
+/**
+ * The variables the upload and the download read from the env files: the Blob
+ * settings and the report folder. The gateway key in .env.local stays out.
+ */
+export function isBlobVariable(name: string): boolean {
+  return (
+    name.startsWith("BLOB_") ||
+    name.startsWith("SAGE_EVAL_") ||
+    name === "VERCEL_OIDC_TOKEN"
+  );
+}
+
+/** Throws unless `env` holds a Blob token, or a store id with an OIDC token. */
+export function requireBlobCredentials(
+  env: Record<string, string | undefined>
+): void {
+  const token = env.BLOB_READ_WRITE_TOKEN;
+  const storeId = env.BLOB_STORE_ID;
+  const oidc = env.VERCEL_OIDC_TOKEN;
+  if (
+    (token !== undefined && token.length > 0) ||
+    (storeId !== undefined &&
+      storeId.length > 0 &&
+      oidc !== undefined &&
+      oidc.length > 0)
+  ) {
+    return;
+  }
+  throw new Error(
+    "Set BLOB_READ_WRITE_TOKEN, or BLOB_STORE_ID and VERCEL_OIDC_TOKEN from a connected Vercel Blob store."
+  );
+}
+
 export function contentTypeFor(filePath: string): string {
   if (filePath.endsWith(".xml")) {
     return "application/xml";
