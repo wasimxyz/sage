@@ -1,6 +1,6 @@
 # Scripts
 
-These shell scripts package the Mac app, render its icon, upload eval reports, reset and seed the dev app, seed Sage Local, capture screenshots, and check for private keywords. Each section names the `make` command that runs them.
+These shell scripts package the Mac app, render its icon, upload and download eval reports, reset and seed the dev app, seed Sage Local, capture screenshots, and check for private keywords. Each section names the `make` command that runs them.
 
 The eval runner is TypeScript, and it lives in `agent/scripts/eval/`. The seeding steps live in `agent/scripts/`. The canirun catalog refresh lives in `frontend/scripts/`, as [Models](../docs/models.md#how-recommendations-work) explains.
 
@@ -193,6 +193,8 @@ Only you run it: in an agent’s shell it exits with code 2 before doing anythin
 `make eval-upload` runs `eval-upload.sh` on its own, to upload reports from an earlier run. On a terminal it asks first, and the default is no.
 
 When input is not a terminal, it skips the upload. The upload script reads `agent/.env`, then `agent/.env.local`, for the Blob token. A variable already set in the shell keeps its value.
+
+`make eval-download` runs `eval-download.sh`, which copies the uploaded reports back to `agent/evals/reports/`. It reads the Blob token the same way and doesn’t ask first. [Downloading reports](../docs/evals/running.md#downloading-reports) explains which files it replaces.
 
 `make test` runs the runner’s unit tests (`agent/scripts/eval/*.test.ts`), which cover that load order, and the eval security tests in `security-tests/`.
 

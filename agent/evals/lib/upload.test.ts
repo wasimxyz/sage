@@ -7,9 +7,40 @@ import test from "node:test";
 import {
   blobPathname,
   contentTypeFor,
+  isBlobVariable,
   listReportFiles,
+  requireBlobCredentials,
   uploadAction,
 } from "./upload.ts";
+
+const credentialsError = /BLOB_READ_WRITE_TOKEN/u;
+
+test("the Blob scripts read only the Blob settings from the env files", () => {
+  assert.equal(isBlobVariable("BLOB_READ_WRITE_TOKEN"), true);
+  assert.equal(isBlobVariable("SAGE_EVAL_REPORTS"), true);
+  assert.equal(isBlobVariable("VERCEL_OIDC_TOKEN"), true);
+  assert.equal(isBlobVariable("AI_GATEWAY_API_KEY"), false);
+});
+
+test("the Blob scripts need a token, or a store id with an OIDC token", () => {
+  assert.doesNotThrow(() =>
+    requireBlobCredentials({ BLOB_READ_WRITE_TOKEN: "token" })
+  );
+  assert.doesNotThrow(() =>
+    requireBlobCredentials({
+      BLOB_STORE_ID: "store",
+      VERCEL_OIDC_TOKEN: "oidc",
+    })
+  );
+  assert.throws(
+    () => requireBlobCredentials({ BLOB_STORE_ID: "store" }),
+    credentialsError
+  );
+  assert.throws(
+    () => requireBlobCredentials({ BLOB_READ_WRITE_TOKEN: "" }),
+    credentialsError
+  );
+});
 
 test("listReportFiles skips gitignore and hidden files", () => {
   const dir = mkdtempSync(join(tmpdir(), "sage-eval-reports-"));
