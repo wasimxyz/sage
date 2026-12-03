@@ -47,6 +47,7 @@ A unit is one person under one Dream snapshot. `unit.ts`:
 - A `Step` is `judge-check`, `person`, `chat`, or `grade`. `markDone` writes `done/<kind>/.../<name>.json`, and nothing marks a pass that crashed or was stopped.
 - `resetStep` deletes what an unfinished step left before it runs again. A chat step also takes the grades of the same setup and person, because the grade eval would read stale rows.
 - `pendingWork` says what a unit has left. With only grading left, `runGradeOnly` runs with no Sage, from the manifest `runWithSage` saved.
+- `stepsCutShortByPlanLimit` finds the finished steps that the Claude plan’s usage limit cut short: a check “not graded: Claude usage limit” in a pass’s results, or a conversation that the simulated user ended at the limit. A chat step brings its grade step. `openRun` counts them as left, and the runner resets them after you confirm, so a resume you turn down deletes nothing. `runRounds` in `runner.ts` resets them too, once it has waited for the limit to reset.
 
 ### Sweeps with no Sage
 
@@ -180,7 +181,7 @@ Eval files record results with `lib/record.ts` and nothing else, so the runner c
 - The judge check, calibration, and head-to-head rows go to their own folders under `.runs/`, and no setup report holds them.
 - A pass with a results file writes side files beside it (`details.ts`). The chat pass writes `*.turn-details.jsonl`, one row for each Sage turn, and a pass that calls the judge or the simulated user writes `*.judge-calls.jsonl`, one row for each call, and `*.prompt-parts.jsonl`, each prompt part once per file. `report.ts` joins them into one `<sweep id>__<setup id>__<person>.details.json` for each setup and person.
 
-To add a check, add its id to `CHECK_TIERS`, record it with `recordCheck`, add a test, and add an entry to `eval-viewer/lib/reports/check-info.ts`.
+To add a check, add its id to `CHECK_TIERS`, record it with `recordCheck`, add a test, and add an entry to `eval-dashboard/lib/reports/check-info.ts`.
 
 ## Unit tests
 

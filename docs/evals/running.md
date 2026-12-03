@@ -12,13 +12,13 @@ This page explains how to run `make eval`: what you need, your first run, the co
 
 ## The eval content
 
-The people, the Chat and Dream prompts, the judge-check items, the calibration grades, and the sweep files live in the private sage-evals repo. Sage doesn’t ship them. The runner reads them from `agent/evals/content/`, which git ignores:
+The people, the Chat and Dream prompts, the judge-check items, the calibration grades, the training marks, and the sweep files live in the private sage-evals repo. Sage doesn’t ship them. The runner reads them from `agent/evals/content/`, which git ignores:
 
 ```sh
 git clone https://github.com/wasimxyz/sage-evals.git agent/evals/content
 ```
 
-To share one copy across checkouts and worktrees, set `SAGE_EVAL_CONTENT` to its folder in `agent/.env.local`. The viewer reads the same variable from `eval-viewer/.env.local`.
+To share one copy across checkouts and worktrees, set `SAGE_EVAL_CONTENT` to its folder in `agent/.env.local`. The dashboard reads the same variable from `eval-dashboard/.env.local`, and saves your grades to its `calibration` folder and your training marks to its `training` folder.
 
 - Without the content, `make eval` stops with exit code 2 and says where the content goes. Tests that read it skip, so `make test` still passes on a fresh clone and in CI.
 - Each setup report records the content commit in `contentCommit`, next to Sage’s `gitCommit`. It is `unknown` when the folder is not a checkout of its own, and ends in `+dirty` when the checkout has changes.
@@ -174,7 +174,16 @@ The estimate ignores filters in `ARGS`, so a filtered run costs less than it sho
 
 On AI Gateway, every cloud call reserves its estimated cost in `ledger.jsonl` in the run folder before it runs, and writes the real cost after. Past the cap, the call does not run, and the item is “not graded: spending cap”. At the end, the runner prints the real hours and dollars next to the estimate.
 
-On the Claude plan, a call reserves nothing and writes Claude Code’s API-price estimate after it runs. When a call reaches the plan’s usage limit, it writes `claude-limit.json` in the run folder, and every later cloud call is “not graded: Claude usage limit”. At the end, the runner prints the API-price total as “not billed unless usage credits are on”, and says when the limit was reached.
+On the Claude plan, a call reserves nothing and writes Claude Code’s API-price estimate after it runs. At the end, the runner prints the API-price total as “not billed unless usage credits are on”.
+
+When a call reaches the plan’s usage limit, the runner waits for it to reset:
+
+1. The call writes `claude-limit.json` in the run folder, and every later cloud call is “not graded: Claude usage limit”.
+2. The runner finishes the person it’s on, and the grading under way, then starts no new person.
+3. It waits until 2 minutes past the reset time in Claude Code’s message, or for 30 minutes when it can’t read one.
+4. It runs again each step the limit cut short, then goes on with the rest.
+
+Ctrl-C stops the wait, and a resume goes on later. The line with the real hours says how many of them went to waiting.
 
 ## Resuming a sweep
 
@@ -186,9 +195,11 @@ make eval ARGS='--resume <sweep id>'
 
 The sweep id is the name of a folder in `agent/evals/.runs/`. Leave `--sweep` out, because the run’s `plan.json` names its sweep file. The run keeps its id, its folder, and its ledger, so the cap and the hours count across sessions.
 
-A new session forgets the plan’s usage limit, so the steps a resume runs call the plan again. A step that finished with calls “not graded: Claude usage limit” stays finished, so run the sweep again to grade those. Pass the same `CLOUD` as the first session.
+A new session forgets the plan’s usage limit, so the steps a resume runs call the plan again. Pass the same `CLOUD` as the first session.
 
 A resume skips every step that finished: the judge check, each person pass, and each setup’s chat and grade passes. A step that did not finish starts again from scratch, after the runner deletes what it left. When a setup’s replies were saved, only its grade pass runs again, and no Sage starts.
+
+A resume also runs again each step that the plan’s usage limit cut short. That is a pass with a check “not graded: Claude usage limit”, or a chat pass with a conversation that the simulated user ended at the limit. The runner counts them before it asks to go on, and deletes what they left only once you say yes.
 
 A resume stops with exit code 2 when the run has no `plan.json`, when the sweep changed, or when the setups or people are not the ones the run started with. The sweep’s hash covers the file, any model list set in the environment, `CLOUD`, and every default. `--dry-run` with `--resume` checks all of this and prints what finished.
 
@@ -202,11 +213,11 @@ After a run, `make eval` asks whether to upload `agent/evals/reports/` to a [Ver
 make eval-upload
 ```
 
-The command is safe to repeat. Each file is stored as `sage-evals/<filename>`, and a file whose name already exists is skipped.
+The command is safe to repeat. Each file is stored as `sage-evals/<filename>`, and a file whose name already exists is skipped. A file that changed after its upload replaces the stored copy, as a resumed sweep’s reports do.
 
 Set `BLOB_READ_WRITE_TOKEN` in the shell, `agent/.env`, or `agent/.env.local`. A linked Vercel project can use `BLOB_STORE_ID` and `VERCEL_OIDC_TOKEN` instead. Reports are private unless you set `SAGE_EVAL_BLOB_ACCESS=public`.
 
-The [eval viewer](../../eval-viewer/README.md) reads the uploaded reports.
+The [eval dashboard](../../eval-dashboard/README.md) reads the uploaded reports.
 
 ## Unit tests
 

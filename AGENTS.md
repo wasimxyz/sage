@@ -4,7 +4,7 @@ Sage is a local-only macOS journal: a Zig core (`src/`), a React frontend (`fron
 
 ## Folder files
 
-These folders have their own `AGENTS.md`: `src/`, `src/schema/`, `src/speech/`, `frontend/`, `agent/`, `agent/evals/`, `eval-viewer/`, `scripts/`, `security-tests/`, `docs/`, and `.github/`. Before you edit a file, read every `AGENTS.md` from the root down to its folder. Some agents load only the root file on their own.
+These folders have their own `AGENTS.md`: `src/`, `src/schema/`, `src/speech/`, `frontend/`, `agent/`, `agent/evals/`, `eval-dashboard/`, `scripts/`, `security-tests/`, `docs/`, and `.github/`. Before you edit a file, read every `AGENTS.md` from the root down to its folder. Some agents load only the root file on their own.
 
 Don't add a `CLAUDE.md`. Claude Code reads `AGENTS.md` only when no `CLAUDE.md` exists.
 
@@ -23,7 +23,7 @@ Sage runs its own pinned Ollama: on `127.0.0.1:11435` inside an app bundle, on `
 
 ## Checks and tests
 
-- `make check` runs the private keyword check, checks the Native SDK CLI and release versions, then runs `native check` and the lint and type checks for `frontend/`, `agent/`, and `eval-viewer/`.
+- `make check` runs the private keyword check, checks the Native SDK CLI and release versions, then runs `native check` and the lint and type checks for `frontend/`, `agent/`, and `eval-dashboard/`.
 - `make test` runs the Zig tests, each package's tests, the script tests, `security-tests/`, and the private keyword check.
 - Run both before you commit and push, and fix failures before you finish. Docs-only changes skip `make test`. If a target can't run, say which one.
 - `sh: ultracite: command not found` means `make package` or `make package-local` installed the agent without its dev packages. Run `npm --prefix agent install`.
@@ -50,7 +50,7 @@ Push a version tag only when the user asks, and only after `main`'s CI passes on
 - When an `AGENTS.md` names a skill, use it if it is installed. Otherwise load it for the session with `npx skills use <source>@<skill>`, or with `npx skills use <pinned URL>` when the file gives one.
 - Ask before you install a skill that no `AGENTS.md` names, and never pass `-y`.
 - When a skill's advice conflicts with an `AGENTS.md` rule, follow the `AGENTS.md`.
-- `ultracite` (haydenbleasel/ultracite): fixing lint and format errors in `frontend/`, `agent/`, and `eval-viewer/`.
+- `ultracite` (haydenbleasel/ultracite): fixing lint and format errors in `frontend/`, `agent/`, and `eval-dashboard/`.
 
 ## Voice
 

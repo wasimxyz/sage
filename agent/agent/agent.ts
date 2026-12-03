@@ -2,6 +2,7 @@ import { extractReasoningMiddleware, wrapLanguageModel } from "ai";
 import { defineAgent, defineDynamic } from "eve";
 import { createOllama } from "ollama-ai-provider-v2";
 import { assertLocalModel, localOllamaBaseURL } from "./lib/local-models";
+import { dropReplyDrafts } from "./lib/reply-drafts";
 
 const fallbackModel = process.env.OLLAMA_MODEL ?? "qwen3.5:9b";
 const contextWindow = Number(process.env.OLLAMA_CONTEXT_WINDOW ?? "32768");
@@ -49,7 +50,7 @@ function contextLengthFromContext(ctx: SessionAuthCtx): number {
 
 function ollamaChatModel(modelId: string) {
   return wrapLanguageModel({
-    middleware: extractThinkTags,
+    middleware: [extractThinkTags, dropReplyDrafts],
     model: ollama(modelId),
   });
 }

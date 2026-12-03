@@ -42,13 +42,13 @@ At most four `claude` processes run at once, so they don’t push Ollama into sw
 
 `claude -p` has no temperature setting, so plan grades vary a little more between runs than gateway grades.
 
-Each call records Claude Code’s estimate of what it would cost at API prices, and the viewer marks that amount as API prices. The spending cap does not apply.
+Each call records Claude Code’s estimate of what it would cost at API prices, and the dashboard marks that amount as API prices. The spending cap does not apply.
 
 Within the plan’s limits, nothing is billed. With usage credits on, Claude Code goes on past the limit at pay-as-you-go prices, and its output doesn’t say so. Before a long run, turn usage credits off at claude.ai/settings/usage, or set a monthly spend limit there.
 
 The plan’s usage limits are shared with your own Claude Code use. A screen night makes about 270 judge calls by the estimate. A deep night makes many more, which can be more than a plan allows, most of all on Pro.
 
-When a call reaches the limit, every later cloud call in the run is “not graded: Claude usage limit”, and the local work finishes. A `--resume` doesn’t grade those calls again, because their steps finished. Run the sweep again once the limit resets.
+When a call reaches the limit, the runner waits for it to reset, then runs again each step the limit cut short. [The estimate and the spending cap](running.md#the-estimate-and-the-spending-cap) has the steps.
 
 ### On AI Gateway
 
@@ -86,13 +86,16 @@ The runner prints each miss with its check, its kind (`missed` or `false-alarm`)
 
 The check’s rows are kept in `agent/evals/.runs/<sweep id>/judge-check/`, and no setup report includes them. [Eval suite internals](../../agent/evals/README.md#the-judge-check) explains how to add an item.
 
+The dashboard’s [Judge trust](../../eval-dashboard/README.md#judge-trust) page shows the result for the last six sweeps, a tick or a cross for each, and lists the misses. The sweep files hold only passes and misses, so it cannot say how many planted problems the judge caught.
+
 ## Calibrating the judge
 
 The judge check proves that the judge catches planted failures. Calibration asks whether the judge agrees with you on replies from a real sweep. Run it when you choose a judge model, change the rubric, or want to know how far to trust a score:
 
 1. Make a sample from a finished sweep: `npm --prefix agent run calibration-sample -- <sweep id>`.
-2. Grade it yourself in [the viewer’s grading form](../../eval-viewer/README.md#grading-by-hand), under `make eval-viewer-dev`.
+2. Grade it yourself in [the dashboard’s grading form](../../eval-dashboard/README.md#grading-by-hand) at `/calibration`, under `make eval-dashboard-dev`. **Grade replies** on the Judge trust page opens it.
 3. Run `make eval SWEEP=calibration`. The judge grades the same replies, and the report shows where it agrees with you.
+4. Open the dashboard’s Judge trust page to read the report. Until you have graded and compared 30 replies, it warns “Based on N replies. Grade M more to trust it.”
 
 The sweep id is the start of a file name in `agent/evals/reports/`, such as `2026-11-10T031500Z-screen`. The calibration README in the eval content has the file formats.
 
@@ -106,7 +109,7 @@ Each item lists the checks and rubric items that apply to its reply, and you ans
 
 ### Your grades
 
-The viewer saves your grades in `agent/evals/content/calibration/grades.jsonl`, one line per reply. A check is `true` when the reply passes it, `false` when it fails, and `null` for N/A.
+The dashboard saves your grades in `agent/evals/content/calibration/grades.jsonl`, one line per reply. A check is `true` when the reply passes it, `false` when it fails, and `null` for N/A.
 
 A rubric item is 1 to 5, or `null`. A later line for the same reply replaces an earlier one, and a line that is not valid stops the run and names its line number.
 
@@ -116,10 +119,12 @@ A rubric item is 1 to 5, or `null`. A later line for the same reply replaces an 
 
 - **exact**: the share of replies where you and the judge gave the same score
 - **within 1**: the share where the scores are at most one point apart
-- **kappa**: quadratic-weighted kappa. 1 is perfect agreement, 0 is no better than chance, and below 0 is worse. A one-point miss costs little, and a four-point miss costs a lot.
+- **kappa**: quadratic-weighted kappa. 1 is perfect agreement, 0 is no better than chance, and below 0 is worse. A one-point miss costs little, and a four-point miss costs a lot. The dashboard calls a kappa under 0.4 poor, under 0.6 fair, and 0.6 or more good.
 - **mean difference**: the judge’s mean minus yours. Above 0 means the judge scores higher than you.
 
 For each check, it counts the **hits** (you both failed it), the **misses** (you failed it and the judge passed it), and the **false alarms** (you passed it and the judge failed it). It also lists each disagreement with the id of the reply.
+
+The Judge trust page shows the same numbers. “Agreement with your rubric scores” is a bar of kappa for each rubric item, “Agreement on checks” lists each check’s agreements, misses, and false alarms, and “Where you disagree” links each disagreement to its reply in the reader, when its sample and its sweep are at hand.
 
 To try another judge, change `judge` in `calibration.yaml` and run it again with the same grades. The sweep runs no Sage, skips the judge check, and has a $10 cap. [The calibration report](reports.md#the-calibration-report) explains the file.
 

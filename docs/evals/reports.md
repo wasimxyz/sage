@@ -11,13 +11,13 @@ Each sweep has an id: the UTC start time and the sweep’s name, such as `2026-1
 - `<sweep id>.sweep.json`: the sweep file with its defaults filled in, the estimated and real hours and cost, the result of [the judge check](#the-judge-check-result), the ranking of the setups, and, after a head-to-head run, [its result](#the-head-to-head-result)
 - `<sweep id>__<snapshot id>__<person>.sage.log`: what the throwaway Sage printed for one person. The snapshot id is a 10-character hash of the summary model, embedding model, Dream prompt, and memory value, so setups that share a Dream snapshot share it.
 - `<sweep id>__<snapshot id>__<person>.manifest.json`: the journal ids the seed step wrote, so you can trace an item back to database rows
-- `<run id>.calibration.json`: the agreement between the judge and your grades, written by the `calibration` sweep, as [The calibration report](#the-calibration-report) explains. The run id is that run’s own, not the sweep it sampled.
+- `<run id>.calibration.json`: the agreement between the judge and your grades, written by the `calibration` sweep, as [The calibration report](#the-calibration-report) explains. The run id is that run’s own, not the sweep it sampled. The dashboard’s Judge trust page shows it.
 
 The runner also keeps its working files in `agent/evals/.runs/<sweep id>/`: the sweep file the passes read, a log for every process, the rows each pass recorded (`*.results.jsonl`), the rows of the judge check (in `judge-check/`), the saved Chat transcripts, the spending ledger, and what `--resume` needs: `plan.json` and a marker under `done/` for each step that finished, as [Resuming a sweep](running.md#resuming-a-sweep) explains. Git ignores the folder. Delete it when you no longer need the logs.
 
 Beside each `*.results.jsonl`, a pass can also write `*.turn-details.jsonl` (the Chat turns), `*.judge-calls.jsonl` (the judge and simulated-user calls), and `*.prompt-parts.jsonl` (each prompt text, once). The report step joins them into the details files.
 
-Older runs wrote a JUnit file named `<run id>.xml` instead. The report viewer still opens those.
+Older runs wrote a JUnit file named `<run id>.xml` instead. The eval dashboard still opens those.
 
 ## What a setup report holds
 
@@ -130,7 +130,7 @@ To list the judge’s raw answers that were not in the right format:
 jq -r '.calls[] | select(.rawText != null) | "\(.label)\n  \(.rawText)"' agent/evals/reports/<sweep id>__<setup id>__<person>.details.json
 ```
 
-The [report viewer](../../eval-viewer/README.md) shows the same data in the Reader and on the Dream accuracy page.
+The [eval dashboard](../../eval-dashboard/README.md) shows the same data in the reader and on the “What Dream wrote” page.
 
 ## Graded, not graded, and skipped
 
@@ -204,6 +204,8 @@ To see where the judge and you differ most:
 jq '{rubric: [.rubricAgreement[] | {id, n, exact, within1, kappa, meanDiff}], checks: [.checks[] | select(.misses > 0 or .falseAlarms > 0) | {id, hits, misses, falseAlarms}]}' agent/evals/reports/<run id>.calibration.json
 ```
 
+The dashboard’s [Judge trust](../../eval-dashboard/README.md#judge-trust) page shows the same numbers without the command.
+
 ## Reading a failure
 
 Start with the end-of-run list or `<sweep id>.sweep.json`, which names each setup’s id and the hard checks it failed. Open that setup’s report next. `summary.hardFailures` gives a count and a detail line, such as “median wait for the first word was 24.1 s, over the 20 s limit”.
@@ -238,7 +240,7 @@ For a Dream accuracy failure, the failed check’s `reason` and `evidence` hold 
 jq -r 'select(.metadata.kind == "dream-source") | .assertions[] | select(.name == "soft:dream-source") | .metadata.dream | "== \(.sourceId)", (.written[] | "[\(.itemKind)] \(.text)"), (.unsupportedClaims[] | "  \(.severity): \"\(.quote)\" \(.reason)")' agent/evals/.runs/<sweep id>/dream/<snapshot id>/<person>/person.results.jsonl
 ```
 
-The [report viewer](../../eval-viewer/README.md) shows the same data without the commands.
+The [eval dashboard](../../eval-dashboard/README.md) shows the same data without the commands.
 
 ## Fixing runner failures
 
@@ -261,7 +263,7 @@ These are listed in the order you are likely to hit them:
 - **“head-to-head needs a finished sweep to compare.”**: pass `--compare <sweep id>` in `ARGS`, or set `compare` in the sweep file. Exit code 2.
 - **“No finished sweep …”**: the sweep has no `<sweep id>.sweep.json` in `agent/evals/reports/`, so it did not finish or the id is wrong. Exit code 2.
 - **“Sweep … has 1 setup that passed every hard check, and head-to-head needs at least 2.”**, or **“… share no item with a reply on both sides”**: there is nothing to compare. Exit code 2.
-- **“No calibration sample in …”** or **“You have not graded any reply of …”**: make a sample, and grade it in the viewer, as [Calibrating the judge](judge.md#calibrating-the-judge) explains. Exit code 2.
+- **“No calibration sample in …”** or **“You have not graded any reply of …”**: make a sample, and grade it in the dashboard, as [Calibrating the judge](judge.md#calibrating-the-judge) explains. Exit code 2.
 - **“Port 11436 is already in use.”**: stop `make dev` or another eval, then run again.
 - **“Ollama did not start on 127.0.0.1:11436.”**: the temporary server that checks and pulls models did not answer. Its log follows the message.
 - **“Could not get the pinned Ollama build.”**: the download or checksum failed. The lines above say which step.
@@ -282,14 +284,16 @@ These are listed in the order you are likely to hit them:
 - **“… crashed (exit …)”** or **“… failed: …”**: one unit failed. The sweep goes on, the runner lists these at the end, and it exits with code 1. The pass’s log is in `agent/evals/.runs/<sweep id>/`.
 - **“Entry N summary is encrypted.”**: the eval read an encrypted row. Eval runs use a throwaway journal with encryption off, so something pointed the run at a real data directory.
 - **“not graded: spending cap”**: the sweep passed `spendingCapUsd`, so the rest went ungraded. Raise the cap and run again.
-- **“not graded: Claude usage limit”**: a call reached your Claude plan’s usage limit, so the rest went ungraded. Run again once the limit resets, or use `CLOUD=gateway`.
+- **“not graded: Claude usage limit”**: a call reached your Claude plan’s usage limit, and the run stopped before the limit reset. Resume the sweep, and the steps the limit cut short run again. Or use `CLOUD=gateway`.
 - **“not graded: judge error: …”**: the judge call failed, and the text after it is the message from Claude Code or the gateway. If every item says this, check the sign-in or gateway key and your connection. “Claude Code: Failed to authenticate …” means the sign-in expired, so run `claude auth login`.
 - **Old results after you edit a person’s entries**: the Dream cache key covers the person’s entries, so editing them runs Dream again. If you suspect a bad snapshot, skip it once with `SAGE_EVAL_CACHE=0 make eval` or delete `agent/evals/.cache/`.
 
 ## Viewing reports
 
-The [eval viewer](../../eval-viewer/README.md) reads the same files, local or uploaded, and shows them without the commands above. It ranks a sweep, compares two setups item by item, reads a conversation turn by turn, shows what Dream wrote next to its source, and has the grading form for calibration. When a run has a details file, the Reader also shows each reply’s thinking, steps, and judge calls.
+The [eval dashboard](../../eval-dashboard/README.md) reads the same files, local or uploaded, and shows them without the commands above. It follows sweeps over time, ranks a sweep, compares two setups item by item, reads a conversation turn by turn, and shows what Dream wrote next to its source. It also shows how far to trust the judge on its Judge trust page, and has the grading form for calibration. When a run has a details file, the reader also shows each reply’s thinking, steps, and judge calls.
 
-For a run on the Claude plan, the viewer names the judge “on a Claude plan”, and marks every cost as API prices. A setup shows “Cost at API prices”, and a sweep shows “Cost at API prices, estimated · actual” and a “Cost at API prices” column. Item and judge-call costs end in “at API prices”.
+The dashboard saves two things that are not reports, both in the eval content. Your grades go to `agent/evals/content/calibration/grades.jsonl`, and the replies you mark for fine-tuning go to `agent/evals/content/training/marks.jsonl`. A mark points at a reply of a report, and the made-up people in the reports are the only source of training data. [Collecting training data](../../eval-dashboard/README.md#collecting-training-data) explains the file and the export.
+
+For a run on the Claude plan, the dashboard names the judge “on a Claude plan” (“on your Claude plan” on Judge trust), and marks every cost as API prices. A sweep shows its cost as “cost at API prices”, or “estimated cost at API prices” when the sweep did not record the real one, and its ranking has a “Cost at API prices” column. A setup’s “More numbers” shows “Cost at API prices”, an item’s header shows “cost at API prices”, and each judge call shows “Cost at API prices”.
 
 [Uploading reports](running.md#uploading-reports) covers the upload.

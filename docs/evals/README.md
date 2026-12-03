@@ -49,4 +49,4 @@ Judge scores are tracked data, not merge blockers. Use the hard and counted chec
 - [The cloud judge](judge.md): the judge, the judge check, calibration, and head-to-head judging
 - [Reading reports](reports.md): the report files, every check, the ranking, and fixing runner failures
 - [Eval suite internals](../../agent/evals/README.md): the runner’s modules, the eval files, and the shared helpers, for changing the suite
-- [Eval viewer](../../eval-viewer/README.md): the app that ranks sweeps and opens reports
+- [Eval dashboard](../../eval-dashboard/README.md): the app that ranks sweeps, opens reports, shows how far to trust the judge, and collects training data

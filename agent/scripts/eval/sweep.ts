@@ -203,7 +203,7 @@ export async function loadSweep(
 const fractionPattern = /\.\d+Z$/u;
 
 /**
- * `2026-11-10T031500Z-smoke`: the UTC time, then the sweep's name. The viewer
+ * `2026-11-10T031500Z-smoke`: the UTC time, then the sweep's name. The dashboard
  * dates a sweep from the leading `YYYY-MM-DD`. The id has no `__`, which the
  * report file names use as a separator, and it is safe in a file name.
  */

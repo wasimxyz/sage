@@ -56,7 +56,7 @@ export function calibrationInputs(
   const graded = gradedItems(samples, loadHumanGrades(join(dir, GRADES_FILE)));
   if (graded.length === 0) {
     throw new Error(
-      `You have not graded any reply of ${samples.map((sample) => sample.sampleId).join(", ")}. Grade them in the viewer (make eval-viewer-dev), so ${join(dir, GRADES_FILE)} has lines, and run this again.`
+      `You have not graded any reply of ${samples.map((sample) => sample.sampleId).join(", ")}. Grade them in the dashboard (make eval-dashboard-dev), so ${join(dir, GRADES_FILE)} has lines, and run this again.`
     );
   }
   return {

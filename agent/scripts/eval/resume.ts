@@ -18,6 +18,12 @@
 // Transcripts are appended to, so a pass that was killed halfway would
 // otherwise leave rows that the next pass writes a second time.
 //
+// On the Claude plan, the plan's usage limit ends every later cloud call, but
+// the passes under way go on, so steps finish with checks not graded and
+// conversations that stopped early. The runner runs those steps again once it
+// has waited for the limit to reset, and so does a resume, because a new
+// session tries the plan again.
+//
 // A resume refuses when the sweep file, with its model overrides and
 // defaults, no longer hashes to what the plan recorded, or when the setups or
 // the people are not the same.
@@ -33,11 +39,17 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 
+import {
+  NOT_GRADED_PLAN_LIMIT,
+  PLAN_LIMIT_REASON,
+} from "../../evals/lib/claude-plan.ts";
+import { loadRecordedResults } from "../../evals/lib/recorder.ts";
 import type { SweepFile } from "../../evals/lib/schema.ts";
 import {
   type PassFiles,
   personPassDir,
   personPassFiles,
+  readTranscripts,
   setupPassFiles,
 } from "./collect.ts";
 import { memoryReadingsPath } from "./memory-pressure.ts";
@@ -467,30 +479,161 @@ function countMarkers(dir: string): number {
   return count;
 }
 
-/** How many steps of each kind a run folder has finished. */
-export function doneCounts(runDir: string): DoneCounts {
+/**
+ * How many steps of each kind a run folder has finished. The steps in
+ * `leaving` are about to run again, so their markers do not count.
+ */
+export function doneCounts(
+  runDir: string,
+  leaving: readonly Step[] = []
+): DoneCounts {
   const base = join(runDir, DONE_DIR);
+  const rerun = (kind: Step["kind"]): number =>
+    leaving.filter((step) => step.kind === kind && isDone(runDir, step)).length;
   return {
-    chat: countMarkers(join(base, "chat")),
-    grade: countMarkers(join(base, "grade")),
+    chat: countMarkers(join(base, "chat")) - rerun("chat"),
+    grade: countMarkers(join(base, "grade")) - rerun("grade"),
     judgeCheck: isDone(runDir, { kind: "judge-check" }),
-    person: countMarkers(join(base, "person")),
+    person: countMarkers(join(base, "person")) - rerun("person"),
   };
 }
 
 const MS_PER_HOUR = 3_600_000;
 
+function passCount(count: number, kind: string): string {
+  return `${count} ${kind} pass${count === 1 ? "" : "es"}`;
+}
+
 /** What a resume tells you before it asks to go on. */
-export function describeResume(plan: PlanFile, done: DoneCounts): string[] {
+export function describeResume(
+  plan: PlanFile,
+  done: DoneCounts,
+  cutShort: readonly Step[] = []
+): string[] {
   const hours = (plan.priorMs / MS_PER_HOUR).toFixed(1);
   const steps = [
     done.judgeCheck ? "the judge check" : null,
-    `${done.person} person pass${done.person === 1 ? "" : "es"}`,
-    `${done.chat} chat pass${done.chat === 1 ? "" : "es"}`,
-    `${done.grade} grade pass${done.grade === 1 ? "" : "es"}`,
+    passCount(done.person, "person"),
+    passCount(done.chat, "chat"),
+    passCount(done.grade, "grade"),
   ].filter((step): step is string => step !== null);
-  return [
+  const lines = [
     `Resuming ${plan.sweepId} (${plan.sweepFile}, started ${plan.createdAt}, run ${plan.sessions} time${plan.sessions === 1 ? "" : "s"} before, ${hours} hours so far).`,
     `Finished, and skipped: ${steps.join(", ")}. Anything else starts from scratch, and the estimate below covers the whole sweep.`,
   ];
+  const cutShortLine = describeCutShort(cutShort);
+  if (cutShortLine !== undefined) {
+    lines.push(cutShortLine);
+  }
+  return lines;
+}
+
+/** The line that counts the steps the plan's usage limit cut short, or undefined when there are none. */
+export function describeCutShort(
+  cutShort: readonly Step[]
+): string | undefined {
+  if (cutShort.length === 0) {
+    return;
+  }
+  const kinds = (["person", "chat", "grade"] as const)
+    .map((kind) => ({
+      count: cutShort.filter((step) => step.kind === kind).length,
+      kind,
+    }))
+    .filter(({ count }) => count > 0)
+    .map(({ count, kind }) => passCount(count, kind));
+  return `The Claude plan's usage limit cut short ${kinds.join(", ")}, so they run again.`;
+}
+
+// ---------------------------------------------------------------------------
+// Steps the plan's usage limit cut short
+// ---------------------------------------------------------------------------
+
+/** The markers of one kind of step, as the folder they sit in and the person. */
+function markedPairs(
+  runDir: string,
+  kind: "chat" | "grade" | "person"
+): [string, string][] {
+  const dir = join(runDir, DONE_DIR, kind);
+  let folders: string[];
+  try {
+    folders = readdirSync(dir).sort();
+  } catch {
+    return [];
+  }
+  const pairs: [string, string][] = [];
+  for (const folder of folders) {
+    let names: string[];
+    try {
+      names = readdirSync(join(dir, folder)).sort();
+    } catch {
+      // Not a folder of markers.
+      continue;
+    }
+    for (const name of names) {
+      if (name.endsWith(".json")) {
+        pairs.push([folder, name.slice(0, -".json".length)]);
+      }
+    }
+  }
+  return pairs;
+}
+
+/** True when a pass recorded a check that the limit left not graded. A file that cannot be read is left alone. */
+function resultsReachedPlanLimit(path: string): boolean {
+  try {
+    return loadRecordedResults(path).some((result) =>
+      result.assertions.some(
+        (assertion) => assertion.metadata?.reason === NOT_GRADED_PLAN_LIMIT
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** True when the simulated user ended a conversation at the limit. */
+function transcriptsReachedPlanLimit(path: string): boolean {
+  return readTranscripts(path).some(
+    (row) =>
+      row.ended === "simulator-error" &&
+      row.note?.endsWith(`: ${PLAN_LIMIT_REASON}`) === true
+  );
+}
+
+/**
+ * The finished steps that the Claude plan's usage limit cut short: a person,
+ * chat, or grade pass with a check "not graded: Claude usage limit", and a
+ * chat pass with a conversation that the simulated user ended at the limit. A
+ * chat pass brings its grade pass, which graded the replies it replaces.
+ */
+export function stepsCutShortByPlanLimit(runDir: string): Step[] {
+  const steps: Step[] = [];
+  for (const [dreamKeyId, person] of markedPairs(runDir, "person")) {
+    const files = personPassFiles(runDir, dreamKeyId, person);
+    if (resultsReachedPlanLimit(files.results)) {
+      steps.push({ dreamKeyId, kind: "person", person });
+    }
+  }
+  const replaced = new Set<string>();
+  for (const [setupId, person] of markedPairs(runDir, "chat")) {
+    const files = setupPassFiles(runDir, setupId, person, "chat");
+    if (
+      resultsReachedPlanLimit(files.results) ||
+      transcriptsReachedPlanLimit(files.transcripts)
+    ) {
+      steps.push({ kind: "chat", person, setupId });
+      replaced.add(join(setupId, person));
+    }
+  }
+  for (const [setupId, person] of markedPairs(runDir, "grade")) {
+    const files = setupPassFiles(runDir, setupId, person, "grade");
+    if (
+      replaced.has(join(setupId, person)) ||
+      resultsReachedPlanLimit(files.results)
+    ) {
+      steps.push({ kind: "grade", person, setupId });
+    }
+  }
+  return steps;
 }

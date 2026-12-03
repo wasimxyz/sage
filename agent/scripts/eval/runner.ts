@@ -28,7 +28,10 @@ import {
 import { describeCalibration } from "../../evals/lib/calibration.ts";
 import {
   clearPlanLimit,
+  type PlanLimit,
   planLimitReached,
+  planRetryAt,
+  waitUntil,
 } from "../../evals/lib/claude-plan.ts";
 import {
   evalContentRoot,
@@ -154,6 +157,7 @@ import {
 } from "./report.ts";
 import {
   createProgress,
+  describeCutShort,
   describeResume,
   doneCounts,
   PLAN_FILE,
@@ -163,6 +167,7 @@ import {
   ResumeError,
   readPlanFile,
   type Step,
+  stepsCutShortByPlanLimit,
   sweepHash,
   writePlanFile,
 } from "./resume.ts";
@@ -751,11 +756,24 @@ async function buildAll(
   return builds;
 }
 
+/** What the wait for the plan's usage limit reads from the run. */
+type LimitContext = Pick<RunContext, "abort" | "runDir"> & {
+  sweep: Pick<SweepFile, "cloud">;
+};
+
+/** The plan's usage limit, when this run is on the Claude plan and has reached it. */
+function planLimitOf(ctx: LimitContext): PlanLimit | undefined {
+  return ctx.sweep.cloud === "claude"
+    ? planLimitReached(ctx.runDir)
+    : undefined;
+}
+
 async function runLoop(ctx: RunContext, plan: RunPlan): Promise<void> {
   for (const memory of plan.memoryValues) {
     for (const group of plan.groups.filter((g) => g.memory === memory)) {
       for (const person of plan.people) {
-        if (ctx.abort.aborted) {
+        // Past the limit, a person's calls would all go ungraded.
+        if (ctx.abort.aborted || planLimitOf(ctx) !== undefined) {
           return;
         }
         // biome-ignore lint/performance/noAwaitInLoops: one Sage at a time; local generation never overlaps.
@@ -765,10 +783,68 @@ async function runLoop(ctx: RunContext, plan: RunPlan): Promise<void> {
   }
 }
 
+export interface RoundDeps {
+  /** Tests replace the clock and the wait. */
+  now?: () => Date;
+  wait?: typeof waitUntil;
+}
+
+/**
+ * Runs rounds until one ends below the Claude plan's usage limit. In a round,
+ * `runLoop` starts no new person once the limit is reached, and the grading
+ * under way ends. Then the run waits for the limit to reset, resets each step
+ * the limit cut short, and runs another round, which skips what finished.
+ * Returns how long it waited.
+ */
+export async function runRounds(
+  ctx: LimitContext,
+  progress: Progress,
+  round: () => Promise<void>,
+  deps: RoundDeps = {}
+): Promise<number> {
+  const wait = deps.wait ?? waitUntil;
+  let waitedMs = 0;
+  for (;;) {
+    // biome-ignore lint/performance/noAwaitInLoops: each round runs what the last one left.
+    await round();
+    const limit = planLimitOf(ctx);
+    if (limit === undefined || ctx.abort.aborted) {
+      return waitedMs;
+    }
+    const retryAt = planRetryAt(limit, deps.now?.() ?? new Date());
+    log(
+      `\nThe Claude plan's usage limit was reached${limit.message.length > 0 ? ` (${limit.message})` : ""}. Waiting until ${formatClock(retryAt)} to go on. Press Ctrl-C to stop, and --resume later.`
+    );
+    waitedMs += await wait(retryAt, { abort: ctx.abort });
+    if (ctx.abort.aborted) {
+      return waitedMs;
+    }
+    clearPlanLimit(ctx.runDir);
+    const cutShort = stepsCutShortByPlanLimit(ctx.runDir);
+    for (const step of cutShort) {
+      progress.reset(step);
+    }
+    log(describeCutShort(cutShort) ?? "Going on with the run.");
+  }
+}
+
+/** A time to wait for, as this Mac's clock shows it, with the day when it isn't today. */
+function formatClock(time: Date): string {
+  const clock = time.toLocaleTimeString([], {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  return time.toDateString() === new Date().toDateString()
+    ? clock
+    : `${time.toLocaleDateString([], { day: "numeric", month: "short", weekday: "short" })}, ${clock}`;
+}
+
 interface RunFacts {
   estimate: { costUsd: number; hours: number };
   judgeCheck: SweepSummary["judgeCheck"];
   started: number;
+  /** How long this session waited for the plan's usage limit to reset. */
+  waitedMs: number;
 }
 
 /** Assembles and writes the setup reports and the sweep summary. Returns how many setups reported. */
@@ -835,8 +911,12 @@ async function writeAllReports(
   for (const line of describeRanking(summary, reports)) {
     log(line);
   }
+  const waited =
+    run.waitedMs > 0
+      ? `, ${(run.waitedMs / 3_600_000).toFixed(1)} of them waiting for the Claude plan's usage limit to reset`
+      : "";
   log(
-    `Took ${hours.toFixed(1)} hours (estimated ${run.estimate.hours.toFixed(1)}). ${spendingLine(ctx.sweep, ctx.runDir, spent, run.estimate.costUsd)}`
+    `Took ${hours.toFixed(1)} hours${waited} (estimated ${run.estimate.hours.toFixed(1)}). ${spendingLine(ctx.sweep, ctx.runDir, spent, run.estimate.costUsd)}`
   );
   return reports.length;
 }
@@ -954,6 +1034,8 @@ async function loadRun(
 }
 
 interface OpenedRun {
+  /** Finished steps that the Claude plan's usage limit cut short. A resume runs them again. */
+  cutShort: Step[];
   planFile: PlanFile;
   progress: Progress;
   runDir: string;
@@ -991,8 +1073,14 @@ function openRun(
   } catch (error) {
     throw stopFrom(error, false);
   }
+  const cutShort =
+    options.resume === undefined ? [] : stepsCutShortByPlanLimit(runDir);
   if (options.resume !== undefined) {
-    for (const line of describeResume(planFile, doneCounts(runDir))) {
+    for (const line of describeResume(
+      planFile,
+      doneCounts(runDir, cutShort),
+      cutShort
+    )) {
       log(line);
     }
   }
@@ -1000,6 +1088,7 @@ function openRun(
   const sweepFile = join(runDir, "sweep.json");
   writeFileSync(sweepFile, resolvedSweepJson(loaded.sweep));
   return {
+    cutShort,
     planFile,
     progress: createProgress(runDir),
     runDir,
@@ -1060,7 +1149,7 @@ async function sweepBody(
   const planned = await planSweep(options, loaded);
   const { peopleById, resolved } = planned;
   const { sweep } = loaded;
-  const { planFile, progress, runDir, sweepFile, sweepId } = openRun(
+  const { cutShort, planFile, progress, runDir, sweepFile, sweepId } = openRun(
     options,
     planned,
     recorded
@@ -1120,6 +1209,10 @@ async function sweepBody(
     throw new Stop("", 2);
   }
   await confirmRun(options);
+  // Only now, so a resume you turn down deletes nothing.
+  for (const step of cutShort) {
+    progress.reset(step);
+  }
 
   // The check goes before any local work, so a judge that misses a planted
   // failure costs a few cents and not a night.
@@ -1176,14 +1269,17 @@ async function sweepBody(
   mkdirSync(ctx.reportsDir, { recursive: true });
 
   heading("Running");
-  await runLoop(ctx, plan);
-  await ctx.pool.drain();
+  const waitedMs = await runRounds(ctx, progress, async () => {
+    await runLoop(ctx, plan);
+    await ctx.pool.drain();
+  });
 
   heading("Reports");
   const reported = await writeAllReports(ctx, plan, loaded, {
     estimate,
     judgeCheck: judgeCheck.summary,
     started: sweepStarted,
+    waitedMs,
   });
   if (ctx.failures.length > 0) {
     console.error(`\n${ctx.failures.length} problem(s):`);

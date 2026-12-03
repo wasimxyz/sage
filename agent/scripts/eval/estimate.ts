@@ -401,7 +401,7 @@ function millions(tokens: number): string {
 
 /** The line that warns a plan run about the plan's usage limit. */
 export const PLAN_LIMIT_NOTE =
-  "A long run may reach your plan's usage limit. Later cloud calls are then not graded.";
+  "A long run may reach your plan's usage limit. The run then waits for it to reset.";
 
 /**
  * With usage credits on, Claude Code goes on past the plan's limit at
