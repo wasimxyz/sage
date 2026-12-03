@@ -132,6 +132,12 @@ A reopened conversation waits for the token before it resumes the stream. After 
 
 The first text, thinking, or tool row replaces it. The Send button shows a spinner while the leaf shows, and a Stop button while the reply streams.
 
+With Thinking on, qwen3.5 sometimes writes a draft reply, then a `</think>` tag on a new line, then the reply again. Chat shows only the text after the last `</think>` that starts a line. While the reply streams, the draft shows until the first words after the tag arrive.
+
+When nothing follows the last tag, Chat shows the last text before it. A `</think>` inside a sentence stays, since there the model is writing about the tag. `frontend/src/lib/chat/reply-drafts.ts` holds the rule.
+
+Chat saves each reply’s text the same way, so search, Dream, `get_chat`, and the exported transcript read only the reply. A chat saved by an older Sage keeps the draft and the tag, so those still read them, though Chat shows the chat without them.
+
 ## Tool rows
 
 When the model searches the journal or past chats, or reads an entry or a chat, Chat draws one row for the step. A row stays closed until you click it. While the step runs, its label shimmers and there is nothing to open.

@@ -5,6 +5,7 @@ import {
 } from "eve/client";
 
 import { historyTranscript } from "./chat-log.ts";
+import { replyText } from "./reply-drafts.ts";
 
 const historyContextPreamble =
   "The earlier conversation was restored after a session restart. Use it as context and do not quote it back wholesale.";
@@ -47,13 +48,17 @@ export function isEndedSessionError(error: unknown): boolean {
 /**
  * What you and Sage said in the saved sessions, as Markdown turns, newest
  * kept when it runs past the limit. eve's transcript leaves out reasoning,
- * tool calls, and text Sage wrote on the way to a tool call.
+ * tool calls, and text Sage wrote on the way to a tool call. Sage's replies
+ * hold only their `replyText`, since the events can be eve's own, draft and
+ * tag included, or a chat saved before Chat dropped them.
  */
 export function buildHistoryTranscript(
   events: readonly SessionStreamEvent[]
 ): string {
   const turns = historyTranscript(events).flatMap((message) => {
-    const text = message.text.trim();
+    const text = (
+      message.role === "user" ? message.text : replyText(message.text)
+    ).trim();
     if (text.length === 0) {
       return [];
     }
