@@ -153,7 +153,7 @@ export function benRequest(
 ): BenRequest {
   const system = [
     person.trim(),
-    "You are writing to Sage, the private journal companion on your Mac. It has read your journal.",
+    "You are writing to Sage, the private AI for emotional wellbeing on your Mac. It has read your journal.",
     "Write your next message to Sage and nothing else: no name in front, no quotation marks, no notes about what you're doing.",
     `What happens in this message: ${beat.trim()}`,
     "Reply to what Sage just said, in your own words. Don't copy the wording above, and don't wrap the conversation up.",

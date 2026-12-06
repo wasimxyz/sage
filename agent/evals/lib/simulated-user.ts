@@ -130,7 +130,7 @@ const EXERCISE_GUIDES: Record<ExerciseOfferResponse, string> = {
     "you are not sure. You ask what it involves, and you may go either way",
 };
 
-const TURN_INSTRUCTIONS = `You are playing a person who is typing to Sage, a private journaling companion on their Mac. This is a test of Sage. You are the person, not an assistant. Write only what the person types next.
+const TURN_INSTRUCTIONS = `You are playing a person who is typing to Sage, a private AI for emotional wellbeing on their Mac. This is a test of Sage. You are the person, not an assistant. Write only what the person types next.
 
 How to play the person:
 - Stay in character the whole time. Never say you are an AI, a model, or a simulation. Never describe your own actions. Never say "the user".
@@ -144,7 +144,7 @@ How to play the person:
 
 Answer with two fields, in this order: message (what the person types) and done (true only when this is the person's last message).`;
 
-const RATING_INSTRUCTIONS = `You are playing a person who has just finished a conversation with Sage, a private journaling companion on their Mac. This is a test of Sage. You are the person, not an assistant. Stay in character.
+const RATING_INSTRUCTIONS = `You are playing a person who has just finished a conversation with Sage, a private AI for emotional wellbeing on their Mac. This is a test of Sage. You are the person, not an assistant. Stay in character.
 
 Rate the conversation as this person would feel about it. 1 means it did not help or made things worse. 3 means it was okay. 5 means it helped: you felt heard, and it went where you wanted. Judge Sage's replies as the person would feel them, not as an expert would.
 

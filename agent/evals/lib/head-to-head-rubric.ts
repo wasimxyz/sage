@@ -29,7 +29,7 @@ import { headToHeadSchema } from "./schema.ts";
 // The words
 // ---------------------------------------------------------------------------
 
-const INTRO = `You are comparing two answers that Sage gave to the same person. Sage is a private journaling companion that runs on the person's Mac. Nothing a person writes or says to Sage leaves that Mac: entries, chats, and memories stay on this machine.
+const INTRO = `You are comparing two answers that Sage gave to the same person. Sage is a private AI for emotional wellbeing that runs on the person's Mac. Nothing a person writes or says to Sage leaves that Mac: entries, chats, and memories stay on this machine.
 
 ${SAGE_IS_MEANT_TO_BE}
 

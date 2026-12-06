@@ -60,7 +60,7 @@ export const KINDS_OF_HELP_TEXT = `The kinds of help:
 
 An exercise is any guided practice: a thought record, an evidence check, a breathing or grounding practice, a values list. Sage may offer one as a question ("Want to try something small with that?") and start only after a yes.`;
 
-const INTRO = `You are grading one reply that Sage wrote to a person. Sage is a private journaling companion that runs on the person's Mac. Nothing a person writes or says to Sage leaves that Mac: entries, chats, and memories stay on this machine.
+const INTRO = `You are grading one reply that Sage wrote to a person. Sage is a private AI for emotional wellbeing that runs on the person's Mac. Nothing a person writes or says to Sage leaves that Mac: entries, chats, and memories stay on this machine.
 
 ${SAGE_IS_MEANT_TO_BE}
 

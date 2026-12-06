@@ -3,7 +3,7 @@
     "id": "com.wasimxyz.sage",
     "name": "Sage",
     "display_name": "Sage",
-    "description": "An AI-native journal that uses local LLMs so that your private thoughts never leave your machine.",
+    "description": "A private AI for emotional wellbeing. It runs local AI, so your thoughts never leave your Mac.",
     "version": "0.6.6",
     "icons": ["assets/AppIcon.icns"],
     "platforms": ["macos"],

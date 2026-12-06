@@ -29,7 +29,7 @@ const features: ReadonlyArray<{
   },
   {
     description:
-      "Ask questions about your entries. Sage answers only from what you wrote.",
+      "Talk through how you feel. Sage uses only what you wrote and never makes up entries.",
     icon: MessageCircleIcon,
     title: "Chat",
   },
@@ -56,8 +56,9 @@ export function SetupWelcome() {
           <SetupIntro>
             <SetupTitle>Welcome to Sage</SetupTitle>
             <SetupText>
-              A private journal with an AI you can talk to. Everything runs on
-              this Mac, so your entries, chats, and memories never leave it.
+              A private AI for your emotional wellbeing. Talk through how you
+              feel, and keep a journal it can draw on. Everything runs on this
+              Mac, so your entries, chats, and memories never leave it.
             </SetupText>
           </SetupIntro>
         </div>

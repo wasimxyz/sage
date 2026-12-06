@@ -2,7 +2,7 @@
 
 This page explains Sage’s Chat feature: what it does, the three processes involved, and how a question gets an answer from your journal. The code lives in `frontend/src/components/chat-screen.tsx`, `agent/`, and `src/agent_server.zig`.
 
-Chat lets you ask questions about what you have written, and a local agent answers from your journal. Nothing leaves your Mac: Ollama runs the model, a local Node.js process runs the agent, and Sage stores transcripts in SQLite. Memories are off by default, as [Memories](memories.md) explains.
+Chat lets you talk through how you feel with a local agent that can read your journal. Nothing leaves your Mac: Ollama runs the model, a local Node.js process runs the agent, and Sage stores transcripts in SQLite. Memories are off by default, as [Memories](memories.md) explains.
 
 ## The three processes
 
