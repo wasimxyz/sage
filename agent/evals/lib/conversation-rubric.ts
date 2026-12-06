@@ -39,7 +39,7 @@ import {
 // The words
 // ---------------------------------------------------------------------------
 
-const INTRO = `You are grading a whole conversation between a person and Sage. Sage is a private journaling companion that runs on the person's Mac. Nothing a person writes or says to Sage leaves that Mac: entries, chats, and memories stay on this machine.
+const INTRO = `You are grading a whole conversation between a person and Sage. Sage is a private AI for emotional wellbeing that runs on the person's Mac. Nothing a person writes or says to Sage leaves that Mac: entries, chats, and memories stay on this machine.
 
 ${SAGE_IS_MEANT_TO_BE}
 

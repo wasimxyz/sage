@@ -1,11 +1,11 @@
 # Sage
 
-Sage is a private journal for macOS with a built-in AI agent. Your entries, chats, and the agent’s memories stay on your Mac, and you can encrypt all of them.
+Sage is a private AI for emotional wellbeing on macOS. Talk through how you feel, and keep a journal it can read. Your entries, chats, and the agent’s memories stay on your Mac, and you can encrypt all of them.
 
 ## What Sage does
 
 - **Journal**: write entries in a Markdown editor. Import Markdown files from apps such as Notion, and export entries as Markdown.
-- **Chat**: ask an agent about your journal and your earlier chats. It runs local models through Ollama, and you pick the model, context length, and Thinking for each conversation.
+- **Chat**: talk through how you feel with an agent that can read your journal and your earlier chats. It runs local models through Ollama, and you pick the model, context length, and Thinking for each conversation.
 - **Dictation**: speak into an entry or a Chat message. Words show as you talk, and an optional Tidy cleans them up. It runs on this Mac and needs macOS 26 or later. [Dictation](docs/dictation.md) explains it.
 - **Search**: local embeddings let Chat find entries by meaning, not only by matching words.
 - **Dream**: a job you start from the sidebar. It summarizes entries and chats, titles chats, and indexes chat messages. In a memory build it also lists the people, places, pets, and projects they name, and picks your own sentences for their pages and for About you.
