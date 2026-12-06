@@ -8,32 +8,6 @@ export interface JournalHit {
   title: string;
 }
 
-export interface FactHit {
-  fact: string;
-  id: number;
-  score: number;
-  sourceId: number;
-  sourceType: string;
-  subject: string;
-}
-
-export interface EventHit {
-  event: string;
-  id: number;
-  occurredAt: string;
-  score: number;
-  sourceId: number;
-  sourceType: string;
-}
-
-export interface ProfileFact {
-  fact: string;
-  id: number;
-  sourceId: number;
-  sourceType: string;
-  subject: string;
-}
-
 export async function searchJournal(
   query: string,
   limit = 5,
@@ -71,101 +45,6 @@ export async function searchJournal(
   });
 }
 
-export async function searchFacts(
-  query: string,
-  limit = 10
-): Promise<FactHit[]> {
-  const payload = await postJson("/memory/facts/search", { limit, query });
-  return arrayOf(payload, "results", (item) => {
-    if (
-      item === null ||
-      typeof item !== "object" ||
-      !("id" in item) ||
-      typeof item.id !== "number" ||
-      !("fact" in item) ||
-      typeof item.fact !== "string" ||
-      !("subject" in item) ||
-      typeof item.subject !== "string"
-    ) {
-      return null;
-    }
-    const score =
-      "score" in item && typeof item.score === "number" ? item.score : 0;
-    const source = sourceFields(item);
-    return {
-      fact: item.fact,
-      id: item.id,
-      score,
-      sourceId: source.sourceId,
-      sourceType: source.sourceType,
-      subject: item.subject,
-    };
-  });
-}
-
-export async function searchEvents(
-  query: string,
-  limit = 10
-): Promise<EventHit[]> {
-  const payload = await postJson("/memory/events/search", { limit, query });
-  return arrayOf(payload, "results", (item) => {
-    if (
-      item === null ||
-      typeof item !== "object" ||
-      !("id" in item) ||
-      typeof item.id !== "number" ||
-      !("event" in item) ||
-      typeof item.event !== "string"
-    ) {
-      return null;
-    }
-    const score =
-      "score" in item && typeof item.score === "number" ? item.score : 0;
-    const occurredAt =
-      "occurredAt" in item && typeof item.occurredAt === "string"
-        ? item.occurredAt
-        : "";
-    const source = sourceFields(item);
-    return {
-      event: item.event,
-      id: item.id,
-      occurredAt,
-      score,
-      sourceId: source.sourceId,
-      sourceType: source.sourceType,
-    };
-  });
-}
-
-export async function listProfile(): Promise<ProfileFact[]> {
-  const response = await sageFetch("/memory/profile");
-  const payload = await readSageJson(response);
-  return arrayOf(payload, "facts", (item) => {
-    if (
-      item === null ||
-      typeof item !== "object" ||
-      !("id" in item) ||
-      typeof item.id !== "number" ||
-      !("fact" in item) ||
-      typeof item.fact !== "string"
-    ) {
-      return null;
-    }
-    const subject =
-      "subject" in item && typeof item.subject === "string"
-        ? item.subject
-        : "user";
-    const source = sourceFields(item);
-    return {
-      fact: item.fact,
-      id: item.id,
-      sourceId: source.sourceId,
-      sourceType: source.sourceType,
-      subject,
-    };
-  });
-}
-
 async function postJson(
   pathname: string,
   body: { from?: string; limit: number; query: string; to?: string }
@@ -176,18 +55,6 @@ async function postJson(
     method: "POST",
   });
   return readSageJson(response);
-}
-
-function sourceFields(item: object): { sourceId: number; sourceType: string } {
-  const sourceType =
-    "sourceType" in item &&
-    typeof item.sourceType === "string" &&
-    item.sourceType.length > 0
-      ? item.sourceType
-      : "entry";
-  const sourceId =
-    "sourceId" in item && typeof item.sourceId === "number" ? item.sourceId : 0;
-  return { sourceId, sourceType };
 }
 
 function arrayOf<T>(

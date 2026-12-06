@@ -5,82 +5,70 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { toast } from "sonner";
 
 import {
-  deleteMemory,
-  type EventMemory,
-  type FactMemory,
+  deleteTopic,
+  getTopic,
   hasNativeBridge,
-  listMemories,
-  type MemoryKind,
+  listTopics,
   type MemorySearchHit,
+  mergeTopics,
   onDreamFinished,
-  type ProfileMemory,
-  type SaveMemoryInput,
-  saveMemory,
+  saveTopic,
+  type TopicDetail,
+  type TopicSaveInput,
+  type TopicSummary,
   waitForNativeBridge,
 } from "@/bridge";
+import { useJournalView } from "@/components/journal-context";
 import { useMemoryFeature } from "@/components/memory-feature-provider";
-import {
-  groupForSubjectKey,
-  factSubjectKey as subjectKeyFromLabel,
-} from "@/lib/group-facts";
-import type { MemoriesTab } from "@/lib/route";
+import { hashMatches, type MemoriesTab, replaceRoute } from "@/lib/route";
+import { memoryHitTarget } from "@/lib/search-hits";
+import { isTopicMissing, topicErrorMessage } from "@/lib/topic-errors";
 
 const emptyMeta = {};
-const emptyEvents: EventMemory[] = [];
-const emptyFacts: FactMemory[] = [];
-const emptyProfile: ProfileMemory[] = [];
-
-export type MemoryEditor =
-  | { fact: string; id?: number; kind: "profile" }
-  | { fact: string; id?: number; kind: "fact"; subject: string }
-  | { event: string; id?: number; kind: "event"; occurredAt: string }
-  | { kind: "profile-group" }
-  | { kind: "fact-group"; key: string };
-
-export type MemoryDeleteTarget =
-  | { id: number; kind: MemoryKind; title: string }
-  | { ids: number[]; kind: "fact-group"; title: string }
-  | { ids: number[]; kind: "profile-group"; title: string };
-
-export type MemorySubjectView =
-  | { kind: "profile" }
-  | { kind: "topic"; key: string };
+const emptyTopics: TopicSummary[] = [];
+const busyMessage = "Wait for the last change to finish.";
 
 interface MemoriesState {
-  deleteTarget: MemoryDeleteTarget | null;
-  editor: MemoryEditor | null;
-  events: EventMemory[];
-  facts: FactMemory[];
+  /** A save, merge, or delete is running. Controls wait for it. */
+  busy: boolean;
+  /** The open page, when it is the one on show. About you is id 0. */
+  detail: TopicDetail | null;
+  /** The open page could not be read. */
+  detailFailed: boolean;
+  /** The first read of the list is still running. */
   loading: boolean;
-  profile: ProfileMemory[];
-  subjectView: MemorySubjectView | null;
   tab: MemoriesTab;
+  /** The topic whose pane is open on the Topics tab. */
+  topicId: number | null;
+  topics: TopicSummary[];
+  /** The list stopped short because the answer would not fit. */
+  truncated: boolean;
+  /** A note, line, or form holds text that is not saved. */
+  unsaved: boolean;
 }
 
 interface MemoriesActions {
-  closeDelete: () => void;
-  closeEditor: () => void;
-  closeSubject: () => void;
-  openCreate: (kind: MemoryKind, draft?: { subject: string }) => void;
-  openDelete: (target: MemoryDeleteTarget) => void;
-  openEdit: (editor: MemoryEditor) => void;
-  openFactSubject: (key: string) => void;
-  openProfileSubject: () => void;
+  closeTopic: () => void;
+  /** Merges `from` into `into`, then reads both again. */
+  merge: (into: number, from: number) => Promise<void>;
   openSearchHit: (hit: MemorySearchHit) => void;
+  openTopic: (id: number) => void;
   refresh: () => Promise<void>;
-  remove: (kind: MemoryKind, id: number) => Promise<void>;
-  removeMany: (kind: "fact" | "profile", ids: number[]) => Promise<void>;
-  save: (input: SaveMemoryInput) => Promise<void>;
-  saveAll: (
-    inputs: SaveMemoryInput[],
-    deletes: { ids: number[]; kind: "fact" | "profile" }
-  ) => Promise<void>;
+  /** Hides a Dream topic or deletes yours. Answers true when it was deleted. */
+  remove: (id: number) => Promise<boolean>;
+  reportUnsaved: (key: string, unsaved: boolean) => void;
+  retryDetail: () => void;
+  /** One write for every change in `input`. Answers the topic's id. */
+  save: (input: TopicSaveInput) => Promise<number>;
   setTab: (tab: MemoriesTab) => void;
+  /** Applies a Memories route: a tab, and a topic on the Topics tab. */
+  show: (tab: MemoriesTab, topicId: number | null) => void;
 }
 
 interface MemoriesContextValue {
@@ -99,273 +87,292 @@ export function useMemories(): MemoriesContextValue {
   return value;
 }
 
+/**
+ * Tells Memories that `unsaved` text is waiting in a field, under `key`, so
+ * ⌘N does not leave the screen and drop it. It clears when the field goes.
+ */
+export function useReportUnsaved(key: string, unsaved: boolean) {
+  const {
+    actions: { reportUnsaved },
+  } = useMemories();
+  useEffect(() => {
+    reportUnsaved(key, unsaved);
+    return () => {
+      reportUnsaved(key, false);
+    };
+  }, [key, reportUnsaved, unsaved]);
+}
+
+/** The page id the tab shows: About you, or the open topic. */
+function viewIdFor(tab: MemoriesTab, topicId: number | null): number | null {
+  return tab === "about" ? 0 : topicId;
+}
+
 export function MemoriesProvider({ children }: { children: ReactNode }) {
   const { memoryEnabled, ready: featureReady } = useMemoryFeature();
-  const [tab, setTab] = useState<MemoriesTab>("facts");
-  const [profile, setProfile] = useState<ProfileMemory[]>(emptyProfile);
-  const [facts, setFacts] = useState<FactMemory[]>(emptyFacts);
-  const [events, setEvents] = useState<EventMemory[]>(emptyEvents);
-  const [loading, setLoading] = useState(true);
-  const [editor, setEditor] = useState<MemoryEditor | null>(null);
-  const [subjectView, setSubjectView] = useState<MemorySubjectView | null>(
-    null
-  );
-  const [deleteTarget, setDeleteTarget] = useState<MemoryDeleteTarget | null>(
-    null
-  );
+  const { section } = useJournalView();
+  // Nothing outside the Memories screen reads this data, so it loads while
+  // the screen is open and not before.
+  const active = section === "memories" && featureReady && memoryEnabled;
+  const [tab, setTab] = useState<MemoriesTab>("about");
+  const [topicId, setTopicId] = useState<number | null>(null);
+  const [topics, setTopics] = useState(emptyTopics);
+  const [truncated, setTruncated] = useState(false);
+  const [listLoaded, setListLoaded] = useState(false);
+  const [detail, setDetail] = useState<TopicDetail | null>(null);
+  const [failedId, setFailedId] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [unsaved, setUnsaved] = useState(false);
 
-  const refresh = useCallback(async () => {
-    if (!featureReady) {
-      return;
-    }
-    if (!memoryEnabled) {
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    const ready = (await waitForNativeBridge()) && hasNativeBridge();
-    if (!ready) {
-      setLoading(false);
-      toast.error("Sage needs the desktop app to read Memories.");
-      return;
-    }
+  const viewId = viewIdFor(tab, topicId);
+  const viewIdRef = useRef(viewId);
+  viewIdRef.current = viewId;
+  const activeRef = useRef<boolean>(active);
+  activeRef.current = active;
+  const listGenRef = useRef(0);
+  const detailGenRef = useRef(0);
+  const busyRef = useRef<boolean>(false);
+  const unsavedKeysRef = useRef(new Set<string>());
+
+  const loadList = useCallback(async () => {
+    const gen = listGenRef.current + 1;
+    listGenRef.current = gen;
     try {
-      const next = await listMemories();
-      setProfile(next.profile);
-      setFacts(next.facts);
-      setEvents(next.events);
+      if (!((await waitForNativeBridge()) && hasNativeBridge())) {
+        toast.error("Sage needs the desktop app to read Memories.");
+        return;
+      }
+      const next = await listTopics();
+      if (gen !== listGenRef.current) {
+        return;
+      }
+      setTopics(next.topics);
+      setTruncated(next.truncated);
     } catch (caught) {
-      toast.error(
-        caught instanceof Error ? caught.message : "Could not load Memories."
-      );
+      if (gen === listGenRef.current) {
+        toast.error(topicErrorMessage(caught, "Could not load Memories."));
+      }
     } finally {
-      setLoading(false);
+      if (gen === listGenRef.current) {
+        setListLoaded(true);
+      }
     }
-  }, [featureReady, memoryEnabled]);
+  }, []);
+
+  const closeMissingTopic = useCallback((id: number) => {
+    // The topic is gone, for example a Dream topic no source names any more.
+    // Its pane closes. A stale address is replaced, so Back does not return
+    // to it.
+    if (viewIdRef.current !== id) {
+      return;
+    }
+    if (hashMatches({ section: "memories", tab: "topics", topicId: id })) {
+      replaceRoute({ section: "memories", tab: "topics", topicId: null });
+    }
+    setTopicId(null);
+  }, []);
+
+  const loadDetail = useCallback(
+    async (id: number | null) => {
+      const gen = detailGenRef.current + 1;
+      detailGenRef.current = gen;
+      if (id === null) {
+        return;
+      }
+      try {
+        if (!((await waitForNativeBridge()) && hasNativeBridge())) {
+          return;
+        }
+        const next = await getTopic(id);
+        if (gen !== detailGenRef.current) {
+          return;
+        }
+        setDetail(next);
+        setFailedId(null);
+      } catch (caught) {
+        if (gen !== detailGenRef.current) {
+          return;
+        }
+        if (id !== 0 && isTopicMissing(caught)) {
+          closeMissingTopic(id);
+          return;
+        }
+        setFailedId(id);
+        toast.error(topicErrorMessage(caught, "Could not load this topic."));
+      }
+    },
+    [closeMissingTopic]
+  );
+
+  // Reads the list and the open page again. Off the Memories screen, and in a
+  // build with memory off, it does nothing: the screen reads when it opens.
+  const reload = useCallback(async () => {
+    if (!activeRef.current) {
+      return;
+    }
+    await Promise.all([loadList(), loadDetail(viewIdRef.current)]);
+  }, [loadDetail, loadList]);
 
   useEffect(() => {
-    refresh().catch(() => undefined);
-  }, [refresh]);
+    if (active) {
+      loadList().catch(() => undefined);
+    }
+  }, [active, loadList]);
 
   useEffect(() => {
-    if (!(featureReady && memoryEnabled)) {
+    if (active) {
+      loadDetail(viewId).catch(() => undefined);
+    }
+  }, [active, loadDetail, viewId]);
+
+  useEffect(() => {
+    if (!active) {
       return;
     }
     return onDreamFinished(() => {
-      refresh().catch(() => undefined);
+      reload().catch(() => undefined);
     });
-  }, [featureReady, memoryEnabled, refresh]);
+  }, [active, reload]);
 
-  const closeEditor = useCallback(() => {
-    setEditor(null);
-  }, []);
-
-  const closeDelete = useCallback(() => {
-    setDeleteTarget(null);
-  }, []);
-
-  const closeSubject = useCallback(() => {
-    setSubjectView(null);
-    setEditor(closeGroupEditor);
-  }, []);
-
-  const openFactSubject = useCallback((key: string) => {
-    setEditor((current) => keepEditorForTopic(current, key));
-    setSubjectView({ key, kind: "topic" });
-  }, []);
-
-  const openProfileSubject = useCallback(() => {
-    setEditor((current) => keepEditorForProfile(current));
-    setSubjectView({ kind: "profile" });
-  }, []);
-
-  const openSearchHit = useCallback((hit: MemorySearchHit) => {
-    if (hit.kind === "event") {
-      setTab("events");
-      setSubjectView(null);
-      setEditor({
-        event: hit.event,
-        id: hit.id,
-        kind: "event",
-        occurredAt: hit.occurredAt,
-      });
-      return;
+  const exclusive = useCallback(async <T,>(work: () => Promise<T>) => {
+    if (busyRef.current) {
+      throw new Error(busyMessage);
     }
-    setTab("facts");
-    setEditor(null);
-    if (hit.kind === "profile") {
-      setSubjectView({ kind: "profile" });
-      return;
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      return await work();
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
     }
-    setSubjectView({
-      key: subjectKeyFromLabel(hit.subject),
-      kind: "topic",
-    });
-  }, []);
-
-  const selectTab = useCallback((next: MemoriesTab) => {
-    setSubjectView(null);
-    setEditor(closeGroupEditor);
-    setTab(next);
-  }, []);
-
-  const openCreate = useCallback(
-    (kind: MemoryKind, draft?: { subject: string }) => {
-      if (kind === "fact") {
-        setEditor({ fact: "", kind: "fact", subject: draft?.subject ?? "" });
-        return;
-      }
-      if (kind === "event") {
-        setEditor({ event: "", kind: "event", occurredAt: "" });
-        return;
-      }
-      setEditor({ fact: "", kind: "profile" });
-    },
-    []
-  );
-
-  const openEdit = useCallback((next: MemoryEditor) => {
-    setEditor(next);
-  }, []);
-
-  const openDelete = useCallback((target: MemoryDeleteTarget) => {
-    setDeleteTarget(target);
   }, []);
 
   const save = useCallback(
-    async (input: SaveMemoryInput) => {
-      await saveMemory(input);
-      setEditor(null);
-      if (input.kind === "fact") {
-        setSubjectView((current) =>
-          current?.kind === "topic"
-            ? { key: subjectKeyFromLabel(input.subject), kind: "topic" }
-            : current
-        );
-      }
-      await refresh();
-    },
-    [refresh]
+    (input: TopicSaveInput) =>
+      exclusive(async () => {
+        const id = await saveTopic(input);
+        await reload();
+        return id;
+      }),
+    [exclusive, reload]
   );
 
-  const saveAll = useCallback(
-    async (
-      inputs: SaveMemoryInput[],
-      deletes: { ids: number[]; kind: "fact" | "profile" }
-    ) => {
-      await Promise.all(inputs.map((input) => saveMemory(input)));
-      await Promise.all(
-        deletes.ids.map((id) => deleteMemory(deletes.kind, id))
-      );
-      setEditor(null);
-      await refresh();
-    },
-    [refresh]
+  const merge = useCallback(
+    (into: number, from: number) =>
+      exclusive(async () => {
+        await mergeTopics(into, from);
+        await reload();
+      }),
+    [exclusive, reload]
   );
 
   const remove = useCallback(
-    async (kind: MemoryKind, id: number) => {
-      try {
-        await deleteMemory(kind, id);
-        setDeleteTarget(null);
-        await refresh();
-        toast("Memory deleted.");
-      } catch (caught) {
-        toast.error(
-          caught instanceof Error
-            ? caught.message
-            : "Could not delete this memory."
-        );
-        throw caught;
-      }
-    },
-    [refresh]
+    (id: number) =>
+      exclusive(async () => {
+        const { deleted } = await deleteTopic(id);
+        // The pane closes first, so nothing reads the topic that just went.
+        setTopicId((current) => (current === id ? null : current));
+        await loadList();
+        return deleted;
+      }),
+    [exclusive, loadList]
   );
 
-  const removeMany = useCallback(
-    async (kind: "fact" | "profile", ids: number[]) => {
-      try {
-        await Promise.all(ids.map((id) => deleteMemory(kind, id)));
-        setDeleteTarget(null);
-        await refresh();
-        toast("Memory deleted.");
-      } catch (caught) {
-        toast.error(
-          caught instanceof Error
-            ? caught.message
-            : "Could not delete this memory."
-        );
-        throw caught;
-      }
+  const selectTab = useCallback((next: MemoriesTab) => {
+    setTab(next);
+    setTopicId(null);
+  }, []);
+
+  const show = useCallback((next: MemoriesTab, nextTopicId: number | null) => {
+    setTab(next);
+    setTopicId(next === "topics" ? nextTopicId : null);
+  }, []);
+
+  const openTopic = useCallback((id: number) => {
+    setTab("topics");
+    setTopicId(id);
+  }, []);
+
+  const closeTopic = useCallback(() => {
+    setTopicId(null);
+  }, []);
+
+  const openSearchHit = useCallback(
+    (hit: MemorySearchHit) => {
+      const target = memoryHitTarget(hit);
+      show(target.tab, target.tab === "topics" ? target.topicId : null);
     },
-    [refresh]
+    [show]
   );
 
-  useEffect(() => {
-    if (subjectView === null || loading) {
-      return;
+  const retryDetail = useCallback(() => {
+    setFailedId(null);
+    loadDetail(viewIdRef.current).catch(() => undefined);
+  }, [loadDetail]);
+
+  const reportUnsaved = useCallback((key: string, isUnsaved: boolean) => {
+    const keys = unsavedKeysRef.current;
+    if (isUnsaved) {
+      keys.add(key);
+    } else {
+      keys.delete(key);
     }
-    if (subjectView.kind === "topic") {
-      if (groupForSubjectKey(facts, subjectView.key) === null) {
-        setSubjectView(null);
-        setEditor(closeGroupEditor);
-      }
-      return;
-    }
-    if (profile.length === 0) {
-      setSubjectView(null);
-      setEditor(closeGroupEditor);
-    }
-  }, [facts, loading, profile.length, subjectView]);
+    setUnsaved(keys.size > 0);
+  }, []);
 
   const state = useMemo<MemoriesState>(
     () => ({
-      deleteTarget,
-      editor,
-      events,
-      facts,
-      loading,
-      profile,
-      subjectView,
+      busy,
+      detail: detail !== null && detail.id === viewId ? detail : null,
+      detailFailed: failedId !== null && failedId === viewId,
+      loading: !listLoaded,
       tab,
+      topicId,
+      topics,
+      truncated,
+      unsaved,
     }),
-    [deleteTarget, editor, events, facts, loading, profile, subjectView, tab]
+    [
+      busy,
+      detail,
+      failedId,
+      listLoaded,
+      tab,
+      topicId,
+      topics,
+      truncated,
+      unsaved,
+      viewId,
+    ]
   );
 
   const actions = useMemo<MemoriesActions>(
     () => ({
-      closeDelete,
-      closeEditor,
-      closeSubject,
-      openCreate,
-      openDelete,
-      openEdit,
-      openFactSubject,
-      openProfileSubject,
+      closeTopic,
+      merge,
       openSearchHit,
-      refresh,
+      openTopic,
+      refresh: reload,
       remove,
-      removeMany,
+      reportUnsaved,
+      retryDetail,
       save,
-      saveAll,
       setTab: selectTab,
+      show,
     }),
     [
-      closeDelete,
-      closeEditor,
-      closeSubject,
-      openCreate,
-      openDelete,
-      openEdit,
-      openFactSubject,
-      openProfileSubject,
+      closeTopic,
+      merge,
       openSearchHit,
-      refresh,
+      openTopic,
+      reload,
       remove,
-      removeMany,
+      reportUnsaved,
+      retryDetail,
       save,
-      saveAll,
       selectTab,
+      show,
     ]
   );
 
@@ -375,31 +382,4 @@ export function MemoriesProvider({ children }: { children: ReactNode }) {
   );
 
   return <MemoriesContext value={value}>{children}</MemoriesContext>;
-}
-
-function isGroupEditor(editor: MemoryEditor | null): boolean {
-  return editor?.kind === "fact-group" || editor?.kind === "profile-group";
-}
-
-function closeGroupEditor(editor: MemoryEditor | null): MemoryEditor | null {
-  return isGroupEditor(editor) ? null : editor;
-}
-
-function keepEditorForTopic(
-  editor: MemoryEditor | null,
-  key: string
-): MemoryEditor | null {
-  if (editor?.kind === "fact-group" && editor.key === key) {
-    return editor;
-  }
-  return closeGroupEditor(editor);
-}
-
-function keepEditorForProfile(
-  editor: MemoryEditor | null
-): MemoryEditor | null {
-  if (editor?.kind === "profile-group") {
-    return editor;
-  }
-  return closeGroupEditor(editor);
 }

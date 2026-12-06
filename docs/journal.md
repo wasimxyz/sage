@@ -39,6 +39,11 @@ Each entry is one row in `journal_entry`:
 - `word_count`: the length of the body, readable even with encryption on
 - `updated_at`: when the entry last changed, which tells embeddings and Dream the entry needs work
 
+An entry has two kinds of vector, and Chat’s search reads both:
+
+- **Chunks**, in `entry_embedding`: Sage cuts the text into pieces of about 1,200 bytes, packing whole paragraphs, and embeds each one. A paragraph longer than that is split. Chunks need only the embedding model, not Dream.
+- **The summary**, in `entry_summary`: Dream’s short summary of the entry, with its own vector. `embed_version` says which recipe made that vector. A summary at version 0 keeps its text and gets a new vector made from it, and search skips it until then.
+
 ## Writing and saving
 
 The editor is TipTap with Markdown support. Sage saves one second after you stop typing, through `journal.save`, and stores the body as Markdown. Older `plain` entries open as plain text.
@@ -63,11 +68,13 @@ If an entry fails to open, Sage shows an error, and the editor still holds the e
 
 Sage does not save what you type there, because it would land in the wrong entry. It tells you so instead. Open another entry, then this one again.
 
-⌘N starts a new entry in the Journal tab and a new chat in the Chat tab, which holds Chat and Memories. It does nothing while a memory is open for editing, or while a dialog, popover, or menu is open, Settings included. The rules live in `frontend/src/lib/new-shortcut.ts`.
+⌘N starts a new entry in the Journal tab and a new chat in the Chat tab, which holds Chat and Memories. It does nothing while Memories holds text you have not saved, or while a dialog, popover, or menu is open, Settings included. The rules live in `frontend/src/lib/new-shortcut.ts`.
 
 A body over 1 MiB is refused. Long bodies travel to the core in 32 KiB chunks, as [Architecture](architecture.md#the-bridge) explains.
 
-After you stop typing for 30 seconds, Sage embeds the entry through `embeddings.generate`. When Sage loads your entries, it also embeds any entry saved since its last embedding. If Ollama is down, Sage tries that pass again every 15 seconds.
+After you stop typing for 30 seconds, Sage embeds the entry through `embeddings.generate`. When Sage loads your entries, it also embeds any entry saved since its last embedding, and any summary whose vector is from an older recipe. If Ollama is down, Sage tries that pass again every 15 seconds.
+
+For `nomic-embed-text`, Sage puts `search_document: ` in front of each chunk and summary it embeds, and `search_query: ` in front of a search. Another embedding model gets no prefix. [Dream](dream.md#embedding-prefixes) explains why.
 
 Saving also marks the entry for the next [Dream](dream.md), which refreshes its summary.
 
@@ -79,7 +86,7 @@ A day after today shows a short date, such as Nov 8, with the year when it is no
 
 The editor shows the full date under the title, such as Friday, October 2, 2026, followed by when you last edited the entry. An open chat shows the day it last changed in lighter text next to its title, in the same full form.
 
-The code is `frontend/src/lib/format-date.ts`. Memories show the weekday and a short month in their Updated dates, such as Updated Friday, Oct 2, from `frontend/src/lib/format-relative-age.ts`.
+The code is `frontend/src/lib/format-date.ts`.
 
 ## Importing Markdown
 
@@ -108,7 +115,9 @@ Search runs once you stop typing for 300 ms. The last results stay up until the 
 
 With encryption on, SQL cannot match text inside ciphertext. Sage decrypts each entry in memory and matches there instead, as [Encryption at rest](security/encryption.md#searching-encrypted-entries) explains.
 
-Chat finds entries a different way: it ranks entry summaries by meaning, and it can limit the search to a time such as “last week” or “in March”. [The eve app](agent/eve-app.md#tools) covers that tool.
+Chat finds entries a different way. It ranks each entry by the better of its summary and the chunks of its text, so an entry that Dream hasn’t summarized can still be found. It also matches the words of the question against the title and body, so a name or a rare word finds the entries that hold it even when their vectors miss.
+
+Chat can limit the search to a time such as “last week” or “in March”. [The eve app](agent/eve-app.md#tools) covers that tool, and [Searching](architecture.md#searching) covers how Sage ranks. Sage keeps no keyword index, so these words are read from the entries at the moment of the search.
 
 ## Deleting entries
 
@@ -122,7 +131,7 @@ Sage deletes the entry when the toast closes. It also tries when you close the w
 
 Starting Dream or an export finishes the delete first. A locked Sage cannot delete anything, so if it locks or quits during the wait, it saves the delete and runs it after the next unlock. Until then the entry stays in your journal.
 
-`journal.delete` removes one entry, its embeddings and summary, and every memory Dream wrote from it. Settings > Data can delete every entry at once, as [Chat storage](agent/storage.md#deleting-data) explains.
+`journal.delete` removes one entry, its embeddings and summary, and every memory, topic mention, and support for lines that Dream wrote from it. Settings > Data can delete every entry at once, as [Chat storage](agent/storage.md#deleting-data) explains.
 
 ## Bridge commands
 
@@ -137,4 +146,5 @@ While Sage is locked, every command below answers “Sage is locked.”
 - `journal.importDialog` and `journal.readFile`: pick Markdown files and read them
 - `journal.exportDialog` and `journal.export`: pick a folder and write the export
 - `embeddings.status`: whether Ollama is running and the embedding model is pulled
-- `embeddings.pending` and `embeddings.generate`: list entries and chats that need embedding, and embed one entry, or the next messages of one chat with `{ "chatId" }`
+- `embeddings.pending`: lists what needs embedding as `ids` (entries), `chatIds`, and `summaryIds` (entries whose summary vector is from an older recipe). Each of the entry and summary lists holds at most 4,096 ids. `moreEntries` and `moreSummaries` say another page follows, and `{ "entryAfter", "summaryAfter" }` asks for it.
+- `embeddings.generate`: embeds one entry, or the next messages of one chat with `{ "chatId" }`, or one entry’s stored summary again with `{ "summaryId" }`. A summary call makes no summary and writes only when the summary is still the one it read, so a newer summary from Dream is never overwritten. Its answer says `updated`.

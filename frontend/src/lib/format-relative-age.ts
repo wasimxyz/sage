@@ -6,7 +6,6 @@ import { differenceInHours } from "date-fns/differenceInHours";
 import { differenceInMinutes } from "date-fns/differenceInMinutes";
 import { differenceInMonths } from "date-fns/differenceInMonths";
 import { differenceInYears } from "date-fns/differenceInYears";
-import { intlFormat } from "date-fns/intlFormat";
 import { intlFormatDistance } from "date-fns/intlFormatDistance";
 import { isValid } from "date-fns/isValid";
 import { parse } from "date-fns/parse";
@@ -161,37 +160,4 @@ export function formatLastEdited(iso: string, now = Date.now()): string {
     return "";
   }
   return `Last edited ${age}`;
-}
-
-export function formatMemoryUpdated(iso: string, now = Date.now()): string {
-  const relative = formatLastDreamed(iso, now);
-  if (relative.length === 0) {
-    return "";
-  }
-  return `Updated ${relative}`;
-}
-
-export function formatMemoryUpdatedOn(iso: string): string {
-  const date = parseInstant(iso);
-  if (!date) {
-    return "";
-  }
-  return `Updated ${intlFormat(date, {
-    day: "numeric",
-    month: "short",
-    weekday: "long",
-  })}`;
-}
-
-export function formatMemoryDate(iso: string): string {
-  const date = parseInstant(iso);
-  if (!date) {
-    return "";
-  }
-  return intlFormat(date, {
-    day: "numeric",
-    month: "short",
-    weekday: "long",
-    year: "numeric",
-  });
 }

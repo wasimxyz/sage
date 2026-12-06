@@ -74,6 +74,7 @@ test("countItems counts what a person holds", () => {
       { question: "q2", reference: "r2" },
     ],
     entries: 5,
+    // Answer-key facts and events no person check reads any more.
     events: [{ entry: 1, reference: "e" }],
     facts: [{ reference: "f", subject: "s" }],
     retrieval: [{ expectEntry: 2, query: "q" }],
@@ -84,9 +85,8 @@ test("countItems counts what a person holds", () => {
     conversations: 0,
     conversationTurns: 0,
     entries: 5,
-    judgedRefs: 3,
     openers: 0,
-    personChecks: 4,
+    personChecks: 2,
     summaryRefs: 1,
   });
 });

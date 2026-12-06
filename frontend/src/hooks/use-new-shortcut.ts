@@ -22,9 +22,10 @@ export function useNewShortcut() {
   } = useChat();
 
   const {
-    state: { editor, subjectView },
+    state: { unsaved },
   } = useMemories();
-  const editingMemory = editor !== null || subjectView !== null;
+  // Memories keeps its text in fields. Leaving would drop what is typed.
+  const editingMemory = unsaved;
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {

@@ -56,7 +56,7 @@ export const TEST_EVALS: Readonly<
   "head-to-head": { grade: ["grade/head-to-head"] },
   openers: { chat: ["chat/openers"], grade: ["grade/replies"] },
   person: {
-    person: ["person/extraction", "person/summaries", "person/retrieval"],
+    person: ["person/summaries", "person/retrieval"],
   },
 };
 

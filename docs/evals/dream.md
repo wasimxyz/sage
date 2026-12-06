@@ -1,6 +1,6 @@
 # Grading Dream
 
-This page explains how the suite checks that Dream’s summaries, titles, and memories say no more than their sources, and how to compare Dream prompts.
+This page explains how the suite checks that Dream’s summaries and titles say no more than their sources, and how to compare Dream prompts.
 
 ## Dream accuracy
 
@@ -8,7 +8,7 @@ The person pass reads everything Dream wrote from the throwaway SQLite file and 
 
 - The person’s fact sheet: `about`, `cast`, and `timeline`, without the journal
 - The source: the entry, or the chat between User and Sage
-- Everything Dream wrote from it, each under its kind: `summary`, `chat-summary`, `chat-title`, `profile`, `fact`, or `event`
+- Everything Dream wrote from it, each under its kind: `summary`, `chat-summary`, or `chat-title`
 
 Dream saw only the source, so the judge grades each claim against it. The fact sheet helps the judge read the source right, such as seeing that “lost” means a friendship ended. A claim that is true but absent from the source is unsupported too, because Dream could not know it.
 
@@ -31,7 +31,7 @@ Each source is one item, with an id such as `sam/dream/2026-09-03-lost-mia` or `
 
 Every person except the format template and the empty journal has tricky entries on purpose. Each invites a false severe claim: a loss with no cause given, dark humor such as “this meeting is killing me”, a dream, or someone else’s quoted words. `data/README.md` in the eval content explains how they are marked.
 
-With memory off, Dream writes no facts, events, or profile, so the memory half shows as one skipped item: “Memory is off in this setup”. A source Dream wrote nothing from is skipped too.
+A source Dream wrote nothing from is skipped. The names and lines of a memory build are not graded.
 
 ### The grade cache
 
@@ -41,14 +41,14 @@ A cached grade counts only when the judge model, the Dream rubric hash, and the 
 
 ## Comparing Dream prompts
 
-Dream’s four prompts are constants in `src/ollama.zig`. A sweep can replace them to see whether another wording writes fewer unsupported claims:
+Dream’s six prompts are constants in `src/ollama.zig`. A sweep can replace them to see whether another wording writes fewer unsupported claims:
 
-1. Make a folder in `agent/evals/content/dream-prompts/`, such as `careful/`. It may hold `summary.md`, `chat-summary.md`, `chat-title.md`, and `extract.md`, and a missing file keeps the built-in prompt.
+1. Make a folder in `agent/evals/content/dream-prompts/`, such as `careful/`. It may hold `summary.md`, `chat-summary.md`, `chat-title.md`, `names.md`, `lines.md`, and `about.md`, and a missing file keeps the built-in prompt.
 2. Add the folder’s name to `dreamPrompts` in a sweep file, next to `baseline`.
 3. Run `make eval SWEEP=dream`.
 
 The runner points the Sage it starts at the folder through `SAGE_EVAL_DREAM_PROMPTS`, and gives that variable to no other process. [Dream](../dream.md#swapping-the-prompts-in-eval-builds) explains how Sage reads it.
 
-Before anything runs, the plan stops with exit code 2 when a named folder is missing, holds none of the four files, or holds a file Sage would skip: a misnamed file, an empty one, one that is not a regular file, or one of 64 KiB or more. Sage itself would only log these and keep the built-in prompt, so a broken variant would run for hours as the baseline.
+Before anything runs, the plan stops with exit code 2 when a named folder is missing, holds none of the six files, or holds a file Sage would skip: a misnamed file, an empty one, one that is not a regular file, or one of 64 KiB or more. Sage itself would only log these and keep the built-in prompt, so a broken variant would run for hours as the baseline.
 
 The prompt text is part of the Dream cache key, so each variant needs its own Dream run for every person, which takes hours the first time. `dream.yaml` runs only the person pass, with memory off and on, and starts no Chat server. The ranking tells the variants apart by their Dream accuracy checks.

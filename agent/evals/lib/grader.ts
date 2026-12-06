@@ -1325,10 +1325,3 @@ export function gradeSummary(
 ): Promise<Graded> {
   return grader.summary(input);
 }
-
-export function gradeExtraction(
-  input: ExtractionInput,
-  grader: Grader = sharedGrader()
-): Promise<Graded> {
-  return grader.extraction(input);
-}

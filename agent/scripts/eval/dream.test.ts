@@ -25,10 +25,12 @@ const pattern1 = /^[a-f0-9]{64}$/u;
 const noFolderPattern =
   /Dream prompt "typo" .* has no folder\. Folders here: careful, terse\. Use baseline/u;
 const noFilesPattern =
-  /holds none of summary\.md, chat-summary\.md, chat-title\.md, extract\.md/u;
+  /holds none of summary\.md, chat-summary\.md, chat-title\.md, names\.md, lines\.md, about\.md/u;
 const unknownFilePattern =
   /"misnamed" .* holds Summary\.md, notes\.txt, which Dream does not read/u;
-const emptyFilePattern = /"blank" .*: extract\.md is empty/u;
+const emptyFilePattern = /"blank" .*: names\.md is empty/u;
+const removedFilePattern =
+  /"old" .* holds extract\.md, which Dream does not read/u;
 const bigFilePattern =
   /"(?:big|huge)" .*: summary\.md is 6\d{4} bytes, and Sage reads only files under 64 KiB/u;
 const notAFilePattern = /"folder" .*: summary\.md is not a file/u;
@@ -423,7 +425,7 @@ test("the Dream key includes the text of the resolved prompt files", async (t) =
   writePrompts(repo, "careful", { "summary.md": "Summarize with great care." });
   const edited = await dreamKeyFor(unitFor("off", "careful"), digests);
   assert.notEqual(edited.key, careful.key);
-  writePrompts(repo, "careful", { "extract.md": "Extract only what is said." });
+  writePrompts(repo, "careful", { "names.md": "Name only who is named." });
   assert.notEqual(
     (await dreamKeyFor(unitFor("off", "careful"), digests)).key,
     edited.key
@@ -471,7 +473,12 @@ test("dreamPromptProblems catches a variant that would quietly run the built-in 
     "Summary.md": "Summarize.",
   });
   writePrompts(repo, "blank", {
-    "extract.md": "  \n",
+    "names.md": "  \n",
+    "summary.md": "Summarize.",
+  });
+  // Dream no longer extracts memories, so extract.md is a file it does not read.
+  writePrompts(repo, "old", {
+    "extract.md": "Extract only what is said.",
     "summary.md": "Summarize.",
   });
   assert.match(
@@ -486,6 +493,10 @@ test("dreamPromptProblems catches a variant that would quietly run the built-in 
   assert.match(
     dreamPromptProblems(contentRootIn(repo), ["blank"]).join("\n"),
     emptyFilePattern
+  );
+  assert.match(
+    dreamPromptProblems(contentRootIn(repo), ["old"]).join("\n"),
+    removedFilePattern
   );
 });
 
@@ -509,7 +520,7 @@ test("dreamPromptProblems rejects a prompt file of 64 KiB or more, which Sage wi
 test("dreamPromptProblems reports a prompt file that is a folder, and does not throw", (t) => {
   withTempRepo(t);
   const repo = repoOf();
-  writePrompts(repo, "folder", { "extract.md": "Extract less." });
+  writePrompts(repo, "folder", { "names.md": "Name less." });
   mkdirSync(join(contentRootIn(repo), "dream-prompts", "folder", "summary.md"));
   let problems: string[] = [];
   assert.doesNotThrow(() => {

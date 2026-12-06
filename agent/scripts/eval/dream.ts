@@ -141,7 +141,7 @@ function promptFileProblem(path: string): string | null {
  * variant with a typo in a file name would run the built-in prompts for hours
  * and look like a real comparison. This catches that before anything starts.
  * `baseline` is not a folder. A name with no folder, a folder with none of the
- * four files, an unknown file, and a file that is empty, only whitespace, not
+ * six files, an unknown file, and a file that is empty, only whitespace, not
  * a regular file, or 64 KiB or more are problems.
  */
 export function dreamPromptProblems(

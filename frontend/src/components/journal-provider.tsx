@@ -13,6 +13,7 @@ import {
   deleteEntry,
   generateChatEmbeddings,
   generateEmbeddings,
+  generateSummaryEmbedding,
   getEntry,
   getOllamaStatus,
   hasNativeBridge,
@@ -53,6 +54,7 @@ import {
   restore,
 } from "@/lib/pending-deletes";
 import { type ChatTabSection, chatTabSection } from "@/lib/sidebar-tab";
+import { createSummaryEmbedQueue } from "@/lib/summary-embed-queue";
 import { deleteWithUndo, toastTitle } from "@/lib/undoable-delete";
 
 const autosaveMs = 1000;
@@ -357,6 +359,16 @@ export function JournalProvider({ children }: { children: ReactNode }) {
     })
   );
 
+  // A summary whose vector was made the old way is embedded again from the
+  // text Sage stores, with no summary model. That has its own queue too, so
+  // it never holds up the entries or the Delete embeddings dialog.
+  const [summaryEmbedQueue] = useState(() =>
+    createSummaryEmbedQueue({
+      embed: generateSummaryEmbedding,
+      onOllamaDown: scheduleStaleEmbeddingRetry,
+    })
+  );
+
   // Converting a chat saved before eve 1.0 renumbers its events and deletes
   // its message index, so the chat search can't find it until it is indexed
   // again. Queue it now rather than at the next launch.
@@ -389,7 +401,11 @@ export function JournalProvider({ children }: { children: ReactNode }) {
       scheduleStaleEmbeddingRetry();
       return false;
     }
-    if (pending.entryIds.length === 0 && pending.chatIds.length === 0) {
+    if (
+      pending.entryIds.length === 0 &&
+      pending.chatIds.length === 0 &&
+      pending.summaryIds.length === 0
+    ) {
       clearStaleEmbeddingRetry();
       return true;
     }
@@ -413,6 +429,8 @@ export function JournalProvider({ children }: { children: ReactNode }) {
     // not wait for them, so its answer is about the entries alone.
     const entriesDone = embedChainRef.current;
     chatIndexQueue.add(pending.chatIds, entriesDone);
+    // Summaries with an old vector go the same way, on their own queue.
+    summaryEmbedQueue.add(pending.summaryIds, entriesDone);
     await entriesDone;
     return staleEmbeddingRetryTimerRef.current === null;
   }, [
@@ -420,6 +438,7 @@ export function JournalProvider({ children }: { children: ReactNode }) {
     clearStaleEmbeddingRetry,
     enqueueEmbed,
     scheduleStaleEmbeddingRetry,
+    summaryEmbedQueue,
   ]);
 
   const scheduleEmbed = useCallback(() => {

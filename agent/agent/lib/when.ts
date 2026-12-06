@@ -589,6 +589,151 @@ export function rangeFromWhen(text: string, today: string): DateRange | null {
   return resolved.range;
 }
 
+// Words that start a phrase of time on their own, such as "last week" or
+// "in March". A bare month, weekday, or season is left out of free text: "may",
+// "march", "sat", and "fall" are also words with other meanings.
+const phraseOpeners = new Set([
+  "during",
+  "earlier",
+  "from",
+  "in",
+  "last",
+  "on",
+  "over",
+  "past",
+  "since",
+  "the",
+  "this",
+  "within",
+]);
+const countOpeners = new Set([
+  "a",
+  "an",
+  "couple",
+  "eight",
+  "eleven",
+  "few",
+  "five",
+  "four",
+  "nine",
+  "one",
+  "seven",
+  "six",
+  "ten",
+  "three",
+  "twelve",
+  "two",
+]);
+const longestPhraseWords = 5;
+const edgePunctuationPattern =
+  /^[\s"'`()[\]{}.,;:!?\u201c\u201d\u2018\u2019]+|[\s"'`()[\]{}.,;:!?\u201c\u201d\u2018\u2019]+$/gu;
+const wordsPattern = /\s+/u;
+const digitWordPattern = /^\d+$/u;
+const isoWordPattern = /^\d{4}(?:-\d{2}(?:-\d{2})?)?$/u;
+const earliestFreeTextYear = 1990;
+const latestFreeTextYear = 2100;
+
+function isPlausibleYear(word: string): boolean {
+  const year = Number(word);
+  return year >= earliestFreeTextYear && year <= latestFreeTextYear;
+}
+
+// Whether these words are a phrase of time the user meant, and not words that
+// happen to read as one. The reader accepts a bare "sat" or "may", so a phrase
+// has to start with a word that says it is a time.
+function readsAsTime(words: string[]): boolean {
+  const [first = "", second = ""] = words;
+  const last = words.at(-1) ?? "";
+  if (words.length === 1) {
+    if (first === "yesterday") {
+      return true;
+    }
+    // A date, or a month of one, but not a bare number that might be a year.
+    return isoWordPattern.test(first) && first.includes("-");
+  }
+  if (phraseOpeners.has(first)) {
+    // "in 1500 words" is not the year 1500.
+    if (digitWordPattern.test(last) && !isPlausibleYear(last)) {
+      return false;
+    }
+    return !(first === "the" && second !== "last" && second !== "past");
+  }
+  if (last === "ago") {
+    return countOpeners.has(first) || digitWordPattern.test(first);
+  }
+  return false;
+}
+
+// A word of free text, in lower case without the marks around it, and whether
+// a mark such as a comma ends it.
+interface FreeWord {
+  marked: boolean;
+  text: string;
+}
+
+const endMarkPattern = /[.,;:!?)\]}"'”’]$/u;
+
+// Words that make the time after them a bound of another time, as in "the day
+// before yesterday" or "after last week".
+const boundWords = new Set(["after", "before", "till", "until"]);
+
+function freeWords(text: string): FreeWord[] {
+  const words: FreeWord[] = [];
+  for (const raw of text.split(wordsPattern)) {
+    const word = raw.replace(edgePunctuationPattern, "").toLowerCase();
+    const marked = endMarkPattern.test(raw);
+    if (word.length > 0) {
+      words.push({ marked, text: word });
+    } else if (marked) {
+      // A mark on its own ends the word before it.
+      const previous = words.at(-1);
+      if (previous !== undefined) {
+        previous.marked = true;
+      }
+    }
+  }
+  return words;
+}
+
+// The first phrase of time in free text that `resolveWhen` reads, such as
+// "last week" in "what did I say about Maya last week?", or null when there
+// is none. The longest phrase that starts at the earliest word wins, so
+// "since last March" is read whole. Only phrases that begin with a word that
+// marks a time are tried, as `readsAsTime` explains, so "I sat down in
+// may" is the month and "I sat down" is not Saturday. A phrase that "of"
+// follows names part of something else, as in "the last day of school", and
+// one after "before" or "after" bounds another time. Neither is the time meant.
+export function findWhen(
+  text: string,
+  today: string = todayFromEnv()
+): DateRange | null {
+  const words = freeWords(text);
+  for (let start = 0; start < words.length; start += 1) {
+    const before = words[start - 1];
+    if (before !== undefined && !before.marked && boundWords.has(before.text)) {
+      continue;
+    }
+    const longest = Math.min(longestPhraseWords, words.length - start);
+    for (let length = longest; length >= 1; length -= 1) {
+      const end = words[start + length - 1];
+      if (words[start + length]?.text === "of" && end?.marked === false) {
+        continue;
+      }
+      const phrase = words
+        .slice(start, start + length)
+        .map((word) => word.text);
+      if (!readsAsTime(phrase)) {
+        continue;
+      }
+      const resolved = resolveWhen(phrase.join(" "), today);
+      if ("range" in resolved) {
+        return resolved.range;
+      }
+    }
+  }
+  return null;
+}
+
 function localDayString(now: Date): string {
   const month = String(now.getMonth() + 1).padStart(2, "0");
   const date = String(now.getDate()).padStart(2, "0");

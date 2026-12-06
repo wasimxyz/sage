@@ -211,7 +211,7 @@ function ConfirmDreamContent() {
         <DialogTitle>Start dreaming?</DialogTitle>
         <DialogDescription>
           {memoryEnabled
-            ? "Sage will read new and changed journal entries and chats, then remember facts and events. Chat pauses until this finishes."
+            ? "Sage will read new and changed journal entries and chats, then update your topics and About you. Chat pauses until this finishes."
             : "Sage will index and summarize journal entries and chats, and title chats. Chat pauses until this finishes."}
         </DialogDescription>
       </DialogHeader>

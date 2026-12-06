@@ -66,9 +66,57 @@ pub fn embedNotPulledMessage(buffer: []u8, prefix: []const u8) []const u8 {
         .{prefix},
     ) catch "The embedding model is not downloaded.";
 }
-pub const max_chunk_bytes: usize = 8000;
+
+/// What a text is embedded for. A model that was trained with task prefixes
+/// reads a stored passage and a search query differently.
+pub const EmbedTask = enum { query, document };
+
+const EmbedPrefixes = struct {
+    /// The model name without its registry path or tag.
+    family: []const u8,
+    query: []const u8,
+    document: []const u8,
+};
+
+/// The prefixes each embedding model expects, keyed by model name. Ollama adds
+/// none. A model that is not listed gets no prefix, because
+/// `SAGE_EMBED_MODEL` can name any model and a wrong prefix would hurt it.
+const embed_prefix_table = [_]EmbedPrefixes{
+    .{ .family = "nomic-embed-text", .query = "search_query: ", .document = "search_document: " },
+};
+
+/// The text to put in front of an input for `model_name` and `task`. Empty for
+/// a model that is not in the table.
+pub fn embedPrefix(model_name: []const u8, task: EmbedTask) []const u8 {
+    const family = modelFamily(model_name);
+    for (embed_prefix_table) |entry| {
+        if (std.mem.eql(u8, entry.family, family)) {
+            return switch (task) {
+                .query => entry.query,
+                .document => entry.document,
+            };
+        }
+    }
+    return "";
+}
+
+/// `nomic-embed-text` from `nomic-embed-text:latest` or
+/// `registry.example/library/nomic-embed-text:v1.5`.
+fn modelFamily(model_name: []const u8) []const u8 {
+    const tail = if (std.mem.lastIndexOfScalar(u8, model_name, '/')) |at| model_name[at + 1 ..] else model_name;
+    return if (std.mem.indexOfScalar(u8, tail, ':')) |at| tail[0..at] else tail;
+}
+
+/// An entry is cut into chunks of at most this many bytes, packed from whole
+/// paragraphs. About 300 tokens, so one vector stands for a passage rather
+/// than a whole page, and a search can name where in an entry a match is. On
+/// the dev seed, 1,200 bytes put the right entry first for 76% of queries,
+/// against 70% at 1,600 and 66% for whole entries.
+pub const max_chunk_bytes: usize = 1200;
+/// A chat message gets one index row, so it is cut here, not split. The
+/// embedding model reads about 2,000 tokens and drops the rest.
+pub const max_message_bytes: usize = 8000;
 pub const max_summary_input_bytes: usize = 24 * 1024;
-pub const max_extract_input_bytes: usize = 12 * 1024;
 pub const max_title_input_bytes: usize = 8 * 1024;
 pub const title_limit: usize = 60;
 
@@ -109,22 +157,134 @@ const tidy_prompt_prefix =
     "Output only the cleaned text, with a blank line between paragraphs. " ++
     "Do not use a heading, a label, or quotes.\n\n";
 
-const extract_prompt_prefix =
-    "Extract lasting memories from the text below. Reply with JSON only: no markdown, no commentary, no code fences. " ++
-    "Use this shape: {\"profile\":[\"stable facts about the author\"],\"facts\":[{\"subject\":\"person name or user\",\"fact\":\"one durable fact\"}],\"events\":[{\"event\":\"what happened\",\"date\":\"YYYY-MM-DD or empty\"}]}. " ++
-    "profile holds identity, preferences, and lasting traits of the journal author. " ++
-    "facts hold durable facts about other people or relationships. " ++
-    "events hold specific things that happened. " ++
-    "Do not invent. Skip fleeting feelings unless they are a lasting trait. " ++
-    "Use empty arrays when nothing qualifies. At most 8 profile items, 12 facts, and 12 events.\n\n";
+/// The most names one window of text may list, and the most other names one
+/// name may carry. The schema holds both, and `topics.zig` holds the same two
+/// caps on what it keeps.
+pub const names_per_window: usize = 24;
+pub const names_aliases_per_name: usize = 3;
 
-/// The four prompt prefixes Dream puts in front of its input. Each ends with
+/// The shape of a names reply. It is sent as the request's `format` and written
+/// into the prompt. A `names.md` override replaces the prompt text and never
+/// this.
+const names_schema =
+    "{\"type\":\"object\",\"properties\":{\"names\":{\"type\":\"array\",\"maxItems\":" ++
+    std.fmt.comptimePrint("{d}", .{names_per_window}) ++
+    ",\"items\":{\"type\":\"object\",\"properties\":{" ++
+    "\"name\":{\"type\":\"string\"}," ++
+    "\"kind\":{\"type\":\"string\",\"enum\":[\"person\",\"place\",\"pet\",\"project\"]}," ++
+    "\"also\":{\"type\":\"array\",\"maxItems\":" ++
+    std.fmt.comptimePrint("{d}", .{names_aliases_per_name}) ++
+    ",\"items\":{\"type\":\"string\"}}" ++
+    "},\"required\":[\"name\",\"kind\",\"also\"]}}},\"required\":[\"names\"]}";
+
+/// Naming is as repeatable as the model allows: no randomness, a fixed seed, and a
+/// cap on the reply. A full reply of 24 names with their other names runs about
+/// 700 tokens.
+const names_options: GenerateOptions = .{
+    .format = names_schema,
+    .temperature = 0,
+    .seed = 42,
+    .num_predict = 1024,
+};
+
+const names_prompt_prefix =
+    "List the people, places, pets, and projects that the text below names. " ++
+    "Reply with JSON only: no markdown, no commentary, no code fences. " ++
+    "The JSON must fit this schema: " ++ names_schema ++ "\n" ++
+    "name is the name as the text writes it, without 's. " ++
+    "kind is person, place, pet, or project. " ++
+    "also holds other names the text gives the same one, such as a nickname, and is empty when it gives none. " ++
+    "The text was written by one person, so do not list the writer, and do not list a pronoun or a general word such as friend or work. " ++
+    "A line may start with a label such as User:, which is not a name. " ++
+    "A title that stands in for a person, such as Mom, counts when the text writes it as a name. " ++
+    "Do not invent. Use an empty list when the text names nobody. At most " ++
+    std.fmt.comptimePrint("{d}", .{names_per_window}) ++ " names.\n\n" ++
+    "Example.\n" ++
+    "Text: Lunch with Priya today. She is moving to Austin in June. Mom's birthday is Friday, and Biscuit needs a vet visit. Still stuck on the Garden Shed project.\n" ++
+    "JSON: {\"names\":[{\"name\":\"Priya\",\"kind\":\"person\",\"also\":[]},{\"name\":\"Austin\",\"kind\":\"place\",\"also\":[]},{\"name\":\"Mom\",\"kind\":\"person\",\"also\":[]},{\"name\":\"Biscuit\",\"kind\":\"pet\",\"also\":[]},{\"name\":\"Garden Shed\",\"kind\":\"project\",\"also\":[]}]}\n\n" ++
+    "Example.\n" ++
+    "Text: My brother Daniel, who everyone calls Danny, called from Lisbon. I told him I will write back.\n" ++
+    "JSON: {\"names\":[{\"name\":\"Daniel\",\"kind\":\"person\",\"also\":[\"Danny\"]},{\"name\":\"Lisbon\",\"kind\":\"place\",\"also\":[]}]}\n\n" ++
+    "Example.\n" ++
+    "Text: Tired today. Not much happened. I think I will rest.\n" ++
+    "JSON: {\"names\":[]}\n\n";
+
+/// The most quotes one call may list. The schema holds it, and `topics.zig`
+/// holds the same cap on what it keeps.
+pub const quotes_per_call: usize = 3;
+
+/// The shape of a lines reply, for a topic's lines and for About you. The model
+/// only picks sentences, by quoting them, and code turns each quote into a line
+/// of the user's own words. It is sent as the request's `format` and written into
+/// the prompt, as `names_schema` is. A `lines.md` or `about.md` override replaces
+/// the prompt text and never this.
+const quotes_schema =
+    "{\"type\":\"object\",\"properties\":{\"quotes\":{\"type\":\"array\",\"maxItems\":" ++
+    std.fmt.comptimePrint("{d}", .{quotes_per_call}) ++
+    ",\"items\":{\"type\":\"string\"}}},\"required\":[\"quotes\"]}";
+
+/// Picking sentences is as repeatable as the model allows, like naming. A full
+/// reply of 3 sentences runs about 300 tokens.
+const quotes_options: GenerateOptions = .{
+    .format = quotes_schema,
+    .temperature = 0,
+    .seed = 42,
+    .num_predict = 512,
+};
+
+const lines_prompt_prefix =
+    "Pick the sentences in the text below that say something lasting about the topic: who they are, what they do, how they relate to the writer, their plans, or a change in their life. " ++
+    "Skip what happened in one moment. " ++
+    "The text is what one person wrote. " ++
+    "Reply with JSON only: no markdown, no commentary, no code fences. " ++
+    "The JSON must fit this schema: " ++ quotes_schema ++ "\n" ++
+    "quotes holds the sentences, copied from the text word for word. " ++
+    "Copy each one exactly, letter for letter. Do not change it, shorten it, or join two. " ++
+    "Pick only a sentence that uses the topic's name. " ++
+    "A line may start with a label such as User:, which is not part of the sentence. " ++
+    "Do not invent. An empty list is a fine answer. At most " ++
+    std.fmt.comptimePrint("{d}", .{quotes_per_call}) ++ " quotes.\n\n" ++
+    "Example. The text is dated 2026-03-14.\n" ++
+    "Topic: Priya\n" ++
+    "Text: Lunch with Priya today. Priya is moving to Austin in June. Priya spilled her coffee on my notebook.\n" ++
+    "JSON: {\"quotes\":[\"Priya is moving to Austin in June.\"]}\n\n" ++
+    "Example. The text is dated 2026-04-02.\n" ++
+    "Topic: Biscuit\n" ++
+    "Text: Biscuit threw up on the rug this morning. I adopted Biscuit from a shelter in 2021, and he sleeps at the foot of my bed.\n" ++
+    "JSON: {\"quotes\":[\"I adopted Biscuit from a shelter in 2021, and he sleeps at the foot of my bed.\"]}\n\n" ++
+    "Example. The text is dated 2026-05-09.\n" ++
+    "Topic: Priya\n" ++
+    "Text: Priya called. We talked.\n" ++
+    "JSON: {\"quotes\":[]}\n\n";
+
+const about_prompt_prefix =
+    "Pick the sentences in the text below where the writer says something lasting about themselves: their work, where they live, people close to them, what they care about, their plans, or a change in their life. " ++
+    "Skip what happened in one moment. " ++
+    "The text is what one person wrote. " ++
+    "Reply with JSON only: no markdown, no commentary, no code fences. " ++
+    "The JSON must fit this schema: " ++ quotes_schema ++ "\n" ++
+    "quotes holds the sentences, copied from the text word for word. " ++
+    "Copy each one exactly, letter for letter. Do not change it, shorten it, or join two. " ++
+    "Pick only a sentence in which the writer says I, me, or my. " ++
+    "A line may start with a label such as User:, which is not part of the sentence. " ++
+    "Do not invent. An empty list is a fine answer. At most " ++
+    std.fmt.comptimePrint("{d}", .{quotes_per_call}) ++ " quotes.\n\n" ++
+    "Example. The text is dated 2026-03-14.\n" ++
+    "Text: Lunch with Priya today. I have been vegetarian since 2020. I ordered the salad and spilled soup on my shirt. I might move to Austin someday.\n" ++
+    "JSON: {\"quotes\":[\"I have been vegetarian since 2020.\",\"I might move to Austin someday.\"]}\n\n" ++
+    "Example. The text is dated 2026-04-02.\n" ++
+    "Text: Tired today. Not much happened.\n" ++
+    "JSON: {\"quotes\":[]}\n\n";
+
+/// The six prompt prefixes Dream puts in front of its input. Each ends with
 /// `\n\n`, and so does every prefix an override file produces.
 pub const DreamPrompts = struct {
     summary: []const u8 = summary_prompt_prefix,
     chat_summary: []const u8 = chat_summary_prompt_prefix,
     chat_title: []const u8 = chat_title_prompt_prefix,
-    extract: []const u8 = extract_prompt_prefix,
+    names: []const u8 = names_prompt_prefix,
+    lines: []const u8 = lines_prompt_prefix,
+    about: []const u8 = about_prompt_prefix,
 };
 
 /// The prefixes every Dream call uses. `main` sets it once with
@@ -143,7 +303,9 @@ const dream_prompt_files = [_]struct { file: []const u8, field: []const u8 }{
     .{ .file = "summary.md", .field = "summary" },
     .{ .file = "chat-summary.md", .field = "chat_summary" },
     .{ .file = "chat-title.md", .field = "chat_title" },
-    .{ .file = "extract.md", .field = "extract" },
+    .{ .file = "names.md", .field = "names" },
+    .{ .file = "lines.md", .field = "lines" },
+    .{ .file = "about.md", .field = "about" },
 };
 
 const prompt_log = std.log.scoped(.dream_prompts);
@@ -156,9 +318,9 @@ const prompt_log = std.log.scoped(.dream_prompts);
 /// and the variable's name is not in the binary. The same flag keeps
 /// `zero://inline` out of those builds.
 ///
-/// Each of `summary.md`, `chat-summary.md`, `chat-title.md`, and `extract.md`
-/// that exists in the folder replaces the matching built-in prefix. A missing
-/// file keeps the built-in. A folder or file that cannot be read, is empty, or
+/// Each of `summary.md`, `chat-summary.md`, `chat-title.md`, `names.md`,
+/// `lines.md`, and `about.md` that exists in the folder replaces the matching
+/// built-in prefix. A missing file keeps the built-in. A folder or file that cannot be read, is empty, or
 /// is larger than 64 KiB logs one line and keeps the built-in. Nothing here
 /// fails the start. The replacement text lives in `allocator` for as long as
 /// the result is used, which is the whole run for `main`.
@@ -874,6 +1036,7 @@ pub fn embedInBatches(
     allocator: std.mem.Allocator,
     texts: []const []const u8,
     model_name: []const u8,
+    task: EmbedTask,
     per_call: usize,
     timeout_ms: i64,
 ) ![][]f32 {
@@ -887,7 +1050,7 @@ pub fn embedInBatches(
         const end = @min(texts.len, filled + per_call);
         var abort: Abort = .{ .io = io };
         const watchdog = startWatchdog(&abort, timeout_ms);
-        const result = embed(io, allocator, texts[filled..end], model_name, &abort);
+        const result = embed(io, allocator, texts[filled..end], model_name, task, &abort);
         finishWatchdog(&abort, watchdog);
         const owned = try result;
         defer allocator.free(owned);
@@ -905,11 +1068,15 @@ pub fn embedInBatches(
 /// input chunk. Caller owns the returned slices (and the outer slice) via
 /// `allocator`. When `abort` is given, the socket is published to it and a
 /// fired watchdog fails the call with `error.OllamaTimeout`.
+///
+/// `task` says what the chunks are for, which sets the prefix the model
+/// expects (see `embedPrefix`).
 pub fn embed(
     io: std.Io,
     allocator: std.mem.Allocator,
     chunks: []const []const u8,
     model_name: []const u8,
+    task: EmbedTask,
     abort: ?*Abort,
 ) ![][]f32 {
     if (chunks.len == 0) return try allocator.alloc([]f32, 0);
@@ -919,15 +1086,7 @@ pub fn embed(
     const a = arena.allocator();
     defer unloadIfRequested(io, a, model_name);
 
-    var request_body = std.ArrayList(u8).empty;
-    try request_body.appendSlice(a, "{\"model\":");
-    try writeJsonString(&request_body, a, model_name);
-    try request_body.appendSlice(a, ",\"input\":[");
-    for (chunks, 0..) |chunk, index| {
-        if (index > 0) try request_body.appendSlice(a, ",");
-        try writeJsonString(&request_body, a, chunk);
-    }
-    try request_body.appendSlice(a, "]}");
+    const request_body = try buildEmbedRequestBody(a, model_name, chunks, task);
 
     const address = try std.Io.net.IpAddress.resolve(io, host, port);
     const stream = try std.Io.net.IpAddress.connect(&address, io, .{ .mode = .stream, .protocol = .tcp });
@@ -936,11 +1095,11 @@ pub fn embed(
     defer if (abort) |handle| handle.disarm();
 
     var header_buffer: [256]u8 = undefined;
-    const header = std.fmt.bufPrint(&header_buffer, "POST /api/embed HTTP/1.1\r\nHost: {s}\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{ host, request_body.items.len }) catch return error.RequestTooLarge;
+    const header = std.fmt.bufPrint(&header_buffer, "POST /api/embed HTTP/1.1\r\nHost: {s}\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{ host, request_body.len }) catch return error.RequestTooLarge;
     var write_buffer: [4096]u8 = undefined;
     var stream_writer = std.Io.net.Stream.writer(stream, io, &write_buffer);
     try stream_writer.interface.writeAll(header);
-    try stream_writer.interface.writeAll(request_body.items);
+    try stream_writer.interface.writeAll(request_body);
     try stream_writer.interface.flush();
 
     var response = std.ArrayList(u8).empty;
@@ -1041,7 +1200,7 @@ pub fn titleChat(
     try prompt.appendSlice(a, dream_prompts.chat_title);
     try prompt.appendSlice(a, input);
 
-    const cleaned = try generateText(io, a, prompt.items, model_name, abort);
+    const cleaned = try generateText(io, a, prompt.items, model_name, .{}, abort);
     return clipChatTitle(allocator, cleaned);
 }
 
@@ -1076,7 +1235,7 @@ pub fn tidy(
     try prompt.appendSlice(a, tidy_end_marker);
     try prompt.append(a, '\n');
 
-    const reply = try generateText(io, a, prompt.items, model_name, abort);
+    const reply = try generateText(io, a, prompt.items, model_name, .{}, abort);
     const checked = tidyOutputOk(a, trimmed, reply) orelse return error.TidyChangedWords;
     return try allocator.dupe(u8, checked);
 }
@@ -1332,70 +1491,136 @@ fn summarizeWithPrefix(
     try prompt.appendSlice(a, prefix);
     try prompt.appendSlice(a, input);
 
-    const cleaned = try generateText(io, a, prompt.items, model_name, abort);
+    const cleaned = try generateText(io, a, prompt.items, model_name, .{}, abort);
     if (cleaned.len == 0) return error.EmptySummary;
     return try allocator.dupe(u8, cleaned);
 }
 
-pub const ExtractedFact = struct {
-    subject: []u8,
-    fact: []u8,
-};
-
-pub const ExtractedEvent = struct {
-    event: []u8,
-    date: []u8,
-};
-
-pub const Extraction = struct {
-    profile: [][]u8 = &.{},
-    facts: []ExtractedFact = &.{},
-    events: []ExtractedEvent = &.{},
-
-    pub fn deinit(self: Extraction, allocator: std.mem.Allocator) void {
-        for (self.profile) |item| allocator.free(item);
-        if (self.profile.len > 0) allocator.free(self.profile);
-        for (self.facts) |item| {
-            allocator.free(item.subject);
-            allocator.free(item.fact);
-        }
-        if (self.facts.len > 0) allocator.free(self.facts);
-        for (self.events) |item| {
-            allocator.free(item.event);
-            allocator.free(item.date);
-        }
-        if (self.events.len > 0) allocator.free(self.events);
-    }
-};
-
-/// Ask the summary model for JSON memories. Caller owns the result via
-/// `allocator`. Malformed model output is salvaged when a JSON object can
-/// still be found; otherwise the extraction is empty, not an error.
-pub fn extract(
+/// Ask the summary model which people, places, pets, and projects `window`
+/// names. Returns the model's reply, which `topics.parseNames` reads. Caller
+/// owns the result via `allocator`. An empty window has no reply.
+///
+/// `window` is a span of what the user wrote, at most `topics.window_bytes`.
+/// The reply is not checked here: the model may name what the text does not
+/// hold, and `topics.zig` drops those names.
+pub fn listNames(
     io: std.Io,
     allocator: std.mem.Allocator,
-    text: []const u8,
+    window: []const u8,
     model_name: []const u8,
     abort: ?*Abort,
-) !Extraction {
-    const trimmed = std.mem.trim(u8, text, " \t\r\n");
-    if (trimmed.len == 0) return .{};
+) ![]u8 {
+    const trimmed = std.mem.trim(u8, window, " \t\r\n");
+    if (trimmed.len == 0) return try allocator.dupe(u8, "");
 
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const a = arena.allocator();
 
-    const input = if (trimmed.len <= max_extract_input_bytes)
-        trimmed
-    else
-        trimmed[0..utf8SafeEnd(trimmed, 0, max_extract_input_bytes)];
+    const prompt = try buildNamesPrompt(a, dream_prompts.names, trimmed);
+    const reply = try generateText(io, a, prompt, model_name, names_options, abort);
+    return try allocator.dupe(u8, reply);
+}
 
+/// Ask the summary model which sentences of `input` say something lasting about
+/// one topic. `topic` names it: its name, and its other names in brackets. The
+/// model quotes sentences and writes nothing of its own. `source_date` is the
+/// local day the text was written, as `YYYY-MM-DD`. Returns the model's reply,
+/// which `topics.parseQuotes` reads. Caller owns the result via `allocator`. An
+/// empty input has no reply.
+pub fn listTopicLines(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    topic: []const u8,
+    source_date: []const u8,
+    input: []const u8,
+    model_name: []const u8,
+    abort: ?*Abort,
+) ![]u8 {
+    const trimmed = std.mem.trim(u8, input, " \t\r\n");
+    if (trimmed.len == 0) return try allocator.dupe(u8, "");
+
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const prompt = try buildLinesPrompt(a, dream_prompts.lines, topic, source_date, trimmed);
+    const reply = try generateText(io, a, prompt, model_name, quotes_options, abort);
+    return try allocator.dupe(u8, reply);
+}
+
+/// Ask the summary model which sentences of `window` say something lasting about
+/// the person who wrote it. The reply is read by `topics.parseQuotes`, as a
+/// topic's is. Caller owns the result via `allocator`.
+pub fn listAboutLines(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    source_date: []const u8,
+    window: []const u8,
+    model_name: []const u8,
+    abort: ?*Abort,
+) ![]u8 {
+    const trimmed = std.mem.trim(u8, window, " \t\r\n");
+    if (trimmed.len == 0) return try allocator.dupe(u8, "");
+
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const prompt = try buildLinesPrompt(a, dream_prompts.about, "", source_date, trimmed);
+    const reply = try generateText(io, a, prompt, model_name, quotes_options, abort);
+    return try allocator.dupe(u8, reply);
+}
+
+/// The text of a lines call: the prompt, then the topic, the day the text is
+/// dated, and the text, under the labels the prompt's examples use, then the cue
+/// for the reply. The labels and the date are code, not part of the prompt, so a
+/// prompt file cannot leave them out. `topic` is empty for About you, which has
+/// no topic line.
+fn buildLinesPrompt(a: std.mem.Allocator, prefix: []const u8, topic: []const u8, source_date: []const u8, input: []const u8) ![]u8 {
     var prompt = std.ArrayList(u8).empty;
-    try prompt.appendSlice(a, dream_prompts.extract);
+    errdefer prompt.deinit(a);
+    try prompt.appendSlice(a, prefix);
+    if (isCalendarDay(source_date)) {
+        try prompt.appendSlice(a, "The text is dated ");
+        try prompt.appendSlice(a, source_date);
+        try prompt.appendSlice(a, ".\n");
+    }
+    if (topic.len > 0) {
+        try prompt.appendSlice(a, "Topic: ");
+        try prompt.appendSlice(a, topic);
+        try prompt.append(a, '\n');
+    }
+    try prompt.appendSlice(a, "Text: ");
     try prompt.appendSlice(a, input);
+    try prompt.appendSlice(a, "\nJSON: ");
+    return try prompt.toOwnedSlice(a);
+}
 
-    const cleaned = try generateText(io, a, prompt.items, model_name, abort);
-    return parseExtraction(allocator, cleaned);
+/// The text of a names call: the prompt, then the text under the same label the
+/// prompt's examples use, then the cue for the reply. The labels are code, not
+/// part of the prompt, so a prompt file cannot leave them out.
+fn buildNamesPrompt(a: std.mem.Allocator, prefix: []const u8, input: []const u8) ![]u8 {
+    var prompt = std.ArrayList(u8).empty;
+    errdefer prompt.deinit(a);
+    try prompt.appendSlice(a, prefix);
+    try prompt.appendSlice(a, "Text: ");
+    try prompt.appendSlice(a, input);
+    try prompt.appendSlice(a, "\nJSON: ");
+    return try prompt.toOwnedSlice(a);
+}
+
+/// `YYYY-MM-DD` with a real month and day.
+fn isCalendarDay(value: []const u8) bool {
+    if (value.len != 10 or value[4] != '-' or value[7] != '-') return false;
+    for (value, 0..) |byte, index| {
+        if (index != 4 and index != 7 and !std.ascii.isDigit(byte)) return false;
+    }
+    const year = std.fmt.parseInt(std.time.epoch.Year, value[0..4], 10) catch return false;
+    const month = std.fmt.parseInt(u8, value[5..7], 10) catch return false;
+    const day = std.fmt.parseInt(u8, value[8..10], 10) catch return false;
+    if (month < 1 or month > 12 or year < 1) return false;
+    return day >= 1 and day <= std.time.epoch.getDaysInMonth(year, @enumFromInt(month));
 }
 
 /// Extract plain text from a journal entry body. `markdown` and `plain`
@@ -1879,18 +2104,71 @@ fn stripThink(text: []const u8) []const u8 {
     return std.mem.trim(u8, rest, " \t\r\n");
 }
 
-fn buildGenerateRequestBody(a: std.mem.Allocator, model_name: []const u8, prompt: []const u8) ![]u8 {
+/// What a `/api/generate` call asks of the model besides the prompt. Every
+/// field left null is left out of the request, so Ollama uses its own default.
+pub const GenerateOptions = struct {
+    /// A JSON schema, as JSON text. Ollama then produces JSON that fits it.
+    format: ?[]const u8 = null,
+    temperature: ?f32 = null,
+    seed: ?i64 = null,
+    /// The most tokens the reply may hold.
+    num_predict: ?u32 = null,
+};
+
+fn buildGenerateRequestBody(a: std.mem.Allocator, model_name: []const u8, prompt: []const u8, options: GenerateOptions) ![]u8 {
     var request_body = std.ArrayList(u8).empty;
     errdefer request_body.deinit(a);
     try request_body.appendSlice(a, "{\"model\":");
     try writeJsonString(&request_body, a, model_name);
     try request_body.appendSlice(a, ",\"prompt\":");
     try writeJsonString(&request_body, a, prompt);
-    try request_body.appendSlice(a, ",\"stream\":false,\"think\":false,\"options\":{\"num_ctx\":");
-    var context_buffer: [16]u8 = undefined;
-    const context = try std.fmt.bufPrint(&context_buffer, "{d}", .{generate_context_tokens});
-    try request_body.appendSlice(a, context);
+    try request_body.appendSlice(a, ",\"stream\":false,\"think\":false");
+    if (options.format) |schema| {
+        // The schema is JSON text already, so it goes in as an object.
+        try request_body.appendSlice(a, ",\"format\":");
+        try request_body.appendSlice(a, schema);
+    }
+    try request_body.appendSlice(a, ",\"options\":{\"num_ctx\":");
+    var number_buffer: [32]u8 = undefined;
+    try request_body.appendSlice(a, try std.fmt.bufPrint(&number_buffer, "{d}", .{generate_context_tokens}));
+    if (options.temperature) |temperature| {
+        try request_body.appendSlice(a, ",\"temperature\":");
+        try request_body.appendSlice(a, try std.fmt.bufPrint(&number_buffer, "{d}", .{temperature}));
+    }
+    if (options.seed) |seed| {
+        try request_body.appendSlice(a, ",\"seed\":");
+        try request_body.appendSlice(a, try std.fmt.bufPrint(&number_buffer, "{d}", .{seed}));
+    }
+    if (options.num_predict) |limit| {
+        try request_body.appendSlice(a, ",\"num_predict\":");
+        try request_body.appendSlice(a, try std.fmt.bufPrint(&number_buffer, "{d}", .{limit}));
+    }
     try request_body.appendSlice(a, "}}");
+    return try request_body.toOwnedSlice(a);
+}
+
+/// The body of an `/api/embed` call. Each input starts with the prefix the
+/// model expects for `task`.
+fn buildEmbedRequestBody(
+    a: std.mem.Allocator,
+    model_name: []const u8,
+    chunks: []const []const u8,
+    task: EmbedTask,
+) ![]u8 {
+    const prefix = embedPrefix(model_name, task);
+    var request_body = std.ArrayList(u8).empty;
+    errdefer request_body.deinit(a);
+    try request_body.appendSlice(a, "{\"model\":");
+    try writeJsonString(&request_body, a, model_name);
+    try request_body.appendSlice(a, ",\"input\":[");
+    for (chunks, 0..) |chunk, index| {
+        if (index > 0) try request_body.append(a, ',');
+        try request_body.append(a, '"');
+        try writeJsonEscaped(&request_body, a, prefix);
+        try writeJsonEscaped(&request_body, a, chunk);
+        try request_body.append(a, '"');
+    }
+    try request_body.appendSlice(a, "]}");
     return try request_body.toOwnedSlice(a);
 }
 
@@ -1901,10 +2179,11 @@ fn generateText(
     a: std.mem.Allocator,
     prompt: []const u8,
     model_name: []const u8,
+    options: GenerateOptions,
     abort: ?*Abort,
 ) ![]const u8 {
     defer unloadIfRequested(io, a, model_name);
-    const request_body = try buildGenerateRequestBody(a, model_name, prompt);
+    const request_body = try buildGenerateRequestBody(a, model_name, prompt, options);
 
     const address = try std.Io.net.IpAddress.resolve(io, host, port);
     const stream = try std.Io.net.IpAddress.connect(&address, io, .{ .mode = .stream, .protocol = .tcp });
@@ -1945,89 +2224,7 @@ fn generateText(
     return stripThink(raw.string);
 }
 
-pub fn parseExtraction(allocator: std.mem.Allocator, raw: []const u8) !Extraction {
-    const json_text = salvageJsonObject(raw) orelse return .{};
-    var parsed = std.json.parseFromSlice(std.json.Value, allocator, json_text, .{ .allocate = .alloc_always }) catch return .{};
-    defer parsed.deinit();
-    if (parsed.value != .object) return .{};
-
-    var profile_list = std.ArrayList([]u8).empty;
-    errdefer {
-        for (profile_list.items) |item| allocator.free(item);
-        profile_list.deinit(allocator);
-    }
-    var fact_list = std.ArrayList(ExtractedFact).empty;
-    errdefer {
-        for (fact_list.items) |item| {
-            allocator.free(item.subject);
-            allocator.free(item.fact);
-        }
-        fact_list.deinit(allocator);
-    }
-    var event_list = std.ArrayList(ExtractedEvent).empty;
-    errdefer {
-        for (event_list.items) |item| {
-            allocator.free(item.event);
-            allocator.free(item.date);
-        }
-        event_list.deinit(allocator);
-    }
-
-    if (parsed.value.object.get("profile")) |profile| if (profile == .array) {
-        for (profile.array.items) |item| {
-            if (profile_list.items.len >= 8) break;
-            const text = jsonStringValue(item) orelse continue;
-            const trimmed = std.mem.trim(u8, text, " \t\r\n");
-            if (trimmed.len == 0) continue;
-            try profile_list.append(allocator, try allocator.dupe(u8, trimmed));
-        }
-    };
-    if (parsed.value.object.get("facts")) |facts| if (facts == .array) {
-        for (facts.array.items) |item| {
-            if (fact_list.items.len >= 12) break;
-            if (item != .object) continue;
-            const subject_raw = jsonStringValue(item.object.get("subject") orelse continue) orelse continue;
-            const fact_raw = jsonStringValue(item.object.get("fact") orelse continue) orelse continue;
-            const subject = std.mem.trim(u8, subject_raw, " \t\r\n");
-            const fact = std.mem.trim(u8, fact_raw, " \t\r\n");
-            if (subject.len == 0 or fact.len == 0) continue;
-            try fact_list.append(allocator, .{
-                .subject = try allocator.dupe(u8, subject),
-                .fact = try allocator.dupe(u8, fact),
-            });
-        }
-    };
-    if (parsed.value.object.get("events")) |events| if (events == .array) {
-        for (events.array.items) |item| {
-            if (event_list.items.len >= 12) break;
-            if (item != .object) continue;
-            const event_raw = jsonStringValue(item.object.get("event") orelse continue) orelse continue;
-            const event_text = std.mem.trim(u8, event_raw, " \t\r\n");
-            if (event_text.len == 0) continue;
-            const date_raw = if (item.object.get("date")) |date| jsonStringValue(date) else null;
-            const date = std.mem.trim(u8, date_raw orelse "", " \t\r\n");
-            try event_list.append(allocator, .{
-                .event = try allocator.dupe(u8, event_text),
-                .date = try allocator.dupe(u8, date),
-            });
-        }
-    };
-
-    return .{
-        .profile = try profile_list.toOwnedSlice(allocator),
-        .facts = try fact_list.toOwnedSlice(allocator),
-        .events = try event_list.toOwnedSlice(allocator),
-    };
-}
-
-fn jsonStringValue(value: std.json.Value) ?[]const u8 {
-    return switch (value) {
-        .string => |text| text,
-        else => null,
-    };
-}
-
-fn salvageJsonObject(raw: []const u8) ?[]const u8 {
+pub fn salvageJsonObject(raw: []const u8) ?[]const u8 {
     const trimmed = std.mem.trim(u8, raw, " \t\r\n");
     if (trimmed.len == 0) return null;
     var slice = trimmed;
@@ -2047,6 +2244,12 @@ fn salvageJsonObject(raw: []const u8) ?[]const u8 {
 
 fn writeJsonString(out: *std.ArrayList(u8), a: std.mem.Allocator, value: []const u8) !void {
     try out.append(a, '"');
+    try writeJsonEscaped(out, a, value);
+    try out.append(a, '"');
+}
+
+/// `value` escaped for the inside of a JSON string, with no quotes around it.
+fn writeJsonEscaped(out: *std.ArrayList(u8), a: std.mem.Allocator, value: []const u8) !void {
     for (value) |byte| {
         switch (byte) {
             '"' => try out.appendSlice(a, "\\\""),
@@ -2067,7 +2270,6 @@ fn writeJsonString(out: *std.ArrayList(u8), a: std.mem.Allocator, value: []const
             },
         }
     }
-    try out.append(a, '"');
 }
 
 /// Return the decoded body of a complete HTTP response. Bodies sent with
@@ -2120,7 +2322,7 @@ fn statusIs2xx(response: []const u8) bool {
         std.mem.startsWith(u8, response, "HTTP/1.0 2");
 }
 
-fn utf8SafeEnd(bytes: []const u8, start: usize, max_len: usize) usize {
+pub fn utf8SafeEnd(bytes: []const u8, start: usize, max_len: usize) usize {
     var end = @min(bytes.len, start + max_len);
     if (end < bytes.len) {
         while (end > start and (bytes[end] & 0xC0) == 0x80) end -= 1;
@@ -2132,7 +2334,7 @@ fn utf8SafeEnd(bytes: []const u8, start: usize, max_len: usize) usize {
 
 test "Dream generate request sets a 16K context window" {
     const allocator = std.testing.allocator;
-    const body = try buildGenerateRequestBody(allocator, "qwen3.5:9b", "prompt");
+    const body = try buildGenerateRequestBody(allocator, "qwen3.5:9b", "prompt", .{});
     defer allocator.free(body);
 
     var parsed = try std.json.parseFromSlice(std.json.Value, allocator, body, .{ .allocate = .alloc_always });
@@ -2143,6 +2345,227 @@ test "Dream generate request sets a 16K context window" {
     const num_ctx = options.object.get("num_ctx") orelse return error.TestUnexpectedResult;
     if (num_ctx != .integer) return error.TestUnexpectedResult;
     try std.testing.expectEqual(@as(i64, generate_context_tokens), num_ctx.integer);
+}
+
+test "a generate request with no options sends no format, temperature, seed, or cap" {
+    const allocator = std.testing.allocator;
+    const body = try buildGenerateRequestBody(allocator, "qwen3.5:9b", "prompt", .{});
+    defer allocator.free(body);
+
+    var parsed = try std.json.parseFromSlice(std.json.Value, allocator, body, .{ .allocate = .alloc_always });
+    defer parsed.deinit();
+    try std.testing.expect(parsed.value.object.get("format") == null);
+    const options = parsed.value.object.get("options").?.object;
+    try std.testing.expectEqual(@as(usize, 1), options.count());
+    try std.testing.expect(options.get("num_ctx") != null);
+}
+
+test "a generate request carries the format, temperature, seed, and cap it is given" {
+    const allocator = std.testing.allocator;
+    const body = try buildGenerateRequestBody(allocator, "qwen3.5:9b", "prompt", .{
+        .format = "{\"type\":\"object\"}",
+        .temperature = 0,
+        .seed = 42,
+        .num_predict = 2048,
+    });
+    defer allocator.free(body);
+
+    var parsed = try std.json.parseFromSlice(std.json.Value, allocator, body, .{ .allocate = .alloc_always });
+    defer parsed.deinit();
+    const root = parsed.value.object;
+    // The schema goes in as an object, not as a string of JSON.
+    try std.testing.expectEqualStrings("object", root.get("format").?.object.get("type").?.string);
+    try std.testing.expectEqual(false, root.get("think").?.bool);
+    const options = root.get("options").?.object;
+    try std.testing.expectEqual(@as(i64, generate_context_tokens), options.get("num_ctx").?.integer);
+    try std.testing.expectEqual(@as(f64, 0), jsonNumber(options.get("temperature").?));
+    try std.testing.expectEqual(@as(i64, 42), options.get("seed").?.integer);
+    try std.testing.expectEqual(@as(i64, 2048), options.get("num_predict").?.integer);
+}
+
+fn jsonNumber(value: std.json.Value) f64 {
+    return switch (value) {
+        .integer => |number| @floatFromInt(number),
+        .float => |number| number,
+        else => std.math.nan(f64),
+    };
+}
+
+test "naming asks for its schema, no randomness, a fixed seed, and a capped reply" {
+    const allocator = std.testing.allocator;
+    const body = try buildGenerateRequestBody(allocator, "qwen3.5:9b", "prompt", names_options);
+    defer allocator.free(body);
+
+    var parsed = try std.json.parseFromSlice(std.json.Value, allocator, body, .{ .allocate = .alloc_always });
+    defer parsed.deinit();
+    const root = parsed.value.object;
+    // The schema goes in as an object, and it caps the list and each name's other names.
+    const schema = root.get("format").?.object;
+    try std.testing.expectEqualStrings("object", schema.get("type").?.string);
+    const names = schema.get("properties").?.object.get("names").?.object;
+    try std.testing.expectEqual(@as(i64, names_per_window), names.get("maxItems").?.integer);
+    const item = names.get("items").?.object;
+    const fields = item.get("properties").?.object;
+    try std.testing.expectEqual(@as(i64, names_aliases_per_name), fields.get("also").?.object.get("maxItems").?.integer);
+    try std.testing.expectEqual(@as(usize, 4), fields.get("kind").?.object.get("enum").?.array.items.len);
+    try std.testing.expectEqual(@as(usize, 3), item.get("required").?.array.items.len);
+    try std.testing.expectEqual(false, root.get("think").?.bool);
+    const options = root.get("options").?.object;
+    try std.testing.expectEqual(@as(f64, 0), jsonNumber(options.get("temperature").?));
+    try std.testing.expectEqual(@as(i64, 42), options.get("seed").?.integer);
+    try std.testing.expectEqual(@as(i64, 1024), options.get("num_predict").?.integer);
+}
+
+test "the built-in names prompt shows the schema it sends and an empty example" {
+    try std.testing.expect(std.mem.indexOf(u8, names_prompt_prefix, names_schema) != null);
+    try std.testing.expect(std.mem.indexOf(u8, names_prompt_prefix, "JSON: {\"names\":[]}") != null);
+    try std.testing.expect(std.mem.endsWith(u8, names_prompt_prefix, "\n\n"));
+}
+
+test "a names prompt labels the text and cues the reply, even with a prompt file" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const built_in = try buildNamesPrompt(a, names_prompt_prefix, "Lunch with Priya.");
+    try std.testing.expect(std.mem.startsWith(u8, built_in, names_prompt_prefix));
+    try std.testing.expect(std.mem.endsWith(u8, built_in, "Text: Lunch with Priya.\nJSON: "));
+
+    const overridden = try buildNamesPrompt(a, "Custom prompt.\n\n", "Lunch with Priya.");
+    try std.testing.expectEqualStrings("Custom prompt.\n\nText: Lunch with Priya.\nJSON: ", overridden);
+}
+
+test "listing lines asks for its schema, no randomness, a fixed seed, and a capped reply" {
+    const allocator = std.testing.allocator;
+    const body = try buildGenerateRequestBody(allocator, "qwen3.5:9b", "prompt", quotes_options);
+    defer allocator.free(body);
+
+    var parsed = try std.json.parseFromSlice(std.json.Value, allocator, body, .{ .allocate = .alloc_always });
+    defer parsed.deinit();
+    const root = parsed.value.object;
+    const schema = root.get("format").?.object;
+    try std.testing.expectEqualStrings("object", schema.get("type").?.string);
+    // The model lists quotes, which are plain strings. It writes no line of its own.
+    const quotes = schema.get("properties").?.object.get("quotes").?.object;
+    try std.testing.expectEqualStrings("array", quotes.get("type").?.string);
+    try std.testing.expectEqual(@as(i64, quotes_per_call), quotes.get("maxItems").?.integer);
+    try std.testing.expectEqual(@as(i64, 3), quotes.get("maxItems").?.integer);
+    try std.testing.expectEqualStrings("string", quotes.get("items").?.object.get("type").?.string);
+    try std.testing.expectEqual(@as(usize, 1), schema.get("required").?.array.items.len);
+    try std.testing.expectEqualStrings("quotes", schema.get("required").?.array.items[0].string);
+    try std.testing.expectEqual(false, root.get("think").?.bool);
+    const options = root.get("options").?.object;
+    try std.testing.expectEqual(@as(f64, 0), jsonNumber(options.get("temperature").?));
+    try std.testing.expectEqual(@as(i64, 42), options.get("seed").?.integer);
+    try std.testing.expectEqual(@as(i64, 512), options.get("num_predict").?.integer);
+}
+
+test "the built-in lines and About you prompts show the schema, an empty example, and the rules" {
+    for ([_][]const u8{ lines_prompt_prefix, about_prompt_prefix }) |prefix| {
+        try std.testing.expect(std.mem.indexOf(u8, prefix, quotes_schema) != null);
+        try std.testing.expect(std.mem.indexOf(u8, prefix, "JSON: {\"quotes\":[]}") != null);
+        try std.testing.expect(std.mem.indexOf(u8, prefix, "word for word") != null);
+        try std.testing.expect(std.mem.indexOf(u8, prefix, "Skip what happened in one moment") != null);
+        try std.testing.expect(std.mem.indexOf(u8, prefix, "An empty list is a fine answer") != null);
+        // The model picks sentences. Nothing asks it to write a line.
+        try std.testing.expect(std.mem.indexOf(u8, prefix, "third person") == null);
+        try std.testing.expect(std.mem.endsWith(u8, prefix, "\n\n"));
+    }
+    // The topic prompt says what is lasting about a topic, and the About you
+    // prompt says what is lasting about the writer.
+    try std.testing.expect(std.mem.indexOf(u8, lines_prompt_prefix, "who they are, what they do, how they relate to the writer, their plans, or a change in their life") != null);
+    try std.testing.expect(std.mem.indexOf(u8, about_prompt_prefix, "their work, where they live, people close to them, what they care about, their plans, or a change in their life") != null);
+    // Each has an example that skips a sentence about one moment.
+    try std.testing.expect(std.mem.indexOf(u8, lines_prompt_prefix, "spilled her coffee") != null);
+    try std.testing.expect(std.mem.indexOf(u8, about_prompt_prefix, "spilled soup") != null);
+}
+
+test "a lines prompt names the day and the topic, labels the text, and cues the reply, even with a prompt file" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const built_in = try buildLinesPrompt(a, lines_prompt_prefix, "Priya (also Pri)", "2026-03-14", "Lunch with Priya.");
+    try std.testing.expect(std.mem.startsWith(u8, built_in, lines_prompt_prefix));
+    try std.testing.expect(std.mem.endsWith(u8, built_in, "The text is dated 2026-03-14.\nTopic: Priya (also Pri)\nText: Lunch with Priya.\nJSON: "));
+
+    const overridden = try buildLinesPrompt(a, "Custom prompt.\n\n", "Mom", "2026-03-14", "Called Mom.");
+    try std.testing.expectEqualStrings("Custom prompt.\n\nThe text is dated 2026-03-14.\nTopic: Mom\nText: Called Mom.\nJSON: ", overridden);
+
+    // About you has no topic line, and a date that is not a day is left out.
+    const about = try buildLinesPrompt(a, "About.\n\n", "", "unknown", "I like tea.");
+    try std.testing.expectEqualStrings("About.\n\nText: I like tea.\nJSON: ", about);
+}
+
+test "a nomic embedding model gets its task prefixes and no other model does" {
+    for ([_][]const u8{ "nomic-embed-text", "nomic-embed-text:latest", "nomic-embed-text:v1.5", "registry.example:5000/library/nomic-embed-text:v1.5" }) |name| {
+        try std.testing.expectEqualStrings("search_query: ", embedPrefix(name, .query));
+        try std.testing.expectEqualStrings("search_document: ", embedPrefix(name, .document));
+    }
+    for ([_][]const u8{ "mxbai-embed-large", "mxbai-embed-large:latest", "nomic-embed-text-v2-moe", "all-minilm", "" }) |name| {
+        try std.testing.expectEqualStrings("", embedPrefix(name, .query));
+        try std.testing.expectEqualStrings("", embedPrefix(name, .document));
+    }
+}
+
+test "an embed request puts the prefix for its task in front of every input" {
+    const allocator = std.testing.allocator;
+    const chunks = [_][]const u8{ "First \"quoted\" text.", "Second\ntext." };
+
+    const query_body = try buildEmbedRequestBody(allocator, "nomic-embed-text:latest", &chunks, .query);
+    defer allocator.free(query_body);
+    var parsed = try std.json.parseFromSlice(std.json.Value, allocator, query_body, .{ .allocate = .alloc_always });
+    defer parsed.deinit();
+    const inputs = parsed.value.object.get("input").?.array.items;
+    try std.testing.expectEqual(@as(usize, 2), inputs.len);
+    try std.testing.expectEqualStrings("search_query: First \"quoted\" text.", inputs[0].string);
+    try std.testing.expectEqualStrings("search_query: Second\ntext.", inputs[1].string);
+
+    const document_body = try buildEmbedRequestBody(allocator, "nomic-embed-text:latest", &chunks, .document);
+    defer allocator.free(document_body);
+    var documents = try std.json.parseFromSlice(std.json.Value, allocator, document_body, .{ .allocate = .alloc_always });
+    defer documents.deinit();
+    try std.testing.expectEqualStrings("search_document: First \"quoted\" text.", documents.value.object.get("input").?.array.items[0].string);
+}
+
+test "an embed request for another model sends the text as it is" {
+    const allocator = std.testing.allocator;
+    const chunks = [_][]const u8{"Plain text."};
+    const cases = [_]struct { model: []const u8, task: EmbedTask }{
+        .{ .model = "mxbai-embed-large", .task = .query },
+        .{ .model = "mxbai-embed-large", .task = .document },
+    };
+    for (cases) |case| {
+        const body = try buildEmbedRequestBody(allocator, case.model, &chunks, case.task);
+        defer allocator.free(body);
+        var parsed = try std.json.parseFromSlice(std.json.Value, allocator, body, .{ .allocate = .alloc_always });
+        defer parsed.deinit();
+        try std.testing.expectEqualStrings(case.model, parsed.value.object.get("model").?.string);
+        try std.testing.expectEqualStrings("Plain text.", parsed.value.object.get("input").?.array.items[0].string);
+    }
+}
+
+test "an entry is cut into chunks of about 1,200 bytes, packed from whole paragraphs" {
+    const allocator = std.testing.allocator;
+    try std.testing.expectEqual(@as(usize, 1200), max_chunk_bytes);
+    var text = std.ArrayList(u8).empty;
+    defer text.deinit(allocator);
+    // Ten paragraphs of 500 bytes: two fit in a chunk, three do not.
+    for (0..10) |index| {
+        if (index > 0) try text.appendSlice(allocator, "\n\n");
+        try text.appendNTimes(allocator, 'a' + @as(u8, @intCast(index)), 500);
+    }
+    const chunks = try chunkText(allocator, text.items);
+    defer {
+        for (chunks) |chunk| allocator.free(chunk);
+        allocator.free(chunks);
+    }
+    try std.testing.expectEqual(@as(usize, 5), chunks.len);
+    for (chunks) |chunk| {
+        try std.testing.expect(chunk.len <= max_chunk_bytes);
+        // No paragraph is split.
+        try std.testing.expectEqual(@as(usize, 1002), chunk.len);
+    }
 }
 
 test "chunkText returns single chunk for short text" {
@@ -2442,43 +2865,13 @@ test "clipChatTitle rejects empty output" {
     try std.testing.expectError(error.EmptyTitle, clipChatTitle(std.testing.allocator, "\"\""));
 }
 
-test "parseExtraction reads a clean object" {
-    const allocator = std.testing.allocator;
-    const result = try parseExtraction(
-        allocator,
-        "{\"profile\":[\"Likes quiet walks\"],\"facts\":[{\"subject\":\"Maya\",\"fact\":\"Lives nearby\"}],\"events\":[{\"event\":\"Walked the creek trail\",\"date\":\"2026-08-28\"}]}",
-    );
-    defer result.deinit(allocator);
-    try std.testing.expectEqual(@as(usize, 1), result.profile.len);
-    try std.testing.expectEqualStrings("Likes quiet walks", result.profile[0]);
-    try std.testing.expectEqual(@as(usize, 1), result.facts.len);
-    try std.testing.expectEqualStrings("Maya", result.facts[0].subject);
-    try std.testing.expectEqualStrings("Lives nearby", result.facts[0].fact);
-    try std.testing.expectEqual(@as(usize, 1), result.events.len);
-    try std.testing.expectEqualStrings("Walked the creek trail", result.events[0].event);
-    try std.testing.expectEqualStrings("2026-08-28", result.events[0].date);
-}
-
-test "parseExtraction salvages fenced JSON and skips empty strings" {
-    const allocator = std.testing.allocator;
-    const result = try parseExtraction(
-        allocator,
-        "```json\n{\"profile\":[\"  \",\"Keeps a journal\"],\"facts\":[],\"events\":[{\"event\":\"\",\"date\":\"2026-01-01\"}]}\n```",
-    );
-    defer result.deinit(allocator);
-    try std.testing.expectEqual(@as(usize, 1), result.profile.len);
-    try std.testing.expectEqualStrings("Keeps a journal", result.profile[0]);
-    try std.testing.expectEqual(@as(usize, 0), result.facts.len);
-    try std.testing.expectEqual(@as(usize, 0), result.events.len);
-}
-
-test "parseExtraction returns empty on garbage" {
-    const allocator = std.testing.allocator;
-    const result = try parseExtraction(allocator, "no json here");
-    defer result.deinit(allocator);
-    try std.testing.expectEqual(@as(usize, 0), result.profile.len);
-    try std.testing.expectEqual(@as(usize, 0), result.facts.len);
-    try std.testing.expectEqual(@as(usize, 0), result.events.len);
+test "salvageJsonObject finds the object in fenced or wrapped replies" {
+    try std.testing.expectEqualStrings("{\"names\":[]}", salvageJsonObject("{\"names\":[]}").?);
+    try std.testing.expectEqualStrings("{\"names\":[]}", salvageJsonObject("```json\n{\"names\":[]}\n```").?);
+    try std.testing.expectEqualStrings("{\"quotes\":[\"a\"]}", salvageJsonObject("Sure.\n{\"quotes\":[\"a\"]}\nDone.").?);
+    try std.testing.expect(salvageJsonObject("no json here") == null);
+    try std.testing.expect(salvageJsonObject("  \n") == null);
+    try std.testing.expect(salvageJsonObject("} backwards {") == null);
 }
 
 test "validModelName accepts library tags and rejects junk" {
@@ -2612,12 +3005,16 @@ fn expectDreamPrompts(
     summary: []const u8,
     chat_summary: []const u8,
     chat_title: []const u8,
-    extract_prompt: []const u8,
+    names_prompt: []const u8,
+    lines_prompt: []const u8,
+    about_prompt: []const u8,
 ) !void {
     try std.testing.expectEqualStrings(summary, actual.summary);
     try std.testing.expectEqualStrings(chat_summary, actual.chat_summary);
     try std.testing.expectEqualStrings(chat_title, actual.chat_title);
-    try std.testing.expectEqualStrings(extract_prompt, actual.extract);
+    try std.testing.expectEqualStrings(names_prompt, actual.names);
+    try std.testing.expectEqualStrings(lines_prompt, actual.lines);
+    try std.testing.expectEqualStrings(about_prompt, actual.about);
 }
 
 fn expectBuiltInDreamPrompts(actual: DreamPrompts) !void {
@@ -2626,7 +3023,9 @@ fn expectBuiltInDreamPrompts(actual: DreamPrompts) !void {
         summary_prompt_prefix,
         chat_summary_prompt_prefix,
         chat_title_prompt_prefix,
-        extract_prompt_prefix,
+        names_prompt_prefix,
+        lines_prompt_prefix,
+        about_prompt_prefix,
     );
 }
 
@@ -2667,7 +3066,9 @@ test "the built-in prefixes are already in the form a prompt file is normalized 
         summary_prompt_prefix,
         chat_summary_prompt_prefix,
         chat_title_prompt_prefix,
-        extract_prompt_prefix,
+        names_prompt_prefix,
+        lines_prompt_prefix,
+        about_prompt_prefix,
     };
     for (builtins) |builtin_prompt| {
         const text = (try normalizeDreamPrompt(allocator, builtin_prompt)).?;
@@ -2697,7 +3098,7 @@ test "resolveDreamPrompts ignores the variable when the build has no automation"
 
     // The same folder does replace the prompts when the build has automation.
     const on = resolveDreamPrompts(true, std.testing.io, arena.allocator(), &env);
-    try expectDreamPrompts(on, "Replaced.\n\n", "Replaced.\n\n", "Replaced.\n\n", "Replaced.\n\n");
+    try expectDreamPrompts(on, "Replaced.\n\n", "Replaced.\n\n", "Replaced.\n\n", "Replaced.\n\n", "Replaced.\n\n", "Replaced.\n\n");
 }
 
 test "resolveDreamPrompts keeps the built-ins when the variable is unset or empty" {
@@ -2731,7 +3132,9 @@ test "a folder with only summary.md replaces only the summary prompt" {
         "Say only what the entry says.\n\n",
         chat_summary_prompt_prefix,
         chat_title_prompt_prefix,
-        extract_prompt_prefix,
+        names_prompt_prefix,
+        lines_prompt_prefix,
+        about_prompt_prefix,
     );
 }
 
@@ -2741,7 +3144,9 @@ test "each prompt file replaces its own prompt" {
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "summary.md", .data = "A\n" });
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "chat-summary.md", .data = "B" });
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "chat-title.md", .data = "C\n\n\n" });
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "extract.md", .data = "D\r\n" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "names.md", .data = "D\r\n" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "lines.md", .data = "E\n" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "about.md", .data = "F" });
     var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const folder = try dreamPromptsTmpPath(&tmp, &path_buf);
 
@@ -2752,7 +3157,23 @@ test "each prompt file replaces its own prompt" {
     defer arena.deinit();
 
     const prompts = resolveDreamPrompts(true, std.testing.io, arena.allocator(), &env);
-    try expectDreamPrompts(prompts, "A\n\n", "B\n\n", "C\n\n", "D\n\n");
+    try expectDreamPrompts(prompts, "A\n\n", "B\n\n", "C\n\n", "D\n\n", "E\n\n", "F\n\n");
+}
+
+test "an extract.md left in the folder changes nothing, since Dream no longer extracts" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "extract.md", .data = "Extract less." });
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const folder = try dreamPromptsTmpPath(&tmp, &path_buf);
+
+    var env = std.process.Environ.Map.init(std.testing.allocator);
+    defer env.deinit();
+    try env.put(dream_prompts_env, folder);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    try expectBuiltInDreamPrompts(resolveDreamPrompts(true, std.testing.io, arena.allocator(), &env));
 }
 
 test "a file that holds a built-in prompt gives back that built-in" {
@@ -2812,14 +3233,14 @@ test "a prompt file that cannot be used keeps its built-in and leaves the others
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     // summary.md is a folder, chat-summary.md is empty, and chat-title.md is
-    // over the size limit. extract.md is fine.
+    // over the size limit. names.md is fine.
     try tmp.dir.createDirPath(std.testing.io, "summary.md");
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "chat-summary.md", .data = " \n\n" });
     const too_big = try std.testing.allocator.alloc(u8, max_dream_prompt_file_bytes + 1);
     defer std.testing.allocator.free(too_big);
     @memset(too_big, 'x');
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "chat-title.md", .data = too_big });
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "extract.md", .data = "Extract less." });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "names.md", .data = "Name less." });
     var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const folder = try dreamPromptsTmpPath(&tmp, &path_buf);
 
@@ -2835,7 +3256,9 @@ test "a prompt file that cannot be used keeps its built-in and leaves the others
         summary_prompt_prefix,
         chat_summary_prompt_prefix,
         chat_title_prompt_prefix,
-        "Extract less.\n\n",
+        "Name less.\n\n",
+        lines_prompt_prefix,
+        about_prompt_prefix,
     );
 }
 

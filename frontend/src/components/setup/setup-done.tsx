@@ -76,8 +76,8 @@ export function SetupDone() {
           <h2 className="text-sm font-medium">Good to know</h2>
           <ul className="flex list-disc flex-col gap-1 pl-5 text-sm">
             <li>
-              Click Dream in the sidebar after you write. Chat only finds
-              entries that Dream has summarized.
+              Click Dream in the sidebar after you write. It adds the summaries
+              Chat uses to find your entries.
             </li>
             <li>Press ⌘K to search your entries and chats.</li>
             <li>{lock ? lockTip(lock) : null}</li>

@@ -5,6 +5,12 @@ import {
 import type { ExportCounts } from "./lib/export-data-flow";
 import { handlerErrorMessage } from "./lib/handler-errors.ts";
 import { memoryEnabledFrom } from "./lib/memory-feature.ts";
+import {
+  collectPendingEmbeddings,
+  type PendingCursor,
+  type PendingEmbeddings,
+  type PendingPage,
+} from "./lib/pending-embeddings.ts";
 import type { NativeSdkInvokeError, NativeSdkJson } from "./zero";
 
 // Command names and allowed origins are declared in app.json and again in src/main.zig.
@@ -550,15 +556,26 @@ export async function generateChatEmbeddings(
   return { more: asBoolean(response.more) };
 }
 
-export interface PendingEmbeddings {
-  /** Chats with messages the chat search can't see yet. */
-  chatIds: number[];
-  entryIds: number[];
+export type { PendingEmbeddings } from "./lib/pending-embeddings.ts";
+
+/** Embeds the summary Sage stores for an entry again, with no summary model. */
+export async function generateSummaryEmbedding(
+  entryId: number
+): Promise<{ updated: boolean }> {
+  const response = asRecord(
+    await invoke("embeddings.generate", { summaryId: entryId })
+  );
+  return { updated: asBoolean(response.updated) };
 }
 
-export async function listPendingEmbeddings(): Promise<PendingEmbeddings> {
-  const response = asRecord(await invoke("embeddings.pending", {}));
-  const { chatIds, ids } = response;
+async function readPendingPage(after: PendingCursor): Promise<PendingPage> {
+  const response = asRecord(
+    await invoke("embeddings.pending", {
+      entryAfter: after.entryAfter,
+      summaryAfter: after.summaryAfter,
+    })
+  );
+  const { chatIds, ids, summaryIds } = response;
   if (!Array.isArray(ids)) {
     throw new Error("Unexpected bridge response.");
   }
@@ -567,7 +584,21 @@ export async function listPendingEmbeddings(): Promise<PendingEmbeddings> {
       ? chatIds.map((item) => asNumber(item))
       : [],
     entryIds: ids.map((item) => asNumber(item)),
+    moreEntries: asBoolean(response.moreEntries),
+    moreSummaries: asBoolean(response.moreSummaries),
+    summaryIds: Array.isArray(summaryIds)
+      ? summaryIds.map((item) => asNumber(item))
+      : [],
   };
+}
+
+/**
+ * Everything that needs embedding: entries, chats, and entry summaries whose
+ * vector is from an older recipe. Sage answers in pages, which this reads
+ * through.
+ */
+export function listPendingEmbeddings(): Promise<PendingEmbeddings> {
+  return collectPendingEmbeddings(readPendingPage);
 }
 
 export interface DreamStatus {
@@ -633,18 +664,18 @@ export function onDreamProgress(
 
 export function onDreamFinished(
   callback: (payload: {
-    events: number;
-    facts: number;
     failures: number;
+    lines: number;
+    topics: number;
   }) => void
 ): () => void {
   return onWindowEvent("dream:finished", (detail) => {
     try {
       const record = asRecord(detail);
       callback({
-        events: asNumber(record.events),
-        facts: asNumber(record.facts),
         failures: asNumber(record.failures),
+        lines: asNumber(record.lines),
+        topics: asNumber(record.topics),
       });
     } catch {
       // Ignore a malformed window event.
@@ -652,93 +683,291 @@ export function onDreamFinished(
   });
 }
 
-export type MemoryKind = "event" | "fact" | "profile";
+/** What `memory.search` matched a topic by, best first. */
+export type MemorySearchMatch = "line" | "name" | "note" | "otherName";
 
+/** One topic the search dialog found. Topic 0 is About you. */
 export interface MemorySearchHit {
-  event: string;
+  /** The match's words: the name, the other name, or the words around it. */
   excerpt: string;
-  fact: string;
-  id: number;
-  kind: MemoryKind;
-  occurredAt: string;
-  sourceTitle: string;
-  subject: string;
-  updatedAt: string;
+  /** The day a source last named the topic, or null when none has. */
+  lastMentionedOn: string | null;
+  matched: MemorySearchMatch;
+  name: string;
+  topicId: number;
 }
 
-export interface ProfileMemory {
-  fact: string;
+// --- topics ---
+
+export type TopicKind = "person" | "pet" | "place" | "project";
+export type TopicOrigin = "dream" | "user";
+
+/** One row of the Topics list. Hidden topics are in it, flagged. */
+export interface TopicSummary {
+  /** The newest line's text, or null when the topic has none. */
+  firstLine: string | null;
+  /** A topic has a page when it is not hidden and is pinned or has 3 sources. */
+  hasPage: boolean;
+  hidden: boolean;
   id: number;
+  kind: TopicKind;
+  lastMentionedOn: string | null;
+  name: string;
+  origin: TopicOrigin;
+  otherNames: string[];
   pinned: boolean;
-  sourceId: number;
-  sourceType: string;
-  updatedAt: string;
+  sourceCount: number;
 }
 
-export interface FactMemory {
-  fact: string;
+export interface TopicList {
+  topics: TopicSummary[];
+  /** True when the list stopped short because the answer would not fit. */
+  truncated: boolean;
+}
+
+export interface TopicLineSource {
   id: number;
-  pinned: boolean;
-  sourceId: number;
-  sourceType: string;
-  subject: string;
-  updatedAt: string;
+  /** The local day the source wrote it, `YYYY-MM-DD`. */
+  saidOn: string;
+  /** The entry or chat title, or empty when the source is gone. */
+  title: string;
+  type: "chat" | "entry";
 }
 
-export interface EventMemory {
-  event: string;
+/**
+ * A line is one of your own sentences, word for word. Dream only picks it. A
+ * line you wrote is the one exception.
+ */
+export interface TopicLine {
+  /**
+   * A Dream line whose words you changed. Adding a suggestion pins it and
+   * leaves this false.
+   */
+  edited: boolean;
+  hidden: boolean;
   id: number;
-  occurredAt: string;
+  origin: TopicOrigin;
   pinned: boolean;
-  sourceId: number;
-  sourceTitle: string;
-  sourceType: string;
-  updatedAt: string;
+  /** How many sources say it. `sources` lists the newest 20. */
+  sourceCount: number;
+  sources: TopicLineSource[];
+  /**
+   * On About you: a sentence Dream picked that nobody has added or dismissed.
+   * Chat does not read it. Always false on a topic's page.
+   */
+  suggested: boolean;
+  text: string;
 }
 
-export interface MemoryList {
-  events: EventMemory[];
-  facts: FactMemory[];
-  profile: ProfileMemory[];
+/** A topic with its lines, or About you, which has id 0 and no kind. */
+export interface TopicDetail {
+  hidden: boolean;
+  id: number;
+  kind: TopicKind | null;
+  /** Hidden lines are in the list, flagged. Newest first. */
+  lines: TopicLine[];
+  name: string;
+  note: string;
+  origin: TopicOrigin | null;
+  otherNames: string[];
+  /** What Chat will read: built in code from the lines and the note. */
+  pageText: string;
+  pinned: boolean;
+  /** True when the oldest lines were left out because the answer would not fit. */
+  truncated: boolean;
 }
 
-export type SaveMemoryInput =
-  | { fact: string; id?: number; kind: "profile" }
-  | { fact: string; id?: number; kind: "fact"; subject: string }
-  | { event: string; id?: number; kind: "event"; occurredAt?: string };
+export interface TopicSaveInput {
+  /** Whole text of new lines of yours. */
+  addLines?: string[];
+  hidden?: boolean;
+  /**
+   * Hides Dream lines, and deletes lines you wrote. On About you, hiding a
+   * suggestion dismisses it, and it does not come back.
+   */
+  hideLines?: number[];
+  /** The topic to change. Leave it out to make a topic, with `name` and `kind`. */
+  id?: number;
+  kind?: TopicKind;
+  /** Editing a Dream line pins it and keeps Dream's wording. */
+  lineEdits?: { id: number; text: string }[];
+  name?: string;
+  /** The whole note. Empty text deletes it. */
+  note?: string;
+  /** The whole list of other names. */
+  otherNames?: string[];
+  /**
+   * Pins Dream lines. On About you, this adds a suggestion, so Chat reads it.
+   */
+  pinLines?: number[];
+  pinned?: boolean;
+  /** Shows hidden Dream lines again. */
+  showLines?: number[];
+  /**
+   * Unpins Dream lines. On About you, a line you added goes back to the
+   * suggestions. A line you wrote is left as it is.
+   */
+  unpinLines?: number[];
+}
 
-export async function listMemories(): Promise<MemoryList> {
-  const response = asRecord(await invoke("memory.list", {}));
+function asTopicKind(value: NativeSdkJson | undefined): TopicKind {
+  if (
+    value === "person" ||
+    value === "pet" ||
+    value === "place" ||
+    value === "project"
+  ) {
+    return value;
+  }
+  throw new Error("Unexpected bridge response.");
+}
+
+function asTopicOrigin(value: NativeSdkJson | undefined): TopicOrigin {
+  if (value === "dream" || value === "user") {
+    return value;
+  }
+  throw new Error("Unexpected bridge response.");
+}
+
+function asStringArray(value: NativeSdkJson | undefined): string[] {
+  return asJsonArray(value).map((item) => asString(item));
+}
+
+function topicSummaryFrom(item: NativeSdkJson): TopicSummary {
+  const row = asRecord(item);
   return {
-    events: asJsonArray(response.events).map(eventMemoryFrom),
-    facts: asJsonArray(response.facts).map(factMemoryFrom),
-    profile: asJsonArray(response.profile).map(profileMemoryFrom),
+    firstLine: asStringOrNull(row.firstLine),
+    hasPage: asBoolean(row.hasPage),
+    hidden: asBoolean(row.hidden),
+    id: asNumber(row.id),
+    kind: asTopicKind(row.kind),
+    lastMentionedOn: asStringOrNull(row.lastMentionedOn),
+    name: asString(row.name),
+    origin: asTopicOrigin(row.origin),
+    otherNames: asStringArray(row.otherNames),
+    pinned: asBoolean(row.pinned),
+    sourceCount: asNumber(row.sourceCount),
   };
 }
 
-export async function saveMemory(input: SaveMemoryInput): Promise<number> {
-  const payload: { [key: string]: NativeSdkJson } = { kind: input.kind };
+function topicLineSourceFrom(item: NativeSdkJson): TopicLineSource {
+  const row = asRecord(item);
+  return {
+    id: asNumber(row.id),
+    saidOn: asString(row.saidOn),
+    title: asString(row.title),
+    type: row.type === "chat" ? "chat" : "entry",
+  };
+}
+
+function topicLineFrom(item: NativeSdkJson): TopicLine {
+  const row = asRecord(item);
+  return {
+    edited: row.edited === true,
+    hidden: asBoolean(row.hidden),
+    id: asNumber(row.id),
+    origin: asTopicOrigin(row.origin),
+    pinned: asBoolean(row.pinned),
+    sourceCount: asNumber(row.sourceCount),
+    sources: asJsonArray(row.sources).map(topicLineSourceFrom),
+    suggested: row.suggested === true,
+    text: asString(row.text),
+  };
+}
+
+/** Every topic, newest mention first. Memory builds only. */
+export async function listTopics(): Promise<TopicList> {
+  const response = asRecord(await invoke("memory.topics", {}));
+  return {
+    topics: asJsonArray(response.topics).map(topicSummaryFrom),
+    truncated: asBoolean(response.truncated),
+  };
+}
+
+/** One topic with its lines and page text. Id 0 is About you. */
+export async function getTopic(id: number): Promise<TopicDetail> {
+  const row = asRecord(await invoke("memory.topic", { id }));
+  return {
+    hidden: asBoolean(row.hidden),
+    id: asNumber(row.id),
+    kind: row.kind === null ? null : asTopicKind(row.kind),
+    lines: asJsonArray(row.lines).map(topicLineFrom),
+    name: asString(row.name),
+    note: asString(row.note),
+    origin: row.origin === null ? null : asTopicOrigin(row.origin),
+    otherNames: asStringArray(row.otherNames),
+    pageText: asString(row.pageText),
+    pinned: asBoolean(row.pinned),
+    truncated: row.truncated === true,
+  };
+}
+
+/**
+ * Applies every change in one write and answers with the topic's id. With no
+ * `id` it makes a topic of yours from `name` and `kind`. A name another topic
+ * has is refused as `handler_failed: NameTaken`.
+ */
+export async function saveTopic(input: TopicSaveInput): Promise<number> {
+  const payload: { [key: string]: NativeSdkJson } = {};
   if (input.id !== undefined) {
     payload.id = input.id;
   }
-  if (input.kind === "profile") {
-    payload.fact = input.fact;
-  } else if (input.kind === "fact") {
-    payload.fact = input.fact;
-    payload.subject = input.subject;
-  } else {
-    payload.event = input.event;
-    payload.occurredAt = input.occurredAt ?? "";
+  if (input.name !== undefined) {
+    payload.name = input.name;
   }
-  const response = asRecord(await invoke("memory.save", payload));
+  if (input.kind !== undefined) {
+    payload.kind = input.kind;
+  }
+  if (input.otherNames !== undefined) {
+    payload.otherNames = input.otherNames;
+  }
+  if (input.pinned !== undefined) {
+    payload.pinned = input.pinned;
+  }
+  if (input.hidden !== undefined) {
+    payload.hidden = input.hidden;
+  }
+  if (input.note !== undefined) {
+    payload.note = input.note;
+  }
+  if (input.lineEdits !== undefined) {
+    payload.lineEdits = input.lineEdits.map((edit) => ({
+      id: edit.id,
+      text: edit.text,
+    }));
+  }
+  if (input.hideLines !== undefined) {
+    payload.hideLines = input.hideLines;
+  }
+  if (input.showLines !== undefined) {
+    payload.showLines = input.showLines;
+  }
+  if (input.pinLines !== undefined) {
+    payload.pinLines = input.pinLines;
+  }
+  if (input.unpinLines !== undefined) {
+    payload.unpinLines = input.unpinLines;
+  }
+  if (input.addLines !== undefined) {
+    payload.addLines = input.addLines;
+  }
+  const response = asRecord(await invoke("memory.topicSave", payload));
   return asNumber(response.id);
 }
 
-export async function deleteMemory(
-  kind: MemoryKind,
-  id: number
-): Promise<void> {
-  await invoke("memory.delete", { id, kind });
+/** Folds `from` into `into` and deletes `from`. Answers with `into`'s id. */
+export async function mergeTopics(into: number, from: number): Promise<number> {
+  const response = asRecord(await invoke("memory.topicMerge", { from, into }));
+  return asNumber(response.id);
+}
+
+/**
+ * Deletes a topic you made, or hides a topic Dream made so it is not made
+ * again. Answers `deleted: true` for the first and `false` for the second.
+ */
+export async function deleteTopic(id: number): Promise<{ deleted: boolean }> {
+  const response = asRecord(await invoke("memory.topicDelete", { id }));
+  return { deleted: asBoolean(response.deleted) };
 }
 
 function asJsonArray(value: NativeSdkJson | undefined): NativeSdkJson[] {
@@ -748,66 +977,26 @@ function asJsonArray(value: NativeSdkJson | undefined): NativeSdkJson[] {
   return value;
 }
 
-function memorySourceFrom(row: { [key: string]: NativeSdkJson }): {
-  id: number;
-  pinned: boolean;
-  sourceId: number;
-  sourceType: string;
-  updatedAt: string;
-} {
-  return {
-    id: asNumber(row.id),
-    pinned: asBoolean(row.pinned),
-    sourceId: asNumber(row.sourceId),
-    sourceType: asString(row.sourceType),
-    updatedAt: asString(row.updatedAt),
-  };
-}
-
-function profileMemoryFrom(item: NativeSdkJson): ProfileMemory {
-  const row = asRecord(item);
-  return {
-    ...memorySourceFrom(row),
-    fact: asString(row.fact),
-  };
-}
-
-function factMemoryFrom(item: NativeSdkJson): FactMemory {
-  const row = asRecord(item);
-  return {
-    ...memorySourceFrom(row),
-    fact: asString(row.fact),
-    subject: asString(row.subject),
-  };
-}
-
-function eventMemoryFrom(item: NativeSdkJson): EventMemory {
-  const row = asRecord(item);
-  return {
-    ...memorySourceFrom(row),
-    event: asString(row.event),
-    occurredAt: asString(row.occurredAt),
-    sourceTitle: asString(row.sourceTitle),
-  };
-}
-
 function memorySearchHitFrom(item: NativeSdkJson): MemorySearchHit {
   const row = asRecord(item);
   return {
-    event: asString(row.event),
     excerpt: asString(row.excerpt),
-    fact: asString(row.fact),
-    id: asNumber(row.id),
-    kind: asMemoryKind(row.kind),
-    occurredAt: asString(row.occurredAt),
-    sourceTitle: asString(row.sourceTitle),
-    subject: asString(row.subject),
-    updatedAt: asString(row.updatedAt),
+    lastMentionedOn: asStringOrNull(row.lastMentionedOn),
+    matched: asMemorySearchMatch(row.matched),
+    name: asString(row.name),
+    topicId: asNumber(row.topicId),
   };
 }
 
-function asMemoryKind(value: NativeSdkJson | undefined): MemoryKind {
-  if (value === "event" || value === "fact" || value === "profile") {
+function asMemorySearchMatch(
+  value: NativeSdkJson | undefined
+): MemorySearchMatch {
+  if (
+    value === "line" ||
+    value === "name" ||
+    value === "note" ||
+    value === "otherName"
+  ) {
     return value;
   }
   throw new Error("Unexpected bridge response.");

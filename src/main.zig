@@ -70,10 +70,12 @@ const command_names = [_][]const u8{
     "embeddings.pending",
     "dream.start",
     "dream.status",
-    "memory.list",
     "memory.search",
-    "memory.save",
-    "memory.delete",
+    "memory.topics",
+    "memory.topic",
+    "memory.topicSave",
+    "memory.topicMerge",
+    "memory.topicDelete",
     "features.get",
     "window.drag",
     "window.alignTitlebar",
@@ -121,7 +123,7 @@ const command_names = [_][]const u8{
     "dictation.downloadModel",
     "journal.tidy",
 };
-const async_handler_count = 15;
+const async_handler_count = 14;
 
 fn navigationOrigins(dev_mode: bool) []const []const u8 {
     if (dev_mode) return &navigation_origins_dev;
@@ -523,6 +525,7 @@ const App = struct {
             syncMemoryFeatureMode(self) catch |err| {
                 std.log.err("memory feature transition failed: {s}", .{@errorName(err)});
             };
+            moveOldMemories(self);
             memory_mode_ready = self.memory_mode_ready;
         }
         self.memory_mode_ready = memory_mode_ready;
@@ -675,9 +678,12 @@ const App = struct {
             .{ .name = "data.deleteAll", .context = self, .invoke_fn = handleDataDeleteAll },
             .{ .name = "embeddings.pending", .context = self, .invoke_fn = handleEmbeddingsPending },
             .{ .name = "dream.status", .context = self, .invoke_fn = handleDreamStatus },
-            .{ .name = "memory.list", .context = self, .invoke_fn = handleMemoryList },
             .{ .name = "memory.search", .context = self, .invoke_fn = handleMemorySearch },
-            .{ .name = "memory.delete", .context = self, .invoke_fn = handleMemoryDelete },
+            .{ .name = "memory.topics", .context = self, .invoke_fn = handleMemoryTopics },
+            .{ .name = "memory.topic", .context = self, .invoke_fn = handleMemoryTopic },
+            .{ .name = "memory.topicSave", .context = self, .invoke_fn = handleMemoryTopicSave },
+            .{ .name = "memory.topicMerge", .context = self, .invoke_fn = handleMemoryTopicMerge },
+            .{ .name = "memory.topicDelete", .context = self, .invoke_fn = handleMemoryTopicDelete },
             .{ .name = "features.get", .context = self, .invoke_fn = handleFeaturesGet },
             .{ .name = "window.drag", .context = self, .invoke_fn = handleWindowDrag },
             .{ .name = "window.alignTitlebar", .context = self, .invoke_fn = handleAlignTitlebar },
@@ -718,7 +724,6 @@ const App = struct {
             .{ .name = "embeddings.status", .context = self, .invoke_fn = handleEmbeddingsStatus },
             .{ .name = "embeddings.generate", .context = self, .invoke_fn = handleEmbeddingsGenerate },
             .{ .name = "dream.start", .context = self, .invoke_fn = handleDreamStart },
-            .{ .name = "memory.save", .context = self, .invoke_fn = handleMemorySave },
             .{ .name = "lock.unlockTouchId", .context = self, .invoke_fn = handleUnlockTouchId },
             .{ .name = "lock.setPassword", .context = self, .invoke_fn = handleLockSetPassword },
             .{ .name = "lock.disable", .context = self, .invoke_fn = handleLockDisable },
@@ -801,6 +806,8 @@ fn sessionLock(self: *App) void {
     if (!self.lock.lockSession()) return;
     touchid.resetContext();
     self.vault.lockMemory();
+    // The topic names Dream matches against are plain text in memory.
+    self.store.clearTopicNames();
     wipeRecoveryCandidate(self);
     if (self.agent.started) agent_server.setAvailable(&self.agent, false);
     self.eve.stop();
@@ -1552,9 +1559,28 @@ fn startEveSidecarAfterUnlock(self: *App) void {
         self.eve.setUnavailable("Chat is unavailable because Sage could not reset old memory sessions.");
         return;
     };
+    moveOldMemories(self);
     if (self.agent.started) agent_server.setAvailable(&self.agent, true);
     syncEveWorldKey(self);
     self.eve.startNow();
+}
+
+/// Move the facts and events a person kept into Your notes, once, as
+/// `Store.moveMemoriesIntoNotes` says. It runs on the loop thread after the
+/// memory mode is settled, only in a memory build, and only while the journal is
+/// unlocked and not securing, because it reads and writes encrypted rows. A
+/// failure is logged and tried again at the next unlock or launch, and the old
+/// rows stay until a run finishes.
+fn moveOldMemories(self: *App) void {
+    if (!build_options.memory_enabled) return;
+    if (!self.lock.unlocked or isSecuring(self) or !self.memory_mode_ready) return;
+    const moved = self.store.moveMemoriesIntoNotes() catch |err| {
+        std.log.err("moving old memories into notes failed: {s}", .{@errorName(err)});
+        return;
+    };
+    if (moved.notes > 0 or moved.deleted > 0) {
+        std.log.info("moved {d} lines into {d} notes and deleted {d} old memories", .{ moved.lines, moved.notes, moved.deleted });
+    }
 }
 
 /// The host would check for updates at launch, while the lock screen asks for
@@ -1588,10 +1614,9 @@ fn startEveSidecar(self: *App) void {
 }
 
 fn handleEmbeddingsPending(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
-    _ = invocation;
     const self: *App = @ptrCast(@alignCast(context));
     try requireReady(self);
-    return self.store.listPendingEmbeddings(output);
+    return self.store.listPendingEmbeddings(invocation.request.payload, output);
 }
 
 fn handleDreamStatus(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
@@ -1601,7 +1626,7 @@ fn handleDreamStatus(context: *anyopaque, invocation: native_sdk.bridge.Invocati
     const last = self.store.lastDreamedAt() catch null;
     defer if (last) |text| self.store.allocator.free(text);
     // The same rows dream.start works through, so the dot matches what a Dream would do.
-    const pending = self.store.countPendingDream() catch 0;
+    const pending = self.store.countPendingDream(build_options.memory_enabled) catch 0;
     return self.dream_runner.writeStatus(if (last) |text| text else "", pending, output);
 }
 
@@ -1619,14 +1644,6 @@ fn requireMemoriesEnabled() !void {
     if (!build_options.memory_enabled) return error.MemoryUnavailable;
 }
 
-fn handleMemoryList(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
-    _ = invocation;
-    const self: *App = @ptrCast(@alignCast(context));
-    try requireReady(self);
-    try requireMemoriesEnabled();
-    return self.store.listMemories(output);
-}
-
 fn handleMemorySearch(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
     const self: *App = @ptrCast(@alignCast(context));
     try requireReady(self);
@@ -1634,19 +1651,46 @@ fn handleMemorySearch(context: *anyopaque, invocation: native_sdk.bridge.Invocat
     return self.store.memorySearch(invocation.request.payload, output);
 }
 
-fn handleMemoryDelete(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
+/// `memory.topics`: every topic, hidden ones too, as
+/// `{ topics: [{ id, kind, name, otherNames, pinned, hidden, origin,
+/// sourceCount, lastMentionedOn, hasPage, firstLine }], truncated }`.
+fn handleMemoryTopics(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
+    _ = invocation;
     const self: *App = @ptrCast(@alignCast(context));
     try requireReady(self);
     try requireMemoriesEnabled();
-    var kind_buf: [32]u8 = undefined;
-    var used: usize = 0;
-    const kind_name = journal.jsonString(invocation.request.payload, "kind", &kind_buf, &used) orelse return error.InvalidRequest;
-    const kind = journal.MemoryKind.parse(kind_name) orelse return error.InvalidRequest;
-    const id = journal.jsonI64(invocation.request.payload, "id") orelse return error.InvalidRequest;
-    try self.store.deleteMemory(kind, id);
-    var writer = std.Io.Writer.fixed(output);
-    try writer.writeAll("{\"ok\":true}");
-    return writer.buffered();
+    return self.store.topicsList(output);
+}
+
+/// `memory.topic`: one topic, or About you for id 0, with its lines, sources,
+/// note, and page text.
+fn handleMemoryTopic(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
+    const self: *App = @ptrCast(@alignCast(context));
+    try requireReady(self);
+    try requireMemoriesEnabled();
+    return self.store.topicDetail(invocation.request.payload, output);
+}
+
+/// `memory.topicSave`: every change in the payload in one write.
+fn handleMemoryTopicSave(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
+    const self: *App = @ptrCast(@alignCast(context));
+    try requireReady(self);
+    try requireMemoriesEnabled();
+    return self.store.topicSave(invocation.request.payload, output);
+}
+
+fn handleMemoryTopicMerge(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
+    const self: *App = @ptrCast(@alignCast(context));
+    try requireReady(self);
+    try requireMemoriesEnabled();
+    return self.store.topicMerge(invocation.request.payload, output);
+}
+
+fn handleMemoryTopicDelete(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
+    const self: *App = @ptrCast(@alignCast(context));
+    try requireReady(self);
+    try requireMemoriesEnabled();
+    return self.store.topicDelete(invocation.request.payload, output);
 }
 
 // --- lock ---
@@ -2216,6 +2260,12 @@ fn finishEncryptionDisable(self: *App) !void {
 const status_timeout_ms = ollama.status_timeout_ms;
 /// Model load plus inference on a long entry can legitimately take a while.
 const generate_timeout_ms = 120_000;
+/// A recall waits this long for its query to be embedded. Chat holds the turn
+/// until the recall answers, so a slow embedding costs the turn its sources and
+/// no more.
+const recall_embed_timeout_ms = 10_000;
+/// An entry's chunks go to Ollama this many at a time.
+const embed_chunks_per_call = 32;
 /// Tidy can wait behind a Dream request for the same model, then generate.
 const tidy_timeout_ms = 180_000;
 
@@ -2258,19 +2308,17 @@ const EmbedJob = struct {
     err: ?anyerror = null,
     /// Snapshot of `Store.data_generation` when the job started.
     generation: u64 = 0,
-    memory_id: i64 = 0,
-    memory_kind: journal.MemoryKind = .fact,
-    memory_occurred_at: []u8 = &.{},
-    memory_subject: []u8 = &.{},
-    memory_text: []u8 = &.{},
     chat_id: i64 = 0,
+    /// A `generate_summary` job's summary: when it was written, so the write
+    /// can tell that Dream has not replaced it since.
+    summarized_at: []u8 = &.{},
     /// The chat messages a `generate_chat` job embeds, read on the loop thread.
     chat_batch: journal.ChatIndexBatch = .{},
     /// A `tidy` job's text and its cleaned reply.
     tidy_text: []u8 = &.{},
     tidy_result: []u8 = &.{},
 
-    const Kind = enum { status, generate, generate_chat, models, start, delete, memory_save, setup_status, tidy };
+    const Kind = enum { status, generate, generate_chat, generate_summary, models, start, delete, setup_status, tidy };
 };
 
 fn handleEmbeddingsStatus(context: *anyopaque, invocation: native_sdk.bridge.Invocation, responder: native_sdk.bridge.AsyncResponder) anyerror!void {
@@ -2292,6 +2340,17 @@ fn handleEmbeddingsGenerate(context: *anyopaque, invocation: native_sdk.bridge.I
     }
     if (isSecuring(self)) {
         respondFail(responder, invocation.request.id, "Sage is securing your journal.");
+        return;
+    }
+    if (journal.jsonHas(invocation.request.payload, "summaryId")) {
+        startGenerateSummaryJob(self, invocation, responder) catch |err| {
+            const message = switch (err) {
+                error.InvalidRequest => "Missing entry id.",
+                error.NotFound => "Summary not found.",
+                else => "Could not start embedding.",
+            };
+            respondFail(responder, invocation.request.id, message);
+        };
         return;
     }
     if (journal.jsonHas(invocation.request.payload, "chatId")) {
@@ -2450,104 +2509,6 @@ fn handleDreamStart(context: *anyopaque, invocation: native_sdk.bridge.Invocatio
     };
 }
 
-fn handleMemorySave(context: *anyopaque, invocation: native_sdk.bridge.Invocation, responder: native_sdk.bridge.AsyncResponder) anyerror!void {
-    const self: *App = @ptrCast(@alignCast(context));
-    if (!self.lock.unlocked) {
-        respondFail(responder, invocation.request.id, "Sage is locked.");
-        return;
-    }
-    if (isSecuring(self)) {
-        respondFail(responder, invocation.request.id, "Sage is securing your journal.");
-        return;
-    }
-    if (!build_options.memory_enabled) {
-        respondFail(responder, invocation.request.id, "Memories are unavailable.");
-        return;
-    }
-    startMemorySave(self, invocation, responder) catch |err| {
-        const message = switch (err) {
-            error.InvalidRequest => "Missing memory fields.",
-            error.InvalidEmbedding => "Missing memory fields.",
-            error.NotFound => "Memory not found.",
-            else => "Could not save the memory.",
-        };
-        respondFail(responder, invocation.request.id, message);
-    };
-}
-
-fn startMemorySave(
-    self: *App,
-    invocation: native_sdk.bridge.Invocation,
-    responder: native_sdk.bridge.AsyncResponder,
-) !void {
-    var string_buf: [32768]u8 = undefined;
-    var used: usize = 0;
-    const kind_name = journal.jsonString(invocation.request.payload, "kind", &string_buf, &used) orelse return error.InvalidRequest;
-    const kind = journal.MemoryKind.parse(kind_name) orelse return error.InvalidRequest;
-    const id = journal.jsonI64(invocation.request.payload, "id");
-
-    if (kind == .profile) {
-        const fact = journal.jsonString(invocation.request.payload, "fact", &string_buf, &used) orelse return error.InvalidRequest;
-        const saved_id = try self.store.saveMemory(.{
-            .fact = fact,
-            .id = id,
-            .kind = .profile,
-            .model_name = "user",
-        });
-        var buffer: [64]u8 = undefined;
-        var writer = std.Io.Writer.fixed(&buffer);
-        try writer.writeAll("{\"id\":");
-        try writer.print("{d}", .{saved_id});
-        try writer.writeByte('}');
-        try responder.success(invocation.request.id, writer.buffered());
-        return;
-    }
-
-    const services = self.services orelse return error.RuntimeUnavailable;
-    const allocator = self.store.allocator;
-    const text_field: []const u8 = if (kind == .fact) "fact" else "event";
-    const text = journal.jsonString(invocation.request.payload, text_field, &string_buf, &used) orelse return error.InvalidRequest;
-    if (std.mem.trim(u8, text, " \t\r\n").len == 0) return error.InvalidRequest;
-    const subject = if (kind == .fact)
-        journal.jsonString(invocation.request.payload, "subject", &string_buf, &used) orelse return error.InvalidRequest
-    else
-        "";
-    if (kind == .fact and std.mem.trim(u8, subject, " \t\r\n").len == 0) return error.InvalidRequest;
-    const occurred_at = if (kind == .event)
-        journal.jsonString(invocation.request.payload, "occurredAt", &string_buf, &used) orelse ""
-    else
-        "";
-
-    const owned_text = try allocator.dupe(u8, text);
-    const chunks = try allocator.alloc([]const u8, 1);
-    var chunks_owned = true;
-    defer if (chunks_owned) {
-        allocator.free(owned_text);
-        allocator.free(chunks);
-    };
-    chunks[0] = owned_text;
-
-    const job = try allocator.create(EmbedJob);
-    errdefer allocator.destroy(job);
-    job.* = .{
-        .kind = .memory_save,
-        .responder = responder,
-        .request_id = try allocator.dupe(u8, invocation.request.id),
-        .chunks = chunks,
-        .generation = self.store.data_generation,
-        .memory_id = id orelse 0,
-        .memory_kind = kind,
-        .memory_occurred_at = try allocator.dupe(u8, occurred_at),
-        .memory_subject = try allocator.dupe(u8, subject),
-    };
-    errdefer allocator.free(job.request_id);
-    errdefer allocator.free(job.memory_occurred_at);
-    errdefer allocator.free(job.memory_subject);
-    const thread = try std.Thread.spawn(.{}, runGenerateJob, .{ self.io, allocator, self.embed_queue, services, job, self.models });
-    thread.detach();
-    chunks_owned = false;
-}
-
 fn respondFail(responder: native_sdk.bridge.AsyncResponder, id: []const u8, message: []const u8) void {
     responder.fail(id, .handler_failed, message) catch {};
 }
@@ -2673,6 +2634,47 @@ fn startGenerateJob(self: *App, invocation: native_sdk.bridge.Invocation, respon
     chunks_owned = false;
 }
 
+/// Embed an entry's stored summary again, with no summary model: the text
+/// stays and only the vector changes. This is for a summary whose vector was
+/// made by an older recipe (`journal.summary_embed_version`). The answer's
+/// `updated` is false when there was nothing to do, or when Dream wrote a
+/// newer summary while this one was being embedded.
+fn startGenerateSummaryJob(self: *App, invocation: native_sdk.bridge.Invocation, responder: native_sdk.bridge.AsyncResponder) !void {
+    const services = self.services orelse return error.RuntimeUnavailable;
+    const allocator = self.store.allocator;
+    const id = journal.jsonI64(invocation.request.payload, "summaryId") orelse return error.InvalidRequest;
+
+    // Reading and decrypting the summary keeps the database on the loop
+    // thread; only the Ollama round-trip moves to a worker.
+    const stored = (try self.store.summaryToReembed(id)) orelse {
+        try responder.success(invocation.request.id, "{\"chunks\":0,\"dimensions\":0,\"model\":\"\",\"updated\":false}");
+        return;
+    };
+    var stored_owned = true;
+    defer if (stored_owned) stored.deinit(allocator);
+
+    const chunks = try allocator.alloc([]const u8, 1);
+    errdefer allocator.free(chunks);
+    chunks[0] = stored.text;
+
+    const job = try allocator.create(EmbedJob);
+    errdefer allocator.destroy(job);
+    job.* = .{
+        .kind = .generate_summary,
+        .responder = responder,
+        .request_id = try allocator.dupe(u8, invocation.request.id),
+        .entry_id = id,
+        .chunks = chunks,
+        .summarized_at = stored.summarized_at,
+        .generation = self.store.data_generation,
+    };
+    errdefer allocator.free(job.request_id);
+    const thread = try std.Thread.spawn(.{}, runGenerateJob, .{ self.io, allocator, self.embed_queue, services, job, self.models });
+    thread.detach();
+    // The job owns the text and the time now.
+    stored_owned = false;
+}
+
 /// Index the next chat messages that have no row, up to one batch. The
 /// answer's `more` asks the caller to call again: the chat has more messages
 /// to index, or it was saved while this batch was being embedded.
@@ -2725,19 +2727,21 @@ fn runGenerateJob(io: std.Io, allocator: std.mem.Allocator, queue: *EmbedQueue, 
     var abort: ollama.Abort = .{ .io = io };
     const watchdog = ollama.startWatchdog(&abort, generate_timeout_ms);
     const status = ollama.checkStatus(io, allocator, &abort, models);
+    ollama.finishWatchdog(&abort, watchdog);
     if (!status.running) {
         job.err = error.OllamaNotRunning;
     } else if (!status.model_pulled or status.model_name.len == 0) {
         job.err = error.ModelNotPulled;
     } else {
         job.model_name = status.model_name;
-        if (ollama.embed(io, allocator, job.chunks, job.model_name, &abort)) |vectors| {
+        // A long entry has many chunks, so they go out a batch at a time,
+        // each under its own time limit.
+        if (ollama.embedInBatches(io, allocator, job.chunks, job.model_name, .document, embed_chunks_per_call, generate_timeout_ms)) |vectors| {
             job.vectors = vectors;
         } else |err| {
             job.err = err;
         }
     }
-    ollama.finishWatchdog(&abort, watchdog);
     queue.push(io, job);
     services.wake() catch {};
 }
@@ -2765,7 +2769,7 @@ fn runGenerateChatJob(io: std.Io, allocator: std.mem.Allocator, queue: *EmbedQue
         return;
     };
     defer allocator.free(texts);
-    job.vectors = ollama.embedInBatches(io, allocator, texts, job.model_name, journal.chat_index_batch_messages, generate_timeout_ms) catch |err| {
+    job.vectors = ollama.embedInBatches(io, allocator, texts, job.model_name, .document, journal.chat_index_batch_messages, generate_timeout_ms) catch |err| {
         job.err = err;
         return;
     };
@@ -2896,9 +2900,7 @@ fn completeEmbedJob(self: *App, job: *EmbedJob) void {
         if (job.vectors.len > 0) allocator.free(job.vectors);
         if (job.model_name.len > 0) allocator.free(job.model_name);
         if (job.delete_name.len > 0) allocator.free(job.delete_name);
-        if (job.memory_occurred_at.len > 0) allocator.free(job.memory_occurred_at);
-        if (job.memory_subject.len > 0) allocator.free(job.memory_subject);
-        if (job.memory_text.len > 0) allocator.free(job.memory_text);
+        if (job.summarized_at.len > 0) allocator.free(job.summarized_at);
         if (job.tidy_text.len > 0) allocator.free(job.tidy_text);
         if (job.tidy_result.len > 0) allocator.free(job.tidy_result);
         job.chat_batch.deinit(allocator);
@@ -2953,6 +2955,37 @@ fn completeEmbedJob(self: *App, job: *EmbedJob) void {
             writer.writeAll(",\"model\":") catch return;
             writeJsonStringToWriter(&writer, job.model_name) catch return;
             writer.writeAll("}") catch return;
+            job.responder.success(job.request_id, writer.buffered()) catch {};
+        },
+        .generate_summary => {
+            if (job.err) |err| {
+                var pulled_buf: [256]u8 = undefined;
+                const message = switch (err) {
+                    error.OllamaNotRunning => "Local AI is not running.",
+                    error.ModelNotPulled => ollama.embedNotPulledMessage(&pulled_buf, self.models.embed),
+                    error.OllamaTimeout => "Local AI did not answer in time.",
+                    else => "Embedding failed.",
+                };
+                respondFail(job.responder, job.request_id, message);
+                return;
+            }
+            if (job.generation != self.store.data_generation) {
+                respondFail(job.responder, job.request_id, "Journal data was deleted.");
+                return;
+            }
+            if (job.vectors.len != 1) {
+                respondFail(job.responder, job.request_id, "Embedding failed.");
+                return;
+            }
+            const updated = self.store.updateSummaryEmbedding(job.entry_id, job.summarized_at, job.vectors[0], job.model_name) catch {
+                respondFail(job.responder, job.request_id, "Could not store the embeddings.");
+                return;
+            };
+            var buffer: [256]u8 = undefined;
+            var writer = std.Io.Writer.fixed(&buffer);
+            writer.print("{{\"chunks\":1,\"dimensions\":{d},\"model\":", .{job.vectors[0].len}) catch return;
+            writeJsonStringToWriter(&writer, job.model_name) catch return;
+            writer.print(",\"updated\":{}}}", .{updated}) catch return;
             job.responder.success(job.request_id, writer.buffered()) catch {};
         },
         .generate_chat => {
@@ -3036,55 +3069,6 @@ fn completeEmbedJob(self: *App, job: *EmbedJob) void {
             }
             job.responder.success(job.request_id, "{\"ok\":true}") catch {};
         },
-        .memory_save => {
-            if (!build_options.memory_enabled) {
-                respondFail(job.responder, job.request_id, "Memories are unavailable.");
-                return;
-            }
-            if (job.err) |err| {
-                var pulled_buf: [256]u8 = undefined;
-                const message = switch (err) {
-                    error.OllamaNotRunning => "Local AI is not running.",
-                    error.ModelNotPulled => ollama.embedNotPulledMessage(&pulled_buf, self.models.embed),
-                    error.OllamaTimeout => "Local AI did not answer in time.",
-                    else => "Embedding failed.",
-                };
-                respondFail(job.responder, job.request_id, message);
-                return;
-            }
-            if (job.generation != self.store.data_generation) {
-                respondFail(job.responder, job.request_id, "Journal data was deleted.");
-                return;
-            }
-            if (job.vectors.len != 1 or job.chunks.len != 1) {
-                respondFail(job.responder, job.request_id, "Embedding failed.");
-                return;
-            }
-            const saved_id = self.store.saveMemory(.{
-                .embedding = job.vectors[0],
-                .event = if (job.memory_kind == .event) job.chunks[0] else "",
-                .fact = if (job.memory_kind == .fact) job.chunks[0] else "",
-                .id = if (job.memory_id == 0) null else job.memory_id,
-                .kind = job.memory_kind,
-                .model_name = job.model_name,
-                .occurred_at = job.memory_occurred_at,
-                .subject = job.memory_subject,
-            }) catch |err| {
-                const message = switch (err) {
-                    error.NotFound => "Memory not found.",
-                    error.InvalidRequest, error.InvalidEmbedding => "Missing memory fields.",
-                    else => "Could not save the memory.",
-                };
-                respondFail(job.responder, job.request_id, message);
-                return;
-            };
-            var buffer: [64]u8 = undefined;
-            var writer = std.Io.Writer.fixed(&buffer);
-            writer.writeAll("{\"id\":") catch return;
-            writer.print("{d}", .{saved_id}) catch return;
-            writer.writeByte('}') catch return;
-            job.responder.success(job.request_id, writer.buffered()) catch {};
-        },
     }
 }
 
@@ -3125,28 +3109,30 @@ fn completeAgentJob(self: *App, job: *agent_server.Job) void {
                 agent_server.replyJson(io, job.stream, 404, "Not Found", "{\"error\":\"not_found\"}");
                 return;
             }
-            if (job.err) |_| {
-                agent_server.replyJson(io, job.stream, 503, "Service Unavailable", "{\"error\":\"embed_failed\"}");
-                return;
-            }
-            if (job.vectors.len == 0) {
-                const empty = switch (job.target) {
-                    .journal => "{\"entries\":[]}",
-                    .chats => "{\"hits\":[]}",
-                    .facts, .events => "{\"results\":[]}",
-                };
-                agent_server.replyJson(io, job.stream, 200, "OK", empty);
-                return;
-            }
+            // A search of entries or chats that could not embed its query
+            // still answers, by the words of the query alone, and says so.
+            const vector: ?[]const f32 = if (job.err == null and job.vectors.len > 0) job.vectors[0] else null;
             var body = std.Io.Writer.Allocating.init(allocator);
             defer body.deinit();
-            const search = switch (job.target) {
-                .journal => self.store.semanticSearchSummaries(job.vectors[0], job.range, job.limit, &body.writer),
-                .chats => self.store.semanticSearchChats(job.vectors[0], job.chat_range, job.exclude, job.limit, &body.writer),
-                .facts => self.store.semanticSearchFacts(job.vectors[0], job.limit, &body.writer),
-                .events => self.store.semanticSearchEvents(job.vectors[0], job.limit, &body.writer),
+            const found = switch (job.target) {
+                .journal => self.store.searchEntries(.{
+                    .text = job.query,
+                    .vector = vector,
+                    .range = job.range,
+                    .limit = job.limit,
+                }, &body.writer),
+                .chats => self.store.searchChats(.{
+                    .text = job.query,
+                    .vector = vector,
+                    .range = job.chat_range,
+                    .exclude = job.exclude,
+                    .limit = job.limit,
+                }, &body.writer),
+                // A topic is found by its name when the query could not be
+                // embedded, and the answer says so.
+                .topics => self.store.searchTopics(job.query, vector, job.limit, &body.writer),
             };
-            search catch {
+            found catch {
                 agent_server.replyJson(io, job.stream, 500, "Internal Server Error", "{\"error\":\"internal\"}");
                 return;
             };
@@ -3234,7 +3220,7 @@ fn completeAgentJob(self: *App, job: *agent_server.Job) void {
             };
             agent_server.replyJson(io, job.stream, 200, "OK", body.written());
         },
-        .memory_profile => {
+        .memory_about => {
             defer agent_server.closeJob(allocator, io, job);
             if (journalAccessBlocked(self)) {
                 agent_server.replyLocked(io, job.stream);
@@ -3246,11 +3232,64 @@ fn completeAgentJob(self: *App, job: *agent_server.Job) void {
             }
             var body = std.Io.Writer.Allocating.init(allocator);
             defer body.deinit();
-            self.store.listProfile(journal.profile_recall_limit, &body.writer) catch {
+            self.store.writeAboutJson(&body.writer) catch {
                 agent_server.replyJson(io, job.stream, 500, "Internal Server Error", "{\"error\":\"internal\"}");
                 return;
             };
             agent_server.replyJson(io, job.stream, 200, "OK", body.written());
+        },
+        .memory_recall => {
+            if (journalAccessBlocked(self)) {
+                agent_server.replyLocked(io, job.stream);
+                agent_server.closeJob(allocator, io, job);
+                return;
+            }
+            if (!build_options.memory_enabled) {
+                agent_server.replyJson(io, job.stream, 404, "Not Found", "{\"error\":\"not_found\"}");
+                agent_server.closeJob(allocator, io, job);
+                return;
+            }
+            const request = job.recall orelse {
+                agent_server.replyJson(io, job.stream, 500, "Internal Server Error", "{\"error\":\"internal\"}");
+                agent_server.closeJob(allocator, io, job);
+                return;
+            };
+            const needs_sources = self.store.recallNeedsSources(request) catch {
+                agent_server.replyJson(io, job.stream, 500, "Internal Server Error", "{\"error\":\"internal\"}");
+                agent_server.closeJob(allocator, io, job);
+                return;
+            };
+            if (!needs_sources) {
+                finishRecall(self, job, .skipped);
+                return;
+            }
+            // The newest message is embedded like the query of a search of entries.
+            // The worker hands the job back as `memory_recall_ready`.
+            job.query = allocator.dupe(u8, request.query()) catch {
+                agent_server.replyJson(io, job.stream, 500, "Internal Server Error", "{\"error\":\"internal\"}");
+                agent_server.closeJob(allocator, io, job);
+                return;
+            };
+            startSearchEmbed(self, job);
+        },
+        .memory_recall_ready => {
+            if (journalAccessBlocked(self)) {
+                agent_server.replyLocked(io, job.stream);
+                agent_server.closeJob(allocator, io, job);
+                return;
+            }
+            if (!build_options.memory_enabled) {
+                agent_server.replyJson(io, job.stream, 404, "Not Found", "{\"error\":\"not_found\"}");
+                agent_server.closeJob(allocator, io, job);
+                return;
+            }
+            // A query that could not be embedded is not an error. The answer has
+            // no sources and says so.
+            const sources: journal.RecallSources = if (job.err == null and job.vectors.len > 0)
+                .{ .vector = job.vectors[0] }
+            else
+                .failed;
+            finishRecall(self, job, sources);
         },
         .agent_instructions => {
             defer agent_server.closeJob(allocator, io, job);
@@ -3269,6 +3308,25 @@ fn completeAgentJob(self: *App, job: *agent_server.Job) void {
     }
 }
 
+/// Answer a recall request and close its job. `sources` says whether the newest
+/// message needed a search of sources, and how its query went.
+fn finishRecall(self: *App, job: *agent_server.Job, sources: journal.RecallSources) void {
+    const allocator = self.store.allocator;
+    const io = self.agent.io;
+    defer agent_server.closeJob(allocator, io, job);
+    const request = job.recall orelse {
+        agent_server.replyJson(io, job.stream, 500, "Internal Server Error", "{\"error\":\"internal\"}");
+        return;
+    };
+    var body = std.Io.Writer.Allocating.init(allocator);
+    defer body.deinit();
+    self.store.recall(request, job.range, job.chat_range, sources, &body.writer) catch {
+        agent_server.replyJson(io, job.stream, 500, "Internal Server Error", "{\"error\":\"internal\"}");
+        return;
+    };
+    agent_server.replyJson(io, job.stream, 200, "OK", body.written());
+}
+
 fn startSearchEmbed(self: *App, job: *agent_server.Job) void {
     const io = self.agent.io;
     const services = self.services orelse {
@@ -3284,6 +3342,12 @@ fn startSearchEmbed(self: *App, job: *agent_server.Job) void {
     thread.detach();
 }
 
+/// What an embedding worker hands its job back as: a recall goes on to its own
+/// answer, and a search to the search.
+fn embeddedKind(kind: agent_server.Job.Kind) agent_server.Job.Kind {
+    return if (kind == .memory_recall) .memory_recall_ready else .search_ready;
+}
+
 fn runSearchEmbed(
     io: std.Io,
     allocator: std.mem.Allocator,
@@ -3293,7 +3357,7 @@ fn runSearchEmbed(
     models: ollama.ModelPrefixes,
 ) void {
     var abort: ollama.Abort = .{ .io = io };
-    const watchdog = ollama.startWatchdog(&abort, generate_timeout_ms);
+    const watchdog = ollama.startWatchdog(&abort, if (job.kind == .memory_recall) recall_embed_timeout_ms else generate_timeout_ms);
     const status = ollama.checkStatus(io, allocator, &abort, models);
     if (!status.running) {
         job.err = error.OllamaNotRunning;
@@ -3304,14 +3368,17 @@ fn runSearchEmbed(
     } else {
         job.model_name = status.model_name;
         const chunks = [_][]const u8{job.query};
-        if (ollama.embed(io, allocator, &chunks, job.model_name, &abort)) |vectors| {
+        // A search for entries, chats, or topics is a query, and the model reads
+        // it as one, and so is a recall's newest message. A topic's lines are
+        // stored as passages.
+        if (ollama.embed(io, allocator, &chunks, job.model_name, .query, &abort)) |vectors| {
             job.vectors = vectors;
         } else |err| {
             job.err = err;
         }
     }
     ollama.finishWatchdog(&abort, watchdog);
-    job.kind = .search_ready;
+    job.kind = embeddedKind(job.kind);
     queue.push(job);
     services.wake() catch {};
 }
@@ -3888,6 +3955,9 @@ test {
     _ = @import("agent_server.zig");
     _ = @import("eve_sidecar.zig");
     _ = @import("dream.zig");
+    _ = @import("search.zig");
+    _ = @import("topics.zig");
+    _ = @import("recall.zig");
     _ = dictation_mod;
     _ = display_awake;
     _ = microphone;
@@ -4521,15 +4591,70 @@ test "features.get reports build mode and memory bridge reads are gated" {
     const expected = if (build_options.memory_enabled) "{\"memory\":true}" else "{\"memory\":false}";
     try std.testing.expectEqualStrings(expected, try handleFeaturesGet(@ptrCast(&rig.app), features, &output));
 
-    const memories = native_sdk.bridge.Invocation{
-        .request = .{ .id = "t-memory-list", .command = "memory.list", .payload = "{}" },
+    const search = native_sdk.bridge.Invocation{
+        .request = .{ .id = "t-memory-search", .command = "memory.search", .payload = "{\"query\":\"Priya\"}" },
         .source = .{},
     };
     if (build_options.memory_enabled) {
-        try std.testing.expect(std.mem.indexOf(u8, try handleMemoryList(@ptrCast(&rig.app), memories, &output), "\"profile\"") != null);
+        try std.testing.expectEqualStrings("{\"hits\":[]}", try handleMemorySearch(@ptrCast(&rig.app), search, &output));
     } else {
-        try std.testing.expectError(error.MemoryUnavailable, handleMemoryList(@ptrCast(&rig.app), memories, &output));
+        try std.testing.expectError(error.MemoryUnavailable, handleMemorySearch(@ptrCast(&rig.app), search, &output));
     }
+}
+
+test "memory.search refuses while Sage is locked" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    var output: [8192]u8 = undefined;
+    _ = try rig.app.lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
+    rig.app.lock.unlocked = false;
+    const search = native_sdk.bridge.Invocation{
+        .request = .{ .id = "t-memory-search-locked", .command = "memory.search", .payload = "{\"query\":\"Priya\"}" },
+        .source = .{},
+    };
+    try std.testing.expectError(error.Locked, handleMemorySearch(@ptrCast(&rig.app), search, &output));
+}
+
+// The old Memories screen read and wrote facts, events, and profile lines. The
+// topic commands replaced `memory.list`, `memory.save`, and `memory.delete`, and
+// `memory.search` now looks in topics.
+test "the old Memories screen's bridge commands are gone" {
+    const raw = try std.Io.Dir.cwd().readFileAlloc(
+        std.testing.io,
+        "app.json",
+        std.testing.allocator,
+        .limited(64 * 1024),
+    );
+    defer std.testing.allocator.free(raw);
+    const parsed = try std.json.parseFromSlice(
+        std.json.Value,
+        std.testing.allocator,
+        raw,
+        .{ .allocate = .alloc_always },
+    );
+    defer parsed.deinit();
+
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    _ = rig.app.bridge(false);
+
+    const removed = [_][]const u8{ "memory.list", "memory.save", "memory.delete" };
+    const commands = parsed.value.object.get("bridge").?.object.get("commands").?;
+    try std.testing.expect(commands == .array);
+    for (removed) |gone| {
+        for (commands.array.items) |command| {
+            try std.testing.expect(!std.mem.eql(u8, gone, command.object.get("name").?.string));
+        }
+        for (command_names) |name| try std.testing.expect(!std.mem.eql(u8, gone, name));
+        for (rig.app.handlers) |handler| try std.testing.expect(!std.mem.eql(u8, gone, handler.name));
+        for (rig.app.async_handlers) |handler| try std.testing.expect(!std.mem.eql(u8, gone, handler.name));
+    }
+    // The command that stays is listed, and has a handler.
+    var found = false;
+    for (rig.app.handlers) |handler| found = found or std.mem.eql(u8, handler.name, "memory.search");
+    try std.testing.expect(found);
 }
 
 test "memory mode startup transition is destructive only when disabling" {
@@ -4557,16 +4682,13 @@ test "memory mode startup transition is destructive only when disabling" {
         .params = &.{ .{ .integer = 44 }, .{ .text = "Old chat" }, .{ .text = "" } },
     }});
     try std.testing.expect(insert_old_chat == .ok);
-    _ = try rig.app.store.saveMemory(.{
-        .fact = "Old profile memory",
-        .kind = .profile,
-        .model_name = "user",
-    });
+    try std.testing.expect(rig.app.store.db.exec(&.{.{
+        .sql = "INSERT INTO semantic_fact (kind, subject, fact, source_type, source_id, model, pinned) VALUES ('profile', 'user', 'Old profile memory', 'user', 0, 'm', 1);",
+    }}) == .ok);
 
     try syncMemoryFeatureMode(&rig.app);
     try std.testing.expect(rig.app.memory_mode_ready);
-    var memories_out: [4096]u8 = undefined;
-    const memories = try rig.app.store.listMemories(&memories_out);
+    const old_facts = try rig.app.store.countDataRows("SELECT count(*) AS n FROM semantic_fact;");
     var chats_out: [4096]u8 = undefined;
     const chats = try rig.app.store.chatList(&chats_out);
     const workflow = try std.fmt.allocPrint(std.testing.allocator, "{s}/eve/.eve/.workflow-data", .{data_dir});
@@ -4577,11 +4699,11 @@ test "memory mode startup transition is destructive only when disabling" {
     };
 
     if (build_options.memory_enabled) {
-        try std.testing.expect(std.mem.indexOf(u8, memories, "Old profile memory") != null);
+        try std.testing.expectEqual(@as(i64, 1), old_facts);
         try std.testing.expect(std.mem.indexOf(u8, chats, "Old chat") != null);
         try std.testing.expect(workflow_exists);
     } else {
-        try std.testing.expect(std.mem.indexOf(u8, memories, "Old profile memory") == null);
+        try std.testing.expectEqual(@as(i64, 0), old_facts);
         try std.testing.expect(std.mem.indexOf(u8, chats, "Old chat") == null);
         try std.testing.expect(!workflow_exists);
     }
@@ -4952,7 +5074,7 @@ test "stale embed jobs do not write after deleteAllData" {
     };
     completeEmbedJob(&rig.app, stale_embed);
     try std.testing.expect(std.mem.indexOf(u8, rig.capture.body(), "Journal data was deleted.") != null);
-    try std.testing.expectEqualStrings("{\"ids\":[4],\"chatIds\":[]}", try rig.app.store.listPendingEmbeddings(&output));
+    try std.testing.expectEqualStrings("{\"ids\":[4],\"chatIds\":[],\"summaryIds\":[],\"moreEntries\":false,\"moreSummaries\":false}", try rig.app.store.listPendingEmbeddings("{}", &output));
 
     rig.capture = .{};
     const fresh_embed = try allocator.create(EmbedJob);
@@ -4976,7 +5098,7 @@ test "stale embed jobs do not write after deleteAllData" {
         .generation = rig.app.store.data_generation,
     };
     completeEmbedJob(&rig.app, fresh_embed);
-    try std.testing.expectEqualStrings("{\"ids\":[],\"chatIds\":[]}", try rig.app.store.listPendingEmbeddings(&output));
+    try std.testing.expectEqualStrings("{\"ids\":[],\"chatIds\":[],\"summaryIds\":[],\"moreEntries\":false,\"moreSummaries\":false}", try rig.app.store.listPendingEmbeddings("{}", &output));
 }
 
 test "journal.export refuses while locked" {
@@ -5703,6 +5825,121 @@ test "agent get_entry refuses while securing" {
     }
     try std.testing.expect(std.mem.indexOf(u8, response.items, "409") != null);
     try std.testing.expect(std.mem.indexOf(u8, response.items, "\"error\":\"locked\"") != null);
+}
+
+/// Runs `job` through `completeAgentJob` on a loopback connection and returns
+/// what the client read. The job's own stream is replaced. The caller frees
+/// the reply.
+fn agentReply(app: *App, job: agent_server.Job) ![]u8 {
+    const io = std.testing.io;
+    app.agent.io = io;
+    const bind = try std.Io.net.IpAddress.parseIp4("127.0.0.1", 0);
+    var listener = try std.Io.net.IpAddress.listen(&bind, io, .{ .reuse_address = true });
+    defer listener.deinit(io);
+    const port = listener.socket.address.getPort();
+    const client_addr = try std.Io.net.IpAddress.parseIp4("127.0.0.1", port);
+    const client = try std.Io.net.IpAddress.connect(&client_addr, io, .{ .mode = .stream, .protocol = .tcp });
+    defer client.close(io);
+    const server_stream = try listener.accept(io);
+
+    const owned = try std.testing.allocator.create(agent_server.Job);
+    owned.* = job;
+    owned.stream = server_stream;
+    completeAgentJob(app, owned);
+
+    var response: std.ArrayList(u8) = .empty;
+    errdefer response.deinit(std.testing.allocator);
+    var reader_buf: [256]u8 = undefined;
+    var dest: [256]u8 = undefined;
+    var reader = client.reader(io, &reader_buf);
+    while (true) {
+        const n = reader.interface.readSliceShort(&dest) catch break;
+        if (n == 0) break;
+        try response.appendSlice(std.testing.allocator, dest[0..n]);
+    }
+    return response.toOwnedSlice(std.testing.allocator);
+}
+
+test "a journal or chat search that could not embed its query answers by words and says so" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+
+    // Ollama is not running, so the query has no vector.
+    const entries = try agentReply(&rig.app, .{
+        .kind = .search_ready,
+        .stream = undefined,
+        .target = .journal,
+        .query = try std.testing.allocator.dupe(u8, "the crows"),
+        .err = error.OllamaNotRunning,
+    });
+    defer std.testing.allocator.free(entries);
+    try std.testing.expect(std.mem.indexOf(u8, entries, "200 OK") != null);
+    try std.testing.expect(std.mem.indexOf(u8, entries, "\"id\":1,\"title\":\"Morning walk\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, entries, "\"keywordOnly\":true") != null);
+    try std.testing.expect(std.mem.indexOf(u8, entries, "embed_failed") == null);
+
+    // The model is not pulled, which is a different error with the same answer.
+    const missing = try agentReply(&rig.app, .{
+        .kind = .search_ready,
+        .stream = undefined,
+        .target = .journal,
+        .query = try std.testing.allocator.dupe(u8, "fog"),
+        .err = error.ModelNotPulled,
+    });
+    defer std.testing.allocator.free(missing);
+    try std.testing.expect(std.mem.indexOf(u8, missing, "\"id\":1,") != null);
+    try std.testing.expect(std.mem.indexOf(u8, missing, "\"keywordOnly\":true") != null);
+
+    const chats = try agentReply(&rig.app, .{
+        .kind = .search_ready,
+        .stream = undefined,
+        .target = .chats,
+        .query = try std.testing.allocator.dupe(u8, "lisbon"),
+        .err = error.OllamaTimeout,
+    });
+    defer std.testing.allocator.free(chats);
+    try std.testing.expect(std.mem.indexOf(u8, chats, "200 OK") != null);
+    try std.testing.expect(std.mem.indexOf(u8, chats, "{\"hits\":[],\"matched\":0,\"belowCutoff\":0,\"unreadable\":0,\"unindexed\":0,\"keywordOnly\":true}") != null);
+}
+
+test "a search with a vector is not keyword only" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    const vectors = try std.testing.allocator.alloc([]f32, 1);
+    vectors[0] = try std.testing.allocator.dupe(f32, &.{ 1, 0, 0 });
+    const reply = try agentReply(&rig.app, .{
+        .kind = .search_ready,
+        .stream = undefined,
+        .target = .journal,
+        .query = try std.testing.allocator.dupe(u8, "the crows"),
+        .vectors = vectors,
+    });
+    defer std.testing.allocator.free(reply);
+    try std.testing.expect(std.mem.indexOf(u8, reply, "200 OK") != null);
+    try std.testing.expect(std.mem.indexOf(u8, reply, "\"id\":1,") != null);
+    try std.testing.expect(std.mem.indexOf(u8, reply, "keywordOnly") == null);
+}
+
+test "a search that could not embed its query still refuses while locked" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    var output: [8192]u8 = undefined;
+    _ = try rig.app.lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
+    try markScrubPending(&rig.app, true);
+    const reply = try agentReply(&rig.app, .{
+        .kind = .search_ready,
+        .stream = undefined,
+        .target = .journal,
+        .query = try std.testing.allocator.dupe(u8, "crows"),
+        .err = error.OllamaNotRunning,
+    });
+    defer std.testing.allocator.free(reply);
+    try std.testing.expect(std.mem.indexOf(u8, reply, "409") != null);
+    try std.testing.expect(std.mem.indexOf(u8, reply, "\"error\":\"locked\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, reply, "keywordOnly") == null);
 }
 
 test "encryption.enable reports ok when only the file rebuild fails" {
@@ -7210,5 +7447,420 @@ test "the dictation and tidy commands are registered" {
             if (std.mem.eql(u8, known, name)) found = true;
         }
         try std.testing.expect(found);
+    }
+}
+
+/// A finished `generate_summary` job, as the worker leaves it for the loop
+/// thread to complete. `summarized_at` is the time the summary was read at.
+fn finishedSummaryJob(rig: *EmbedTestRig, entry_id: i64, summarized_at: []const u8, generation: u64) !*EmbedJob {
+    const allocator = rig.app.store.allocator;
+    const job = try allocator.create(EmbedJob);
+    const chunks = try allocator.alloc([]const u8, 1);
+    chunks[0] = try allocator.dupe(u8, "A stored summary.");
+    const vector = try allocator.alloc(f32, 3);
+    vector[0] = 0;
+    vector[1] = 1;
+    vector[2] = 0;
+    const vectors = try allocator.alloc([]f32, 1);
+    vectors[0] = vector;
+    job.* = .{
+        .kind = .generate_summary,
+        .responder = rig.responder(),
+        .request_id = try allocator.dupe(u8, "t-summary"),
+        .entry_id = entry_id,
+        .chunks = chunks,
+        .vectors = vectors,
+        .model_name = try allocator.dupe(u8, "nomic-embed-text:latest"),
+        .summarized_at = try allocator.dupe(u8, summarized_at),
+        .generation = generation,
+    };
+    return job;
+}
+
+fn summaryReadAt(store: *journal.Store, entry_id: i64) ![]u8 {
+    const stored = (try store.summaryToReembed(entry_id)) orelse return error.TestUnexpectedResult;
+    defer store.allocator.free(stored.text);
+    return stored.summarized_at;
+}
+
+test "embeddings.generate with a summary id embeds the stored summary again and updates only the vector" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    const old_vector = [_]f32{ 1, 0, 0 };
+    try rig.app.store.replaceSummary(1, "A stored summary.", &old_vector, "qwen3:8b", "old-embed");
+    try std.testing.expect(rig.app.store.db.exec(&.{.{ .sql = "UPDATE entry_summary SET embed_version = 0;" }}) == .ok);
+    const read_at = try summaryReadAt(&rig.app.store, 1);
+    defer rig.app.store.allocator.free(read_at);
+
+    completeEmbedJob(&rig.app, try finishedSummaryJob(&rig, 1, read_at, rig.app.store.data_generation));
+    try std.testing.expect(std.mem.indexOf(u8, rig.capture.body(), "\"ok\":true") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rig.capture.body(), "\"updated\":true") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rig.capture.body(), "\"model\":\"nomic-embed-text:latest\"") != null);
+
+    var output: [512]u8 = undefined;
+    try std.testing.expect(std.mem.indexOf(u8, try rig.app.store.listPendingEmbeddings("{}", &output), "\"summaryIds\":[]") != null);
+    try std.testing.expectEqual(@as(i64, 1), try rig.app.store.countDataRows("SELECT count(*) AS n FROM entry_summary WHERE entry_id = 1 AND summary = 'A stored summary.' AND model = 'qwen3:8b' AND embed_model = 'nomic-embed-text:latest';"));
+}
+
+test "a summary embedded again does not overwrite a newer summary" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    const first_vector = [_]f32{ 1, 0, 0 };
+    try rig.app.store.replaceSummary(1, "A stored summary.", &first_vector, "qwen3:8b", "old-embed");
+    try std.testing.expect(rig.app.store.db.exec(&.{.{ .sql = "UPDATE entry_summary SET embed_version = 0;" }}) == .ok);
+    const read_at = try summaryReadAt(&rig.app.store, 1);
+    defer rig.app.store.allocator.free(read_at);
+
+    // Dream writes a newer summary while the first one is being embedded.
+    std.Io.sleep(std.testing.io, .fromMilliseconds(20), .awake) catch {};
+    const newer_vector = [_]f32{ 0, 0, 1 };
+    try rig.app.store.replaceSummary(1, "A newer summary.", &newer_vector, "qwen3:8b", "nomic-embed-text:latest");
+
+    completeEmbedJob(&rig.app, try finishedSummaryJob(&rig, 1, read_at, rig.app.store.data_generation));
+    try std.testing.expect(std.mem.indexOf(u8, rig.capture.body(), "\"ok\":true") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rig.capture.body(), "\"updated\":false") != null);
+    try std.testing.expectEqual(@as(i64, 1), try rig.app.store.countDataRows("SELECT count(*) AS n FROM entry_summary WHERE entry_id = 1 AND summary = 'A newer summary.' AND embedding = x'00000000000000000000803f';"));
+}
+
+test "a summary embedded again after Delete all data writes nothing" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    const vector = [_]f32{ 1, 0, 0 };
+    try rig.app.store.replaceSummary(1, "A stored summary.", &vector, "qwen3:8b", "old-embed");
+    try std.testing.expect(rig.app.store.db.exec(&.{.{ .sql = "UPDATE entry_summary SET embed_version = 0;" }}) == .ok);
+    const read_at = try summaryReadAt(&rig.app.store, 1);
+    defer rig.app.store.allocator.free(read_at);
+
+    const stale_generation = rig.app.store.data_generation;
+    var output: [512]u8 = undefined;
+    _ = try rig.app.store.deleteEmbeddings(&output);
+    completeEmbedJob(&rig.app, try finishedSummaryJob(&rig, 1, read_at, stale_generation));
+    // The message the frontend reads as "a delete ran while this call was out".
+    try std.testing.expect(std.mem.indexOf(u8, rig.capture.body(), "Journal data was deleted.") != null);
+    try std.testing.expectEqual(@as(i64, 0), try rig.app.store.countDataRows("SELECT count(*) AS n FROM entry_summary;"));
+}
+
+test "a summary that Ollama could not embed answers with the messages the frontend retries on" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    const cases = [_]struct { err: anyerror, message: []const u8 }{
+        .{ .err = error.OllamaNotRunning, .message = "Local AI is not running." },
+        .{ .err = error.OllamaTimeout, .message = "Local AI did not answer in time." },
+        .{ .err = error.ModelNotPulled, .message = "The embedding model is not downloaded." },
+        .{ .err = error.InvalidResponse, .message = "Embedding failed." },
+    };
+    for (cases) |case| {
+        rig.capture = .{};
+        const job = try finishedSummaryJob(&rig, 1, "2026-01-01T00:00:00.000Z", rig.app.store.data_generation);
+        job.err = case.err;
+        completeEmbedJob(&rig.app, job);
+        try std.testing.expect(std.mem.indexOf(u8, rig.capture.body(), "\"ok\":false") != null);
+        try std.testing.expect(std.mem.indexOf(u8, rig.capture.body(), case.message) != null);
+    }
+}
+
+test "embeddings.generate with a summary id answers at once when there is nothing to embed" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    const vector = [_]f32{ 1, 0, 0 };
+    try rig.app.store.replaceSummary(1, "A stored summary.", &vector, "qwen3:8b", "nomic-embed-text:latest");
+
+    const current = native_sdk.bridge.Invocation{
+        .request = .{ .id = "t-current", .command = "embeddings.generate", .payload = "{\"summaryId\":1}" },
+        .source = .{},
+    };
+    try handleEmbeddingsGenerate(@ptrCast(&rig.app), current, rig.responder());
+    // The summary is current, so no worker and no Ollama call.
+    try std.testing.expect(rig.capture.done.load(.acquire));
+    try std.testing.expect(std.mem.indexOf(u8, rig.capture.body(), "\"updated\":false") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rig.capture.body(), "\"ok\":true") != null);
+
+    rig.capture = .{};
+    const missing = native_sdk.bridge.Invocation{
+        .request = .{ .id = "t-missing-summary", .command = "embeddings.generate", .payload = "{\"summaryId\":2}" },
+        .source = .{},
+    };
+    try handleEmbeddingsGenerate(@ptrCast(&rig.app), missing, rig.responder());
+    try std.testing.expect(rig.capture.done.load(.acquire));
+    try std.testing.expect(std.mem.indexOf(u8, rig.capture.body(), "Summary not found.") != null);
+}
+
+test "embeddings.generate with a summary id refuses while locked" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+
+    var output: [8192]u8 = undefined;
+    _ = try rig.app.lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
+    rig.app.lock.unlocked = false;
+
+    const invocation = native_sdk.bridge.Invocation{
+        .request = .{ .id = "t-summary-locked", .command = "embeddings.generate", .payload = "{\"summaryId\":1}" },
+        .source = .{},
+    };
+    try handleEmbeddingsGenerate(@ptrCast(&rig.app), invocation, rig.responder());
+    try std.testing.expect(rig.capture.done.load(.acquire));
+    try std.testing.expect(std.mem.indexOf(u8, rig.capture.body(), "Sage is locked.") != null);
+}
+
+const TopicCall = struct {
+    name: []const u8,
+    payload: []const u8,
+    handler: *const fn (*anyopaque, native_sdk.bridge.Invocation, []u8) anyerror![]const u8,
+};
+
+const topic_calls = [_]TopicCall{
+    .{ .name = "memory.topics", .payload = "{}", .handler = handleMemoryTopics },
+    .{ .name = "memory.topic", .payload = "{\"id\":0}", .handler = handleMemoryTopic },
+    .{ .name = "memory.topicSave", .payload = "{\"name\":\"Mom\",\"kind\":\"person\"}", .handler = handleMemoryTopicSave },
+    .{ .name = "memory.topicMerge", .payload = "{\"into\":1,\"from\":2}", .handler = handleMemoryTopicMerge },
+    .{ .name = "memory.topicDelete", .payload = "{\"id\":1}", .handler = handleMemoryTopicDelete },
+};
+
+test "the topic commands are in both command lists, in order, and none is a bridge command in an old build" {
+    var found: usize = 0;
+    for (command_names, 0..) |name, index| {
+        if (std.mem.eql(u8, name, "memory.search")) {
+            for (topic_calls, 0..) |call, offset| {
+                try std.testing.expectEqualStrings(call.name, command_names[index + 1 + offset]);
+                found += 1;
+            }
+        }
+    }
+    try std.testing.expectEqual(topic_calls.len, found);
+}
+
+test "the topic commands answer in a memory build and are refused in one without memory" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    var output: [8192]u8 = undefined;
+
+    if (build_options.memory_enabled) {
+        const saved = native_sdk.bridge.Invocation{
+            .request = .{ .id = "t-topic-save", .command = "memory.topicSave", .payload = topic_calls[2].payload },
+            .source = .{},
+        };
+        try std.testing.expectEqualStrings("{\"ok\":true,\"id\":1}", try handleMemoryTopicSave(@ptrCast(&rig.app), saved, &output));
+        const listed = native_sdk.bridge.Invocation{ .request = .{ .id = "t-topics", .command = "memory.topics", .payload = "{}" }, .source = .{} };
+        try std.testing.expect(std.mem.indexOf(u8, try handleMemoryTopics(@ptrCast(&rig.app), listed, &output), "\"name\":\"Mom\"") != null);
+        const one = native_sdk.bridge.Invocation{ .request = .{ .id = "t-topic", .command = "memory.topic", .payload = "{\"id\":1}" }, .source = .{} };
+        try std.testing.expect(std.mem.indexOf(u8, try handleMemoryTopic(@ptrCast(&rig.app), one, &output), "\"pageText\"") != null);
+        const merge = native_sdk.bridge.Invocation{ .request = .{ .id = "t-merge", .command = "memory.topicMerge", .payload = "{\"into\":1,\"from\":2}" }, .source = .{} };
+        try std.testing.expectError(error.NotFound, handleMemoryTopicMerge(@ptrCast(&rig.app), merge, &output));
+        const delete = native_sdk.bridge.Invocation{ .request = .{ .id = "t-delete", .command = "memory.topicDelete", .payload = "{\"id\":1}" }, .source = .{} };
+        try std.testing.expectEqualStrings("{\"ok\":true,\"deleted\":true}", try handleMemoryTopicDelete(@ptrCast(&rig.app), delete, &output));
+    } else {
+        for (topic_calls) |call| {
+            const invocation = native_sdk.bridge.Invocation{ .request = .{ .id = "t-topic", .command = call.name, .payload = call.payload }, .source = .{} };
+            try std.testing.expectError(error.MemoryUnavailable, call.handler(@ptrCast(&rig.app), invocation, &output));
+        }
+    }
+}
+
+test "the topic commands refuse while Sage is locked" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    var output: [8192]u8 = undefined;
+    _ = try rig.app.lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
+    rig.app.lock.unlocked = false;
+    for (topic_calls) |call| {
+        const invocation = native_sdk.bridge.Invocation{ .request = .{ .id = "t-topic-locked", .command = call.name, .payload = call.payload }, .source = .{} };
+        try std.testing.expectError(error.Locked, call.handler(@ptrCast(&rig.app), invocation, &output));
+    }
+}
+
+test "GET /memory/about and POST /memory/topics/search are for memory builds and refuse while locked" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+
+    const about = try agentReply(&rig.app, .{ .kind = .memory_about, .stream = undefined });
+    defer std.testing.allocator.free(about);
+    const search = try agentReply(&rig.app, .{
+        .kind = .search_ready,
+        .stream = undefined,
+        .target = .topics,
+        .query = try std.testing.allocator.dupe(u8, "How is Priya?"),
+        .err = error.OllamaNotRunning,
+    });
+    defer std.testing.allocator.free(search);
+    if (build_options.memory_enabled) {
+        try std.testing.expect(std.mem.indexOf(u8, about, "200 OK") != null);
+        try std.testing.expect(std.mem.indexOf(u8, about, "{\"text\":\"\"}") != null);
+        // A topic is found by its name when the query could not be embedded.
+        try std.testing.expect(std.mem.indexOf(u8, search, "200 OK") != null);
+        try std.testing.expect(std.mem.indexOf(u8, search, "\"keywordOnly\":true") != null);
+        try std.testing.expect(std.mem.indexOf(u8, search, "\"results\":[]") != null);
+    } else {
+        try std.testing.expect(std.mem.indexOf(u8, about, "404") != null);
+        try std.testing.expect(std.mem.indexOf(u8, search, "404") != null);
+    }
+
+    var output: [8192]u8 = undefined;
+    _ = try rig.app.lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
+    try markScrubPending(&rig.app, true);
+    const locked_about = try agentReply(&rig.app, .{ .kind = .memory_about, .stream = undefined });
+    defer std.testing.allocator.free(locked_about);
+    const locked_search = try agentReply(&rig.app, .{
+        .kind = .search_ready,
+        .stream = undefined,
+        .target = .topics,
+        .query = try std.testing.allocator.dupe(u8, "How is Priya?"),
+        .err = error.OllamaNotRunning,
+    });
+    defer std.testing.allocator.free(locked_search);
+    for ([_][]const u8{ locked_about, locked_search }) |reply| {
+        try std.testing.expect(std.mem.indexOf(u8, reply, "409") != null);
+        try std.testing.expect(std.mem.indexOf(u8, reply, "\"error\":\"locked\"") != null);
+    }
+}
+
+const recall_mod = @import("recall.zig");
+
+/// A recall job for `wire`, which the job owns.
+fn recallJob(kind: agent_server.Job.Kind, wire: recall_mod.Wire) !agent_server.Job {
+    const request = try std.testing.allocator.create(recall_mod.Request);
+    errdefer std.testing.allocator.destroy(request);
+    request.* = (try recall_mod.fromWire(std.testing.allocator, wire)).?;
+    return .{ .kind = kind, .stream = undefined, .recall = request };
+}
+
+/// A page for Priya, who is pinned, and a summary for entry 1.
+fn insertRecallFixture(app: *App) !void {
+    try std.testing.expect(app.store.db.exec(&.{
+        .{ .sql = "INSERT INTO topic (id, kind, name, origin, pinned) VALUES (1, 'person', 'Priya', 'dream', 1);" },
+        .{ .sql = "INSERT INTO topic_line (topic_id, text, origin, pinned) VALUES (1, 'Priya bakes bread.', 'user', 1);" },
+    }) == .ok);
+    try app.store.replaceSummary(1, "Walked without headphones.", &.{ 1, 0, 0 }, "qwen3:8b", "nomic-embed-text:v1.5");
+}
+
+test "an embedding worker hands a recall back to its own answer" {
+    try std.testing.expectEqual(agent_server.Job.Kind.memory_recall_ready, embeddedKind(.memory_recall));
+    try std.testing.expectEqual(agent_server.Job.Kind.search_ready, embeddedKind(.search));
+}
+
+test "POST /memory/recall answers a short message with the pages the conversation names and no search of sources" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    try insertRecallFixture(&rig.app);
+
+    const reply = try agentReply(&rig.app, try recallJob(.memory_recall, .{
+        .texts = &.{ "I saw Priya.", "what about her?" },
+        .latest = "what about her?",
+        .wantAbout = true,
+    }));
+    defer std.testing.allocator.free(reply);
+    if (!build_options.memory_enabled) {
+        try std.testing.expect(std.mem.indexOf(u8, reply, "404") != null);
+        return;
+    }
+    try std.testing.expect(std.mem.indexOf(u8, reply, "200 OK") != null);
+    try std.testing.expect(std.mem.indexOf(u8, reply, "\"about\":null,\"topics\":[{\"id\":1,\"name\":\"Priya\",\"kind\":\"person\",\"pageText\":\"written ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, reply, ": Priya bakes bread.") != null);
+    try std.testing.expect(std.mem.indexOf(u8, reply, "\"sources\":[],\"keywordOnly\":false}") != null);
+    // Nothing was handed to an embedding worker: the job is answered where it began.
+    try std.testing.expectEqual(@as(u32, 0), rig.probe.wakes.load(.monotonic));
+
+    // The session holds the page already, so it is not sent again.
+    const held = try agentReply(&rig.app, try recallJob(.memory_recall, .{
+        .texts = &.{ "I saw Priya.", "what about her?" },
+        .latest = "what about her?",
+        .known = &.{"topic-1"},
+    }));
+    defer std.testing.allocator.free(held);
+    try std.testing.expect(std.mem.indexOf(u8, held, "\"topics\":[],\"sources\":[],\"keywordOnly\":false}") != null);
+}
+
+test "POST /memory/recall adds sources once its query is embedded, and answers without them when it could not be" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    try insertRecallFixture(&rig.app);
+
+    var found = try recallJob(.memory_recall_ready, .{ .texts = &.{"What did I write about my morning walk"}, .latest = "What did I write about my morning walk" });
+    const vectors = try std.testing.allocator.alloc([]f32, 1);
+    vectors[0] = try std.testing.allocator.dupe(f32, &.{ 1, 0, 0 });
+    found.vectors = vectors;
+    const reply = try agentReply(&rig.app, found);
+    defer std.testing.allocator.free(reply);
+
+    var failed = try recallJob(.memory_recall_ready, .{ .texts = &.{"What did I write about my morning walk"}, .latest = "What did I write about my morning walk" });
+    failed.err = error.OllamaNotRunning;
+    const failure = try agentReply(&rig.app, failed);
+    defer std.testing.allocator.free(failure);
+
+    if (!build_options.memory_enabled) {
+        try std.testing.expect(std.mem.indexOf(u8, reply, "404") != null);
+        try std.testing.expect(std.mem.indexOf(u8, failure, "404") != null);
+        return;
+    }
+    try std.testing.expect(std.mem.indexOf(u8, reply, "200 OK") != null);
+    try std.testing.expect(std.mem.indexOf(u8, reply, "\"sources\":[{\"id\":\"entry-1\",\"date\":\"2026-08-28\",\"title\":\"Morning walk\",\"text\":\"Walked without headphones.\"}],\"keywordOnly\":false}") != null);
+    // A query that could not be embedded is not an error.
+    try std.testing.expect(std.mem.indexOf(u8, failure, "200 OK") != null);
+    try std.testing.expect(std.mem.indexOf(u8, failure, "\"sources\":[],\"keywordOnly\":true}") != null);
+    try std.testing.expect(std.mem.indexOf(u8, failure, "embed_failed") == null);
+}
+
+test "POST /memory/recall refuses while locked" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    var output: [8192]u8 = undefined;
+    _ = try rig.app.lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
+    try markScrubPending(&rig.app, true);
+    for ([_]agent_server.Job.Kind{ .memory_recall, .memory_recall_ready }) |kind| {
+        const reply = try agentReply(&rig.app, try recallJob(kind, .{ .texts = &.{"hello"}, .latest = "hello" }));
+        defer std.testing.allocator.free(reply);
+        try std.testing.expect(std.mem.indexOf(u8, reply, "409") != null);
+        try std.testing.expect(std.mem.indexOf(u8, reply, "\"error\":\"locked\"") != null);
+    }
+}
+
+test "the move into Your notes runs in a memory build once Sage is unlocked, settled, and not securing" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    try std.testing.expect(rig.app.store.db.exec(&.{.{
+        .sql = "INSERT INTO semantic_fact (kind, subject, fact, source_type, source_id, model, pinned) VALUES ('profile', 'user', 'Is vegetarian', 'user', 0, 'm', 1);",
+    }}) == .ok);
+    const old_rows = "SELECT count(*) AS n FROM semantic_fact;";
+
+    rig.app.lock.unlocked = false;
+    moveOldMemories(&rig.app);
+    try std.testing.expectEqual(@as(i64, 1), try rig.app.store.countDataRows(old_rows));
+    rig.app.lock.unlocked = true;
+
+    // A rewrite, a rebuild without encryption, and a scrub each mean it is securing.
+    for ([_]*bool{ &rig.app.rewrite_pending, &rig.app.disable_pending, &rig.app.scrub_pending }) |flag| {
+        flag.* = true;
+        moveOldMemories(&rig.app);
+        try std.testing.expectEqual(@as(i64, 1), try rig.app.store.countDataRows(old_rows));
+        flag.* = false;
+    }
+
+    // The memory mode has not settled, so an old memory reset may still be coming.
+    rig.app.memory_mode_ready = false;
+    moveOldMemories(&rig.app);
+    try std.testing.expectEqual(@as(i64, 1), try rig.app.store.countDataRows(old_rows));
+    rig.app.memory_mode_ready = true;
+
+    moveOldMemories(&rig.app);
+    if (build_options.memory_enabled) {
+        try std.testing.expectEqual(@as(i64, 0), try rig.app.store.countDataRows(old_rows));
+        try std.testing.expectEqual(@as(i64, 1), try rig.app.store.countDataRows("SELECT count(*) AS n FROM topic_note WHERE topic_id = 0;"));
+        try std.testing.expectEqual(@as(i64, 1), try rig.app.store.countDataRows("SELECT count(*) AS n FROM app_setting WHERE key = 'memory.moved_to_notes' AND value = 'done';"));
+    } else {
+        // A build without memory deletes the old rows when it resets, and never moves them.
+        try std.testing.expectEqual(@as(i64, 1), try rig.app.store.countDataRows(old_rows));
+        try std.testing.expectEqual(@as(i64, 0), try rig.app.store.countDataRows("SELECT count(*) AS n FROM topic_note;"));
     }
 }

@@ -163,9 +163,18 @@ export function shapeChatSearch(input: {
   const belowCutoff = whole(field(payload, "belowCutoff"));
   const unreadable = whole(field(payload, "unreadable"));
   const unindexed = whole(field(payload, "unindexed"));
+  const keywordOnly = field(payload, "keywordOnly") === true;
   const where = range === null ? "" : ` ${rangeWords(range)}`;
 
   const notes: string[] = [];
+  if (keywordOnly) {
+    notes.push(
+      "Search by meaning isn't working right now, so this found messages by the words in the query only. Try the exact words the user would have said."
+    );
+    if (shown === 0) {
+      notes.push(`No earlier chat${where} holds those words.`);
+    }
+  }
   if (shown === 0 && belowCutoff > 0) {
     notes.push(
       range === null

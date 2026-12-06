@@ -45,13 +45,13 @@ import { useHiddenIds } from "@/hooks/use-hidden-ids";
 import { formatRelativeAge } from "@/lib/format-relative-age";
 import { onCommitted } from "@/lib/pending-deletes";
 import {
+  memoryHitDetail,
   type SearchTab,
   searchTabFor,
   settledSearchQuery,
   visibleHits,
 } from "@/lib/search-hits";
 import { shortcuts } from "@/lib/shortcuts";
-import { eventDateKey } from "@/lib/sort-events";
 import { cn } from "@/lib/utils";
 
 // Search runs once typing pauses this long.
@@ -1017,7 +1017,7 @@ function searchHitKey(hit: SearchHit): string {
   if (hit.kind === "conversation") {
     return `conversation-${hit.result.conversationId}-${hit.result.seq ?? "title"}`;
   }
-  return `memory-${hit.result.kind}-${hit.result.id}`;
+  return `memory-${hit.result.topicId}`;
 }
 
 function searchAriaLabel(tab: SearchTab, memoryEnabled: boolean): string {
@@ -1043,7 +1043,7 @@ function searchPlaceholder(tab: SearchTab, memoryEnabled: boolean): string {
     return "Search chat titles and messages…";
   }
   if (tab === "memories") {
-    return "Search profile, topics, and events…";
+    return "Search topics and About you…";
   }
   return memoryEnabled
     ? "Search journal, conversations, and memories…"
@@ -1058,7 +1058,7 @@ function searchEmptyHint(tab: SearchTab, memoryEnabled: boolean): string {
     return "Search chat titles and messages";
   }
   if (tab === "memories") {
-    return "Search profile, topics, and events";
+    return "Search topics and About you";
   }
   return memoryEnabled
     ? "Search journal, conversations, and memories"
@@ -1095,108 +1095,16 @@ function SearchMemoryItem({
   result: MemorySearchHit;
   resultIndex: number;
 }) {
-  if (result.kind === "event") {
-    return <SearchEventMemoryItem result={result} resultIndex={resultIndex} />;
-  }
-  if (result.kind === "profile") {
-    return (
-      <SearchProfileMemoryItem result={result} resultIndex={resultIndex} />
-    );
-  }
-  return <SearchFactMemoryItem result={result} resultIndex={resultIndex} />;
-}
-
-function SearchProfileMemoryItem({
-  result,
-  resultIndex,
-}: {
-  result: MemorySearchHit;
-  resultIndex: number;
-}) {
-  return (
-    <SearchSentenceMemoryItem
-      excerpt={result.excerpt}
-      result={result}
-      resultIndex={resultIndex}
-      title="You"
-    />
-  );
-}
-
-function SearchFactMemoryItem({
-  result,
-  resultIndex,
-}: {
-  result: MemorySearchHit;
-  resultIndex: number;
-}) {
-  return (
-    <SearchSentenceMemoryItem
-      excerpt={result.excerpt}
-      result={result}
-      resultIndex={resultIndex}
-      title={result.subject}
-    />
-  );
-}
-
-function SearchSentenceMemoryItem({
-  excerpt,
-  result,
-  resultIndex,
-  title,
-}: {
-  excerpt: string;
-  result: MemorySearchHit;
-  resultIndex: number;
-  title: string;
-}) {
-  const normalized = normalizeExcerpt(excerpt);
-  const showExcerpt = normalized.length > 0 && normalized !== title.trim();
-  const date = formatRelativeAge(result.updatedAt);
+  const detail = memoryHitDetail(result);
+  const date = formatRelativeAge(result.lastMentionedOn ?? "");
   return (
     <SearchResult hit={{ kind: "memory", result }} resultIndex={resultIndex}>
       <SearchResultLead>
-        <SearchResultTitle>{title}</SearchResultTitle>
+        <SearchResultTitle>{result.name}</SearchResultTitle>
         {date.length > 0 ? <SearchResultMeta>{date}</SearchResultMeta> : null}
       </SearchResultLead>
-      {showExcerpt ? (
-        <SearchResultExcerpt>{normalized}</SearchResultExcerpt>
-      ) : null}
-    </SearchResult>
-  );
-}
-
-function SearchEventMemoryItem({
-  result,
-  resultIndex,
-}: {
-  result: MemorySearchHit;
-  resultIndex: number;
-}) {
-  const excerpt = normalizeExcerpt(result.excerpt);
-  const title = result.event.trim();
-  const showExcerpt = excerpt.length > 0 && excerpt !== title;
-  const dated = eventDateKey(result.occurredAt);
-  const dateLabel =
-    dated.length === 0
-      ? formatRelativeAge(result.updatedAt)
-      : formatRelativeAge(dated.slice(0, 10));
-  const sourceTitle = result.sourceTitle.trim();
-  const showSource = sourceTitle.length > 0;
-  return (
-    <SearchResult hit={{ kind: "memory", result }} resultIndex={resultIndex}>
-      <SearchResultLead>
-        <SearchResultTitle>{title}</SearchResultTitle>
-        {dateLabel.length > 0 ? (
-          <SearchResultMeta>{dateLabel}</SearchResultMeta>
-        ) : null}
-      </SearchResultLead>
-      {showSource ? (
-        <SearchResultExcerpt>From {sourceTitle}</SearchResultExcerpt>
-      ) : null}
-      {showExcerpt && !showSource ? (
-        <SearchResultExcerpt>{excerpt}</SearchResultExcerpt>
+      {detail.length > 0 ? (
+        <SearchResultExcerpt>{detail}</SearchResultExcerpt>
       ) : null}
     </SearchResult>
   );

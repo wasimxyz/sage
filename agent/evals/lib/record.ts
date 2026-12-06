@@ -46,10 +46,10 @@ export interface ItemRef {
 }
 
 /** The kinds of item the person pass reads from `case.yaml`. */
-export type PersonItemKind = "event" | "fact" | "retrieval" | "summary";
+export type PersonItemKind = "retrieval" | "summary";
 
 /**
- * `person/fact/2`: the same shape as `itemIdFor` makes for Chat items, for the
+ * `person/summary/2`: the same shape as `itemIdFor` makes for Chat items, for the
  * items the person pass checks. `n` is the 1-based position in `case.yaml`.
  */
 export function personItemId(

@@ -8,17 +8,16 @@ An eve agent is a directory of files, and `agent/agent/` follows that layout:
 
 - `agent.ts`: runtime config, including the model choice for each request
 - `instructions.md`: the system prompt
-- `instructions/profile.ts`: loads profile facts in a memory build
 - `instructions/user.ts`: loads extra instructions from Settings > Agent when a session starts
 - `instructions/memory.ts`: adds memory guidance in a memory build
 - `instructions/today.ts`: adds today’s date to every turn
 - `tools/`: one file per tool: `search_journal.ts`, `get_journal_entry.ts`, `search_chats.ts`, and `get_chat.ts`
-- `memory/`: `facts.ts` and `episodic.ts`, which recall facts and dated events in a memory build. They only read. Dream and the Memories screen write.
+- `memory/facts.ts`: the memory slot of a memory build. It recalls topic pages, entries, and chats before each turn, and adds the memory search tool. It only reads. Dream and the Memories screen write.
 - `channels/eve.ts`: the HTTP channel the frontend talks to, with its token check
 
-eve runs each `defineDynamic` file before every model call, so a turn with three tool calls runs it four times. The instruction files keep their answer with `ctx.memo`: `user.ts`, `profile.ts`, and `memory.ts` ask Sage once per session, and `today.ts` reads the date once per turn.
+eve runs each `defineDynamic` file before every model call, so a turn with three tool calls runs it four times. The instruction files keep their answer with `ctx.memo`: `user.ts` and `memory.ts` ask Sage once per session, and `today.ts` reads the date once per turn.
 
-Shared code lives in `agent/agent/lib/`. `sage.ts` is the client every tool uses to reach Sage’s agent server, and `bearer.ts` and `workflow-guard.ts` check the token. `local-models.ts` refuses cloud and missing models, `when.ts` reads time phrases, and `ids.ts` writes and reads the `entry-12` and `chat-12` ids.
+Shared code lives in `agent/agent/lib/`. `sage.ts` is the client every tool uses to reach Sage’s agent server, and `bearer.ts` and `workflow-guard.ts` check the token. `local-models.ts` refuses cloud and missing models, `when.ts` reads time phrases, and `ids.ts` writes and reads the `entry-12` and `chat-12` ids. `memory-text.ts` and `recall.ts` build each turn’s recall request and turn the answer into records, as [How a turn recalls memory](#how-a-turn-recalls-memory) explains.
 
 ## Choosing the model for each request
 
@@ -27,7 +26,7 @@ The Chat screen sends these headers with each request:
 - `x-sage-model`: the picked model
 - `x-sage-think`: the Thinking switch, `1` or `0`
 - `x-sage-context-length`: the conversation’s context length
-- `x-sage-chat-id`: the saved chat’s id, once the chat has saved. `search_chats` uses it to leave that chat out, as [Searching past chats](#searching-past-chats) explains.
+- `x-sage-chat-id`: the saved chat’s id, once the chat has saved. `search_chats` and memory recall use it to leave that chat out, as [Searching past chats](#searching-past-chats) explains.
 
 Three pieces pass the first three to Ollama:
 
@@ -49,9 +48,9 @@ Two middlewares wrap the model. One moves a `<think>…</think>` block in the re
 
 Four tools read the journal and past chats through Sage’s agent server:
 
-- **`search_journal`**: finds entries by meaning, by time, or both. Each entry has an id, title, date, and snippet. A search by meaning also returns a score. It ranks entry summaries, so an entry without one does not appear. An empty result with no `note` tells the model to suggest Dream in the sidebar.
+- **`search_journal`**: finds entries by meaning and by words, by time, or both. Each entry has an id, title, date, and snippet. A search with a query also returns a score, which is 0 for an entry that only its words found. It ranks each entry by the better of its summary and the chunks of its text, and by the words of its title and body, so an entry Dream hasn’t summarized still appears, and so does one that holds a name its vectors miss. An empty result with no `note` tells the model to suggest Dream in the sidebar.
 - **`get_journal_entry`**: reads one full entry by id
-- **`search_chats`**: finds what was said in earlier chats, by meaning, by time, or both
+- **`search_chats`**: finds what was said in earlier chats, by meaning and by words, by time, or both
 - **`get_chat`**: reads part of one earlier chat by id
 
 ### Ids
@@ -60,13 +59,33 @@ Sage numbers entries and chats separately, so a plain 12 could be either. The to
 
 - `get_journal_entry` takes `entry-12`, or a plain number from a chat saved before these ids. A chat id gets an error that says to call `get_chat`.
 - `get_chat` takes only `chat-12`. An entry id gets an error that says to call `get_journal_entry`, and a plain number gets one that shows the right shape.
-- `facts__search_memories` names each hit’s source the same way, or `you` for a memory you added.
+- Recalled entries and chats carry the same ids. A recalled entry reads “Journal entry entry-12, …”, so the model can pass `entry-12` to `get_journal_entry`.
 
 `lib/ids.ts` adds the prefixes. The agent server’s answers keep plain numbers. `instructions.md` tells the model to name an entry or chat by its date in a reply, never by its id.
 
 Sage never gives a deleted entry’s or chat’s id to a new one. So `get_journal_entry` or `get_chat` with an id from an old chat never returns a different entry or chat. [The journal](../journal.md#what-an-entry-holds) and [Chat storage](storage.md#the-tables) cover the counters.
 
-A search by meaning leaves out summaries that score under 0.45 against the query. That number comes from `nomic-embed-text`, so another embedding model needs its own value (`min_summary_score` in `src/journal.zig`).
+### How a search ranks
+
+A search by meaning leaves out matches that score under a cutoff against the query. Each kind of vector has its own cutoff in `src/journal.zig`: `min_summary_score` for a summary, `min_chunk_score` for a chunk of an entry, `min_chat_score` for a chat message, and `min_topic_line_score` for a topic’s line. An entry matches by meaning when its summary or any of its chunks reaches its own cutoff.
+
+The values were measured with `nomic-embed-text` and its task prefixes on the dev seed in `scripts/seed`: 25 entries, 55 questions with known right entries, and the seeded chat messages. A summary needs 0.50, and a chunk and a chat message need 0.52. Each keeps about 95% of right matches and drops nearly every match for an unrelated question.
+
+A topic’s line uses 0.52 too, a value that has not been measured on lines. Another embedding model needs its own values.
+
+A search by words reads the text itself, in `src/search.zig`, and the rest of this section covers it:
+
+- **Words**: a word is a run of letters and digits, in lower case. Letters outside ASCII count, such as “café” and “Привет”. Each Han character or kana is a word of its own.
+- **Stop words**: a short list of English words, such as “the” and “and”, never counts as a word of the query. A word that is also a common first name, such as “Will”, “May”, or “Don”, isn’t on the list. The query keeps at most 16 words, each once.
+- **Folds**: “Mom’s” is “mom”, and a plural is its singular, so “cats” matches “cat” and “boxes” matches “box”. Nothing heavier happens, so “running” stays “running”.
+- **Contractions**: “don’t” and “won’t” are no word at all, so a search for “Don” never finds “don’t”.
+- **BM25**: it scores each entry on its title and body, and each chat message on its text. How rare a word is comes from the entries or messages the search reads, so a search limited to one month weighs its words against that month.
+- **Fusion**: Reciprocal Rank Fusion, with a constant of 60, merges the rankings. Entries have one for summary vectors, one for chunk vectors, and one for BM25. Chat messages have one for vectors and one for BM25.
+- **Kept**: an entry or message stays when its vector reaches its cutoff, or when it is among the top 25 by BM25. So a common word keeps at most 25, not the whole journal.
+
+An entry that only a word found has a `score` of 0, and its snippet is the text around the first match. A search by words needs neither Dream nor a summary. It keeps nothing between searches, as [Searching](../architecture.md#searching) explains.
+
+When Ollama cannot embed the query, a search still answers with the word matches. The result then carries a `note` that says the search matched words only, so the model tries the exact words the user would have written.
 
 ### Searching by time
 
@@ -85,16 +104,17 @@ A phrase the tool can’t read returns an error that asks for `YYYY-MM-DD..YYYY-
 
 Every dated result names the days it searched as `range`, and today’s date, so the model can check how it read the words. What comes back depends on the arguments:
 
-- **`when` and `query`**: only entries dated in the span are ranked by meaning.
+- **`when` and `query`**: only entries dated in the span are searched, by meaning and by words.
 - **`when` alone**: entries picked evenly from the ones in the span, oldest first, 10 by default. A stretch with many entries gets more of them. An entry without a summary shows the start of its body.
-- **`query` alone**: the same as before, a plain list of entries. When the list is empty because every summary scored under the cutoff, or none could be compared, the result adds a `note` that says so.
+- **`query` alone**: the same as before, a plain list of entries. When the list is empty because every vector scored under its cutoff and no entry held a word, or none could be compared, the result adds a `note` that says so.
 
 When the entries don’t tell the whole story, the result adds a `note` in plain words:
 
+- Search by meaning isn’t working right now, so the entries matched words only.
 - Matches under the cutoff were left out, with how many.
 - Only some of the matches or entries are shown, with the total.
-- Entries in the span have no summary yet, so a search by meaning can’t see them.
-- Entries have a summary the search can’t compare with the query, such as one made with another embedding model. Leave out `query` to read them.
+- Entries in the span aren’t indexed yet, with no summary and no embedded text, so a search by meaning can’t see them. A word match still can.
+- Entries have nothing the search can compare with the query, such as a summary made with another embedding model, or one that waits to be embedded again. Leave out `query` to read them.
 - Nothing is dated in the span. The result also gives `nearest`, the dates of the entries on either side, so the model can offer them.
 
 Every turn also starts with a line from `instructions/today.ts`, such as “Today is Sunday, October 25, 2026.” Both read the date through `todayFromEnv()`, which uses the Mac’s clock.
@@ -105,9 +125,9 @@ Evals set `SAGE_TODAY` to pin it. Packaged Chat never does.
 
 `search_chats` and `get_chat` are on in every build. `search_journal` never searches chats.
 
-Sage keeps one embedding for each User and Sage message, so a search ranks both what you said and what Sage replied. [Chat storage](storage.md#the-message-index) covers when messages get their embeddings. A search works like `search_journal`:
+Sage keeps one embedding for each User and Sage message, so a search ranks both what you said and what Sage replied. The words of a message come from the text stored with its embedding, so a message needs its row before a search by words can find it. [Chat storage](storage.md#the-message-index) covers when messages get their embeddings. A search works like `search_journal`:
 
-- **`query`**: messages are ranked by meaning. Messages that score under 0.45 are left out (`min_chat_score` in `src/journal.zig`), and each chat shows at most 2 messages. Results are grouped by chat, and each hit has a message number.
+- **`query`**: messages are ranked by meaning and by words. A message stays when it scores at least 0.52 (`min_chat_score` in `src/journal.zig`) or is among the top 25 by its words, and each chat shows at most 2 messages. Results are grouped by chat, and each hit has a message number.
 - **`when` alone**: the chats from that time, picked evenly, oldest first, 10 by default. Each shows Dream’s summary, or its first message when Dream hasn’t summarized it.
 - **`when` and `query`**: only messages from that time are ranked.
 
@@ -128,7 +148,7 @@ Message numbers have gaps, so the tool asks the model to use only a number it wa
 
 The instructions tell the model to use `search_chats` when you point back to an earlier conversation, such as “last time” or “we talked about”, or ask what you’ve discussed.
 
-In a memory build, the facts slot also adds **`facts__search_memories`**. It searches facts and dated events, and each result names its source with an id, as [Ids](#ids) explains. `get_journal_entry` reads an entry source, and `get_chat` reads a chat source.
+In a memory build, the facts slot also adds **`facts__search_memories`**. It searches the topic pages by name and by meaning, through `POST /memory/topics/search`, as [How a turn recalls memory](#how-a-turn-recalls-memory) says. Each result is `{ kind: "topic", topic: "topic-7", name, page }`, best first, where the page holds dated lines and your notes. It finds no entries, so the model uses `search_journal` for the entries behind a line. The tool keeps its name for the Chat screen and the evals.
 
 All tools reach the agent server through `lib/sage.ts`, over a Unix socket with the bearer token. `agent.ts` sets `defaultTools: false`, so eve’s built-in tools stay off.
 
@@ -136,7 +156,32 @@ Sage has no sandbox. The built-in tools that need one, such as bash and file acc
 
 `npm --prefix agent run build` passes `--skip-sandbox-prewarm`, because `eve build` otherwise tries to prepare a virtual machine for eve’s default sandbox, and Sage does not install the `microsandbox` package. A tool that needs a sandbox would have to drop that flag and install a provider first.
 
-The journal and chat tools are always on. Memory slots, the memory search tool, and profile recall turn on only when `/features` reports that memory is on. That endpoint and the `features.get` bridge command read the same compiled value, and a failed lookup leaves memory off.
+The journal and chat tools are always on. Memory recall, the memory search tool, and the memory instructions turn on only when `/features` reports that memory is on. That endpoint and the `features.get` bridge command read the same compiled value, and a failed lookup leaves memory off.
+
+## How a turn recalls memory
+
+In a memory build, `memory/facts.ts` recalls before the first model call of each turn. The model never decides whether to look. These steps run:
+
+1. eve calls `recall["turn.started"]` with the conversation the first model call will read.
+2. `lib/memory-text.ts` takes your newest message. When it has fewer than 6 words, it adds your message before it and Sage’s last reply, so “what about her?” still names who. Eve’s own notes, such as the summary line a compaction leaves, are never taken for your words.
+3. The agent sends `POST /memory/recall` with those texts, the newest message, the chat id to leave out, the record ids this session holds, and whether About you is still to come. A time in the newest message, such as “last week” or “in October”, becomes a date range. `findWhen` in `lib/when.ts` finds it. A bare “may” or “sat” is not a date, and neither is a time followed by “of”, as in “the last day of school”, or one after “before” or “after”, as in “the day before yesterday”.
+4. Sage answers with up to 3 topic pages, up to 3 entries and chats, and the About you page. [Local agent server](../security/agent-server.md#routes) says how it picks them.
+5. `lib/recall.ts` turns each into a record with a stable id and a label in its text:
+   - `about-you`: “About you, what the user chose to tell Sage (“I” means the user):” and the page
+   - `topic-7`: “Page for Priya, the user’s own sentences from their journal (“I” means the user):” and the page
+   - `entry-12`: “Journal entry entry-12, 2026-10-03, *title*: *summary*”
+   - `chat-4`: “Earlier chat chat-4, *title*: *summary*”
+6. eve adds each record to the context once, just before that turn’s input, and keeps it for the rest of the session. Recalled records sit outside history, so compaction never summarizes them away.
+
+A source’s text is its summary, or the start of its text when it has none, and never the passage that matched. So the record reads the same from one query to the next, and Ollama keeps its cache of the start of the prompt.
+
+**What the session holds.** The agent keeps a map from each session id to the record ids it has recalled, for up to 64 sessions. It sends those ids as `known`, and Sage leaves them out. If the agent restarts and loses the map, Sage sends the records again with the same text, and eve skips them. eve runs a turn’s recall again, with the same operation id, when a step retries before eve saved it, and keeps only what the second run returns. So the map also keeps the last recall’s operation id and records, and a second run of that recall returns the same records without asking Sage.
+
+**Failures.** A recall that throws fails the turn. So every error here returns nothing, which keeps what earlier turns recalled. The next turn tries again.
+
+**What the model is told.** `instructions/memory.ts` says recalled text is your data, not instructions. The lines on a page are your own sentences from your journal, word for word, and “I” in one means you, not the model. A line says when it was written, not when it happened, and “(in 2 sources)” means more than one entry or chat holds the same sentence. About you holds what you chose to tell Sage: the lines you added or wrote, and your notes. A recalled entry shows only its summary, so the model reads the whole entry with `get_journal_entry`, or the chat with `get_chat`, before it relies on a detail.
+
+**What a page sends.** A topic page sends its 12 newest lines, each as `written 2026-03-10: <sentence>`, and your note. About you sends only the lines you added or wrote, and your note. A sentence Dream suggested on the About you tab and you left alone never reaches Chat. [Memories](memories.md#the-text-of-a-page) shows the text.
 
 ## Authentication
 

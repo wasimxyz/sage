@@ -33,6 +33,7 @@ export const dreamSourceFiles = [
   "src/dream.zig",
   "src/ollama.zig",
   "src/journal.zig",
+  "src/topics.zig",
 ] as const;
 
 /**
@@ -56,7 +57,9 @@ export const dreamPromptFiles = [
   "summary.md",
   "chat-summary.md",
   "chat-title.md",
-  "extract.md",
+  "names.md",
+  "lines.md",
+  "about.md",
 ] as const;
 
 export const baselineDreamPrompt = "baseline";
