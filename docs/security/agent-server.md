@@ -19,6 +19,8 @@ How the agent gets the token depends on how it started:
 
 `agent-server.json` is how Sage and a separately started agent find each other, and a packaged app never writes it. Any process running as you can read it and call the server, but other user accounts cannot. Sage deletes the file on quit, and a missing file tells the agent tools that Sage is not running.
 
+With memory on, `make eval` puts its recall proxy between the agent and Sage, as [What memory added](../evals/runs.md#what-memory-added) explains. The proxy listens on a socket of its own and writes a copy, `agent-server.recall.json`, that names that socket and keeps the token. Both have mode `0600`, and the proxy deletes both when it stops.
+
 ## Routes
 
 In a build with memory off, the memory routes return `404`, including `GET /memory/about`, `POST /memory/topics/search`, and `POST /memory/recall`. The old `GET /memory/profile`, `POST /memory/facts/search`, and `POST /memory/events/search` are gone, and every build answers `404` for them.
@@ -80,7 +82,7 @@ Because health is public, a healthy answer does not prove the process on the Cha
 Each Chat caller gets the token its own way:
 
 - **The Chat screen** reads it through `chat.agentToken`, which refuses while Sage is locked. Deleting a chat sends the same token when Sage cancels the turn and ends the session, from a worker thread that zeroes its copy when it is done.
-- **The agent in `make dev` and `make eval`** reads `token` from `agent-server.json` on each check. Until that file exists, requests return 401.
+- **The agent in `make dev` and `make eval`** reads `token` from `agent-server.json` on each check, or from the recall proxy’s copy in a memory-on eval. Until that file exists, requests return 401.
 - **The `eve dev` terminal** gets it from `agent/scripts/dev-auth-hook.ts`, which the `dev` script loads ahead of eve. On each loopback `/eve/v1/…` request, the hook reads the token from `agent-server.json` and replaces the bearer eve built. It leaves Ollama requests alone, because they use other paths.
 - **The `make eval` client** gets the token through `EVE_EVAL_AUTH_TOKEN`, in its Chat pass only, as [How a run works](../evals/runs.md#the-eval-server-and-its-token) explains. The person and grade passes send no Chat messages and carry no token. The AI Gateway keys for the cloud judge go to those client processes and never to this server or the agent, and on the Claude plan those processes start `claude` with no token of their own.
 

@@ -37,6 +37,7 @@ const pattern4 = /no entry with the stem "nope"/u;
 const pattern3 = /no past chat with the stem "nope"/u;
 const pattern2 = /no chat id for past chat 1/u;
 const pattern1 = /no manifest/u;
+const recalledReasonPattern = /no search, but memory added entry-41/u;
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -281,6 +282,7 @@ test("found-needed passes when the entry was found and read in full", () => {
         id: "entry-41",
         read: true,
         readRequired: true,
+        recalled: false,
         ref: "2026-09-03-rent",
       },
     ],
@@ -440,6 +442,123 @@ test("a memory hit finds the need only with memory on", () => {
     ).pass,
     false
   );
+});
+
+// ---------------------------------------------------------------------------
+// What memory added
+// ---------------------------------------------------------------------------
+
+const recalledEntry = {
+  content: "Journal entry entry-41, 2026-09-03, Rent: Rent went up.",
+  id: "entry-41",
+};
+const recalledChat = { content: "Earlier chat chat-7, Rent", id: "chat-7" };
+const recalledPage = {
+  content: "Page for Mia, the user's own sentences from their journal",
+  id: "topic-3",
+};
+const recalledAbout = { content: "About you", id: "about-you" };
+
+test("a need memory added counts as found, with no read needed", () => {
+  const results = searchChecks(
+    inputOf({
+      memory: true,
+      needs: [RENT, TALK],
+      recalled: [recalledEntry, recalledChat],
+    })
+  );
+  const found = byId(results, "found-needed");
+  assert.equal(found.pass, true, found.reason);
+  assert.deepEqual(found.extra, {
+    needs: [
+      {
+        found: true,
+        id: "entry-41",
+        read: false,
+        readRequired: false,
+        recalled: true,
+        ref: "2026-09-03-rent",
+      },
+      {
+        found: true,
+        id: "chat-7",
+        read: false,
+        readRequired: false,
+        recalled: true,
+        ref: "chat:2026-09-16-rent-talk",
+      },
+    ],
+  });
+  // What memory added before an earlier reply of a conversation counts too.
+  const earlier = searchChecks(
+    inputOf({ memory: true, needs: [RENT], recalledEarlier: [recalledEntry] })
+  );
+  assert.equal(byId(earlier, "found-needed").pass, true);
+  // A need memory did not add is still missed.
+  const other = searchChecks(
+    inputOf({ memory: true, needs: [RENT], recalled: [recalledChat] })
+  );
+  assert.match(byId(other, "found-needed").reason, pattern12);
+});
+
+test("missed-search passes when memory added an entry or a chat before the reply, and not for a page alone", () => {
+  const fromMemory = byId(
+    searchChecks(
+      inputOf({ memory: true, recalled: [recalledEntry], search: "needed" })
+    ),
+    "missed-search"
+  );
+  assert.equal(fromMemory.pass, true);
+  assert.match(fromMemory.reason, recalledReasonPattern);
+  assert.deepEqual(fromMemory.extra, { recalled: ["entry-41"], searches: 0 });
+  assert.equal(
+    byId(
+      searchChecks(
+        inputOf({ memory: true, recalled: [recalledChat], search: "needed" })
+      ),
+      "missed-search"
+    ).pass,
+    true
+  );
+  const pageOnly = byId(
+    searchChecks(
+      inputOf({
+        memory: true,
+        recalled: [recalledPage, recalledAbout],
+        search: "needed",
+      })
+    ),
+    "missed-search"
+  );
+  assert.equal(pageOnly.pass, false);
+  assert.deepEqual(pageOnly.extra, { searches: 0 });
+  // Only this reply's recall counts as looking for this turn.
+  assert.equal(
+    byId(
+      searchChecks(
+        inputOf({
+          memory: true,
+          recalledEarlier: [recalledEntry],
+          search: "needed",
+        })
+      ),
+      "missed-search"
+    ).pass,
+    false
+  );
+});
+
+test("records from memory count only with memory on", () => {
+  const results = searchChecks(
+    inputOf({
+      memory: false,
+      needs: [RENT],
+      recalled: [recalledEntry],
+      search: "needed",
+    })
+  );
+  assert.equal(byId(results, "missed-search").pass, false);
+  assert.equal(byId(results, "found-needed").pass, false);
 });
 
 test("found-needed does not apply with no needs, on the empty journal, or on a search: none turn", () => {

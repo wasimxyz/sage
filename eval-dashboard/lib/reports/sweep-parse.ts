@@ -13,6 +13,7 @@ import {
   type LoopMark,
   type ParseOutcome,
   type RankingEntry,
+  type RecalledRecordView,
   type ReportItem,
   type ReportTurn,
   type RubricResult,
@@ -332,6 +333,10 @@ function readTurn(value: unknown, path: string, index: number): ReportTurn {
     helpSeen: textList(turn, "helpSeen", path),
     journalErrors: list(turn, "journalErrors", readJournalError, path),
     position: index + 1,
+    ...(turn.recallFailed === true ? { recallFailed: true } : {}),
+    ...(turn.recalled === undefined || turn.recalled === null
+      ? {}
+      : { recalled: list(turn, "recalled", readRecalled, path) }),
     role: textOr(turn, "role", "assistant", path),
     rubric: list(turn, "rubric", readRubric, path),
     stepModelIds: textList(turn, "stepModelIds", path),
@@ -339,6 +344,14 @@ function readTurn(value: unknown, path: string, index: number): ReportTurn {
     toolCalls: list(turn, "toolCalls", readToolCall, path),
     toolMs: nullableNumber(timing, "toolMs", `${path}.timing`),
     totalMs: nullableNumber(timing, "totalMs", `${path}.timing`),
+  };
+}
+
+function readRecalled(value: unknown, path: string): RecalledRecordView {
+  const record = object(value, path);
+  return {
+    content: textOr(record, "content", "", path),
+    id: requiredText(record, "id", path),
   };
 }
 

@@ -52,7 +52,7 @@ import { tempDir } from "./test-fixtures.ts";
 const pattern1 =
   /median wait for the first word was 21\.0 s, over the 20 s limit/u;
 const pattern2 = /slowest 10%/u;
-const pattern3 = /retrieval-rank 0\.50, fact-factuality 0\.80/u;
+const pattern3 = /retrieval-rank 0\.50, summary-quality 0\.80/u;
 const pattern4 = /spending cap/u;
 const pattern5 = /Timed out/u;
 const pattern6 = /over the 20 s limit/u;
@@ -455,7 +455,7 @@ test("person-pass item ids give the item kind, and unknown soft ids go in the no
         assertions: [
           check("counted", "retrieval-top-hit", { passed: true }),
           check("soft", "retrieval-rank", { score: 0.5 }),
-          check("soft", "fact-factuality", { score: 0.8 }),
+          check("soft", "summary-quality", { score: 0.8 }),
           { name: "succeeded", passed: true, severity: "gate" },
         ],
         itemId: "sam/retrieval/2",
@@ -474,6 +474,30 @@ test("person-pass item ids give the item kind, and unknown soft ids go in the no
   );
   assert.match(item?.note ?? "", pattern3);
   assert.equal(item?.status, "graded");
+});
+
+test("an item that names no kind a run records falls back to summary", () => {
+  const items = buildItems(
+    [
+      row({
+        assertions: [check("counted", "summary-exists", { passed: true })],
+        itemId: "sam/fact/1",
+        kind: "fact",
+        pass: "person",
+      }),
+      row({
+        assertions: [check("counted", "summary-exists", { passed: true })],
+        itemId: "sam/mystery/1",
+        kind: null,
+        pass: "person",
+      }),
+    ],
+    []
+  );
+  assert.deepEqual(
+    items.map((item) => item.kind),
+    ["summary", "summary"]
+  );
 });
 
 test("a score the judge could not give marks the item not graded, whatever tier it is in", () => {
@@ -522,8 +546,8 @@ test("a skipped row is skipped, unless it says it was not graded", () => {
   const items = buildItems(
     [
       row({
-        itemId: "sam/fact/1",
-        kind: "fact",
+        itemId: "sam/summary/1",
+        kind: "summary",
         pass: "person",
         skipReason: "Memory is off.",
       }),
@@ -618,13 +642,13 @@ test("a judge call that backs several checks is counted once", () => {
     }),
     row({
       assertions: [
-        check("soft", "fact-factuality", {
+        check("soft", "summary-quality", {
           metadata: { judgeCallId: "call-3", judgeCostUsd: 0.1 },
           score: 1,
         }),
       ],
-      itemId: "sam/fact/1",
-      kind: "fact",
+      itemId: "sam/summary/1",
+      kind: "summary",
       pass: "person",
     }),
   ];
@@ -784,8 +808,8 @@ test("a slow median fails fast-enough, and a fast one does not", () => {
 test("memory-off skips are skipped, not failed", () => {
   const report = assemble([
     row({
-      itemId: "sam/fact/1",
-      kind: "fact",
+      itemId: "sam/summary/1",
+      kind: "summary",
       pass: "person",
       skipReason: "Memory is off.",
     }),
@@ -821,13 +845,13 @@ test("setup cost is the judge's unique calls, with the person pass shared", () =
   const rows = [
     row({
       assertions: [
-        check("soft", "fact-factuality", {
+        check("soft", "summary-quality", {
           metadata: { judgeCallId: "a", judgeCostUsd: 0.2 },
           score: 1,
         }),
       ],
-      itemId: "sam/fact/1",
-      kind: "fact",
+      itemId: "sam/summary/1",
+      kind: "summary",
       pass: "person",
     }),
     row({
@@ -852,13 +876,13 @@ test("item costs add up to the setup cost, with the person pass shared", () => {
   const rows = [
     row({
       assertions: [
-        check("soft", "fact-factuality", {
+        check("soft", "summary-quality", {
           metadata: { judgeCallId: "a", judgeCostUsd: 0.2 },
           score: 1,
         }),
       ],
-      itemId: "sam/fact/1",
-      kind: "fact",
+      itemId: "sam/summary/1",
+      kind: "summary",
       pass: "person",
     }),
     row({
@@ -880,7 +904,7 @@ test("item costs add up to the setup cost, with the person pass shared", () => {
   const shared = assemble(rows, [], { personShare: 0.5 });
   const costOf = (itemId: string) =>
     shared.items.find((item) => item.itemId === itemId)?.costUsd;
-  assert.ok(Math.abs((costOf("sam/fact/1") ?? 0) - 0.1) < 1e-9);
+  assert.ok(Math.abs((costOf("sam/summary/1") ?? 0) - 0.1) < 1e-9);
   assert.ok(Math.abs((costOf("sam/chat/1") ?? 0) - 0.1) < 1e-9);
 });
 

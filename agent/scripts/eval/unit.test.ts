@@ -115,7 +115,9 @@ if (args[0] === "dev") {
   const server = http.createServer((req, res) => res.end(req.url === "/eve/v1/health" ? '{"ok":true}' : "{}"));
   server.listen(0, "127.0.0.1", () => {
     console.log("[DEV] ready at http://127.0.0.1:" + server.address().port + "/");
-    log({ kind: "dev", cwd: process.cwd(), token: process.env.EVE_EVAL_AUTH_TOKEN ?? null, gateway: process.env.AI_GATEWAY_API_KEY ?? null, discovery: process.env.SAGE_DISCOVERY_FILE, dreamPrompts: process.env.SAGE_EVAL_DREAM_PROMPTS ?? null, today: process.env.SAGE_TODAY, ollama: process.env.OLLAMA_BASE_URL, port: server.address().port });
+    let discoveryToken = null;
+    try { discoveryToken = JSON.parse(fs.readFileSync(process.env.SAGE_DISCOVERY_FILE, "utf8")).token; } catch {}
+    log({ kind: "dev", cwd: process.cwd(), token: process.env.EVE_EVAL_AUTH_TOKEN ?? null, gateway: process.env.AI_GATEWAY_API_KEY ?? null, discovery: process.env.SAGE_DISCOVERY_FILE, discoveryToken, recallLog: process.env.SAGE_EVAL_RECALL_LOG ?? null, dreamPrompts: process.env.SAGE_EVAL_DREAM_PROMPTS ?? null, today: process.env.SAGE_TODAY, ollama: process.env.OLLAMA_BASE_URL, port: server.address().port });
   });
   process.on("SIGTERM", () => server.close(() => process.exit(0)));
 } else if (args[0] === "eval") {
@@ -128,7 +130,7 @@ if (args[0] === "dev") {
   const pass = prefix.split("/")[0];
   const dreamKey = process.env.SAGE_EVAL_DREAM_KEY ?? null;
   const cacheFolder = dreamKey === null ? null : fs.existsSync(require("node:path").join(process.env.SAGE_EVAL_CACHE_DIR, dreamKey));
-  log({ kind: "eval", pass, prefixes: args.slice(1, args.indexOf("--max-concurrency")), chatModel: process.env.SAGE_CHAT_MODEL ?? null, url: args[args.indexOf("--url") + 1], concurrency: args[args.indexOf("--max-concurrency") + 1], token: process.env.EVE_EVAL_AUTH_TOKEN ?? null, gateway: process.env.AI_GATEWAY_API_KEY ?? null, setupId, person, dreamKey, cacheFolder, manifest: process.env.SAGE_EVAL_MANIFEST ?? null, dreamPrompts: process.env.SAGE_EVAL_DREAM_PROMPTS ?? null, sweepId: process.env.SAGE_EVAL_SWEEP_ID, runDir: process.env.SAGE_EVAL_RUN_DIR, dataDir: process.env.SAGE_DATA_DIR, discovery: process.env.SAGE_DISCOVERY_FILE, transcripts: process.env.SAGE_EVAL_TRANSCRIPTS });
+  log({ kind: "eval", pass, prefixes: args.slice(1, args.indexOf("--max-concurrency")), chatModel: process.env.SAGE_CHAT_MODEL ?? null, url: args[args.indexOf("--url") + 1], concurrency: args[args.indexOf("--max-concurrency") + 1], token: process.env.EVE_EVAL_AUTH_TOKEN ?? null, gateway: process.env.AI_GATEWAY_API_KEY ?? null, setupId, person, dreamKey, cacheFolder, manifest: process.env.SAGE_EVAL_MANIFEST ?? null, dreamPrompts: process.env.SAGE_EVAL_DREAM_PROMPTS ?? null, sweepId: process.env.SAGE_EVAL_SWEEP_ID, runDir: process.env.SAGE_EVAL_RUN_DIR, dataDir: process.env.SAGE_DATA_DIR, discovery: process.env.SAGE_DISCOVERY_FILE, recallLog: process.env.SAGE_EVAL_RECALL_LOG ?? null, transcripts: process.env.SAGE_EVAL_TRANSCRIPTS });
   if (pass === "person") {
     fs.appendFileSync(process.env.SAGE_EVAL_RESULTS, row(person + "/retrieval/1", "retrieval", [check("counted", "retrieval-top-hit", true)]));
   } else if (pass === "chat") {
@@ -304,7 +306,10 @@ async function makeRig(
   const ctx: RunContext = {
     abort: { aborted: false },
     agentDir,
-    builds: new Map([["off", sageBinary]]),
+    builds: new Map([
+      ["off", sageBinary],
+      ["on", sageBinary],
+    ]),
     cannotThink: new Set(),
     credentials: { AI_GATEWAY_API_KEY: "gateway-key-0123456789" },
     digests: () =>
@@ -366,6 +371,49 @@ async function makeRig(
   };
 }
 
+test("with memory on, the Chat server reads Sage through the recall proxy, and only the chat pass gets its log", async (t) => {
+  const rig = await makeRig(t, {
+    sweep: { memory: ["on"], tests: ["person", "facts"] },
+  });
+  const { ctx } = rig;
+  await runPersonUnit(ctx, rig.group, "sam");
+  await ctx.pool.drain();
+  assert.deepEqual(ctx.failures, []);
+
+  const calls = readCalls(rig.calls);
+  const sage = calls.find((call) => call.kind === "sage");
+  const dev = calls.find((call) => call.kind === "dev");
+  const person = calls.find((call) => call.pass === "person");
+  const chat = calls.find((call) => call.pass === "chat");
+  const grade = calls.find((call) => call.pass === "grade");
+  assert.ok(sage && dev && person && chat && grade);
+
+  // The server reads the proxy's copy, which keeps Sage's token.
+  assert.equal(
+    dev.discovery,
+    join(String(sage.dataDir), "agent-server.recall.json")
+  );
+  assert.equal(dev.discoveryToken, "sage-token-0123456789");
+  assert.equal(dev.recallLog, null);
+  // The passes still read Sage's own file.
+  assert.equal(chat.discovery, join(String(sage.dataDir), "agent-server.json"));
+  assert.equal(chat.token, "sage-token-0123456789");
+  // Only the chat pass reads what recall added.
+  const personDir = personPassFiles(
+    ctx.runDir,
+    rig.group.dreamKeyId,
+    "sam"
+  ).dir;
+  assert.equal(chat.recallLog, join(personDir, "recall-baseline.jsonl"));
+  assert.equal(person.recallLog, null);
+  assert.equal(grade.recallLog, null);
+  // The proxy is gone with the server.
+  assert.equal(
+    existsSync(join(String(sage.dataDir), "agent-server.recall.json")),
+    false
+  );
+});
+
 test("a unit seeds, runs the person pass, chats against the overlay server, and grades in the background", async (t) => {
   const rig = await makeRig(t);
   const { ctx } = rig;
@@ -400,6 +448,9 @@ test("a unit seeds, runs the person pass, chats against the overlay server, and 
   assert.match(String(dev.cwd), evalRootsBaselinePattern);
   assert.equal(dev.discovery, join(String(sage.dataDir), "agent-server.json"));
   assert.equal(dev.token, null);
+  // Memory is off, so there is no recall to write down.
+  assert.equal(dev.recallLog, null);
+  assert.equal(chat.recallLog, null);
   assert.equal(dev.gateway, null);
   assert.equal(dev.today, "2026-11-15");
   assert.equal(dev.ollama, `http://${ctx.ollama.host}/api`);

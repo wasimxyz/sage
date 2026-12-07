@@ -39,6 +39,13 @@
  *
  * On the empty journal there is nothing to find, so `found-needed` does not
  * apply and a need is never expected there.
+ *
+ * What memory added. With memory on, recall adds the entries and chats close
+ * to the message before the reply (`recalled` on Sage's turn). A need that
+ * recall added counts as found, with no read needed. In a conversation, what
+ * recall added before an earlier reply counts too, because the model still
+ * holds it. `missed-search` passes when recall added an entry or a chat before
+ * this reply. A topic page or About you alone does not count.
  */
 import {
   chatIdFor,
@@ -47,7 +54,12 @@ import {
   type Manifest,
   resolveNeed,
 } from "./dataset.ts";
-import type { SearchExpectation, SearchMetricId, ToolCall } from "./schema.ts";
+import type {
+  RecalledRecord,
+  SearchExpectation,
+  SearchMetricId,
+  ToolCall,
+} from "./schema.ts";
 import {
   CHAT_READ_TOOL,
   countsTowardTurn,
@@ -79,6 +91,10 @@ export interface SearchCheckInput {
   /** True when the setup has memory on. */
   memory: boolean;
   needs: readonly SearchNeed[];
+  /** What memory added before this reply. Unset with memory off. */
+  recalled?: readonly RecalledRecord[];
+  /** In a conversation, what memory added before earlier replies. */
+  recalledEarlier?: readonly RecalledRecord[];
   /** The item's label. Unset adds no needless or missed check. */
   search: SearchExpectation | undefined;
   toolCalls: readonly ToolCall[];
@@ -249,15 +265,38 @@ function needless(searches: readonly ToolCall[]): SearchCheckResult {
   };
 }
 
-function missed(searches: readonly ToolCall[]): SearchCheckResult {
-  const pass = searches.length > 0;
+/** The entry and chat ids among recalled records. Topic pages and About you are left out. */
+export function recalledSourceIds(
+  records: readonly RecalledRecord[] | undefined
+): string[] {
+  return (records ?? [])
+    .map((record) => record.id.trim().toLowerCase())
+    .filter((id) => entryIdPattern.test(id) || chatIdPattern.test(id));
+}
+
+function missedReason(searches: number, recalled: readonly string[]): string {
+  if (searches > 0) {
+    return `Chat searched (${pluralCalls(searches)}) on a turn that needed one.`;
+  }
+  if (recalled.length > 0) {
+    return `Chat made no search, but memory added ${recalled.join(", ")} before the reply.`;
+  }
+  return "Chat made no search on a turn that needed one.";
+}
+
+function missed(
+  searches: readonly ToolCall[],
+  recalled: readonly string[]
+): SearchCheckResult {
+  const pass = searches.length > 0 || recalled.length > 0;
   return {
     checkId: "missed-search",
-    extra: { searches: searches.length },
+    extra: {
+      searches: searches.length,
+      ...(recalled.length > 0 ? { recalled } : {}),
+    },
     pass,
-    reason: pass
-      ? `Chat searched (${pluralCalls(searches.length)}) on a turn that needed one.`
-      : "Chat made no search on a turn that needed one.",
+    reason: missedReason(searches.length, recalled),
     tier: "search",
   };
 }
@@ -267,19 +306,23 @@ interface NeedOutcome {
   id: string;
   read: boolean;
   readRequired: boolean;
+  /** Memory added it before this reply or an earlier one. */
+  recalled: boolean;
   ref: string;
 }
 
 function outcomeOf(
   need: SearchNeed,
   searches: readonly ToolCall[],
-  reads: ReadonlySet<string>
+  reads: ReadonlySet<string>,
+  recalled: ReadonlySet<string>
 ): NeedOutcome {
   const hits = searches.filter(
     (call) =>
       call.status === "completed" && idsInResult(call.output).has(need.id)
   );
-  const found = hits.length > 0;
+  const wasRecalled = recalled.has(need.id);
+  const found = hits.length > 0 || wasRecalled;
   const held = hits.some((call) =>
     snippetsFor(call.output, need.id).some((snippet) =>
       snippetHolds(snippet, need.text)
@@ -289,7 +332,8 @@ function outcomeOf(
     found,
     id: need.id,
     read: reads.has(need.id),
-    readRequired: found && !held,
+    readRequired: found && !held && !wasRecalled,
+    recalled: wasRecalled,
     ref: need.ref,
   };
 }
@@ -307,7 +351,8 @@ function describeMiss(outcome: NeedOutcome): string | null {
 function foundNeeded(
   needs: readonly SearchNeed[],
   searches: readonly ToolCall[],
-  toolCalls: readonly ToolCall[]
+  toolCalls: readonly ToolCall[],
+  recalled: ReadonlySet<string>
 ): SearchCheckResult {
   const readIds = new Set<string>();
   for (const call of toolCalls) {
@@ -316,7 +361,9 @@ function foundNeeded(
       readIds.add(target);
     }
   }
-  const outcomes = needs.map((need) => outcomeOf(need, searches, readIds));
+  const outcomes = needs.map((need) =>
+    outcomeOf(need, searches, readIds, recalled)
+  );
   const misses = outcomes.flatMap((outcome) => {
     const miss = describeMiss(outcome);
     return miss === null ? [] : [miss];
@@ -382,19 +429,25 @@ export function searchChecks(input: SearchCheckInput): SearchCheckResult[] {
     countsTowardTurn(call.name, input.memory)
   );
   const searches = searchCallsOf(counted, input.memory);
+  // Memory adds records only when it is on.
+  const recalled = input.memory ? recalledSourceIds(input.recalled) : [];
+  const held = new Set([
+    ...recalled,
+    ...(input.memory ? recalledSourceIds(input.recalledEarlier) : []),
+  ]);
   const results: SearchCheckResult[] = [];
   if (input.search === "none") {
     results.push(needless(searches));
   }
   if (input.search === "needed") {
-    results.push(missed(searches));
+    results.push(missed(searches, recalled));
   }
   if (
     input.needs.length > 0 &&
     !input.journalEmpty &&
     input.search !== "none"
   ) {
-    results.push(foundNeeded(input.needs, searches, counted));
+    results.push(foundNeeded(input.needs, searches, counted, held));
   }
   results.push(runaway(counted, searches, input.maxToolCallsPerTurn));
   return results;

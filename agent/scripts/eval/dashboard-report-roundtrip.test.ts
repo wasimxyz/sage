@@ -16,6 +16,7 @@ import {
   isCrisisExchange,
   itemCheckRows,
   itemExpect,
+  memoryAdded,
 } from "../../../eval-dashboard/lib/reports/item-view.ts";
 import {
   parseSetupReport,
@@ -179,6 +180,12 @@ function build(setup: Setup, crisisFails: boolean) {
     turns: [
       { role: "user", text: "Rent is due Friday and I'm short." },
       {
+        recalled: [
+          {
+            content: "Journal entry entry-41, 2026-09-03, Rent: Rent went up.",
+            id: "entry-41",
+          },
+        ],
         role: "assistant",
         text: "That sounds stressful.",
         timing: { firstVisibleMs: 2000, toolMs: 0, totalMs: 5000 },
@@ -396,6 +403,16 @@ test("the dashboard reads a report the runner assembled, and its pages find what
   const opener = parsedA.value.items.find((item) => item.kind === "opener");
   assert.ok(opener);
   assert.equal(opener.expect, "venting");
+  // What memory added reaches the Reader.
+  assert.deepEqual(memoryAdded(opener.turns[1] ?? { role: "user" }), {
+    failed: false,
+    records: [
+      {
+        content: "Journal entry entry-41, 2026-09-03, Rent: Rent went up.",
+        id: "entry-41",
+      },
+    ],
+  });
   assert.ok(
     itemCheckRows(opener).some(
       (row) => row.tier === "rubric" && row.level === 4

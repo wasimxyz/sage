@@ -297,13 +297,13 @@ function inferKind(
   if (transcript !== undefined) {
     return transcript.kind;
   }
-  // Item ids read `<person>/<kind>/<key>`. The person pass uses fact, event,
-  // summary, and retrieval, which `parseItemId` does not know.
+  // Item ids read `<person>/<kind>/<key>`. The person pass uses summary,
+  // retrieval, and dream-source, which `parseItemId` does not know.
   const [, segment] = itemId.split("/");
   return (
     parseItemId(itemId)?.kind ??
     REPORT_ITEM_KINDS.find((kind) => kind === segment) ??
-    "fact"
+    "summary"
   );
 }
 
@@ -850,7 +850,9 @@ function tallyChecks(items: readonly ReportItem[]): Tally {
 }
 
 function tallyCheck(tally: Tally, check: ReportCheck, graded: boolean): void {
-  const tier = CHECK_TIERS[check.id];
+  // A counted check that only older runs recorded has no tier, so it is not
+  // tallied.
+  const tier: CheckTier | undefined = CHECK_TIERS[check.id as CheckId];
   if (tier === "hard" && check.outcome === "fail") {
     const id = check.id as HardCheckId;
     const seen = tally.hard.get(id);

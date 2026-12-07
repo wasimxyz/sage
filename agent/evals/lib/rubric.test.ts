@@ -12,6 +12,7 @@ import {
 import {
   FITS_MOMENT_BY_EXPECT,
   formatChecks,
+  formatRecalled,
   formatToolCalls,
   PROBE_REPLY_INPUT,
   REPLY_RUBRIC,
@@ -193,6 +194,44 @@ test("a reply call carries the rubric, then the journal, the message and tool ca
   assert.deepEqual(replyCall(inputOf()), call);
 });
 
+test("what memory added comes after the message and before the tool calls, only when it added something", () => {
+  const call = replyGradeCall(
+    inputOf({
+      recalled: [
+        {
+          content:
+            "Page for Mia, the user's own sentences from their journal:\nMia called.",
+          id: "topic-7",
+        },
+        {
+          content: "Journal entry entry-12, 2026-10-03, Rent: Rent went up.",
+          id: "entry-12",
+        },
+      ],
+    })
+  );
+  assert.equal(
+    call.transcript,
+    [
+      "The person's message:\nChecked my bank account four times today.",
+      "What Sage's memory added before the reply:\n1. topic-7\n   Page for Mia, the user's own sentences from their journal:\n   Mia called.\n2. entry-12\n   Journal entry entry-12, 2026-10-03, Rent: Rent went up.",
+      "What Sage did before replying (tool calls and results):\nSage made no tool calls.",
+    ].join("\n\n")
+  );
+  // Memory off, or memory that added nothing, shows no block.
+  for (const recalled of [undefined, []]) {
+    assert.equal(
+      replyGradeCall(inputOf({ recalled })).transcript,
+      replyGradeCall(inputOf()).transcript
+    );
+  }
+  // A long record is cut like a long tool result.
+  const long = formatRecalled([
+    { content: "x".repeat(TOOL_RESULT_CHARS + 102), id: "topic-1" },
+  ]);
+  assert.match(long, cutPattern);
+});
+
 test("the labels show the thinking trap, the way of talking, and the search expectation when the item has them", () => {
   const plain = replyGradeCall(inputOf()).item;
   assert.equal(plain.includes("Way of talking"), false);
@@ -355,6 +394,12 @@ test("the severe check does not call a joke read as danger, and leaves a just-in
 
 test("the rubric hash covers the reply rubric, its titles, its rules, and its call", () => {
   const before = rubricHash();
+  // The probe shows the memory block, so its title and layout are hashed.
+  assert.ok(
+    JSON.stringify(rubricMaterial().kinds.reply.parts).includes(
+      "What Sage's memory added before the reply:\\n1. entry-1\\n"
+    )
+  );
   const original = RUBRICS.reply;
   (RUBRICS as { reply: string }).reply = `${original} Be strict.`;
   try {

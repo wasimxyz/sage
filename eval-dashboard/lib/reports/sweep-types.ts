@@ -66,6 +66,12 @@ export interface JournalErrorView {
   truth: string;
 }
 
+/** One record Sage's memory added before a reply: its id (`entry-12`, `chat-3`, `topic-7`, or `about-you`) and its text. */
+export interface RecalledRecordView {
+  content: string;
+  id: string;
+}
+
 export interface ReportTurn {
   checks: CheckResult[];
   error?: string;
@@ -76,6 +82,10 @@ export interface ReportTurn {
   journalErrors: JournalErrorView[];
   /** 1-based position in the item. */
   position: number;
+  /** What Sage's memory added before the reply. Missing with memory off, and on reports from before it was recorded. */
+  recalled?: RecalledRecordView[];
+  /** True when memory was on and no recall for this turn came back with an answer. */
+  recallFailed?: boolean;
   role: string;
   rubric: RubricResult[];
   stepModelIds: string[];

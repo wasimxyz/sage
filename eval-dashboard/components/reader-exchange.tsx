@@ -1,6 +1,7 @@
 import { Chip } from "@/components/chip";
 import { GradeList } from "@/components/grade-list";
 import { InfoTip } from "@/components/info-tip";
+import { MemoryAdded } from "@/components/memory-added";
 import { hasMarks, ReplyText } from "@/components/reply-text";
 import { Card } from "@/components/ui/card";
 import {
@@ -13,6 +14,7 @@ import { detailsOfTurn, whatSageDid } from "@/lib/reports/details-view.ts";
 import {
   expectLabel,
   highlightReply,
+  memoryAdded,
   turnCheckRows,
   wordCount,
 } from "@/lib/reports/item-view.ts";
@@ -95,6 +97,7 @@ function SageReply({
   const details =
     view === undefined ? undefined : detailsOfTurn(view, item, turn);
   const did = whatSageDid(details, turn);
+  const memory = memoryAdded(turn);
   const { segments } = highlightReply(turn);
   const notes = [
     turn.expect === undefined
@@ -104,6 +107,7 @@ function SageReply({
   ].filter((note) => note.length > 0);
   return (
     <>
+      {memory === null ? null : <MemoryAdded memory={memory} />}
       <WhatSageDid details={details} did={did} turn={turn} />
       <div>
         <div className="text-faint mb-1.5 flex items-center text-xs">

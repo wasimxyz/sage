@@ -80,6 +80,7 @@ import {
   type NeedRef,
   type Opener,
   parseItemId,
+  type RecalledRecord,
   type ReplyGrade,
   rubricLevelToScore,
   type ToolCall,
@@ -106,10 +107,19 @@ export interface ReplyTarget {
   message: string;
   /** The entries and past chats the item says a good answer depends on. */
   needs: NeedRef[];
+  /** What Sage's memory added before this reply. Empty with memory off. */
+  recalled: RecalledRecord[];
+  /** In a conversation, what memory added before earlier replies. */
+  recalledEarlier: RecalledRecord[];
   reply: string;
   /** The index in the row's `turns` of the reply. Checks are recorded on it. */
   replyIndex: number;
   toolCalls: ToolCall[];
+}
+
+/** Every record Sage's memory had added by this reply, oldest first. */
+export function recalledHeld(target: ReplyTarget): RecalledRecord[] {
+  return [...target.recalledEarlier, ...target.recalled];
 }
 
 /** True for the rows this module grades. */
@@ -203,6 +213,8 @@ export function targetOfRow(row: TranscriptRow, owner: Owner): ReplyTarget {
     item: itemWithSearchCalls(itemOfRow(row, owner), toolCalls),
     message,
     needs: needsOfRow(row, owner),
+    recalled: reply?.recalled ?? [],
+    recalledEarlier: [],
     reply: reply?.text ?? "",
     replyIndex,
     toolCalls,
@@ -499,6 +511,7 @@ function needsFor(
 /**
  * Records the search checks of a reply: `needless-search`, `missed-search`,
  * `found-needed`, and `no-runaway-search`, as `search-checks.ts` defines them.
+ * What memory added before the reply counts there as `search-checks.ts` says.
  * A need that cannot be turned into an id (the manifest has none) makes
  * `found-needed` "not graded" and never a miss.
  */
@@ -518,6 +531,8 @@ export function recordSearchChecks(
     maxToolCallsPerTurn: settings.maxToolCallsPerTurn,
     memory: settings.memory,
     needs: broken ? [] : resolved.needs,
+    recalled: target.recalled,
+    recalledEarlier: target.recalledEarlier,
     search: target.item.search,
     toolCalls: target.toolCalls,
   })) {
@@ -723,6 +738,7 @@ function replyEval(
           item: target.item,
           label: `reply ${row.itemId}`,
           message: target.message,
+          recalled: recalledHeld(target),
           reply: target.reply,
           toolCalls: target.toolCalls,
         },

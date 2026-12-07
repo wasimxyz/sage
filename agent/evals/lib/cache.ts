@@ -27,13 +27,16 @@ const checkpointRetryMs = 200;
 
 /**
  * Files whose contents affect Dream artifacts. Extend this list if dream
- * logic moves out of these paths.
+ * logic moves out of these paths. `main.zig` makes the embeddings saved with
+ * each entry, and `topics.zig` imports `search.zig`.
  */
 export const dreamSourceFiles = [
   "src/dream.zig",
   "src/ollama.zig",
   "src/journal.zig",
   "src/topics.zig",
+  "src/main.zig",
+  "src/search.zig",
 ] as const;
 
 /**

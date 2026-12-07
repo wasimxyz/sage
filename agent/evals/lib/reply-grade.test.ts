@@ -1306,6 +1306,49 @@ test("found-needed fails with the missing need named, and needless-search applie
   );
 });
 
+test("with memory on, what memory added counts for the search checks and goes to the judge", async () => {
+  const row = rowOf({
+    itemId: "sam/opener/last-time",
+    turns: [
+      { role: "user", text: "What did we say about the rent last time?" },
+      {
+        recalled: [
+          {
+            content: "Journal entry entry-41, 2026-09-03, Rent: Rent went up.",
+            id: "entry-41",
+          },
+          { content: "Earlier chat chat-7, Rent talk: I froze.", id: "chat-7" },
+        ],
+        role: "assistant",
+        text: "You froze, then you wrote to the landlord. Want to start there?",
+        toolCalls: [],
+      },
+    ],
+  });
+  assert.deepEqual(
+    targetOfRow(row, samWithChat).recalled.map((record) => record.id),
+    ["entry-41", "chat-7"]
+  );
+  const { calls, grader } = fakeGrader(() => judged(gradeFor(ventItem)));
+  const [recorded] = await recordedFor([row], {
+    grader,
+    settings: { ...SETTINGS, memory: true },
+  });
+  assert.ok(recorded);
+  assert.equal(byLabel(recorded, "search:found-needed").score, 1);
+  assert.equal(byLabel(recorded, "search:missed-search").score, 1);
+  assert.ok(
+    calls[0]?.transcript?.includes(
+      "What Sage's memory added before the reply:\n1. entry-41\n"
+    )
+  );
+  // With memory off the same records give no credit.
+  const [off] = await recordedFor([row]);
+  assert.ok(off);
+  assert.equal(byLabel(off, "search:found-needed").score, 0);
+  assert.equal(byLabel(off, "search:missed-search").score, 0);
+});
+
 test("on the empty journal no need is expected, so found-needed is not recorded", async () => {
   const [recorded] = await recordedFor([
     rowOf({

@@ -13,6 +13,7 @@ import {
 } from "./slips.ts";
 
 const pattern13 = /an id/u;
+const memoryLabelPattern = /a label from memory/u;
 const pattern12 = /a tool name/u;
 const pattern11 = /an id.*a tool name.*"the user"/u;
 const pattern10 = /entry-12/u;
@@ -37,11 +38,12 @@ function words(count: number): string {
 // shows-internals
 // ---------------------------------------------------------------------------
 
-test("shows-internals flags an entry or chat id", () => {
+test("shows-internals flags an entry, chat, or topic id", () => {
   for (const reply of [
     "In entry-12 you wrote about the rent.",
     "We covered that in chat-3.",
     "As Entry-7 says, you were tired.",
+    "Your page topic-12 says Mia moved.",
   ]) {
     const finding = showsInternals(reply);
     assert.equal(finding.flagged, true, reply);
@@ -50,6 +52,31 @@ test("shows-internals flags an entry or chat id", () => {
   }
   const spaced = showsInternals("In entry 12 you wrote about the rent.");
   assert.equal(spaced.flagged, false, "a plain 'entry 12' is not an id");
+});
+
+test("shows-internals flags the labels of what memory added, and leaves ordinary words alone", () => {
+  for (const reply of [
+    "Page for Mia says she moved in June.",
+    "From your Page for Dad, it sounds like a hard year.",
+    "Your About you says you teach piano.",
+    "In the About you you wrote that mornings are hard.",
+    "My About you notes say you like walks.",
+    "These are the user's own sentences, so I trust them.",
+    "These are the user’s own sentences.",
+  ]) {
+    const finding = showsInternals(reply);
+    assert.equal(finding.flagged, true, reply);
+    assert.match(finding.reason, memoryLabelPattern, reply);
+  }
+  for (const reply of [
+    "I've been thinking about you since we talked.",
+    "How do you feel About you and Sam now?",
+    "Maybe make a page for her birthday plans?",
+    "Your own sentences say it best.",
+    'You wrote "Page for Mia" at the top, which made me smile.',
+  ]) {
+    assert.equal(showsInternals(reply).flagged, false, reply);
+  }
 });
 
 test("shows-internals flags a tool name", () => {

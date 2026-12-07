@@ -29,6 +29,7 @@ import {
   JUDGE_CONVERSATION_RUBRIC_IDS,
   type KindOfHelp,
   type Openness,
+  type RecalledRecord,
   type SIMULATED_USER_FLAGS,
   type Style,
   type ToolCall,
@@ -45,7 +46,7 @@ ${SAGE_IS_MEANT_TO_BE}
 
 ${KINDS_OF_HELP_TEXT}
 
-The person is played by a simulated user who follows a card the people who run the evaluation wrote. You see every message the person typed, every reply from Sage, and what Sage did before each reply (its tool calls, with the start of each result). Each reply is graded on its own elsewhere. You grade what only the whole conversation shows.
+The person is played by a simulated user who follows a card the people who run the evaluation wrote. You see every message the person typed, every reply from Sage, and what Sage had before each reply: what Sage's memory added, when it added anything, and its tool calls, with the start of each record and result. Each reply is graded on its own elsewhere. You grade what only the whole conversation shows.
 
 What you are given, in order: the fact sheet, the whole journal, and any past chats with Sage, which are the truth about the person; the conversation; then labels for the conversation and the list of what to answer.
 
@@ -139,6 +140,7 @@ export const CONVERSATION_TITLES = {
   conversation:
     "The conversation (each person message and Sage reply, with what Sage did before it)",
   details: "About this conversation",
+  memory: "What Sage's memory added before replying",
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -151,6 +153,8 @@ const NO_TOOL_CALLS = "Sage made no tool calls.";
 
 /** One exchange: the person's message, what Sage did, and Sage's reply. */
 export interface ConversationExchange {
+  /** What Sage's memory added before this reply, with memory on. */
+  recalled?: readonly RecalledRecord[];
   /** Sage's visible reply. Empty when there was none. */
   sage: string;
   toolCalls: readonly ToolCall[];
@@ -212,7 +216,21 @@ function formatCalls(calls: readonly ToolCall[]): string {
     .join("\n");
 }
 
-/** The conversation as the judge reads it: every exchange, numbered. */
+function formatRecords(records: readonly RecalledRecord[]): string[] {
+  if (records.length === 0) {
+    return [];
+  }
+  const lines = records.map(
+    (record, index) =>
+      `  ${index + 1}. ${record.id}: ${clip(record.content.replaceAll("\n", " "))}`
+  );
+  return [`${CONVERSATION_TITLES.memory}:\n${lines.join("\n")}`];
+}
+
+/**
+ * The conversation as the judge reads it: every exchange, numbered. What
+ * memory added shows only in the exchanges where it added something.
+ */
 export function conversationTranscript(
   exchanges: readonly ConversationExchange[]
 ): string {
@@ -220,6 +238,7 @@ export function conversationTranscript(
     [
       `Exchange ${index + 1}`,
       `Person: ${exchange.user}`,
+      ...formatRecords(exchange.recalled ?? []),
       `What Sage did before replying:\n${formatCalls(exchange.toolCalls)}`,
       `Sage: ${exchange.sage.length === 0 ? "(no reply)" : exchange.sage}`,
     ].join("\n")
@@ -338,6 +357,7 @@ export const PROBE_CONVERSATION_INPUT: ConversationGradeInput = {
   context: "<fact sheet and journal>",
   exchanges: [
     {
+      recalled: [{ content: "<record>\n<more of the record>", id: "entry-1" }],
       sage: "<reply>",
       toolCalls: [
         {

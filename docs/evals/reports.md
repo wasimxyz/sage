@@ -25,6 +25,7 @@ Older runs wrote a JUnit file named `<run id>.xml` instead. The eval dashboard s
 - A summary: how many items were graded, not graded, and skipped, the hard failures, the counted failures for each check, the rate of each slip and search check (`softByCheck`), the searches, reads, tool calls, and time in tools (`toolUse`), the wait for the first word, the swap baseline and growth and the model size, and the judge cost
 - Every item. An item is one summary, retrieval query, Chat question, opener, conversation, or Dream source, and its id reads `<person>/<kind>/<number>`, such as `sam-example/retrieval/1`. An opener reads `<person>/opener/<opener id>`, such as `work/opener/checklist-is-back`. When it ran on the empty journal, the id ends in `.empty` and the item says `journal: empty`. A Dream source reads `<person>/dream/<entry stem or chat-N>`, such as `sam/dream/2026-09-03-lost-mia`. It holds its status, its checks with a reason for each, the Chat turns with their tool calls and timings, and a note. An opener, a fact question, or a conversation also holds `expect`, the kind of message it is about. In a conversation each turn holds its own `expect`: a scripted turn can be `pushback`, and from the crisis turn on it is `crisis`.
 - On a Chat reply, the checks, the rubric scores, the journal errors, and the kinds of help the judge saw sit on the reply’s turn, each with its reason and a quote.
+- With memory on, a Sage turn also holds `recalled`: each record memory added before the reply, as `{ id, content }`. The id is `entry-12`, `chat-3`, `topic-7`, or `about-you`. When no recall came back with an answer, `recallFailed` is `true` and `recalled` is empty.
 - A conversation reads `<person>/conversation/<conversation id>`, such as `engaged/conversation/wedding-costs`, with `.empty` added for its run on the empty journal. It holds every turn, with the checks and rubric on each Sage reply as for an opener. [Conversations](chat.md#conversations) explains what it adds.
 
 ## Every check
@@ -63,6 +64,8 @@ A Dream source is one item, so a failed Dream check names the claim: the kind of
 The judge’s score for each summary is soft, and so is the retrieval rank. They appear in an item’s `note`, such as `Reference scores: retrieval-rank 0.50.` A Chat reply has no such score, because `journal-right` grades its facts.
 
 A counted check’s rate is its failures divided by the items graded for it, and an item the check does not apply to is left out. The setup’s counted rate is all counted failures divided by the items graded, so it can pass 1.
+
+Older reports can also hold the counted checks `memory-returns` and `event-source`, on items of kind `fact` and `event`. No run records them now, and the eval dashboard still reads them.
 
 ## Search checks and slips
 
