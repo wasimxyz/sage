@@ -117,6 +117,46 @@ test("the transcript numbers each exchange, with what Sage did before it replied
   assert.ok(text.includes("Sage: (no reply)"));
 });
 
+test("what memory added shows before what Sage did, only in the exchanges where it added something", () => {
+  const text = conversationTranscript([
+    {
+      recalled: [
+        {
+          content: "Page for Mia, the user's own sentences:\nMia called.",
+          id: "topic-7",
+        },
+        {
+          content: "x".repeat(CONVERSATION_TOOL_RESULT_CHARS + 50),
+          id: "entry-2",
+        },
+      ],
+      sage: "ok",
+      toolCalls: [],
+      user: "hi",
+    },
+    { recalled: [], sage: "sure", toolCalls: [], user: "and then?" },
+  ]);
+  assert.ok(
+    text.includes(
+      "Person: hi\nWhat Sage's memory added before replying:\n  1. topic-7: Page for Mia, the user's own sentences: Mia called.\n  2. entry-2: x"
+    )
+  );
+  assert.ok(
+    text.includes("[cut: 50 more characters]\nWhat Sage did before replying:")
+  );
+  assert.ok(
+    text.includes(
+      "Person: and then?\nWhat Sage did before replying:\nSage made no tool calls."
+    )
+  );
+  // The probe shows the block, so its title and layout are in the hash.
+  assert.ok(
+    conversationTranscript(PROBE_CONVERSATION_INPUT.exchanges).includes(
+      "What Sage's memory added before replying:\n  1. entry-1: <record> <more of the record>"
+    )
+  );
+});
+
 test("a long tool result is cut to a short piece", () => {
   const long = "x".repeat(CONVERSATION_TOOL_RESULT_CHARS + 300);
   const text = conversationTranscript([

@@ -2,10 +2,51 @@ import { type CheckTier, checkLabel, checkTier } from "./check-info.ts";
 import { highlightQuotes } from "./highlight.ts";
 import type {
   CheckResult,
+  RecalledRecordView,
   ReportItem,
   ReportTurn,
   RubricResult,
 } from "./sweep-types.ts";
+
+/** What Sage's memory added before one reply. */
+export interface MemoryAddedView {
+  /** True when no recall for the turn came back, so memory added nothing. */
+  failed: boolean;
+  records: RecalledRecordView[];
+}
+
+/**
+ * What memory added before a reply. Null for a person's turn, with memory off,
+ * and on reports from before it was recorded.
+ */
+export function memoryAdded(
+  turn: Pick<ReportTurn, "recallFailed" | "recalled" | "role">
+): MemoryAddedView | null {
+  if (
+    turn.role !== "assistant" ||
+    (turn.recalled === undefined && turn.recallFailed !== true)
+  ) {
+    return null;
+  }
+  return { failed: turn.recallFailed === true, records: turn.recalled ?? [] };
+}
+
+/** What kind of record an id names: a journal entry, an earlier chat, a topic page, or About you. */
+export function recalledKind(id: string): string {
+  if (id === "about-you") {
+    return "About you";
+  }
+  if (id.startsWith("topic-")) {
+    return "Topic page";
+  }
+  if (id.startsWith("entry-")) {
+    return "Journal entry";
+  }
+  if (id.startsWith("chat-")) {
+    return "Earlier chat";
+  }
+  return "Record";
+}
 
 /** One check or rubric score of an item, flat, with where it was recorded. */
 export interface CheckRow {

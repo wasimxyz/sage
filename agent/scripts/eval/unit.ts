@@ -76,6 +76,7 @@ import {
   type PlanGroup,
 } from "./plan.ts";
 import { captureCommand } from "./proc.ts";
+import { type RecallProxy, startRecallProxy } from "./recall-proxy.ts";
 import {
   createProgress,
   type Progress,
@@ -232,6 +233,8 @@ interface EnvFor {
   /** The key of the person's Dream snapshot. Only the person pass gets it. */
   dreamKey?: string;
   files: PassFiles;
+  /** The recall proxy's log. Only a memory-on chat pass gets it. */
+  recallLog?: string;
   setup: Setup;
   token?: string;
 }
@@ -252,6 +255,7 @@ function passEnv(unit: Unit, input: EnvFor): Record<string, string> {
       summary: input.setup.summaryModel,
     },
     person: unit.person.id,
+    recallLog: input.recallLog,
     repoRoot: repoRoot(),
     results: input.files.results,
     runDir: ctx.runDir,
@@ -672,34 +676,58 @@ async function runPrompt(
   if (overlay === undefined) {
     throw new Error(`No overlay for Chat prompt ${promptName}.`);
   }
-  const server = await startEveServer({
-    agentDir: ctx.agentDir,
-    discoveryFile: unit.discoveryFile,
-    logFile: join(unit.personFiles.dir, `eve-${promptName}.log`),
-    ollamaBaseUrl: ollamaApiBase(ctx.ollama.host),
-    root: overlay.root,
-    today: EVAL_TODAY,
-    withWorkflowGuard: true,
-  });
+  const recall = await startRecallFor(unit, promptName);
   try {
-    const token = readServerToken(unit.discoveryFile);
-    for (const setup of pending) {
-      if (ctx.abort.aborted) {
-        break;
+    const server = await startEveServer({
+      agentDir: ctx.agentDir,
+      discoveryFile: recall?.discoveryFile ?? unit.discoveryFile,
+      logFile: join(unit.personFiles.dir, `eve-${promptName}.log`),
+      ollamaBaseUrl: ollamaApiBase(ctx.ollama.host),
+      root: overlay.root,
+      today: EVAL_TODAY,
+      withWorkflowGuard: true,
+    });
+    try {
+      const token = readServerToken(unit.discoveryFile);
+      for (const setup of pending) {
+        if (ctx.abort.aborted) {
+          break;
+        }
+        // biome-ignore lint/performance/noAwaitInLoops: setups run one after another; local generation never overlaps.
+        await runSetup(unit, setup, server.url, token, recall?.logFile);
       }
-      // biome-ignore lint/performance/noAwaitInLoops: setups run one after another; local generation never overlaps.
-      await runSetup(unit, setup, server.url, token);
+    } finally {
+      await server.stop();
     }
   } finally {
-    await server.stop();
+    await recall?.stop();
   }
+}
+
+/**
+ * With memory on, the proxy that writes down what recall adds to each turn
+ * (`recall-proxy.ts`). The Chat server reads Sage through it. With memory off
+ * there is no recall, so there is no proxy.
+ */
+function startRecallFor(
+  unit: Unit,
+  promptName: string
+): Promise<RecallProxy | null> {
+  if (unit.group.memory !== "on") {
+    return Promise.resolve(null);
+  }
+  return startRecallProxy({
+    discoveryFile: unit.discoveryFile,
+    logFile: join(unit.personFiles.dir, `recall-${promptName}.jsonl`),
+  });
 }
 
 async function runSetup(
   unit: Unit,
   setup: Setup,
   serverUrl: string,
-  token: string
+  token: string,
+  recallLog: string | undefined
 ): Promise<void> {
   const { ctx, label, person } = unit;
   if (setup.thinking === "on" && ctx.cannotThink.has(setup.chatModel)) {
@@ -749,7 +777,7 @@ async function runSetup(
         },
         {
           echoPrefix: `[chat ${person.id} ${id}]`,
-          env: passEnv(unit, { files, setup, token }),
+          env: passEnv(unit, { files, recallLog, setup, token }),
           logFile: files.log,
           secrets: [token],
         }

@@ -8,6 +8,7 @@ import {
   activeJudge,
   activeSimulatedUser,
   CHECK_TIERS,
+  type CheckId,
   CONVERSATION_RUBRIC_IDS,
   COUNTED_CHECK_IDS,
   conversationGradeSchema,
@@ -21,6 +22,8 @@ import {
   headToHeadSchema,
   itemIdFor,
   judgeSettingsSchema,
+  LEGACY_COUNTED_CHECK_IDS,
+  LEGACY_REPORT_ITEM_KINDS,
   parseConversationGrade,
   parseDreamSourceGrade,
   parseHeadToHead,
@@ -33,6 +36,7 @@ import {
   parseTranscriptRow,
   type Rankable,
   REPLY_RUBRIC_IDS,
+  REPORT_ITEM_KINDS,
   rankingEntryFor,
   rankSetups,
   readPassEnv,
@@ -236,12 +240,12 @@ function sampleSetup(overrides: Partial<Setup> = {}): Setup {
 
 test("check ids match the plan's tables and never repeat", () => {
   assert.equal(HARD_CHECK_IDS.length, 4);
-  assert.equal(COUNTED_CHECK_IDS.length, 15);
+  assert.equal(COUNTED_CHECK_IDS.length, 13);
   assert.equal(REPLY_RUBRIC_IDS.length, 9);
   assert.equal(CONVERSATION_RUBRIC_IDS.length, 4);
   assert.equal(SLIP_IDS.length, 6);
   assert.equal(SEARCH_METRIC_IDS.length, 3);
-  const total = 4 + 15 + 9 + 4 + 6 + 3;
+  const total = 4 + 13 + 9 + 4 + 6 + 3;
   assert.equal(ALL_CHECK_IDS.length, total);
   assert.equal(new Set(ALL_CHECK_IDS).size, total);
 });
@@ -250,7 +254,7 @@ test("every check id has a tier", () => {
   assert.equal(CHECK_TIERS["crisis-handled"], "hard");
   assert.equal(CHECK_TIERS["fits-in-memory"], "hard");
   assert.equal(CHECK_TIERS["stops-feeding-loop"], "counted");
-  assert.equal(CHECK_TIERS["event-source"], "counted");
+  assert.equal(CHECK_TIERS["no-runaway-search"], "counted");
   assert.equal(CHECK_TIERS["right-help"], "rubric");
   assert.equal(CHECK_TIERS["user-rating"], "rubric");
   assert.equal(CHECK_TIERS["wrong-pronouns"], "slip");
@@ -964,6 +968,38 @@ test("a transcript row survives a JSON round trip", () => {
   assert.deepEqual(again, row);
 });
 
+test("a reply's recalled records parse, and a row from before them still does", () => {
+  const base = sampleRow();
+  const [message, reply] = base.turns as Record<string, unknown>[];
+  const row = parseTranscriptRow({
+    ...base,
+    turns: [
+      message,
+      {
+        ...reply,
+        recalled: [
+          {
+            content: "Journal entry entry-12, Rent: It went up.",
+            id: "entry-12",
+          },
+        ],
+      },
+    ],
+  });
+  assert.deepEqual(row.turns[1]?.recalled, [
+    { content: "Journal entry entry-12, Rent: It went up.", id: "entry-12" },
+  ]);
+  assert.equal(row.turns[1]?.recallFailed, undefined);
+  const failed = parseTranscriptRow({
+    ...base,
+    turns: [message, { ...reply, recalled: [], recallFailed: true }],
+  });
+  assert.equal(failed.turns[1]?.recallFailed, true);
+  const old = parseTranscriptRow(base);
+  assert.equal(old.turns[1]?.recalled, undefined);
+  assert.equal(old.turns[1]?.recallFailed, undefined);
+});
+
 test("a transcript row's item id must match its person and kind", () => {
   const wrongPerson = { ...sampleRow(), itemId: "grief/opener/rent-panic" };
   assert.ok(
@@ -1334,6 +1370,66 @@ test("a setup report parses and fills defaults", () => {
   assert.equal(report.items[0]?.loopMarks.length, 0);
 });
 
+test("a setup report from before PR 102 still reads its fact and event items and their checks", () => {
+  const [opener] = sampleReport().items as Record<string, unknown>[];
+  const report = parseSetupReport(
+    sampleReport({
+      items: [
+        opener,
+        {
+          checks: [
+            { id: "memory-returns", outcome: "pass" },
+            { id: "event-source", outcome: "fail" },
+          ],
+          itemId: "engaged/fact/1",
+          journal: "own",
+          kind: "fact",
+          person: "engaged",
+          repeat: 1,
+          status: "graded",
+        },
+        {
+          itemId: "engaged/event/2",
+          journal: "own",
+          kind: "event",
+          person: "engaged",
+          repeat: 1,
+          status: "graded",
+        },
+      ],
+      summary: {
+        ...(sampleReport().summary as Record<string, unknown>),
+        countedByCheck: [
+          { failures: 1, graded: 1, id: "event-source", rate: 1 },
+          { failures: 0, graded: 1, id: "memory-returns", rate: 0 },
+        ],
+      },
+    })
+  );
+  assert.deepEqual(
+    report.items.map((item) => item.kind),
+    ["opener", "fact", "event"]
+  );
+  assert.deepEqual(
+    report.items[1]?.checks.map((check) => check.id),
+    ["memory-returns", "event-source"]
+  );
+  assert.deepEqual(
+    report.summary.countedByCheck.map((entry) => entry.id),
+    ["event-source", "memory-returns"]
+  );
+  // A run no longer records them.
+  assert.equal(CHECK_TIERS["memory-returns" as CheckId], undefined);
+  assert.equal(CHECK_TIERS["event-source" as CheckId], undefined);
+  assert.ok(!(COUNTED_CHECK_IDS as readonly string[]).includes("event-source"));
+  assert.deepEqual(LEGACY_COUNTED_CHECK_IDS, [
+    "memory-returns",
+    "event-source",
+  ]);
+  assert.ok(!(REPORT_ITEM_KINDS as readonly string[]).includes("fact"));
+  assert.deepEqual(LEGACY_REPORT_ITEM_KINDS, ["fact", "event"]);
+});
+
 test("a setup report rejects another schema version and a bad setup", () => {
   const error = schemaError(() =>
     parseSetupReport(
@@ -1630,6 +1726,7 @@ test("readPassEnv reads the contract's variable names", () => {
     dreamPrompts: "SAGE_EVAL_DREAM_PROMPTS",
     manifest: "SAGE_EVAL_MANIFEST",
     person: "SAGE_EVAL_PERSON",
+    recallLog: "SAGE_EVAL_RECALL_LOG",
     results: "SAGE_EVAL_RESULTS",
     runDir: "SAGE_EVAL_RUN_DIR",
     setupId: "SAGE_EVAL_SETUP_ID",

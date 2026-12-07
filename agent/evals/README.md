@@ -35,7 +35,7 @@ A unit is one person under one Dream snapshot. `unit.ts`:
 3. Starts Sage with `sageEnv`. It keeps `HOME` and `PATH`, drops every `SAGE_`, `NATIVE_SDK_`, and credential variable, and sets only what Sage needs. `withoutSageOnly` in `env.ts` keeps `SAGE_EVAL_DREAM_PROMPTS` away from every other process.
 4. On a cache miss, runs `agent/scripts/seed-dataset.ts`, then saves the snapshot. A person with past chats (`seedsInStages`) is seeded in two stages, with `rewriteChatTimes` from `chat-times.ts` run on `app.db` between them.
 5. Runs the person pass, with `SAGE_EVAL_DREAM_KEY` for Dream accuracy’s grade cache.
-6. Starts a Chat server for each Chat prompt with `startEveServer`. For each setup, it warms the chat model and runs the chat pass inside `measureMemory`, then submits the grade pass to the pool in `passes.ts`.
+6. Starts a Chat server for each Chat prompt with `startEveServer`. For each setup, it warms the chat model and runs the chat pass inside `measureMemory`, then submits the grade pass to the pool in `passes.ts`. With memory on, it starts the recall proxy first and gives the chat pass its log as `SAGE_EVAL_RECALL_LOG`.
 7. Stops Sage and copies its log and manifest next to the reports.
 
 ### Resuming
@@ -58,6 +58,7 @@ A unit is one person under one Dream snapshot. `unit.ts`:
 ### The other modules
 
 - `passes.ts`: each pass’s environment and `eve eval` arguments, and the grade pool. Chat and person evals run one at a time, and grade evals four at a time in at most two processes.
+- `recall-proxy.ts`: the proxy between a memory-on Chat server and Sage. It passes every request through and writes down each recall, as [What memory added](../../docs/evals/runs.md#what-memory-added) explains.
 - `calibration-sample.ts`: picks the replies to grade, the same way for the same seed. `npm --prefix agent run calibration-sample -- <sweep id>` runs it.
 - `proc.ts`: starts child processes in their own process groups, so an interrupt can stop them, and writes their logs with secrets replaced
 - `dream.ts`: the Dream cache key, the snapshots, the Dream prompt folder checks, and the seed script’s environment
@@ -96,7 +97,7 @@ Eval files never call `send` themselves. `sendTurn` in `lib/turn.ts` passes the 
 
 **Sending Chat turns**
 
-- `setup.ts` and `turn.ts`: the setup’s `x-sage-*` headers, and one timed turn that decides whether the turn works
+- `setup.ts` and `turn.ts`: the setup’s `x-sage-*` headers, and one timed turn that decides whether the turn works. With memory on, `sendTurn` also reads what memory added from the recall log.
 - `chat-turn.ts` and `openers.ts`: fact questions and openers, including the `.empty` runs
 - `conversations.ts` and `conversation-run.ts`: which conversations run, and playing one
 - `simulated-user.ts`: the cloud model that plays the person. It never throws, and its spending goes through the same ledger.
@@ -155,6 +156,7 @@ The runner sets these for each `eve eval` process (`buildPassEnv` in `passes.ts`
 | `SAGE_EVAL_MANIFEST` | The journal and chat ids the seed step wrote |
 | `SAGE_EVAL_SEED_STAGE` | `all`, `content`, or `dream`, for the seed script only |
 | `SAGE_EVAL_DREAM_KEY` | The person’s Dream snapshot key, for the person pass only |
+| `SAGE_EVAL_RECALL_LOG` | The recall proxy’s log, for a memory-on chat pass only |
 | `SAGE_EVAL_DATA` | The folder that holds `people/` |
 | `SAGE_DATA_DIR` | The throwaway data directory |
 | `SAGE_DISCOVERY_FILE` | The throwaway `agent-server.json` |
@@ -164,7 +166,7 @@ The runner sets these for each `eve eval` process (`buildPassEnv` in `passes.ts`
 | `EVE_EVAL_AUTH_TOKEN` | Sage’s token, for the chat pass only |
 | `AI_GATEWAY_API_KEY`, `VERCEL_OIDC_TOKEN` | The judge’s credential on `cloud: gateway`, when set |
 
-The judge check gets a smaller set from `buildJudgeCheckEnv`: no person, setup, manifest, transcripts, discovery file, or data directory, even if your shell set one.
+The judge check gets a smaller set from `buildJudgeCheckEnv`: no person, setup, manifest, transcripts, recall log, discovery file, or data directory, even if your shell set one.
 
 With no `SAGE_EVAL_SWEEP_FILE`, a bare `eve eval` builds its setup from the environment: memory on, the shipped prompt, and `SAGE_CHAT_MODEL` or `OLLAMA_MODEL` for the chat model.
 

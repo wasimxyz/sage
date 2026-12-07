@@ -115,11 +115,11 @@ test("collectSetupData reads the side files of each person's passes for the setu
   appendJudgeCall(person.results, {
     callId: "call-person",
     durationMs: 4,
-    label: "fact-factuality sam/fact/1",
+    label: "summary-quality sam/summary/1",
     model: "acme/judge-1",
     parts: [],
-    ref: { itemId: "sam/fact/1", repeat: 1 },
-    schemaName: "factuality_grade",
+    ref: { itemId: "sam/summary/1", repeat: 1 },
+    schemaName: "summary_grade",
     startedAt: "2026-11-10T03:00:00.000Z",
     system: "aaaaaaaaaaaaaaaa",
   });

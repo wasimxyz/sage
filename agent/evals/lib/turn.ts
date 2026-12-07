@@ -18,14 +18,26 @@
  * - total: from that `delivery.consumed` to the last event of the turn.
  * - tool time: the time any tool call was running, from `call.requested` to
  *   `call.settled`, with overlapping calls counted once.
+ *
+ * With memory on, `sendTurn` also notes what Sage's memory added before the
+ * reply. eve adds those records to the model's context but not to the session
+ * stream, so the runner's recall proxy writes each recall to a log
+ * (`SAGE_EVAL_RECALL_LOG`, see `scripts/eval/recall-proxy.ts`). `sendTurn`
+ * reads the lines the turn added and rebuilds the records with the agent's
+ * own `recallRecords`.
  */
+import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
+
 import type {
   EveEvalActionStatus,
   EveEvalSession,
   EveEvalToolCall,
   EveEvalTurn,
 } from "eve/evals";
+import { type Held, recallRecords } from "../../agent/lib/recall.ts";
 import {
+  ENV_RECALL_LOG,
+  type RecalledRecord,
   type Setup,
   TIMELINE_EVENT_TYPES,
   type TimelineEntry,
@@ -55,7 +67,15 @@ export interface TurnMeasure {
   timing: TurnTiming;
 }
 
-export interface TimedTurn extends TurnMeasure {
+/** What Sage's memory added before a reply, read from the recall log. */
+export interface TurnRecall {
+  /** The records the agent added, in its order. Empty when it added none. */
+  recalled: RecalledRecord[];
+  /** True when no recall for the message came back with an answer. */
+  recallFailed: boolean;
+}
+
+export interface TimedTurn extends TurnMeasure, Partial<TurnRecall> {
   turn: EveEvalTurn;
 }
 
@@ -405,19 +425,147 @@ export function turnDetailsOf(events: readonly TimedEvent[]): TurnDetails {
   return { parts, timeline };
 }
 
+/** The size of the recall log, which is where a turn's new lines start. */
+export function recallLogSize(file: string): number {
+  try {
+    return statSync(file).size;
+  } catch {
+    // The proxy makes the file with the first recall.
+    return 0;
+  }
+}
+
+/**
+ * The lines of the recall log after byte `from`, parsed. A line not yet
+ * ended, or not JSON, is left out.
+ */
+export function readRecallLines(file: string, from: number): unknown[] {
+  let fd: number;
+  try {
+    fd = openSync(file, "r");
+  } catch {
+    return [];
+  }
+  let bytes: Buffer;
+  try {
+    const { size } = fstatSync(fd);
+    const start = size < from ? 0 : from;
+    bytes = Buffer.alloc(size - start);
+    let read = 0;
+    while (read < bytes.length) {
+      const got = readSync(fd, bytes, read, bytes.length - read, start + read);
+      if (got === 0) {
+        break;
+      }
+      read += got;
+    }
+    bytes = bytes.subarray(0, read);
+  } finally {
+    closeSync(fd);
+  }
+  const text = bytes.toString("utf8");
+  const ended = text.slice(0, text.lastIndexOf("\n") + 1);
+  const lines: unknown[] = [];
+  for (const line of ended.split("\n")) {
+    if (line.length === 0) {
+      continue;
+    }
+    try {
+      lines.push(JSON.parse(line));
+    } catch {
+      // A broken line is a recall the turn cannot count.
+    }
+  }
+  return lines;
+}
+
+function knownIds(value: unknown): Set<string> {
+  return new Set(
+    Array.isArray(value)
+      ? value.filter((id): id is string => typeof id === "string")
+      : []
+  );
+}
+
+/**
+ * What recall added before the reply to `message`, from the log lines the turn
+ * wrote. A line counts when its `latest`, the start of the newest message,
+ * begins the message sent. Sage answered it when the status is 2xx and the
+ * answer is an object. The records are rebuilt the way the agent built them,
+ * leaving out what the request said the session held.
+ */
+export function recallOfTurn(
+  lines: readonly unknown[],
+  message: string
+): TurnRecall {
+  const sent = message.trim();
+  const recalled: RecalledRecord[] = [];
+  const seen = new Set<string>();
+  let answered = false;
+  for (const line of lines) {
+    if (!(isRecord(line) && isRecord(line.request))) {
+      continue;
+    }
+    const { request } = line;
+    const latest =
+      typeof request.latest === "string" ? request.latest.trim() : "";
+    if (latest.length === 0 || !sent.startsWith(latest)) {
+      continue;
+    }
+    const status = typeof line.status === "number" ? line.status : 0;
+    if (status < 200 || status > 299 || !isRecord(line.response)) {
+      continue;
+    }
+    answered = true;
+    const held: Held = {
+      aboutDone: request.wantAbout === false,
+      ids: knownIds(request.known),
+    };
+    for (const record of recallRecords(line.response, held)) {
+      if (!seen.has(record.id)) {
+        seen.add(record.id);
+        recalled.push({ content: record.content, id: record.id });
+      }
+    }
+  }
+  return { recalled, recallFailed: !answered };
+}
+
+export interface SendTurnOptions {
+  /**
+   * The recall log to read. Defaults to `SAGE_EVAL_RECALL_LOG`, which the
+   * runner sets for memory-on chat passes only.
+   */
+  recallLog?: string;
+}
+
 /**
  * Sends one message with the setup's `x-sage-*` headers and times the turn.
  * Pass the eval context `t` for a first message, or a session for a follow-up.
+ * With a recall log, it also returns what memory added before the reply.
  */
 export async function sendTurn(
   target: TurnSender,
   text: string,
-  setup: Setup
+  setup: Setup,
+  options: SendTurnOptions = {}
 ): Promise<TimedTurn> {
   // Built first, so an unsupported thinking value stops before anything is sent.
   const headers = setupHeaders(setup);
+  const recallLog = options.recallLog ?? process.env[ENV_RECALL_LOG];
+  const from =
+    recallLog === undefined || recallLog.length === 0
+      ? undefined
+      : recallLogSize(recallLog);
   const turn = await target.send(text, { headers });
-  return { ...measureTurn(turn.events), turn };
+  const timed: TimedTurn = { ...measureTurn(turn.events), turn };
+  if (recallLog === undefined || from === undefined) {
+    return timed;
+  }
+  // The proxy writes a recall's line before the agent reads Sage's answer, so
+  // the line is there once the turn has ended. Chat passes send one turn at a
+  // time, so the new lines are this turn's.
+  return { ...timed, ...recallOfTurn(readRecallLines(recallLog, from), text) };
 }
 
 /**

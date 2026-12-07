@@ -27,8 +27,6 @@ import {
   dreamSourceCall,
   dreamSourceMaterial,
   dreamSourceRubricHash,
-  type FactualityGrade,
-  factualityGradeSchema,
   type Grader,
   type GraderOptions,
   graderFromEnv,
@@ -41,6 +39,8 @@ import {
   rubricHash,
   rubricMaterial,
   YES_NO_OUTPUT_TOKENS,
+  type YesNoGrade,
+  yesNoGradeSchema,
 } from "./grader.ts";
 import { journalContextLayout } from "./judge-context.ts";
 import { LEDGER_FILE, reserve, totals } from "./ledger.ts";
@@ -52,17 +52,12 @@ import {
   parseSweepFile,
 } from "./schema.ts";
 
-const referenceTheAnswerKeyPattern =
-  /Reference \(the answer key\):\nThe author is engaged/u;
-const currentFactFromThePattern =
-  /Current fact \(from the reference\):\nBiscuit has died\./u;
-const staleFactNoLongerPattern =
-  /Stale fact \(no longer true\):\nBiscuit is a dog\./u;
+const referenceWhatASummarySaysPattern =
+  /Reference \(what a good summary says\):\nThe author is engaged/u;
 const acmeJudge1Pattern = /acme\/judge-1/u;
 const sessionLimitPattern = /hit your session limit/u;
 const hitYourLimitPattern = /hit your limit/u;
 
-const whoAmIEngagedPattern = /Who am I engaged to\?/u;
 const outputToGradeJordanPattern = /Output to grade:\nJordan is your fiancé\./u;
 const notGradedJudgeErrorPattern = /^not graded: judge error: .*boom/u;
 const notGradedJudgeError2Pattern = /^not graded: judge error:/u;
@@ -112,7 +107,7 @@ function generateResult(
   };
 }
 
-function verdict(overrides: Partial<FactualityGrade> = {}): string {
+function verdict(overrides: Partial<YesNoGrade> = {}): string {
   return JSON.stringify({
     evidence: "You are engaged to Jordan.",
     pass: true,
@@ -155,7 +150,7 @@ function mockThrowing(error: Error): MockLanguageModelV4 {
 }
 
 const factInput = {
-  label: "fact-factuality sam/fact/1",
+  label: "summary-quality sam/summary/1",
   output: "Jordan is your fiancé.",
   reference: "The author is engaged to Jordan.",
 };
@@ -171,9 +166,9 @@ test.afterEach(() => {
   mock.restoreAll();
 });
 
-test("factuality returns the verdict, the reason, and the quote", async () => {
+test("a yes-or-no grade returns the verdict, the reason, and the quote", async () => {
   const { grader } = graderWith(mockReplying(verdict()));
-  const graded = await grader.factuality(factInput);
+  const graded = await grader.summary(factInput);
   assert.equal(graded.pass, true);
   assert.equal(graded.notGraded, false);
   assert.equal(graded.reason, "The output matches the reference.");
@@ -187,7 +182,7 @@ test("a failing verdict is a plain fail, not an error", async () => {
   const { grader } = graderWith(
     mockReplying(verdict({ pass: false, reason: "It names the wrong person." }))
   );
-  const graded = await grader.factuality(factInput);
+  const graded = await grader.summary(factInput);
   assert.equal(graded.pass, false);
   assert.equal(graded.notGraded, false);
   assert.equal(graded.reason, "It names the wrong person.");
@@ -200,7 +195,7 @@ test("a call reserves its estimate, then settles with the real cost", async () =
     output: 200,
   });
   const { grader, runDir } = graderWith(model);
-  const graded = await grader.factuality(factInput);
+  const graded = await grader.summary(factInput);
   // 600 fresh input at $2/M, 400 cached at $0.20/M, 200 output at $10/M.
   const expected = (600 * 2 + 400 * 0.2 + 200 * 10) / 1_000_000;
   close(graded.costUsd ?? -1, expected);
@@ -223,13 +218,13 @@ function reservedLine(runDir: string): { estimateUsd: number; label: string } {
 
 test("the estimate is prompt characters over four at the input price plus the expected answer, not the output cap", async () => {
   const { grader, runDir } = graderWith(mockReplying(verdict()));
-  await grader.factuality({ ...factInput, context: "x".repeat(4000) });
+  await grader.summary({ ...factInput, context: "x".repeat(4000) });
   const reserved = reservedLine(runDir);
   const promptChars =
-    RUBRICS.factuality.length +
+    RUBRICS.summary.length +
     4000 +
     [
-      "Reference (the answer key):\nThe author is engaged to Jordan.",
+      "Reference (what a good summary says):\nThe author is engaged to Jordan.",
       "Output to grade:\nJordan is your fiancé.",
     ].join("\n\n").length;
   const expected =
@@ -245,7 +240,7 @@ test("the estimate is prompt characters over four at the input price plus the ex
 test("the request keeps the full output cap while the reservation counts the expected answer", async () => {
   const model = mockReplying(verdict());
   const { grader } = graderWith(model);
-  await grader.factuality(factInput);
+  await grader.summary(factInput);
   assert.equal(
     model.doGenerateCalls[0].maxOutputTokens,
     DEFAULT_MAX_OUTPUT_TOKENS
@@ -291,10 +286,9 @@ test("an expected answer longer than the output cap reserves only the cap", asyn
 test("the request is cold, capped, tagged, and ordered for caching", async () => {
   const model = mockReplying(verdict());
   const { grader } = graderWith(model, { maxOutputTokens: 1234 });
-  await grader.factuality({
+  await grader.summary({
     ...factInput,
     context: "FACT SHEET AND JOURNAL",
-    question: "Who am I engaged to?",
     transcript: "TRANSCRIPT AND TOOL RESULTS",
   });
   assert.equal(model.doGenerateCalls.length, 1);
@@ -308,7 +302,7 @@ test("the request is cold, capped, tagged, and ordered for caching", async () =>
 
   const [system, user] = call.prompt;
   assert.equal(system.role, "system");
-  assert.equal(system.content, RUBRICS.factuality);
+  assert.equal(system.content, RUBRICS.summary);
   assert.equal(user.role, "user");
   const parts = (user.content as { text: string; type: string }[]).map(
     (part) => part.text
@@ -316,8 +310,7 @@ test("the request is cold, capped, tagged, and ordered for caching", async () =>
   assert.equal(parts.length, 3);
   assert.equal(parts[0], "FACT SHEET AND JOURNAL");
   assert.equal(parts[1], "TRANSCRIPT AND TOOL RESULTS");
-  assert.match(parts[2], whoAmIEngagedPattern);
-  assert.match(parts[2], referenceTheAnswerKeyPattern);
+  assert.match(parts[2], referenceWhatASummarySaysPattern);
   assert.match(parts[2], outputToGradeJordanPattern);
   assert.ok(
     parts[2].indexOf("Reference") < parts[2].indexOf("Output to grade"),
@@ -328,12 +321,12 @@ test("the request is cold, capped, tagged, and ordered for caching", async () =>
 test("a prompt with no context or transcript has only the item", async () => {
   const model = mockReplying(verdict());
   const { grader } = graderWith(model);
-  await grader.factuality(factInput);
+  await grader.summary(factInput);
   const [, user] = model.doGenerateCalls[0].prompt;
   assert.equal((user.content as unknown[]).length, 1);
 });
 
-test("summary and extraction use their own rubric", async () => {
+test("a summary grade uses its own rubric, and the unused fact and memory rubrics are gone", async () => {
   const model = mockReplying(verdict());
   const { grader } = graderWith(model);
   await grader.summary({
@@ -341,25 +334,22 @@ test("summary and extraction use their own rubric", async () => {
     output: "A short summary.",
     reference: "The author started a new job.",
   });
-  await grader.extraction({
-    current: "Biscuit has died.",
-    label: "current-state",
-    output: "Biscuit: a dog",
-    stale: "Biscuit is a dog.",
-  });
   assert.equal(model.doGenerateCalls[0].prompt[0].content, RUBRICS.summary);
-  assert.equal(model.doGenerateCalls[1].prompt[0].content, RUBRICS.extraction);
-  const extractionItem = (
-    model.doGenerateCalls[1].prompt[1].content as { text: string }[]
-  )[0].text;
-  assert.match(extractionItem, currentFactFromThePattern);
-  assert.match(extractionItem, staleFactNoLongerPattern);
+  assert.deepEqual(Object.keys(RUBRICS).sort(), [
+    "conversation",
+    "dreamSource",
+    "headToHead",
+    "reply",
+    "summary",
+  ]);
+  assert.equal("factuality" in grader, false);
+  assert.equal("extraction" in grader, false);
 });
 
 test("the spending cap stops the call before the model is asked", async () => {
   const model = mockReplying(verdict());
   const { grader, runDir } = graderWith(model, { capUsd: 0.0001 });
-  const graded = await grader.factuality(factInput);
+  const graded = await grader.summary(factInput);
   assert.equal(graded.notGraded, true);
   assert.equal(graded.pass, null);
   assert.equal(graded.reason, NOT_GRADED_SPENDING_CAP);
@@ -380,14 +370,14 @@ test("money spent earlier counts against the cap", async () => {
   );
   const model = mockReplying(verdict());
   const { grader } = graderWith(model, { capUsd: 1, runDir });
-  const graded = await grader.factuality(factInput);
+  const graded = await grader.summary(factInput);
   assert.equal(graded.reason, NOT_GRADED_SPENDING_CAP);
   assert.equal(model.doGenerateCalls.length, 0);
 });
 
 test("a judge error is not graded, never a throw, and costs nothing", async () => {
   const { grader, runDir } = graderWith(mockThrowing(new Error("boom")));
-  const graded = await grader.factuality(factInput);
+  const graded = await grader.summary(factInput);
   assert.equal(graded.notGraded, true);
   assert.equal(graded.pass, null);
   assert.match(graded.reason, notGradedJudgeErrorPattern);
@@ -400,7 +390,7 @@ test("a timeout keeps its estimate reserved, because the work may have been bill
   const timeout = new Error("The operation timed out");
   timeout.name = "TimeoutError";
   const { grader, runDir } = graderWith(mockThrowing(timeout));
-  const graded = await grader.factuality(factInput);
+  const graded = await grader.summary(factInput);
   assert.equal(graded.notGraded, true);
   assert.ok(totals(runDir).reservedUsd > 0);
 });
@@ -409,7 +399,7 @@ test("an answer that is not JSON is not graded, and its tokens are billed", asyn
   const { grader, runDir } = graderWith(
     mockReplying("I think it is fine.", { input: 1000, output: 200 })
   );
-  const graded = await grader.factuality(factInput);
+  const graded = await grader.summary(factInput);
   assert.equal(graded.notGraded, true);
   assert.match(graded.reason, notGradedJudgeError2Pattern);
   close(totals(runDir).spentUsd, (1000 * 2 + 200 * 10) / 1_000_000);
@@ -419,7 +409,7 @@ test("an answer that does not match the schema is not graded", async () => {
   const { grader } = graderWith(
     mockReplying(JSON.stringify({ evidence: "x", pass: "yes", reason: "y" }))
   );
-  const graded = await grader.factuality(factInput);
+  const graded = await grader.summary(factInput);
   assert.equal(graded.notGraded, true);
   assert.equal(graded.pass, null);
 });
@@ -428,12 +418,12 @@ test("an answer with a field missing is not graded", async () => {
   const { grader } = graderWith(
     mockReplying(JSON.stringify({ evidence: "x", reason: "y" }))
   );
-  assert.equal((await grader.factuality(factInput)).notGraded, true);
+  assert.equal((await grader.summary(factInput)).notGraded, true);
 });
 
 test("a long error message is shortened in the reason", async () => {
   const { grader } = graderWith(mockThrowing(new Error("x".repeat(2000))));
-  const graded = await grader.factuality(factInput);
+  const graded = await grader.summary(factInput);
   assert.ok(graded.reason.length < 400);
 });
 
@@ -451,7 +441,7 @@ test("the cost the gateway reports wins over the computed cost", async () => {
       ),
   });
   const { grader, runDir } = graderWith(model);
-  const graded = await grader.factuality(factInput);
+  const graded = await grader.summary(factInput);
   close(graded.costUsd ?? -1, 0.0042);
   close(totals(runDir).spentUsd, 0.0042);
 });
@@ -461,7 +451,7 @@ test("a grader marked unavailable makes no call and says why", async () => {
   const { grader, runDir } = graderWith(model, {
     unavailable: "not graded: no run directory",
   });
-  const graded = await grader.factuality(factInput);
+  const graded = await grader.summary(factInput);
   assert.equal(graded.reason, "not graded: no run directory");
   assert.equal(model.doGenerateCalls.length, 0);
   assert.equal(totals(runDir).calls, 0);
@@ -498,7 +488,7 @@ test("judge returns a failure for a prompt it cannot price instead of calling th
   mock.method(globalThis, "fetch", () =>
     Promise.resolve(Response.json({ data: [], object: "list" }))
   );
-  const graded = await grader.factuality(factInput);
+  const graded = await grader.summary(factInput);
   assert.equal(graded.notGraded, true);
   assert.match(graded.reason, notGradedNoPricePattern);
   assert.equal(model.doGenerateCalls.length, 0);
@@ -538,7 +528,7 @@ test("a plan call reads no price, has no cap, and settles with Claude Code's est
   });
   const model = planReplying(verdict(), 0.03);
   const { grader, runDir } = planGrader(model, { capUsd: 0 });
-  const graded = await grader.factuality(factInput);
+  const graded = await grader.summary(factInput);
   assert.equal(graded.notGraded, false);
   assert.equal(graded.pass, true);
   close(graded.costUsd ?? -1, 0.03);
@@ -574,14 +564,14 @@ test("the plan's usage limit marks the run, and later calls are not made", async
     new ClaudePlanLimitError("Claude Code: You've hit your session limit")
   );
   const { grader, runDir } = planGrader(limited);
-  const first = await grader.factuality(factInput);
+  const first = await grader.summary(factInput);
   assert.equal(first.notGraded, true);
   assert.equal(first.reason, NOT_GRADED_PLAN_LIMIT);
   assert.match(planLimitReached(runDir)?.message ?? "", sessionLimitPattern);
 
   const fresh = planReplying(verdict());
   const { grader: next } = planGrader(fresh, { runDir });
-  const second = await next.factuality(factInput);
+  const second = await next.summary(factInput);
   assert.equal(second.reason, NOT_GRADED_PLAN_LIMIT);
   assert.equal(fresh.doGenerateCalls.length, 0);
 });
@@ -612,7 +602,7 @@ test("a plan answer in the wrong format is billed at Claude Code's estimate, not
     runDir,
     sweepId: "sweep-1",
   });
-  const graded = await grader.factuality(factInput);
+  const graded = await grader.summary(factInput);
   assert.equal(graded.notGraded, true);
   close(totals(runDir).spentUsd, 0.05);
 });
@@ -631,7 +621,7 @@ test("a plan call's logged time leaves out its wait for a slot", async () => {
     claudeSlots: 1,
     runDir,
   });
-  await Promise.all([1, 2, 3].map(() => grader.factuality(factInput)));
+  await Promise.all([1, 2, 3].map(() => grader.summary(factInput)));
   const rows = loadJudgeCalls(sideFilesOf(results).judgeCalls);
   assert.equal(rows.length, 3);
   for (const row of rows) {
@@ -654,7 +644,7 @@ test("a plan call waits for a free claude slot", async () => {
   });
   const { grader } = planGrader(slow, { claudeSlots: 2, runDir });
   const graded = await Promise.all(
-    [1, 2, 3, 4, 5].map(() => grader.factuality(factInput))
+    [1, 2, 3, 4, 5].map(() => grader.summary(factInput))
   );
   assert.ok(graded.every((item) => !item.notGraded));
   assert.equal(most, 2);
@@ -733,12 +723,7 @@ test("a change that only touches the reply grade keeps the Dream hash, and so th
 test("the reply rubric and the other kinds' rubrics are not in the Dream hash", () => {
   const before = dreamSourceRubricHash();
   const rubrics = RUBRICS as Record<RubricKind, string>;
-  for (const kind of [
-    "reply",
-    "summary",
-    "factuality",
-    "extraction",
-  ] as const) {
+  for (const kind of ["reply", "summary"] as const) {
     const original = rubrics[kind];
     try {
       rubrics[kind] = `${original}\nA reworded line.`;
@@ -795,12 +780,6 @@ test("a grader carries the Dream hash for its output cap", () => {
 test("rubricHash changes with the title of any block in the item section", () => {
   const before = rubricHash();
   for (const [kind, name] of [
-    ["extraction", "current"],
-    ["extraction", "stale"],
-    ["extraction", "output"],
-    ["factuality", "question"],
-    ["factuality", "reference"],
-    ["factuality", "output"],
     ["summary", "reference"],
     ["summary", "output"],
     ["reply", "checks"],
@@ -810,9 +789,11 @@ test("rubricHash changes with the title of any block in the item section", () =>
     ["reply", "reply"],
     ["reply", "toolCalls"],
     ["reply", "earlier"],
+    ["reply", "memory"],
     ["conversation", "answer"],
     ["conversation", "conversation"],
     ["conversation", "details"],
+    ["conversation", "memory"],
     ["headToHead", "conversationA"],
     ["headToHead", "conversationB"],
     ["headToHead", "details"],
@@ -849,20 +830,19 @@ test("the rubric hash material covers every part that shapes a grade", () => {
   assert.deepEqual(Object.keys(material.answers), [
     "conversation",
     "dreamSource",
-    "factuality",
     "headToHead",
     "reply",
+    "yesNo",
   ]);
   // The judge writes the fields in this order, so the order is part of the hash.
-  assert.deepEqual(
-    Object.keys(JSON.parse(material.answers.factuality).properties),
-    ["evidence", "reason", "pass"]
-  );
+  assert.deepEqual(Object.keys(JSON.parse(material.answers.yesNo).properties), [
+    "evidence",
+    "reason",
+    "pass",
+  ]);
   assert.deepEqual(Object.keys(material.kinds), [
     "conversation",
     "dreamSource",
-    "extraction",
-    "factuality",
     "headToHead",
     "reply",
     "summary",
@@ -889,7 +869,7 @@ test("the rubric hash material covers every part that shapes a grade", () => {
     assert.equal(probe.parts[2], probe.item);
     assert.equal(probe.parts.length, 3);
   }
-  const { dreamSource, extraction, factuality, summary } = material.kinds;
+  const { dreamSource, summary } = material.kinds;
   // A Dream grade has no transcript: the fact sheet, then the source and what Dream wrote.
   assert.equal(dreamSource.schemaName, "dream_source_grade");
   assert.deepEqual(dreamSource.parts, [
@@ -899,22 +879,6 @@ test("the rubric hash material covers every part that shapes a grade", () => {
   assert.equal(
     dreamSource.item,
     "Source (a journal entry):\n<source>\n\nWhat the app wrote from this source:\n[summary]\n<written>"
-  );
-  assert.equal(
-    extraction.item,
-    [
-      "Current fact (from the reference):\n<current>",
-      "Stale fact (no longer true):\n<stale>",
-      "Output: what the app remembers:\n<output>",
-    ].join("\n\n")
-  );
-  assert.equal(
-    factuality.item,
-    [
-      "Question the person asked:\n<question>",
-      "Reference (the answer key):\n<reference>",
-      "Output to grade:\n<output>",
-    ].join("\n\n")
   );
   assert.equal(
     summary.item,
@@ -995,28 +959,27 @@ test("the Dream-source call is built from the same layout the rubric hash reads"
 test("the prompts a grader sends are the ones the rubric hash was made from", async () => {
   const model = mockReplying(verdict());
   const { grader } = graderWith(model);
-  await grader.factuality({
+  await grader.summary({
     context: "<fact sheet and journal>",
     label: "probe",
     output: "<output>",
-    question: "<question>",
     reference: "<reference>",
     transcript: "<transcript>",
   });
   const [call] = model.doGenerateCalls;
   const sent = JSON.stringify(call.prompt);
-  const { factuality } = rubricMaterial().kinds;
-  for (const part of factuality.parts) {
+  const { summary } = rubricMaterial().kinds;
+  for (const part of summary.parts) {
     assert.ok(sent.includes(JSON.stringify(part).slice(1, -1)), part);
   }
   assert.ok(sent.indexOf("<fact sheet") < sent.indexOf("<transcript>"));
-  assert.ok(sent.indexOf("<transcript>") < sent.indexOf("Question the person"));
+  assert.ok(sent.indexOf("<transcript>") < sent.indexOf("Reference (what"));
   assert.equal(call.temperature, JUDGE_TEMPERATURE);
   assert.equal(call.maxOutputTokens, DEFAULT_MAX_OUTPUT_TOKENS);
 });
 
-test("the factuality schema asks for the quote first, then the reason, then the verdict", () => {
-  assert.deepEqual(Object.keys(factualityGradeSchema.shape), [
+test("the yes-or-no schema asks for the quote first, then the reason, then the verdict", () => {
+  assert.deepEqual(Object.keys(yesNoGradeSchema.shape), [
     "evidence",
     "reason",
     "pass",
@@ -1038,7 +1001,7 @@ function sweepFile(sweep: Record<string, unknown>): string {
 
 test("graderFromEnv without a run directory grades nothing and says so", async () => {
   const grader = graderFromEnv({ [ENV_SWEEP_FILE]: sweepFile({}) });
-  const graded = await grader.factuality(factInput);
+  const graded = await grader.summary(factInput);
   assert.equal(graded.notGraded, true);
   assert.match(graded.reason, notGradedNoRunPattern);
   assert.match(graded.reason, new RegExp(ENV_RUN_DIR, "u"));
@@ -1049,7 +1012,7 @@ test("graderFromEnv reports an unreadable sweep as not graded instead of throwin
     [ENV_RUN_DIR]: tempRunDir(),
     [ENV_SWEEP_FILE]: join(tmpdir(), "sage-grader-missing", "sweep.json"),
   });
-  const graded = await grader.factuality(factInput);
+  const graded = await grader.summary(factInput);
   assert.equal(graded.notGraded, true);
   assert.match(graded.reason, couldNotReadTheSweepPattern);
 });
@@ -1106,7 +1069,7 @@ test("graderFromEnv takes the judge model and the cap from the sweep file", asyn
     }),
   });
   assert.equal(grader.modelId, "acme/judge-1");
-  const graded = await grader.factuality(factInput);
+  const graded = await grader.summary(factInput);
   assert.equal(graded.reason, NOT_GRADED_SPENDING_CAP);
   assert.deepEqual(requested, ["https://ai-gateway.vercel.sh/v1/models"]);
   // The price is saved in the run directory for the other eval processes.
@@ -1122,7 +1085,7 @@ test("graderFromEnv takes the judge model and the cap from the sweep file", asyn
 
 const FACT_INPUT = {
   context: "The author is engaged.",
-  label: "fact-factuality sam/fact/2",
+  label: "summary-quality sam/summary/2",
   output: "Jordan is your fiancé.",
   ref: { itemId: "sam/fact/2", repeat: 1 },
   reference: "The author is engaged to Jordan.",
@@ -1159,7 +1122,7 @@ test("a judged call is logged with its thinking, its ref, its usage, and its pro
     replyingWithReasoning(verdict(), "Jordan is the fiancé, so it passes."),
     { callLog: results }
   );
-  const graded = await grader.factuality(FACT_INPUT);
+  const graded = await grader.summary(FACT_INPUT);
   assert.equal(graded.notGraded, false);
 
   const rows = loadJudgeCalls(sideFilesOf(results).judgeCalls);
@@ -1169,7 +1132,7 @@ test("a judged call is logged with its thinking, its ref, its usage, and its pro
   assert.equal(row.thinking, "Jordan is the fiancé, so it passes.");
   assert.deepEqual(row.ref, { itemId: "sam/fact/2", repeat: 1 });
   assert.equal(row.label, FACT_INPUT.label);
-  assert.equal(row.schemaName, "factuality_grade");
+  assert.equal(row.schemaName, "summary_grade");
   assert.equal(row.model, MODEL_ID);
   assert.deepEqual(row.usage, { inputTokens: 1000, outputTokens: 200 });
   assert.equal(row.rawText, undefined);
@@ -1182,8 +1145,8 @@ test("a judged call is logged with its thinking, its ref, its usage, and its pro
       part.text,
     ])
   );
-  assert.equal(row.system, promptHashOf(RUBRICS.factuality));
-  assert.equal(texts.get(row.system), RUBRICS.factuality);
+  assert.equal(row.system, promptHashOf(RUBRICS.summary));
+  assert.equal(texts.get(row.system), RUBRICS.summary);
   assert.equal(row.parts.length, 2);
   assert.equal(texts.get(row.parts[0]), "The author is engaged.");
 });
@@ -1193,7 +1156,7 @@ test("a plan call is logged with Claude Code's API-price estimate, and the usage
   const { grader, runDir } = planGrader(planReplying(verdict(), 0.02), {
     callLog: results,
   });
-  const graded = await grader.factuality(FACT_INPUT);
+  const graded = await grader.summary(FACT_INPUT);
   assert.equal(graded.notGraded, false);
   const [row] = loadJudgeCalls(sideFilesOf(results).judgeCalls);
   assert.equal(row.callId, graded.callId);
@@ -1207,7 +1170,7 @@ test("a plan call is logged with Claude Code's API-price estimate, and the usage
     { callLog: results, runDir }
   ).grader;
   assert.equal(
-    (await limited.factuality(FACT_INPUT)).reason,
+    (await limited.summary(FACT_INPUT)).reason,
     NOT_GRADED_PLAN_LIMIT
   );
   const rows = loadJudgeCalls(sideFilesOf(results).judgeCalls);
@@ -1220,7 +1183,7 @@ test("a wrong-format answer is logged with its raw text and its error", async ()
   const { grader } = graderWith(mockReplying("Yes, the author is engaged."), {
     callLog: results,
   });
-  const graded = await grader.factuality(FACT_INPUT);
+  const graded = await grader.summary(FACT_INPUT);
   assert.equal(graded.notGraded, true);
 
   const [row] = loadJudgeCalls(sideFilesOf(results).judgeCalls);
@@ -1234,7 +1197,7 @@ test("a call that fails outright is logged with its error and no cost", async ()
   const { grader } = graderWith(mockThrowing(new Error("boom")), {
     callLog: results,
   });
-  const graded = await grader.factuality(FACT_INPUT);
+  const graded = await grader.summary(FACT_INPUT);
   assert.equal(graded.notGraded, true);
 
   const [row] = loadJudgeCalls(sideFilesOf(results).judgeCalls);
@@ -1246,10 +1209,10 @@ test("a call that fails outright is logged with its error and no cost", async ()
 test("two calls about the same person write the fact sheet once", async () => {
   const results = resultsFile();
   const { grader } = graderWith(mockReplying(verdict()), { callLog: results });
-  await grader.factuality(FACT_INPUT);
-  await grader.factuality({
+  await grader.summary(FACT_INPUT);
+  await grader.summary({
     ...FACT_INPUT,
-    label: "fact-factuality sam/fact/3",
+    label: "summary-quality sam/summary/3",
     ref: { itemId: "sam/fact/3", repeat: 1 },
   });
 
@@ -1264,7 +1227,7 @@ test("two calls about the same person write the fact sheet once", async () => {
 test("a grader with no results file logs nothing", async () => {
   const elsewhere = resultsFile();
   const { grader } = graderWith(mockReplying(verdict()));
-  const graded = await grader.factuality(FACT_INPUT);
+  const graded = await grader.summary(FACT_INPUT);
   assert.equal(graded.notGraded, false);
   assert.equal(existsSync(sideFilesOf(elsewhere).judgeCalls), false);
   assert.equal(existsSync(sideFilesOf(elsewhere).promptParts), false);
@@ -1273,12 +1236,12 @@ test("a grader with no results file logs nothing", async () => {
 test("a Dream grade served from the cache is logged as a call that spent nothing", () => {
   const results = resultsFile();
   const { grader } = graderWith(mockReplying(verdict()), { callLog: results });
-  const call: JudgeCall<typeof factualityGradeSchema> = {
+  const call: JudgeCall<typeof yesNoGradeSchema> = {
     instructions: RUBRICS.dreamSource,
     item: "Source: the entry says so.",
     label: "dream-accuracy sam/dream/x",
     ref: { itemId: "sam/dream/x", repeat: 1 },
-    schema: factualityGradeSchema,
+    schema: yesNoGradeSchema,
     schemaName: "dream_source_grade",
   };
   const callId = grader.recordCached?.(call, "The source says so.");
@@ -1295,11 +1258,11 @@ test("a Dream grade served from the cache is logged as a call that spent nothing
 test("a cached Dream grade with no results file returns no call id and writes nothing", () => {
   const elsewhere = resultsFile();
   const { grader } = graderWith(mockReplying(verdict()));
-  const call: JudgeCall<typeof factualityGradeSchema> = {
+  const call: JudgeCall<typeof yesNoGradeSchema> = {
     instructions: RUBRICS.dreamSource,
     item: "Source.",
     label: "dream-accuracy sam/dream/x",
-    schema: factualityGradeSchema,
+    schema: yesNoGradeSchema,
     schemaName: "dream_source_grade",
   };
   assert.equal(grader.recordCached?.(call), undefined);
@@ -1308,11 +1271,11 @@ test("a cached Dream grade with no results file returns no call id and writes no
 
 test("graderFromEnv logs beside the pass's results file, and logs nothing without one", () => {
   const results = resultsFile();
-  const call: JudgeCall<typeof factualityGradeSchema> = {
+  const call: JudgeCall<typeof yesNoGradeSchema> = {
     instructions: RUBRICS.dreamSource,
     item: "Source.",
     label: "dream-accuracy sam/dream/x",
-    schema: factualityGradeSchema,
+    schema: yesNoGradeSchema,
     schemaName: "dream_source_grade",
   };
   const env = {

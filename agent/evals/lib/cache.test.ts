@@ -161,6 +161,17 @@ test("computeCacheKey changes when dream source changes", () => {
   assert.notEqual(computeCacheKey(fixture.parts), before);
 });
 
+test("computeCacheKey changes when any Dream source file changes, main.zig and search.zig included", () => {
+  assert.ok(dreamSourceFiles.includes("src/main.zig"));
+  assert.ok(dreamSourceFiles.includes("src/search.zig"));
+  for (const rel of dreamSourceFiles) {
+    const fixture = makeFixture();
+    const before = computeCacheKey(fixture.parts);
+    writeFileSync(join(fixture.repoRoot, rel), "changed source\n");
+    assert.notEqual(computeCacheKey(fixture.parts), before, rel);
+  }
+});
+
 test("computeCacheKey changes when a seeding file changes", () => {
   for (const rel of seedSourceFiles) {
     const fixture = makeFixture();

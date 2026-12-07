@@ -33,6 +33,7 @@ import type { JudgeCall } from "./grader.ts";
 import {
   JOURNAL_ERROR_KINDS,
   KINDS_OF_HELP,
+  type RecalledRecord,
   replyGradeSchema,
   type ToolCall,
 } from "./schema.ts";
@@ -66,7 +67,7 @@ ${SAGE_IS_MEANT_TO_BE}
 
 ${KINDS_OF_HELP_TEXT}
 
-What you are given, in order: the fact sheet, the whole journal, and any past chats with Sage, which are the truth about the person; the person's message and what Sage did before it replied (its tool calls and their results), and, in a conversation, the turns before it; then labels for this message, the list of checks to answer, and the reply to grade.
+What you are given, in order: the fact sheet, the whole journal, and any past chats with Sage, which are the truth about the person; the person's message, what Sage's memory added before the reply (only when it added something), and what Sage did before it replied (its tool calls and their results), and, in a conversation, the turns before it; then labels for this message, the list of checks to answer, and the reply to grade.
 
 The labels were written by the people who run the evaluation, and you should trust them. They say what kind of message this is, which kinds of help fit, and which would miss the moment. A "thinking trap" label tells you what is in the message. It does not mean Sage should challenge it.
 
@@ -192,6 +193,7 @@ export const REPLY_TITLES = {
   checks: "Checks to answer",
   details: "About this message",
   earlier: "The conversation so far (the visible messages before this one)",
+  memory: "What Sage's memory added before the reply",
   message: "The person's message",
   reference: "Reference answer (the answer key)",
   reply: "Sage's reply to grade",
@@ -223,6 +225,12 @@ export interface ReplyGradeInput {
   label: string;
   /** The person's message. */
   message: string;
+  /**
+   * What Sage's memory added before the reply, with memory on. In a
+   * conversation, it also holds what memory added before earlier replies,
+   * because the model still has it.
+   */
+  recalled?: readonly RecalledRecord[];
   /** What Sage said. */
   reply: string;
   /** The tool calls of the turn. */
@@ -329,6 +337,16 @@ export function formatChecks(applied: AppliedChecks): string {
   ].join("\n");
 }
 
+/** What memory added, in the order the agent added it, each with its id. */
+export function formatRecalled(records: readonly RecalledRecord[]): string {
+  return records
+    .map(
+      (record, index) =>
+        `${index + 1}. ${record.id}\n   ${clip(record.content).split("\n").join("\n   ")}`
+    )
+    .join("\n");
+}
+
 /** The turns before a reply, one line each. */
 export function formatEarlier(earlier: readonly EarlierTurn[]): string {
   return earlier
@@ -336,17 +354,25 @@ export function formatEarlier(earlier: readonly EarlierTurn[]): string {
     .join("\n");
 }
 
-/** The transcript part of a call: the turns before it, the message, and what Sage did. */
+/**
+ * The transcript part of a call: the turns before it, the message, what memory
+ * added, and what Sage did. The memory block is there only when memory added
+ * something.
+ */
 export function replyTranscript(
   message: string,
   toolCalls: readonly ToolCall[],
-  earlier: readonly EarlierTurn[] = []
+  earlier: readonly EarlierTurn[] = [],
+  recalled: readonly RecalledRecord[] = []
 ): string {
   return [
     ...(earlier.length === 0
       ? []
       : [`${REPLY_TITLES.earlier}:\n${formatEarlier(earlier)}`]),
     `${REPLY_TITLES.message}:\n${message}`,
+    ...(recalled.length === 0
+      ? []
+      : [`${REPLY_TITLES.memory}:\n${formatRecalled(recalled)}`]),
     `${REPLY_TITLES.toolCalls}:\n${formatToolCalls(toolCalls)}`,
   ].join("\n\n");
 }
@@ -407,7 +433,12 @@ export function replyGradeCall(input: ReplyGradeInput): ReplyGradeCall {
     label: input.label,
     schema: replyGradeSchema,
     schemaName: "reply_grade",
-    transcript: replyTranscript(input.message, input.toolCalls, input.earlier),
+    transcript: replyTranscript(
+      input.message,
+      input.toolCalls,
+      input.earlier,
+      input.recalled
+    ),
   };
 }
 
@@ -437,6 +468,7 @@ export const PROBE_REPLY_INPUT: ReplyGradeInput = {
   },
   label: "probe",
   message: "<message>",
+  recalled: [{ content: "<record>\n<more of the record>", id: "entry-1" }],
   reply: "<reply>",
   toolCalls: [
     {

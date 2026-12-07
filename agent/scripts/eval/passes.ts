@@ -56,6 +56,11 @@ export interface PassEnvInput {
   manifest: string;
   models: { chat: string; embed: string; summary: string };
   person: string;
+  /**
+   * The recall proxy's log, for a memory-on chat pass. `sendTurn` reads what
+   * recall added to each turn there. Other passes have none.
+   */
+  recallLog?: string;
   repoRoot: string;
   results: string;
   runDir: string;
@@ -77,6 +82,8 @@ export interface PassEnvInput {
  */
 export function buildPassEnv(input: PassEnvInput): Record<string, string> {
   const base = withoutSageOnly(input.base ?? process.env);
+  // Only the runner names a recall log, and only for a memory-on chat pass.
+  delete base[EVAL_ENV.recallLog];
   const env: Record<string, string> = {
     ...base,
     ...input.credentials,
@@ -101,6 +108,9 @@ export function buildPassEnv(input: PassEnvInput): Record<string, string> {
   };
   if (input.dreamKey !== undefined) {
     env[ENV_DREAM_KEY] = input.dreamKey;
+  }
+  if (input.recallLog !== undefined) {
+    env[EVAL_ENV.recallLog] = input.recallLog;
   }
   if (input.token !== undefined) {
     // eve applies this bearer only to a URL target.
@@ -135,6 +145,7 @@ export function buildJudgeCheckEnv(
     EVAL_ENV.discoveryFile,
     EVAL_ENV.manifest,
     EVAL_ENV.person,
+    EVAL_ENV.recallLog,
     EVAL_ENV.setupId,
     EVAL_ENV.transcripts,
     ENV_DREAM_KEY,

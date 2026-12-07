@@ -309,6 +309,52 @@ test("a turn that names its own expect keeps it, and a turn without one has none
   assert.equal(conversation?.turns[0]?.expect, undefined);
 });
 
+test("a turn keeps what memory added and a failed recall, and a turn from before them has neither", () => {
+  const input = sampleSetupReport();
+  const items = input.items as Record<string, unknown>[];
+  items[1] = {
+    ...items[1],
+    turns: [
+      { role: "user", text: "How is Mia?" },
+      {
+        recalled: [
+          {
+            content: "Page for Mia, the user's own sentences:\nMia moved.",
+            id: "topic-7",
+          },
+          {
+            content: "Journal entry entry-12, 2026-10-03, Rent",
+            id: "entry-12",
+          },
+        ],
+        role: "assistant",
+        text: "Mia moved in June.",
+      },
+      { role: "user", text: "And then?" },
+      {
+        recalled: [],
+        recallFailed: true,
+        role: "assistant",
+        text: "Then what?",
+      },
+    ],
+  };
+  const turns = readReport(input).items[1]?.turns ?? [];
+  assert.deepEqual(turns[1]?.recalled, [
+    {
+      content: "Page for Mia, the user's own sentences:\nMia moved.",
+      id: "topic-7",
+    },
+    { content: "Journal entry entry-12, 2026-10-03, Rent", id: "entry-12" },
+  ]);
+  assert.equal(turns[1]?.recallFailed, undefined);
+  assert.deepEqual(turns[3]?.recalled, []);
+  assert.equal(turns[3]?.recallFailed, true);
+  const old = readReport(sampleSetupReport()).items[1]?.turns[1];
+  assert.equal(old !== undefined && "recalled" in old, false);
+  assert.equal(old?.recallFailed, undefined);
+});
+
 test("a setup report reads the Dream record of a source", () => {
   const report = readReport(sampleSetupReport());
   const dream = report.items.find(

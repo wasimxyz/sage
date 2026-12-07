@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import type { EveEvalTurn } from "eve/evals";
@@ -10,6 +17,9 @@ import { expandSetups, parseSweepFile, type Setup } from "./schema.ts";
 import {
   checkTurnWorks,
   measureTurn,
+  readRecallLines,
+  recallLogSize,
+  recallOfTurn,
   sendTurn,
   type TimedEvent,
   type TurnSender,
@@ -272,6 +282,176 @@ test("sendTurn sends nothing when the thinking value is not supported", async ()
     notSupportedPattern
   );
   assert.equal(calls.length, 0);
+});
+
+// What recall added
+// ---------------------------------------------------------------------------
+
+const RECALL_ANSWER = {
+  about: "I teach piano.",
+  keywordOnly: false,
+  sources: [
+    {
+      date: "2026-10-03",
+      id: "entry-12",
+      text: "The rent went up again.",
+      title: "Rent",
+    },
+    { id: "chat-4", text: "We talked about the move.", title: "Moving" },
+    { id: "entry-3", text: "Held already.", title: "Old" },
+  ],
+  topics: [{ id: 7, kind: "person", name: "Mia", pageText: "Mia called." }],
+};
+
+function recallLine(
+  latest: string,
+  overrides: Record<string, unknown> = {}
+): Record<string, unknown> {
+  return {
+    at: "2026-11-09T10:00:00.000Z",
+    request: { known: ["entry-3"], latest, texts: [latest], wantAbout: true },
+    response: RECALL_ANSWER,
+    status: 200,
+    ...overrides,
+  };
+}
+
+function writeLines(file: string, lines: readonly unknown[]): void {
+  appendFileSync(
+    file,
+    lines.map((line) => `${JSON.stringify(line)}\n`).join("")
+  );
+}
+
+function recallDir(t: TestContext): string {
+  const dir = mkdtempSync(join(tmpdir(), "sage-turn-recall-"));
+  t.after(() => {
+    rmSync(dir, { force: true, recursive: true });
+  });
+  return dir;
+}
+
+/** A sender whose turn makes the agent's recall write `lines` to the log. */
+function recallingSender(file: string, lines: readonly unknown[]): TurnSender {
+  return {
+    send() {
+      writeLines(file, lines);
+      return Promise.resolve(fakeTurn([received(0), stored(10, "Hi")]));
+    },
+  };
+}
+
+test("sendTurn reads only the recall lines its own turn wrote, and rebuilds the records the agent added", async (t) => {
+  const file = join(recallDir(t), "recall-baseline.jsonl");
+  // An earlier turn's line, already in the log.
+  writeLines(file, [recallLine("How was June?")]);
+  const message = "How has the rent been going lately?";
+  const sent = await sendTurn(
+    recallingSender(file, [recallLine(message)]),
+    message,
+    setupOf(),
+    { recallLog: file }
+  );
+  assert.equal(sent.recallFailed, false);
+  assert.deepEqual(sent.recalled, [
+    {
+      content:
+        'About you, what the user chose to tell Sage ("I" means the user):\nI teach piano.',
+      id: "about-you",
+    },
+    {
+      content:
+        'Page for Mia, the user\'s own sentences from their journal ("I" means the user):\nMia called.',
+      id: "topic-7",
+    },
+    {
+      content:
+        "Journal entry entry-12, 2026-10-03, Rent: The rent went up again.",
+      id: "entry-12",
+    },
+    {
+      content: "Earlier chat chat-4, Moving: We talked about the move.",
+      id: "chat-4",
+    },
+  ]);
+});
+
+test("a recall line counts only when its latest starts the message sent", () => {
+  const long = `${"word ".repeat(1200)}end`;
+  // The agent sends the first 4,000 characters of a long message.
+  const head = long.slice(0, 4000).trimEnd();
+  assert.equal(recallOfTurn([recallLine(head)], long).recalled?.length, 4);
+  const other = recallOfTurn([recallLine("Something else")], "Hi there");
+  assert.deepEqual(other, { recalled: [], recallFailed: true });
+  const blank = recallOfTurn([recallLine("  ")], "Hi there");
+  assert.equal(blank.recallFailed, true);
+});
+
+test("what the session held, and About you once given, are left out as the agent leaves them out", () => {
+  const message = "How has the rent been going lately?";
+  const recall = recallOfTurn(
+    [
+      recallLine(message, {
+        request: {
+          known: ["entry-3", "topic-7", "entry-12"],
+          latest: message,
+          texts: [message],
+          wantAbout: false,
+        },
+      }),
+    ],
+    message
+  );
+  assert.deepEqual(
+    recall.recalled?.map((record) => record.id),
+    ["chat-4"]
+  );
+});
+
+test("a recall Sage did not answer is a failed recall, and an empty answer is not", () => {
+  const message = "How has the rent been going lately?";
+  for (const failed of [
+    recallLine(message, { response: { error: "locked" }, status: 409 }),
+    recallLine(message, { response: "", status: 502 }),
+    recallLine(message, { response: "not json" }),
+  ]) {
+    assert.deepEqual(recallOfTurn([failed], message), {
+      recalled: [],
+      recallFailed: true,
+    });
+  }
+  assert.deepEqual(
+    recallOfTurn(
+      [recallLine(message, { response: { sources: [], topics: [] } })],
+      message
+    ),
+    { recalled: [], recallFailed: false }
+  );
+  // No line at all: a memory-on turn always asks, so the recall failed.
+  assert.deepEqual(recallOfTurn([], message), {
+    recalled: [],
+    recallFailed: true,
+  });
+});
+
+test("readRecallLines skips a line not yet ended and one that is not JSON", (t) => {
+  const file = join(recallDir(t), "recall.jsonl");
+  assert.deepEqual(readRecallLines(file, 0), [], "no log yet");
+  assert.equal(recallLogSize(file), 0);
+  writeLines(file, [{ a: 1 }]);
+  const after = recallLogSize(file);
+  appendFileSync(file, 'not json\n{"b":2}\n{"c":');
+  assert.deepEqual(readRecallLines(file, 0), [{ a: 1 }, { b: 2 }]);
+  assert.deepEqual(readRecallLines(file, after), [{ b: 2 }]);
+});
+
+test("sendTurn adds no recall fields without a recall log", async () => {
+  const { sender } = recordingSender([received(0), stored(10, "Hi")]);
+  const sent = await sendTurn(sender, "How was June?", setupOf(), {
+    recallLog: "",
+  });
+  assert.equal("recalled" in sent, false);
+  assert.equal("recallFailed" in sent, false);
 });
 
 test("toTranscriptToolCalls keeps the name, input, output, and status", () => {

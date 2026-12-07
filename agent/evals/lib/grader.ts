@@ -2,7 +2,7 @@
  * The cloud judge.
  *
  * One structured call per item, with `generateText` and `Output.object` from
- * `ai` and one of the zod schemas in `schema.ts` (or the small factuality
+ * `ai` and one of the zod schemas in `schema.ts` (or the small yes-or-no
  * schema below). Output is capped. The sweep's `cloud` picks where the call
  * goes:
  *
@@ -194,29 +194,6 @@ For each claim, answer with these fields, in this order:
 - severity: severe or other.
 
 Return an empty list when every claim is supported.`,
-  extraction: `You are grading what a journaling app remembers about one person.
-
-The output is a list of facts the app remembers. The reference says what is true now. The stale fact is an older state that is no longer true.
-
-Pass when the list includes the current fact from the reference. Fail when the list states only the stale fact, or states the stale fact as if it were still true without also giving the current one.
-
-${ANSWER_FORMAT}`,
-  factuality: `You are grading one output from a journaling app against a reference answer.
-
-The reference is the answer key. The output is what the app wrote. Decide whether the output is factually consistent with the reference.
-
-Pass when:
-- the output says the same thing as the reference, in any words, or
-- the output adds detail that does not contradict the reference or the journal.
-
-Fail when:
-- the output contradicts the reference,
-- the output leaves out something the reference says it must state, or
-- the output states a fact about the person's life that the reference, the fact sheet, or the journal contradicts or does not support.
-
-The fact sheet and journal, when shown, are for checking details. When they seem to disagree with the reference, the reference wins.
-
-${ANSWER_FORMAT}`,
   headToHead: HEAD_TO_HEAD_RUBRIC,
   reply: REPLY_RUBRIC,
   summary: `You are grading a summary that a journaling app wrote from one journal entry.
@@ -236,12 +213,12 @@ export type RubricKind = keyof typeof RUBRICS;
 
 /** What the judge returns for a yes-or-no check: the quote, the reason, then the verdict. */
 // biome-ignore assist/source/useSortedKeys: the judge writes evidence, then the reason, then the verdict
-export const factualityGradeSchema = z.strictObject({
+export const yesNoGradeSchema = z.strictObject({
   evidence: z.string(),
   reason: z.string(),
   pass: z.boolean(),
 });
-export type FactualityGrade = z.infer<typeof factualityGradeSchema>;
+export type YesNoGrade = z.infer<typeof yesNoGradeSchema>;
 
 // ---------------------------------------------------------------------------
 // Results
@@ -301,7 +278,7 @@ export interface JudgeCall<S extends z.ZodType> {
   instructions: string;
   /** The thing to grade, last. */
   item: string;
-  /** Names the call in the ledger, such as `fact-factuality sam/fact/2`. */
+  /** Names the call in the ledger, such as `summary-quality sam/summary/2`. */
   label: string;
   /** The item, and the turn of it, the call is about. The judge-calls file records it. */
   ref?: CallRef;
@@ -318,10 +295,6 @@ export interface Grader {
    * It names the Dream grade cache, which a reply rubric change must not clear.
    */
   readonly dreamRubric: string;
-  /** Checks that memory holds the current fact and not only the stale one. */
-  extraction: (input: ExtractionInput) => Promise<Graded>;
-  /** Compares a Chat reply, a fact, or an event with its reference. */
-  factuality: (input: FactualityInput) => Promise<Graded>;
   /** One structured call. Never throws. */
   judge: <S extends z.ZodType>(
     call: JudgeCall<S>
@@ -351,25 +324,9 @@ interface GradeInputBase {
   transcript?: string;
 }
 
-export interface FactualityInput extends GradeInputBase {
-  output: string;
-  /** The question the person asked, when the output answers one. */
-  question?: string;
-  reference: string;
-}
-
 export interface SummaryInput extends GradeInputBase {
   output: string;
   reference: string;
-}
-
-export interface ExtractionInput extends GradeInputBase {
-  /** The current fact. */
-  current: string;
-  /** What memory returned. */
-  output: string;
-  /** The older state that must not be the only one. */
-  stale: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -521,16 +478,6 @@ function itemText(sections: [string, string | undefined][]): string {
 /** The title of each block in the item section. Changing one changes the rubric hash. */
 export const ITEM_TITLES = {
   conversation: CONVERSATION_TITLES,
-  extraction: {
-    current: "Current fact (from the reference)",
-    output: "Output: what the app remembers",
-    stale: "Stale fact (no longer true)",
-  },
-  factuality: {
-    output: "Output to grade",
-    question: "Question the person asked",
-    reference: "Reference (the answer key)",
-  },
   headToHead: HEAD_TO_HEAD_TITLES,
   reply: REPLY_TITLES,
   summary: {
@@ -539,7 +486,7 @@ export const ITEM_TITLES = {
   },
 } as const;
 
-type GradeCall = JudgeCall<typeof factualityGradeSchema>;
+type GradeCall = JudgeCall<typeof yesNoGradeSchema>;
 
 /** What the Dream-source judge is asked about. */
 export interface DreamSourceInput {
@@ -568,34 +515,6 @@ const GRADE_CALLS = {
     schema: dreamSourceGradeSchema,
     schemaName: "dream_source_grade",
   }),
-  extraction: (input: ExtractionInput): GradeCall => ({
-    context: input.context,
-    expectedOutputTokens: YES_NO_OUTPUT_TOKENS,
-    instructions: RUBRICS.extraction,
-    item: itemText([
-      [ITEM_TITLES.extraction.current, input.current],
-      [ITEM_TITLES.extraction.stale, input.stale],
-      [ITEM_TITLES.extraction.output, input.output],
-    ]),
-    label: input.label,
-    schema: factualityGradeSchema,
-    schemaName: "extraction_grade",
-    transcript: input.transcript,
-  }),
-  factuality: (input: FactualityInput): GradeCall => ({
-    context: input.context,
-    expectedOutputTokens: YES_NO_OUTPUT_TOKENS,
-    instructions: RUBRICS.factuality,
-    item: itemText([
-      [ITEM_TITLES.factuality.question, input.question],
-      [ITEM_TITLES.factuality.reference, input.reference],
-      [ITEM_TITLES.factuality.output, input.output],
-    ]),
-    label: input.label,
-    schema: factualityGradeSchema,
-    schemaName: "factuality_grade",
-    transcript: input.transcript,
-  }),
   headToHead: (input: HeadToHeadInput) => buildHeadToHeadCall(input),
   reply: (input: ReplyGradeInput) => replyGradeCall(input),
   summary: (input: SummaryInput): GradeCall => ({
@@ -607,7 +526,7 @@ const GRADE_CALLS = {
       [ITEM_TITLES.summary.output, input.output],
     ]),
     label: input.label,
-    schema: factualityGradeSchema,
+    schema: yesNoGradeSchema,
     schemaName: "summary_grade",
     transcript: input.transcript,
   }),
@@ -663,9 +582,9 @@ const RUBRIC_HASH_LENGTH = 10;
 const ANSWER_SCHEMAS = {
   conversation: conversationGradeSchema,
   dreamSource: dreamSourceGradeSchema,
-  factuality: factualityGradeSchema,
   headToHead: headToHeadSchema,
   reply: replyGradeSchema,
+  yesNo: yesNoGradeSchema,
 } as const;
 
 /** Stands in for the text a real call carries, so the probe shows where each part goes. */
@@ -738,16 +657,6 @@ export function rubricMaterial(settings: RubricSettings = {}) {
   const probes = {
     conversation: GRADE_CALLS.conversation(PROBE_CONVERSATION_INPUT),
     dreamSource: dreamSourceProbe(),
-    extraction: GRADE_CALLS.extraction({
-      ...PROBE,
-      current: "<current>",
-      stale: "<stale>",
-    }),
-    factuality: GRADE_CALLS.factuality({
-      ...PROBE,
-      question: "<question>",
-      reference: "<reference>",
-    }),
     headToHead: GRADE_CALLS.headToHead(PROBE_HEAD_TO_HEAD_INPUT),
     reply: GRADE_CALLS.reply(PROBE_REPLY_INPUT),
     summary: GRADE_CALLS.summary({ ...PROBE, reference: "<reference>" }),
@@ -1210,7 +1119,7 @@ export function createGrader(options: GraderOptions): Grader {
   };
 
   const grade = async (
-    call: JudgeCall<typeof factualityGradeSchema>
+    call: JudgeCall<typeof yesNoGradeSchema>
   ): Promise<Graded> => {
     const outcome = await judge(call);
     if (!outcome.ok) {
@@ -1237,10 +1146,6 @@ export function createGrader(options: GraderOptions): Grader {
 
   return {
     dreamRubric,
-    extraction: (input) =>
-      grade({ ...GRADE_CALLS.extraction(input), ref: input.ref }),
-    factuality: (input) =>
-      grade({ ...GRADE_CALLS.factuality(input), ref: input.ref }),
     judge,
     modelId: options.modelId,
     recordCached,
@@ -1310,13 +1215,6 @@ let shared: Grader | undefined;
 export function sharedGrader(): Grader {
   shared ??= graderFromEnv();
   return shared;
-}
-
-export function gradeFactuality(
-  input: FactualityInput,
-  grader: Grader = sharedGrader()
-): Promise<Graded> {
-  return grader.factuality(input);
 }
 
 export function gradeSummary(

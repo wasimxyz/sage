@@ -83,8 +83,10 @@ test("the eval metadata is itemId, person, setupId, kind, and repeat", () => {
 
 test("makeItem defaults to the first repeat", () => {
   assert.equal(
-    makeItem({ itemId: "a/fact/1", kind: "fact", person: "a" }, "0123456789")
-      .repeat,
+    makeItem(
+      { itemId: "a/summary/1", kind: "summary", person: "a" },
+      "0123456789"
+    ).repeat,
     1
   );
 });

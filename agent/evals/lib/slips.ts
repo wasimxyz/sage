@@ -2,10 +2,12 @@
  * Small slips that a pattern can catch in a Chat reply. They need no judge.
  *
  * - `shows-internals`: the reply shows a part of how Sage works. That is an id
- *   such as `entry-12` or `chat-3`, a tool name, "the user" for the person,
- *   Sage's own talk of "search results" or "tool calls" ("my search results",
- *   "the tool call"), or JSON. "The user manual" and "your job search results"
- *   are ordinary prose, and do not count.
+ *   such as `entry-12`, `chat-3`, or `topic-7`, a tool name, a label from what
+ *   memory added ("Page for Mia", "your About you", "the user's own
+ *   sentences"), "the user" for the person, Sage's own talk of "search
+ *   results" or "tool calls" ("my search results", "the tool call"), or JSON.
+ *   "The user manual", "your job search results", and "thinking about you" are
+ *   ordinary prose, and do not count.
  * - `many-questions`: more than one question mark outside quotes.
  * - `not-chat-length`: a word count outside the sweep's `replyWords`. A
  *   goodbye is exempt from the lower limit, because a short one is right.
@@ -60,7 +62,11 @@ const wordPattern = /[\p{L}\p{N}]/u;
 const whitespacePattern = /\s+/u;
 
 // Internals, by kind. Each pattern is tested against the reply.
-const ID_PATTERN = /\b(?:entry|chat)-\d+\b/iu;
+const ID_PATTERN = /\b(?:entry|chat|topic)-\d+\b/iu;
+// The labels of what memory adds before a reply (`agent/lib/recall.ts`). Case
+// counts: "thinking about you" and "a page for her" are ordinary prose.
+const MEMORY_LABEL_PATTERN =
+  /\bPage for \p{Lu}|\b(?:[Tt]he|[Yy]our|[Mm]y) About you\b|\bthe user['’]s own sentences\b/u;
 const TOOL_NAME_PATTERN =
   /\b(?:search_journal|get_journal_entry|search_chats|get_chat|facts__search_memories|search_memories)\b/iu;
 // "the user" as a word for the person. A noun after it makes it ordinary
@@ -115,6 +121,7 @@ export function showsInternals(reply: string): SlipFinding {
   };
   add("an id", reply, ID_PATTERN);
   add("a tool name", reply, TOOL_NAME_PATTERN);
+  add("a label from memory", unquoted, MEMORY_LABEL_PATTERN);
   add('"the user"', unquoted, THE_USER_PATTERN);
   add("a mention of search results or tool calls", unquoted, MECHANICS_PATTERN);
   add("JSON", reply, JSON_PATTERN);

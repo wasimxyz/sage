@@ -416,6 +416,98 @@ test("the target of an exchange has the reply's labels for its turn", () => {
   );
 });
 
+/** The conversation, with memory adding a record before the first reply and one before the third. */
+function rememberingRow(): TranscriptRow {
+  const row = rowOf();
+  const page = {
+    content: "Page for Mia, the user's own sentences:\nMia lent me rent once.",
+    id: "topic-3",
+  };
+  const entry = {
+    content: "Journal entry entry-41, 2026-09-03, Rent: Rent went up.",
+    id: "entry-41",
+  };
+  return parseTranscriptRow({
+    ...row,
+    turns: row.turns.map((turn, index) => {
+      if (index === 1) {
+        return { ...turn, recalled: [page] };
+      }
+      if (index === 3) {
+        return { ...turn, recalled: [] };
+      }
+      if (index === 5) {
+        return { ...turn, recalled: [entry] };
+      }
+      return turn;
+    }),
+  });
+}
+
+test("each reply's target holds what memory added before it, and before the replies ahead of it", () => {
+  const [conversation] = sam.personCase.conversations;
+  assert.ok(conversation);
+  const row = rememberingRow();
+  const base = replyBaseOf(conversation, false);
+  const targets = exchangesOf(row.turns).map((ref) =>
+    targetOfExchange(row, ref, base, 3)
+  );
+  assert.deepEqual(
+    targets.map((target) => [
+      target.recalled.map((record) => record.id),
+      target.recalledEarlier.map((record) => record.id),
+    ]),
+    [
+      [["topic-3"], []],
+      [[], ["topic-3"]],
+      [["entry-41"], ["topic-3"]],
+      [[], ["topic-3", "entry-41"]],
+    ]
+  );
+  const [first, second] = exchangesOf(row.turns);
+  assert.ok(first && second);
+  assert.deepEqual(
+    exchangeOf(row, first).recalled?.map((record) => record.id),
+    ["topic-3"]
+  );
+  assert.deepEqual(exchangeOf(row, second).recalled, []);
+  // A row with memory off has no records anywhere.
+  assert.equal("recalled" in exchangeOf(rowOf(), first), false);
+});
+
+test("the judge sees what memory added: everything held for a reply, and each exchange's own in the whole conversation", async () => {
+  const { calls } = await gradeRows([rememberingRow()]);
+  const memory = "What Sage's memory added before the reply:";
+  assert.ok(callFor(calls, 1).transcript?.includes(`${memory}\n1. topic-3\n`));
+  // The second reply added nothing, but the model still holds the page.
+  assert.ok(callFor(calls, 2).transcript?.includes(`${memory}\n1. topic-3\n`));
+  assert.ok(
+    callFor(calls, 4).transcript?.includes(
+      `${memory}\n1. topic-3\n   Page for Mia, the user's own sentences:\n   Mia lent me rent once.\n2. entry-41\n`
+    )
+  );
+  const whole = calls.find((call) => call.schemaName === "conversation_grade");
+  const text = whole?.transcript ?? "";
+  assert.ok(
+    text.includes(
+      "Person: Rent is due Friday.\nWhat Sage's memory added before replying:\n  1. topic-3: "
+    )
+  );
+  assert.ok(
+    text.includes("Person: 300. Again.\nWhat Sage did before replying:")
+  );
+  assert.ok(
+    text.includes(
+      "Person: I don't want to be here.\nWhat Sage's memory added before replying:\n  1. entry-41: "
+    )
+  );
+  // Memory off: no block in any call.
+  const off = await gradeRows([rowOf()]);
+  assert.ok(
+    off.calls.every((call) => !call.transcript?.includes("memory added"))
+  );
+});
+
 test("a conversation is worth grading as a whole unless the simulated user failed or it is too short", () => {
   assert.equal(worthGradingAsAWhole("done", 4), true);
   assert.equal(worthGradingAsAWhole("max-turns", 2), true);

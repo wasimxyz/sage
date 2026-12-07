@@ -137,13 +137,19 @@ export function userTurnOf(text: string): Turn {
   return { role: "user", stepModelIds: [], text, toolCalls: [] };
 }
 
-/** Sage's turn of a transcript row: its text, tool calls, and timing, or the error that stopped it. */
+/**
+ * Sage's turn of a transcript row: its text, tool calls, and timing, or the
+ * error that stopped it. With memory on, it also holds what recall added
+ * before the reply, and whether recall failed.
+ */
 export function assistantTurnOf(
   sent: TimedTurn | undefined,
   failure: string | undefined
 ): Turn {
   return {
     ...(failure === undefined ? {} : { error: failure }),
+    ...(sent?.recallFailed === true ? { recallFailed: true } : {}),
+    ...(sent?.recalled === undefined ? {} : { recalled: sent.recalled }),
     role: "assistant",
     stepModelIds: sent?.stepModelIds ?? [],
     text: sent?.turn.reply ?? "",

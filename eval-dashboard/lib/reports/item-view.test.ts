@@ -16,6 +16,8 @@ import {
   itemTitle,
   jsonPreview,
   marksForExchange,
+  memoryAdded,
+  recalledKind,
   replyMarks,
   scopeLabel,
   turnCheckRows,
@@ -329,4 +331,30 @@ test("journal errors are marked only when the journal check failed", () => {
     ],
   };
   assert.deepEqual(replyMarks(passed), []);
+});
+
+test("memoryAdded shows what memory added before a reply, and nothing with memory off", () => {
+  const records = [{ content: "Mia called.", id: "topic-7" }];
+  assert.deepEqual(memoryAdded({ recalled: records, role: "assistant" }), {
+    failed: false,
+    records,
+  });
+  assert.deepEqual(memoryAdded({ recalled: [], role: "assistant" }), {
+    failed: false,
+    records: [],
+  });
+  assert.deepEqual(
+    memoryAdded({ recalled: [], recallFailed: true, role: "assistant" }),
+    { failed: true, records: [] }
+  );
+  assert.equal(memoryAdded({ role: "assistant" }), null);
+  assert.equal(memoryAdded({ recalled: records, role: "user" }), null);
+});
+
+test("recalledKind names each kind of record", () => {
+  assert.equal(recalledKind("about-you"), "About you");
+  assert.equal(recalledKind("topic-7"), "Topic page");
+  assert.equal(recalledKind("entry-12"), "Journal entry");
+  assert.equal(recalledKind("chat-3"), "Earlier chat");
+  assert.equal(recalledKind("other-1"), "Record");
 });

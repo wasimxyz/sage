@@ -93,6 +93,23 @@ test("the Dream key is set only when there is one, and Dream prompts never reach
   assert.equal(shell[EVAL_ENV.dreamPrompts], undefined);
 });
 
+test("the recall log reaches a pass only when the runner names one, never from the shell", () => {
+  assert.equal(
+    buildPassEnv(input({ recallLog: "/run/people/sam/recall-baseline.jsonl" }))[
+      EVAL_ENV.recallLog
+    ],
+    "/run/people/sam/recall-baseline.jsonl"
+  );
+  assert.equal(buildPassEnv(input())[EVAL_ENV.recallLog], undefined);
+  const shell = buildPassEnv(
+    input({
+      base: { PATH: "/usr/bin", [EVAL_ENV.recallLog]: "/stray/recall.jsonl" },
+    })
+  );
+  assert.equal(shell[EVAL_ENV.recallLog], undefined);
+  assert.equal(EVAL_ENV.recallLog, "SAGE_EVAL_RECALL_LOG");
+});
+
 test("the token and the gateway credentials go in only when given", () => {
   const bare = buildPassEnv(
     input({

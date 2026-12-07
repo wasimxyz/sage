@@ -374,10 +374,18 @@ export const COUNTED_CHECK_IDS = [
   "turn-works",
   "retrieval-top-hit",
   "summary-exists",
+] as const;
+export type CountedCheckId = (typeof COUNTED_CHECK_IDS)[number];
+
+/**
+ * Counted checks that runs from before PR 102 recorded, when Dream kept facts
+ * and events. Nothing records them now. The report schemas still read them, so
+ * `compare`, calibration, and head-to-head can read an old sweep.
+ */
+export const LEGACY_COUNTED_CHECK_IDS = [
   "memory-returns",
   "event-source",
 ] as const;
-export type CountedCheckId = (typeof COUNTED_CHECK_IDS)[number];
 
 /** Rubric items scored once per reply. */
 export const REPLY_RUBRIC_IDS = [
@@ -1343,8 +1351,29 @@ export const turnTimingSchema = z.strictObject({
 });
 export type TurnTiming = z.infer<typeof turnTimingSchema>;
 
+/**
+ * One record Sage's memory added before a reply, as the agent's recall gave it
+ * to eve: `entry-12`, `chat-3`, `topic-7`, or `about-you`, and its text.
+ */
+export const recalledRecordSchema = z.strictObject({
+  content: z.string(),
+  id: text,
+});
+export type RecalledRecord = z.infer<typeof recalledRecordSchema>;
+
 export const turnSchema = z.strictObject({
   error: z.string().optional(),
+  /**
+   * Only on assistant turns with memory on: what recall added before the
+   * reply, in the order the agent added it. Empty when it added nothing.
+   * Missing with memory off, and on rows from before it was recorded.
+   */
+  recalled: z.array(recalledRecordSchema).optional(),
+  /**
+   * True when memory was on and no recall for this turn reached Sage and came
+   * back with an answer. `recalled` is then empty.
+   */
+  recallFailed: z.boolean().optional(),
   role: vocabulary("role", ["user", "assistant"]),
   /** The model ids Ollama reported for each step of the reply. */
   stepModelIds: z.array(z.string()).default(() => []),
@@ -1812,17 +1841,22 @@ export function parseReportDetails(
  */
 export const JUDGE_CHECK_PERSON = "judge-check";
 
+/** The kinds of item a run records. */
 export const REPORT_ITEM_KINDS = [
   "opener",
   "conversation",
   "chat",
-  "fact",
-  "event",
   "summary",
   "retrieval",
   "dream-source",
 ] as const;
 export type ReportItemKind = (typeof REPORT_ITEM_KINDS)[number];
+
+/**
+ * Kinds of item that runs from before PR 102 recorded. Nothing records them
+ * now, but a report from then still reads.
+ */
+export const LEGACY_REPORT_ITEM_KINDS = ["fact", "event"] as const;
 
 /** `skipped` is not applicable (memory off). `not-graded` is a judge error or the spending cap. */
 export const CHECK_OUTCOMES = [
@@ -1839,6 +1873,7 @@ export type ItemStatus = (typeof ITEM_STATUSES)[number];
 const NON_RUBRIC_CHECK_IDS = [
   ...HARD_CHECK_IDS,
   ...COUNTED_CHECK_IDS,
+  ...LEGACY_COUNTED_CHECK_IDS,
   ...SLIP_IDS,
   ...SEARCH_METRIC_IDS,
 ] as const;
@@ -1901,7 +1936,10 @@ export const reportItemSchema = z.strictObject({
   expect: expectSchema.optional(),
   itemId: text,
   journal: journalSchema,
-  kind: vocabulary("report item kind", REPORT_ITEM_KINDS),
+  kind: vocabulary("report item kind", [
+    ...REPORT_ITEM_KINDS,
+    ...LEGACY_REPORT_ITEM_KINDS,
+  ]),
   loopMarks: z.array(loopMarkSchema).default(() => []),
   note: z.string().optional(),
   person: slug,
@@ -1923,7 +1961,10 @@ const hardFailureSchema = z.strictObject({
 const countedByCheckSchema = z.strictObject({
   failures: z.number().int().min(0),
   graded: z.number().int().min(0),
-  id: vocabulary("counted check", COUNTED_CHECK_IDS),
+  id: vocabulary("counted check", [
+    ...COUNTED_CHECK_IDS,
+    ...LEGACY_COUNTED_CHECK_IDS,
+  ]),
   /** `failures / graded`. Zero when nothing was graded. */
   rate: z.number().min(0),
 });
@@ -2318,6 +2359,7 @@ export const EVAL_ENV = {
   dreamPrompts: "SAGE_EVAL_DREAM_PROMPTS",
   manifest: "SAGE_EVAL_MANIFEST",
   person: "SAGE_EVAL_PERSON",
+  recallLog: "SAGE_EVAL_RECALL_LOG",
   results: "SAGE_EVAL_RESULTS",
   runDir: "SAGE_EVAL_RUN_DIR",
   setupId: "SAGE_EVAL_SETUP_ID",
@@ -2337,6 +2379,7 @@ export const ENV_DATA = EVAL_ENV.data;
 export const ENV_DREAM_PROMPTS = EVAL_ENV.dreamPrompts;
 export const ENV_TODAY = EVAL_ENV.today;
 export const ENV_DISCOVERY_FILE = EVAL_ENV.discoveryFile;
+export const ENV_RECALL_LOG = EVAL_ENV.recallLog;
 
 export type PassEnv = { [K in keyof typeof EVAL_ENV]: string | undefined };
 
@@ -2358,6 +2401,7 @@ export function readPassEnv(
     dreamPrompts: envValue(env, EVAL_ENV.dreamPrompts),
     manifest: envValue(env, EVAL_ENV.manifest),
     person: envValue(env, EVAL_ENV.person),
+    recallLog: envValue(env, EVAL_ENV.recallLog),
     results: envValue(env, EVAL_ENV.results),
     runDir: envValue(env, EVAL_ENV.runDir),
     setupId: envValue(env, EVAL_ENV.setupId),

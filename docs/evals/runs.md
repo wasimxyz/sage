@@ -1,6 +1,6 @@
 # How a run works
 
-This page explains what the runner does after you start a sweep: its stages, the throwaway Sage it starts for each person, the Chat servers and their token, the Dream cache, and the memory readings. [Running evals](running.md) covers the commands.
+This page explains what the runner does after you start a sweep: its stages, the throwaway Sage it starts for each person, the Chat servers and their token, what memory added before each reply, the Dream cache, and the memory readings. [Running evals](running.md) covers the commands.
 
 ## What a run does
 
@@ -37,13 +37,26 @@ A unit that fails does not stop the sweep. The runner lists the problems at the 
 
 For each Chat prompt of a unit, the runner:
 
-1. Starts `eve dev --no-ui --no-default-extensions --host 127.0.0.1 --port 0` from the prompt’s app root, with `SAGE_DISCOVERY_FILE` set to the throwaway `agent-server.json`. The server loads the workflow guard, and eve picks a free port.
+1. Starts `eve dev --no-ui --no-default-extensions --host 127.0.0.1 --port 0` from the prompt’s app root, with `SAGE_DISCOVERY_FILE` set to the throwaway `agent-server.json`. With memory on, it is set to the recall proxy’s copy instead, as the next section explains. The server loads the workflow guard, and eve picks a free port.
 2. Waits on `GET /eve/v1/health`, which needs no token.
 3. Reads `token` from that file and gives it to the chat pass as `EVE_EVAL_AUTH_TOKEN`.
 
 The person and grade passes never send Chat a message. They point at a stub app built in `agent/.eval-roots/_target/` with a mock model, which carries no token. The person pass reads Sage’s local agent server directly, through the same discovery file.
 
 The runner never prints the token and never reads it from `agent/.env`, and it replaces it with `[redacted]` in logs. A bare `npm --prefix agent run eval` runs a local `eve eval` with no token, so its Chat turns get 401.
+
+## What memory added
+
+With memory on, Chat’s recall asks Sage for the topic pages, About you, and the entries and chats close to each message. eve adds them to the model’s context before the reply, but not to the session stream an eval reads. So the runner writes them down itself, for memory-on setups only:
+
+1. Before it starts the Chat server, it starts the recall proxy in `agent/scripts/eval/recall-proxy.ts`. The proxy listens on a socket of its own.
+2. The proxy writes `agent-server.recall.json` beside `agent-server.json`. The copy keeps every field and the token, and names the proxy’s socket.
+3. The Chat server reads the copy. Every request and answer passes through unchanged, and Sage still checks the token.
+4. The proxy writes each `POST /memory/recall` to `recall-<prompt>.jsonl` in `dream/<snapshot id>/<person>/` of the run folder. A line holds the body, the status, and Sage’s answer, and never the headers or the token.
+5. The chat pass gets the log as `SAGE_EVAL_RECALL_LOG`. After each turn, `sendTurn` reads the lines the turn added and rebuilds the records with the agent’s own `recallRecords`.
+6. The proxy stops with the Chat server.
+
+Chat sends one message at a time, so the new lines belong to the turn. A line counts when its `latest` starts the message sent. Each Sage turn then holds `recalled`, and `recallFailed` when no recall came back with an answer, as [What a setup report holds](reports.md#what-a-setup-report-holds) explains.
 
 ## Chat prompts
 
@@ -88,6 +101,7 @@ The Dream accuracy grades are kept in the same folder, as [The grade cache](drea
 Packaged builds leave memory off, so the runner builds Sage once for each `memory` value in the sweep. `default.yaml` runs both, and `deep-memory-on.yaml` runs memory on.
 
 - With memory off, Dream writes no names or lines, and Chat has no `facts__search_memories` tool.
+- With memory on, the runner records what memory added before each reply, as [What memory added](#what-memory-added) explains.
 - Summaries, retrieval, and Chat facts run with either build.
 - Each memory value has its own Dream snapshots. [Memories](../agent/memories.md) explains the feature.
 

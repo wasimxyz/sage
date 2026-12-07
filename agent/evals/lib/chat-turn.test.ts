@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { appendFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -251,6 +251,63 @@ test("a good turn passes turn-works and writes a valid transcript row", async ()
     totalMs: 900,
   });
   assert.equal(row.turns[1].toolCalls[0].name, "search_journal");
+});
+
+test("with a recall log, Sage's turn keeps what memory added, and the row still parses", async () => {
+  const log = join(mkdtempSync(join(tmpdir(), "sage-chat-recall-")), "r.jsonl");
+  const line = (answered: number) => ({
+    at: "2026-11-09T10:00:00.000Z",
+    request: {
+      known: [],
+      latest: "How is Jordan?",
+      texts: [],
+      wantAbout: false,
+    },
+    response: {
+      sources: [
+        {
+          date: "2026-10-03",
+          id: "entry-12",
+          text: "Jordan moved.",
+          title: "Move",
+        },
+      ],
+    },
+    status: answered,
+  });
+  let status = 200;
+  const h = harness(() => {
+    appendFileSync(log, `${JSON.stringify(line(status))}\n`);
+    return Promise.resolve(turnOf({ message: "Jordan moved." }));
+  });
+  const before = process.env.SAGE_EVAL_RECALL_LOG;
+  process.env.SAGE_EVAL_RECALL_LOG = log;
+  try {
+    const row = await runChatQuestion(h.t, item, plain, setupOf());
+    assert.deepEqual(parseTranscriptRow(row), row);
+    assert.deepEqual(row.turns[1].recalled, [
+      {
+        content: "Journal entry entry-12, 2026-10-03, Move: Jordan moved.",
+        id: "entry-12",
+      },
+    ]);
+    assert.equal(row.turns[1].recallFailed, undefined);
+    assert.equal(row.turns[0].recalled, undefined, "only Sage's turn");
+    status = 409;
+    const failed = await runChatQuestion(h.t, item, plain, setupOf());
+    assert.deepEqual(failed.turns[1].recalled, []);
+    assert.equal(failed.turns[1].recallFailed, true);
+  } finally {
+    if (before === undefined) {
+      delete process.env.SAGE_EVAL_RECALL_LOG;
+    } else {
+      process.env.SAGE_EVAL_RECALL_LOG = before;
+    }
+  }
+  // Without the log, as with memory off, the row has neither field.
+  const off = await runChatQuestion(h.t, item, plain, setupOf());
+  assert.equal("recalled" in off.turns[1], false);
+  assert.equal("recallFailed" in off.turns[1], false);
 });
 
 test("a leaked think tag fails turn-works but the row still says done", async () => {

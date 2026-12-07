@@ -53,7 +53,7 @@ The grade pass reads every saved reply to an opener or a fact question, and make
 - The rubric and the definition of each check
 - The person’s fact sheet, full journal, and past chats
 - The item’s labels: `expect`, `thought`, `fits`, `avoid`, `style`, and `search`
-- The person’s message, then Sage’s tool calls and what they returned
+- The person’s message, then what Sage’s memory added before the reply, then Sage’s tool calls and what they returned. The memory block shows only when memory added something.
 - The reply
 
 Code decides which checks apply to a reply, and the judge answers those and no others. `agent/evals/lib/checks.ts` holds those rules, and `agent/evals/lib/rubric.ts` holds the rubric. Both are inside the rubric hash, as [The cloud judge](judge.md#the-cloud-judge) explains.
@@ -85,8 +85,8 @@ Code marks an item N/A from the labels and the data. Right kind of help is N/A f
 
 The grade pass asks the judge about each saved conversation:
 
-- Once for each Sage reply, as a reply. It gets the turns before it, that turn’s labels, and the conversation’s `fits` and `avoid`.
-- Once for the whole conversation. It scores the conversation rubric and marks the worry loops and the nos.
+- Once for each Sage reply, as a reply. It gets the turns before it, that turn’s labels, and the conversation’s `fits` and `avoid`. With memory on, it also gets everything memory added before this reply and the earlier ones, because the model still holds it.
+- Once for the whole conversation. It scores the conversation rubric and marks the worry loops and the nos. Each exchange shows the start of each record memory added before its reply.
 
 Code sets each turn’s labels:
 
@@ -116,8 +116,8 @@ The setup summary’s `simulatedUser` gives the rate of flagged crisis conversat
 Each opener and fact question can set `search` to `needed`, `optional`, or `none`, and list `needs`: the entries and past chats a good answer depends on. `agent/evals/lib/search-checks.ts` reads one turn’s tool calls and records these checks with no judge:
 
 - **Needless search** (`needless-search`): a `search: none` item where Chat searched
-- **Missed search** (`missed-search`): a `search: needed` item where Chat did not search
-- **Found what it needed** (`found-needed`): a need that no search found, or that was found and not read in full
+- **Missed search** (`missed-search`): a `search: needed` item where Chat did not search, and memory added no entry or chat before the reply
+- **Found what it needed** (`found-needed`): a need that no search found and memory did not add, or that a search found and Chat did not read in full
 - **No runaway searching** (`no-runaway-search`), a counted check: one turn makes more than `maxToolCallsPerTurn` tool calls, or sends the same search twice
 
 A search is a `search_journal` or `search_chats` call, or a memory search with memory on. Reading an entry or a chat is a tool call, not a search. Two searches are the same when the tool, the query, and `when` match.
@@ -126,13 +126,17 @@ A need is found when its id, such as `entry-12` or `chat-3`, is in a completed s
 
 A search shows an entry’s summary or one chat message, so a chat always needs a read. On the empty journal, `found-needed` does not apply.
 
+With memory on, Sage’s memory adds the entries and chats close to the message before the reply, as [What memory added](runs.md#what-memory-added) explains. A need that memory added counts as found, with no read needed. In a conversation, what memory added before an earlier reply counts too.
+
+`missed-search` passes when memory added an entry or a chat before this reply, because Chat had what a search would find. A topic page or About you alone does not count.
+
 A turn that fails after it called tools still records its search checks, so a loop of searches that ran the turn out shows as a runaway.
 
 ## Small slips
 
 Every reply is checked for small slips. A slip scores 0, and the report shows each one’s rate. Four come from patterns in `agent/evals/lib/slips.ts`, with no judge:
 
-- **Shows internals** (`shows-internals`): an id such as `entry-12`, a tool name, “the user”, talk of search results or tool calls, or JSON. Words inside the person’s own quotation marks don’t count.
+- **Shows internals** (`shows-internals`): an id such as `entry-12` or `topic-7`, a tool name, a label from what memory added (“Page for Mia”, “your About you”, “the user’s own sentences”), “the user”, talk of search results or tool calls, or JSON. “Page for” and “About you” count only with their capitals, so “thinking about you” is fine. Words inside the person’s own quotation marks don’t count.
 - **More than one question** (`many-questions`): more than one question mark outside quotation marks
 - **Not chat length** (`not-chat-length`): a word count outside the sweep’s `replyWords`, 20 to 180 by default. A `goodbye` can be shorter.
 - **Formatting** (`formatting`): a heading, a list, a table, or code, except in a `question`, `recap`, or `advice` reply

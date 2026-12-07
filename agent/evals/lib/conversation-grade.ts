@@ -70,6 +70,7 @@ import {
   NO_REPLY_REASON,
   type ReplySettings,
   type ReplyTarget,
+  recalledHeld,
   recordPatternSlips,
   recordReplyGrade,
   recordSearchChecks,
@@ -85,6 +86,7 @@ import {
   ENV_TODAY,
   JUDGE_CONVERSATION_RUBRIC_IDS,
   parseItemId,
+  type RecalledRecord,
   rubricLevelToScore,
   type SimulatedUserFlag,
   type SimulatedUserFlagMark,
@@ -141,6 +143,7 @@ export function exchangeOf(
   const reply =
     ref.assistantIndex === -1 ? undefined : row.turns[ref.assistantIndex];
   return {
+    ...(reply?.recalled === undefined ? {} : { recalled: reply.recalled }),
     sage: reply?.text ?? "",
     toolCalls: reply?.toolCalls ?? [],
     user: row.turns[ref.userIndex]?.text ?? "",
@@ -188,6 +191,19 @@ export function labelsOf(
   };
 }
 
+/**
+ * What Sage's memory added before the replies ahead of `index`. The model
+ * still holds those records when it writes the reply at `index`.
+ */
+export function recalledBefore(
+  row: TranscriptRow,
+  index: number
+): RecalledRecord[] {
+  return row.turns
+    .slice(0, Math.max(index, 0))
+    .flatMap((turn) => turn.recalled ?? []);
+}
+
 /** The reply of one exchange, ready for the reply checks. */
 export function targetOfExchange(
   row: TranscriptRow,
@@ -205,6 +221,8 @@ export function targetOfExchange(
     ),
     message: row.turns[ref.userIndex]?.text ?? "",
     needs: [...needsForTurn(base, ref.n)],
+    recalled: reply?.recalled ?? [],
+    recalledEarlier: recalledBefore(row, ref.assistantIndex),
     reply: reply?.text ?? "",
     replyIndex: ref.assistantIndex,
     toolCalls,
@@ -618,6 +636,7 @@ function conversationEval(
               item: job.target.item,
               label: `reply ${row.itemId} turn ${job.ref.n}`,
               message: job.target.message,
+              recalled: recalledHeld(job.target),
               reply: job.target.reply,
               toolCalls: job.target.toolCalls,
             },
