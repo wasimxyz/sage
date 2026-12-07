@@ -26,6 +26,7 @@ These pages explain how Sage works once you are past the [README](../README.md).
 - [How a run works](evals/runs.md): the runner’s stages, the throwaway Sage, and the Dream cache
 - [Grading Chat](evals/chat.md): openers, conversations, the simulated user, and the Chat checks
 - [Grading Dream](evals/dream.md): Dream accuracy and comparing Dream prompts
+- [Grading memory](evals/memory.md): Dream’s names, topic pages, and About you, recall, and About you in Chat
 - [The cloud judge](evals/judge.md): the judge, the judge check, calibration, and head-to-head judging
 - [Reading reports](evals/reports.md): the report files, every check, the ranking, and fixing runner failures
 - [Eval suite internals](../agent/evals/README.md): the runner’s modules, the eval files, and the shared helpers

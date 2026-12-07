@@ -198,6 +198,19 @@ test("itemTitle and expectLabel name an item and a kind of message", () => {
     "retrieval 3"
   );
   assert.equal(itemTitle({ itemId: "plain", kind: "opener" }), "plain");
+  // Memory items name their kind, since "1" or a name alone is unclear.
+  assert.equal(
+    itemTitle({ itemId: "sam/about-you/1", kind: "about-you" }),
+    "about-you 1"
+  );
+  assert.equal(
+    itemTitle({ itemId: "sam/topic-page/mia", kind: "topic-page" }),
+    "topic-page mia"
+  );
+  assert.equal(
+    itemTitle({ itemId: "sam/recall/chat-2", kind: "recall" }),
+    "recall chat-2"
+  );
   assert.equal(expectLabel("venting"), "Venting");
   assert.equal(expectLabel("good-news"), "Good news");
   assert.equal(expectLabel("judge-other"), "Other");

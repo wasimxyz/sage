@@ -172,10 +172,20 @@ export function itemShortId(itemId: string): string {
   return parts.length === 3 ? (parts[2] ?? itemId) : itemId;
 }
 
-/** A name for an item in a list: its short id, and `retrieval 3` for a retrieval item, whose id is a number. */
+/** Kinds whose short id is a number, or reads the same in two kinds, so their title names the kind. */
+const kindFirst = new Set([
+  "about-you",
+  "cast-name",
+  "other-topics",
+  "recall",
+  "retrieval",
+  "topic-page",
+]);
+
+/** A name for an item in a list: its short id, and the kind first where the id alone is unclear, as in `retrieval 3` or `topic-page mia`. */
 export function itemTitle(item: Pick<ReportItem, "itemId" | "kind">): string {
   const short = itemShortId(item.itemId);
-  return item.kind === "retrieval" ? `${item.kind} ${short}` : short;
+  return kindFirst.has(item.kind) ? `${item.kind} ${short}` : short;
 }
 
 /** A kind of message as a label: `good-news` reads "Good news". `judge-other` reads "Other". */

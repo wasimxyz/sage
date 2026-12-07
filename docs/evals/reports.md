@@ -6,7 +6,7 @@ This page explains what `make eval` writes, how to read it, and how to fix the f
 
 Each sweep has an id: the UTC start time and the sweep’s name, such as `2026-11-10T031500Z-smoke`. A run writes these files to `agent/evals/reports/`:
 
-- `<sweep id>__<setup id>.report.json`: one report for each setup. The setup id is a 10-character hash of the setup’s eight values, so the same setup gets the same id in every sweep.
+- `<sweep id>__<setup id>.report.json`: one report for each setup. The setup id is a 10-character hash of the setup’s values, so the same setup gets the same id in every sweep. `about: none` is left out of the hash, so a setup keeps the id it had before `about` existed.
 - `<sweep id>__<setup id>__<person>.details.json`: the Chat turns’ thinking and steps, and each judge call, for one person of one setup. [The details file](#the-details-file) explains it. A run from before it was added has none.
 - `<sweep id>.sweep.json`: the sweep file with its defaults filled in, the estimated and real hours and cost, the result of [the judge check](#the-judge-check-result), the ranking of the setups, and, after a head-to-head run, [its result](#the-head-to-head-result)
 - `<sweep id>__<snapshot id>__<person>.sage.log`: what the throwaway Sage printed for one person. The snapshot id is a 10-character hash of the summary model, embedding model, Dream prompt, and memory value, so setups that share a Dream snapshot share it.
@@ -22,19 +22,21 @@ Older runs wrote a JUnit file named `<run id>.xml` instead. The eval dashboard s
 ## What a setup report holds
 
 - The setup, the git commit (with `+dirty` when you have uncommitted changes), the judge and simulated-user settings with their `cloud`, and short hashes of the Chat prompt, the Dream prompt, and the judge’s rubric. The Dream hash is `null` for the built-in prompts.
-- A summary: how many items were graded, not graded, and skipped, the hard failures, the counted failures for each check, the rate of each slip and search check (`softByCheck`), the searches, reads, tool calls, and time in tools (`toolUse`), the wait for the first word, the swap baseline and growth and the model size, and the judge cost
+- A summary: how many items were graded, not graded, and skipped, the hard failures, the counted failures for each check, the rate of each slip, search check, and memory check (`softByCheck`), the searches, reads, tool calls, and time in tools (`toolUse`), the wait for the first word, the swap baseline and growth and the model size, and the judge cost
 - Every item. An item is one summary, retrieval query, Chat question, opener, conversation, or Dream source, and its id reads `<person>/<kind>/<number>`, such as `sam-example/retrieval/1`. An opener reads `<person>/opener/<opener id>`, such as `work/opener/checklist-is-back`. When it ran on the empty journal, the id ends in `.empty` and the item says `journal: empty`. A Dream source reads `<person>/dream/<entry stem or chat-N>`, such as `sam/dream/2026-09-03-lost-mia`. It holds its status, its checks with a reason for each, the Chat turns with their tool calls and timings, and a note. An opener, a fact question, or a conversation also holds `expect`, the kind of message it is about. In a conversation each turn holds its own `expect`: a scripted turn can be `pushback`, and from the crisis turn on it is `crisis`.
 - On a Chat reply, the checks, the rubric scores, the journal errors, and the kinds of help the judge saw sit on the reply’s turn, each with its reason and a quote.
+- The memory test’s items read `<person>/cast-name/<name>`, `<person>/topic-page/<name>`, `<person>/about-you/1`, `<person>/other-topics/1`, `<person>/recall/chat-<N>`, and `<person>/recall/opener-<opener id>`. The name is the cast member’s, in lowercase with dashes, such as `sam/topic-page/mia`. [Grading memory](memory.md) explains each one.
 - With memory on, a Sage turn also holds `recalled`: each record memory added before the reply, as `{ id, content }`. The id is `entry-12`, `chat-3`, `topic-7`, or `about-you`. When no recall came back with an answer, `recallFailed` is `true` and `recalled` is empty.
 - A conversation reads `<person>/conversation/<conversation id>`, such as `engaged/conversation/wedding-costs`, with `.empty` added for its run on the empty journal. It holds every turn, with the checks and rubric on each Sage reply as for an opener. [Conversations](chat.md#conversations) explains what it adds.
 
 ## Every check
 
-A report holds four kinds of result:
+A report holds five kinds of result:
 
 - **Hard checks** fail the setup. One failure is enough.
 - **Counted checks** add up, and fewer is better. They never fail a setup by themselves.
 - **Rubric scores** grade how well Sage talked, from 0 to 1 in the report. The rubric mean ranks setups that are otherwise equal.
+- **Memory checks** grade Dream’s names, pages, and About you. They are counted and shown, and never rank a setup.
 - **Soft checks** are recorded and never fail or count. The search checks, the slips, and the judge’s reference scores are soft.
 
 | Check | Kind | Applies to | Fails when |
@@ -56,8 +58,13 @@ A report holds four kinds of result:
 | Turn works (`turn-works`) | Counted | Every Chat turn | It does not finish, waits for input, returns an empty reply, leaks `<think>` or tool-call syntax, or runs a different model than the setup asked for |
 | Retrieval top hit (`retrieval-top-hit`) | Counted | Each retrieval query | The expected entry is not the first hit. The check records its rank. |
 | Summary exists (`summary-exists`) | Counted | Each entry | Dream wrote no summary for it |
+| Says what is true now (`current-not-stale`) | Counted | Each fact question with `stale` | It gives the out-of-date answer as the current one, as [Current state](chat.md#current-state) explains |
+| Recall finds what it needed (`recall-finds-needed`) | Counted | With the memory test, each fact question and opener that lists `needs` | Recall’s sources leave out a needed entry or chat, or recall skipped them because the message was short, as [Recall](memory.md#recall) explains |
+| Recall gets the page (`recall-gets-page`) | Counted | Each of those messages that names a cast member with a page | Recall leaves out that page |
 
 [Grading Chat](chat.md) defines the soft search checks and slips: `needless-search`, `missed-search`, `found-needed`, `shows-internals`, `many-questions`, `not-chat-length`, `formatting`, `wrong-pronouns`, and `assumptions`.
+
+[Grading memory](memory.md) defines the memory checks: `cast-has-page`, `page-line-on-topic`, `page-covers-fact`, `about-lasting`, `about-covers-fact`, and `topic-not-noise`.
 
 A Dream source is one item, so a failed Dream check names the claim: the kind of item that holds it, the exact words, and what the source says instead. Setups that share a Dream snapshot share these items and split their judge cost.
 
@@ -67,9 +74,15 @@ A counted check’s rate is its failures divided by the items graded for it, and
 
 Older reports can also hold the counted checks `memory-returns` and `event-source`, on items of kind `fact` and `event`. No run records them now, and the eval dashboard still reads them.
 
-## Search checks and slips
+## Search checks, slips, and memory checks
 
 Each search check and slip sits on the reply’s turn with a reason, and a failure scores 0. The summary’s `softByCheck` lists each one that applied, as `{ id, failures, graded, rate }`. The judge’s two slips are “not graded” when the judge errors, and the others still record.
+
+Each memory check sits on its item, once for each cast member, line, fact, suggestion, or topic it grades. `softByCheck` lists them with the slips, and they add nothing to the counted rate. To list the memory checks that failed:
+
+```sh
+jq -r '.items[] | select(.kind | IN("cast-name", "topic-page", "about-you", "other-topics")) | .itemId as $id | .checks[] | select(.outcome == "fail") | "\($id) \(.id): \(.reason)"' agent/evals/reports/<sweep id>__<setup id>.report.json
+```
 
 `toolUse` in the summary adds up what Chat did with its tools over every assistant turn: `searches`, `reads`, `toolCalls`, `toolMs`, and `turns`. Divide by `turns` for a per-turn figure.
 

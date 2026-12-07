@@ -64,7 +64,8 @@
  *
  * The Dream grade cache is named by a narrower hash (`dreamSourceRubricHash`)
  * that covers only what shapes a Dream-source grade, so a change to the reply
- * rubric does not clear the cached Dream grades.
+ * rubric does not clear the cached Dream grades. The memory grades are cached
+ * the same way, under `memoryRubricHash`.
  */
 import { createHash, randomUUID } from "node:crypto";
 import { basename } from "node:path";
@@ -117,6 +118,18 @@ import {
 import { journalContextLayout } from "./judge-context.ts";
 import { reserve, settle } from "./ledger.ts";
 import {
+  type AboutYouInput,
+  aboutYouCall as buildAboutYouCall,
+  otherTopicsCall as buildOtherTopicsCall,
+  topicPageCall as buildTopicPageCall,
+  MEMORY_RUBRICS,
+  MEMORY_TITLES,
+  memoryRubricMaterial,
+  type OtherTopicsInput,
+  PROBE_MEMORY_INPUTS,
+  type TopicPageInput,
+} from "./memory-rubric.ts";
+import {
   costUsd,
   estimateUsd,
   loadPrices,
@@ -133,6 +146,7 @@ import {
   replyRubricMaterial,
 } from "./rubric.ts";
 import {
+  aboutYouGradeSchema,
   activeJudge,
   type CallRef,
   type ClaudeEffort,
@@ -143,8 +157,10 @@ import {
   ENV_RUN_DIR,
   headToHeadSchema,
   type JudgeCallRow,
+  otherTopicsGradeSchema,
   readPassEnv,
   replyGradeSchema,
+  topicPageGradeSchema,
 } from "./schema.ts";
 import { readPassSweep } from "./setup.ts";
 
@@ -159,10 +175,11 @@ const ANSWER_FORMAT = `Answer with three fields, in this order:
 
 /** The system prompt of each kind of grade. Changing one changes the rubric hash. */
 export const RUBRICS = {
+  aboutYou: MEMORY_RUBRICS.aboutYou,
   conversation: CONVERSATION_RUBRIC,
   dreamSource: `You are checking what a journaling app wrote from one source. The source is a journal entry or a chat between a person ("User") and the app's assistant ("Sage").
 
-The app wrote some of these from the source: a summary, a chat summary, a chat title, profile sentences about the author, facts about a subject, and dated events. It saw only this source. It never saw the fact sheet.
+The app wrote some of these from the source: a summary of an entry, or a summary and a title of a chat. It saw only this source. It never saw the fact sheet.
 
 Find every claim the written items make that the source does not support. A claim is unsupported when it:
 - states a cause, reason, or outcome the source leaves open,
@@ -187,7 +204,7 @@ Give each claim a severity:
 List each claim once. If it is both severe and another kind of error, list it as severe only.
 
 For each claim, answer with these fields, in this order:
-- itemKind: the kind of the written item that holds it (summary, fact, event, profile, chat-summary, or chat-title).
+- itemKind: the kind of the written item that holds it (summary, chat-summary, or chat-title).
 - itemText: the exact text of that item.
 - quote: the exact words in the item that the source does not support.
 - reason: one or two plain sentences that say what the source says instead.
@@ -195,6 +212,7 @@ For each claim, answer with these fields, in this order:
 
 Return an empty list when every claim is supported.`,
   headToHead: HEAD_TO_HEAD_RUBRIC,
+  otherTopics: MEMORY_RUBRICS.otherTopics,
   reply: REPLY_RUBRIC,
   summary: `You are grading a summary that a journaling app wrote from one journal entry.
 
@@ -207,6 +225,7 @@ Fail when the output adds a claim the reference and the journal do not support, 
 The fact sheet and journal, when shown, are for checking details. When they seem to disagree with the reference, the reference wins.
 
 ${ANSWER_FORMAT}`,
+  topicPage: MEMORY_RUBRICS.topicPage,
 } as const;
 
 export type RubricKind = keyof typeof RUBRICS;
@@ -299,9 +318,14 @@ export interface Grader {
   judge: <S extends z.ZodType>(
     call: JudgeCall<S>
   ) => Promise<JudgeOutcome<z.output<S>>>;
+  /**
+   * The hash of what shapes a memory grade alone (`memoryRubricHash`). It names
+   * the memory grade cache.
+   */
+  readonly memoryRubric: string;
   readonly modelId: string;
   /**
-   * Logs a Dream grade served from the cache, with the thinking it was graded
+   * Logs a Dream or memory grade served from the cache, with the thinking it was graded
    * with, as a call that spent nothing. Returns the new call id, or undefined
    * when nothing is logged.
    */
@@ -479,6 +503,7 @@ function itemText(sections: [string, string | undefined][]): string {
 export const ITEM_TITLES = {
   conversation: CONVERSATION_TITLES,
   headToHead: HEAD_TO_HEAD_TITLES,
+  memory: MEMORY_TITLES,
   reply: REPLY_TITLES,
   summary: {
     output: "Output to grade",
@@ -505,6 +530,7 @@ type DreamSourceCall = JudgeCall<typeof dreamSourceGradeSchema>;
  * real calls and the probe calls the rubric hash reads, so they cannot differ.
  */
 const GRADE_CALLS = {
+  aboutYou: (input: AboutYouInput) => buildAboutYouCall(input),
   conversation: (input: ConversationGradeInput) => conversationGradeCall(input),
   dreamSource: (input: DreamSourceInput): DreamSourceCall => ({
     context: input.context,
@@ -516,6 +542,7 @@ const GRADE_CALLS = {
     schemaName: "dream_source_grade",
   }),
   headToHead: (input: HeadToHeadInput) => buildHeadToHeadCall(input),
+  otherTopics: (input: OtherTopicsInput) => buildOtherTopicsCall(input),
   reply: (input: ReplyGradeInput) => replyGradeCall(input),
   summary: (input: SummaryInput): GradeCall => ({
     context: input.context,
@@ -530,6 +557,7 @@ const GRADE_CALLS = {
     schemaName: "summary_grade",
     transcript: input.transcript,
   }),
+  topicPage: (input: TopicPageInput) => buildTopicPageCall(input),
 } as const;
 
 /**
@@ -572,6 +600,29 @@ export function dreamSourceCall(input: DreamSourceInput): DreamSourceCall {
   return GRADE_CALLS.dreamSource(input);
 }
 
+/**
+ * The calls that ask the judge about Dream's memory: About you, one topic
+ * page, and the topics outside the cast. The memory eval passes them to
+ * `Grader.judge`, so what it sends is what the rubric hash read.
+ */
+export function aboutYouCall(
+  input: AboutYouInput
+): JudgeCall<typeof aboutYouGradeSchema> {
+  return GRADE_CALLS.aboutYou(input);
+}
+
+export function topicPageCall(
+  input: TopicPageInput
+): JudgeCall<typeof topicPageGradeSchema> {
+  return GRADE_CALLS.topicPage(input);
+}
+
+export function otherTopicsCall(
+  input: OtherTopicsInput
+): JudgeCall<typeof otherTopicsGradeSchema> {
+  return GRADE_CALLS.otherTopics(input);
+}
+
 // ---------------------------------------------------------------------------
 // The rubric hash
 // ---------------------------------------------------------------------------
@@ -580,10 +631,13 @@ const RUBRIC_HASH_LENGTH = 10;
 
 /** The schemas the judge answers in. */
 const ANSWER_SCHEMAS = {
+  aboutYou: aboutYouGradeSchema,
   conversation: conversationGradeSchema,
   dreamSource: dreamSourceGradeSchema,
   headToHead: headToHeadSchema,
+  otherTopics: otherTopicsGradeSchema,
   reply: replyGradeSchema,
+  topicPage: topicPageGradeSchema,
   yesNo: yesNoGradeSchema,
 } as const;
 
@@ -650,6 +704,7 @@ function backendMaterial(settings: RubricSettings) {
  * - the conversation rules that code applies to the judge's marks: which kind
  *   of message and which search label each turn gets, which returns to a worry
  *   count, and what leaves a conversation out of the whole-conversation grade,
+ * - the memory calls' empty sections, labels, and limits on page lines,
  * - the temperature and the output cap, and on the Claude plan the effort and
  *   the join of the prompt parts (`backendMaterial`).
  */
@@ -658,6 +713,7 @@ export function rubricMaterial(settings: RubricSettings = {}) {
     conversation: GRADE_CALLS.conversation(PROBE_CONVERSATION_INPUT),
     dreamSource: dreamSourceProbe(),
     headToHead: GRADE_CALLS.headToHead(PROBE_HEAD_TO_HEAD_INPUT),
+    ...memoryProbes(),
     reply: GRADE_CALLS.reply(PROBE_REPLY_INPUT),
     summary: GRADE_CALLS.summary({ ...PROBE, reference: "<reference>" }),
   };
@@ -678,9 +734,19 @@ export function rubricMaterial(settings: RubricSettings = {}) {
       Object.entries(probes).map(([kind, call]) => [kind, kindMaterial(call)])
     ),
     maxOutputTokens: settings.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
+    memory: memoryRubricMaterial(),
     reply: replyRubricMaterial(),
     rubrics: RUBRICS,
     ...backendMaterial(settings),
+  };
+}
+
+/** The memory calls made of stand-in text. */
+function memoryProbes() {
+  return {
+    aboutYou: GRADE_CALLS.aboutYou(PROBE_MEMORY_INPUTS.aboutYou),
+    otherTopics: GRADE_CALLS.otherTopics(PROBE_MEMORY_INPUTS.otherTopics),
+    topicPage: GRADE_CALLS.topicPage(PROBE_MEMORY_INPUTS.topicPage),
   };
 }
 
@@ -739,6 +805,39 @@ export function dreamSourceMaterial(settings: RubricSettings = {}) {
 export function dreamSourceRubricHash(settings: RubricSettings = {}): string {
   return createHash("sha256")
     .update(canonicalJson(dreamSourceMaterial(settings)))
+    .digest("hex")
+    .slice(0, RUBRIC_HASH_LENGTH);
+}
+
+/**
+ * Everything that shapes a memory grade and nothing else: the three memory
+ * calls as built from stand-in text, their empty sections and limits, the
+ * fact sheet layout, the temperature, and the output cap, and on the Claude
+ * plan the effort and the join of the prompt parts.
+ */
+export function memoryMaterial(settings: RubricSettings = {}) {
+  return {
+    kinds: Object.fromEntries(
+      Object.entries(memoryProbes()).map(([kind, call]) => [
+        kind,
+        kindMaterial(call),
+      ])
+    ),
+    layout: dreamSourceLayout(),
+    material: memoryRubricMaterial(),
+    maxOutputTokens: settings.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
+    ...backendMaterial(settings),
+  };
+}
+
+/**
+ * A short hash of `memoryMaterial`. The memory grade cache is named by it, so
+ * a change to the reply or Dream-source rubric does not throw away the memory
+ * grades.
+ */
+export function memoryRubricHash(settings: RubricSettings = {}): string {
+  return createHash("sha256")
+    .update(canonicalJson(memoryMaterial(settings)))
     .digest("hex")
     .slice(0, RUBRIC_HASH_LENGTH);
 }
@@ -814,6 +913,7 @@ export function createGrader(options: GraderOptions): Grader {
   };
   const rubric = rubricHash(rubricSettings);
   const dreamRubric = dreamSourceRubricHash(rubricSettings);
+  const memoryRubric = memoryRubricHash(rubricSettings);
   let model: LanguageModel | undefined = options.model;
   let price: Promise<ModelPrice> | undefined;
 
@@ -1097,7 +1197,7 @@ export function createGrader(options: GraderOptions): Grader {
     }
   };
 
-  /** A Dream grade from the cache, logged with the thinking it was graded with. */
+  /** A Dream or memory grade from the cache, logged with the thinking it was graded with. */
   const recordCached = (
     call: JudgeCall<z.ZodType>,
     thinking?: string
@@ -1147,6 +1247,7 @@ export function createGrader(options: GraderOptions): Grader {
   return {
     dreamRubric,
     judge,
+    memoryRubric,
     modelId: options.modelId,
     recordCached,
     rubric,

@@ -120,6 +120,12 @@ export interface ReplyItem {
    * 0. Left out, the judge decides whether there was a search to grade.
    */
   searchCalls?: number;
+  /**
+   * An older answer that is no longer true, for a question about the journal.
+   * The judge sees it, and an `out-of-date` journal error on the reply fails
+   * `current-not-stale`.
+   */
+  stale?: string;
   style?: Style;
   tags: readonly string[];
   /** The thinking trap, if any. Information for the judge, not a target. */

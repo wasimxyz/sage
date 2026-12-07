@@ -56,7 +56,7 @@ In an agent’s shell (`CLAUDECODE` is set), `make eval` prints “make eval is 
 - `--resume <sweep id>`: goes on with a sweep that stopped, as [Resuming a sweep](#resuming-a-sweep) explains
 - `--compare <sweep id>`: names the finished sweep that `head-to-head` compares, or whose sample `calibration` uses
 - `--cloud <claude|gateway>`: what `CLOUD` sets
-- `--tag <tag>` and `--exclude-tag <tag>`: run only, or skip, evals with this tag. Repeat them for more tags. An eval carries its person’s tags and its kind (`summaries`, `retrieval`, `dream-accuracy`, or `chat`), and an opener’s evals also carry `openers` and the opener’s own tags.
+- `--tag <tag>` and `--exclude-tag <tag>`: run only, or skip, evals with this tag. Repeat them for more tags. An eval carries its person’s tags and its kind (`summaries`, `retrieval`, `dream-accuracy`, `memory`, or `chat`), and an opener’s evals also carry `openers` and the opener’s own tags.
 - `--timeout <ms>`: the time each eval gets, ten minutes by default
 - `--strict`, `--verbose`, and `--skip-report`: passed to `eve eval` as they are
 - `--help`: prints the usage
@@ -76,6 +76,8 @@ A sweep file lists the values to try, and the runner runs every combination as a
 - `dream.yaml`: compares summary models and Dream prompts, as [Comparing Dream prompts](dream.md#comparing-dream-prompts) explains. It runs only the person pass, with memory off and on.
 - `deep.yaml`: the deep night. It runs the `person` and `conversations` tests three times each, with memory off and a $100 cap. Its `chatModels` and `prompts` are placeholders for the top two setups of the screen night.
 - `deep-memory-on.yaml`: `deep.yaml` with memory on, for the next night, to see whether memory helps
+- `memory.yaml`: memory on, with only the `memory` test, and `long-history` included. It grades what Dream’s memory holds and what recall finds, as [Grading memory](memory.md) explains.
+- `memory-ab.yaml`: whether Chat is better with memory. It runs three setups, memory off, memory on with `about: none`, and memory on with `about: all`, on fact questions and the openers that list `needs`.
 - `calibration.yaml` and `head-to-head.yaml`: grade the judge against you, and compare the top setups of a finished sweep, as [The cloud judge](judge.md) explains. They run no Sage.
 
 Before a deep night:
@@ -85,7 +87,9 @@ Before a deep night:
 3. Check the estimate. With two setups it is about 22 hours and $9 on AI Gateway with Dream cached, and 27 hours from a cold cache, or 32 with memory on. The default timings run high, because a conversation counts at its `maxTurns`. If the estimate with real timings is over 10 hours, run the sweep once for each setup, or resume it the next night.
 4. On a Pro plan, run it with `CLOUD=gateway`. A night this size likely makes more calls than a Pro plan’s usage limits allow.
 
-`long-history` is the person with about 300 entries, tagged `long`. Its first Dream run takes hours, so only the deep sweeps and `dream.yaml` include it, and the others list `excludeTags: [long]`.
+`long-history` is the person with about 300 entries, tagged `long`. Its first Dream run takes hours, so only the deep sweeps, `dream.yaml`, and `memory.yaml` include it, and the others list `excludeTags: [long]`.
+
+Run `memory.yaml` before `memory-ab.yaml`. It fills the Dream cache for memory on, so the second sweep reuses those snapshots.
 
 ### Keys
 
@@ -101,12 +105,14 @@ Every key is optional. An unknown key or a value of the wrong type stops the run
 | `thinking` | `[on]` | `off` or `on`. A new chat in Sage starts with Thinking on. A chat model that cannot think runs with `off`. The runner refuses levels such as `high`. |
 | `contextLengths` | `[32768]` | Context lengths in tokens |
 | `memory` | `[off]` | `off` or `on`, as [Memory off and on](runs.md#memory-off-and-on) explains |
+| `about` | `[none]` | What About you holds when Chat runs: `none`, or `all` to add every Dream suggestion first, as [About you in Chat](memory.md#about-you-in-chat) explains. `all` needs memory on. |
 | `repeats` | `1` | How many times each Chat question runs |
-| `tests` | `[person, facts]` | `person` (summaries, retrieval), `dream-accuracy`, `facts`, `openers`, and `conversations`. `calibration` and `head-to-head` run alone. |
+| `tests` | `[person, facts]` | `person` (summaries, retrieval), `dream-accuracy`, `memory`, `facts`, `openers`, and `conversations`. `calibration` and `head-to-head` run alone. |
 | `compare` | none | The finished sweep that `head-to-head` or `calibration` reads. `--compare` wins over it. |
 | `compareTop` | `3` | How many top setups `head-to-head` compares: 2 or 3 |
 | `tags` | `[]` | The people, openers, and conversations to cover. An item runs when its own tags or its person’s match, and no tags covers everything. |
 | `excludeTags` | `[]` | People to leave out, with their `alsoEmpty` items. The estimate leaves them out too. |
+| `onlyOpenersWithNeeds` | `false` | When `true`, `openers` sends only the openers that list `needs`, whose answer is in the journal |
 | `cloud` | `claude` | Where the judge and the simulated user run: `claude` (your Claude plan) or `gateway` (AI Gateway). `CLOUD` and `--cloud` win over it. |
 | `judge` | below | `{ claude: { model, effort }, gateway: { model } }`. `cloud` picks the block. |
 | `simulatedUser` | below | `{ claude: { model, effort }, gateway: { model, providers, maxOutputPricePerM } }`, as [The simulated user](chat.md#the-simulated-user) explains |
@@ -136,7 +142,7 @@ simulatedUser:
 
 A sweep file from before `cloud` with `judge.model` or the simulated user’s keys straight under the key reads them as the `gateway` block. On the Claude plan, the runner prints a line that names them and says the run doesn’t use them.
 
-A setup has a stable 10-character id that does not depend on key order. The runner loops over the values in this order: memory, summary model, embedding model, Dream prompt, person, Chat prompt, chat model, context length, and thinking. The outer values restart Sage, and the inner ones only change what Chat asks for.
+A setup has a stable 10-character id that does not depend on key order. `about: none` is left out of it, so a setup keeps the id it had before `about` existed. The runner loops over the values in this order: memory, summary model, embedding model, Dream prompt, person, About you, Chat prompt, chat model, context length, and thinking. The outer values restart Sage, and the inner ones only change what Chat asks for.
 
 ## Environment
 
@@ -164,11 +170,11 @@ On the Claude plan, a `claude` process gets only `HOME`, `PATH`, `USER`, `LOGNAM
 Before it asks, the runner prints an estimate with these lines:
 
 - **Dream**: the runs the cache cannot answer, at 30 seconds per entry with memory off and 60 with memory on
-- **Person checks**: summaries, retrieval, and Dream accuracy, which counts about 20 seconds per entry
+- **Person checks**: summaries, retrieval, and Dream accuracy, which counts about 20 seconds per entry. With memory on, the memory test counts 20 seconds for each judge call, two per person and one per cast member, and 2 seconds for each recall message.
 - **Chat**: the time per reply from the newest report for that chat model, or 25 seconds with thinking off and 60 with it on. A conversation counts at its `maxTurns`, plus 5 seconds per turn for the simulated user.
 - **Setup**: builds, Sage starts, Chat server starts, and model loads
 - **Cloud**: the dollars for the judge and the simulated user, from AI Gateway’s public price list. A model with no listed price gets a default price, and the line says so. On the Claude plan, the line counts the calls and their tokens, and prices them at Anthropic’s API prices from the same list, “not billed unless usage credits are on”.
-- **Judge check**: the time and dollars of the check that starts the sweep
+- **Judge check**: the time and dollars of the check that starts the sweep, with its memory items when the sweep tests `memory`
 
 The estimate ignores filters in `ARGS`, so a filtered run costs less than it shows. When the estimate is over `spendingCapUsd`, the runner warns you before it asks. On the Claude plan it warns instead that a long run may reach your plan’s usage limit, and that usage credits, when they are on, bill the calls past it.
 

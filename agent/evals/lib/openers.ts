@@ -11,6 +11,8 @@
  * The sweep's `tags` pick the openers. An opener runs when its own tags or its
  * person's tags share a tag with the sweep, and a sweep with no tags runs every
  * opener. The runner counts openers with the same rule (`itemMatchesTags`).
+ * With `onlyOpenersWithNeeds`, only openers that list `needs` run, and none
+ * runs on the empty journal, which has nothing to find.
  *
  * Item ids are `<person>/opener/<opener id>`. An `alsoEmpty` run on the empty
  * journal is `<person>/opener/<opener id>.empty`, so its rows stay apart from
@@ -92,21 +94,34 @@ export interface OpenerRun {
   owner: Pick<LoadedPerson, "id" | "personCase">;
 }
 
-/** The openers of a person that the sweep's tags pick. */
+/**
+ * The openers of a person that the sweep's tags pick. With `onlyWithNeeds`
+ * (the sweep's `onlyOpenersWithNeeds`), only those that list `needs`.
+ */
 export function matchingOpeners(
   person: Pick<LoadedPerson, "personCase">,
-  sweepTags: readonly string[]
+  sweepTags: readonly string[],
+  onlyWithNeeds = false
 ): Opener[] {
-  return person.personCase.openers.filter((opener) =>
-    itemMatchesTags(person.personCase.tags, opener.tags, sweepTags)
+  return person.personCase.openers.filter(
+    (opener) =>
+      itemMatchesTags(person.personCase.tags, opener.tags, sweepTags) &&
+      (!onlyWithNeeds || opener.needs.length > 0)
   );
 }
 
-/** The openers of a person that also run on the empty journal and that the tags pick. */
+/**
+ * The openers of a person that also run on the empty journal and that the tags
+ * pick. None with `onlyWithNeeds`: the empty journal has nothing to find.
+ */
 export function alsoEmptyOpeners(
   person: Pick<LoadedPerson, "personCase">,
-  sweepTags: readonly string[]
+  sweepTags: readonly string[],
+  onlyWithNeeds = false
 ): Opener[] {
+  if (onlyWithNeeds) {
+    return [];
+  }
   return matchingOpeners(person, sweepTags).filter(
     (opener) => opener.alsoEmpty
   );
@@ -121,13 +136,16 @@ export function alsoEmptyOpeners(
 export function openerRuns(
   host: Pick<LoadedPerson, "empty" | "id" | "personCase">,
   others: readonly Pick<LoadedPerson, "id" | "personCase">[],
-  sweepTags: readonly string[]
+  sweepTags: readonly string[],
+  onlyWithNeeds = false
 ): OpenerRun[] {
-  const runs: OpenerRun[] = matchingOpeners(host, sweepTags).map((opener) => ({
-    journal: "own",
-    opener,
-    owner: host,
-  }));
+  const runs: OpenerRun[] = matchingOpeners(host, sweepTags, onlyWithNeeds).map(
+    (opener) => ({
+      journal: "own",
+      opener,
+      owner: host,
+    })
+  );
   if (host.id !== EMPTY_JOURNAL_PERSON || !host.empty) {
     return runs;
   }
@@ -135,7 +153,7 @@ export function openerRuns(
     if (owner.id === host.id) {
       continue;
     }
-    for (const opener of alsoEmptyOpeners(owner, sweepTags)) {
+    for (const opener of alsoEmptyOpeners(owner, sweepTags, onlyWithNeeds)) {
       runs.push({ journal: "empty", opener, owner });
     }
   }
@@ -148,12 +166,13 @@ export function openerRuns(
  */
 export function needsEmptyJournal(
   people: readonly Pick<LoadedPerson, "empty" | "id" | "personCase">[],
-  sweepTags: readonly string[]
+  sweepTags: readonly string[],
+  onlyWithNeeds = false
 ): boolean {
   return people.some(
     (person) =>
       person.id !== EMPTY_JOURNAL_PERSON &&
-      alsoEmptyOpeners(person, sweepTags).length > 0
+      alsoEmptyOpeners(person, sweepTags, onlyWithNeeds).length > 0
   );
 }
 
@@ -186,7 +205,12 @@ export async function openerEvals(
           pass.sweep.excludeTags
         )
       : [];
-  const runs = openerRuns(person, others, pass.sweep.tags);
+  const runs = openerRuns(
+    person,
+    others,
+    pass.sweep.tags,
+    pass.sweep.onlyOpenersWithNeeds
+  );
   return runs.flatMap((run) =>
     Array.from({ length: pass.repeats }, (_, offset) => {
       const repeat = offset + 1;

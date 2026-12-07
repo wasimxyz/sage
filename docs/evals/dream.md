@@ -31,11 +31,11 @@ Each source is one item, with an id such as `sam/dream/2026-09-03-lost-mia` or `
 
 Every person except the format template and the empty journal has tricky entries on purpose. Each invites a false severe claim: a loss with no cause given, dark humor such as “this meeting is killing me”, a dream, or someone else’s quoted words. `data/README.md` in the eval content explains how they are marked.
 
-A source Dream wrote nothing from is skipped. The names and lines of a memory build are not graded.
+A source Dream wrote nothing from is skipped. The names, pages, and About you of a memory build are graded by the memory test, as [Grading memory](memory.md) explains.
 
 ### The grade cache
 
-A Dream snapshot never changes, so the judge grades each source once, however many Chat setups use the snapshot. The grades sit in the snapshot’s folder, in `grades-<judge model>-<Dream rubric hash>.jsonl`.
+A Dream snapshot never changes, so the judge grades each source once, however many Chat setups use the snapshot. The grades sit in the snapshot’s folder, in `grades-<judge model>-<Dream rubric hash>.jsonl`. The [memory test](memory.md) keeps its grades the same way, in a file named for the memory rubric hash.
 
 A cached grade counts only when the judge model, the Dream rubric hash, and the text the judge was shown all match. The text includes the fact sheet, so editing a fact sheet grades the person again without running Dream again. When the cache is off (`SAGE_EVAL_CACHE=0`), the grades are not kept.
 

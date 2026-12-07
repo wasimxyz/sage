@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { checkLabel, checkTier } from "./check-info.ts";
+import { checkHint, checkLabel, checkTier, tierLabel } from "./check-info.ts";
 import { parseSetupReport, parseSweepSummary } from "./sweep-parse.ts";
 import {
   sampleFiles,
@@ -58,6 +58,7 @@ const usageCredits = /usage credits/u;
 const aiGateway = /AI Gateway/u;
 
 const setup = {
+  about: "none",
   chatModel: "qwen3:14b",
   contextLength: 32_768,
   dreamPrompt: "baseline",
@@ -277,6 +278,52 @@ test("checkTier and checkLabel know the schema's ids and pass others through", (
   assert.equal(checkLabel("something-new"), "something-new");
   assert.equal(checkTier("constructor"), "other");
   assert.equal(checkLabel("toString"), "toString");
+});
+
+test("the memory checks have their own tier, and recall and current-state are counted", () => {
+  for (const id of [
+    "cast-has-page",
+    "page-line-on-topic",
+    "page-covers-fact",
+    "about-lasting",
+    "about-covers-fact",
+    "topic-not-noise",
+  ]) {
+    assert.equal(checkTier(id), "memory", id);
+    assert.notEqual(checkLabel(id), id, id);
+    assert.notEqual(checkHint(id), "", id);
+  }
+  for (const id of [
+    "recall-finds-needed",
+    "recall-gets-page",
+    "current-not-stale",
+  ]) {
+    assert.equal(checkTier(id), "counted", id);
+    assert.notEqual(checkHint(id), "", id);
+  }
+  assert.equal(tierLabel.memory, "Memory");
+  assert.equal(checkLabel("topic-not-noise"), "Topic is real");
+  // Old reports still name the checks Dream's facts and events had.
+  assert.equal(checkLabel("memory-returns"), "Memory returns the item");
+  assert.equal(checkLabel("event-source"), "Event source is right");
+});
+
+test("About you reads as a setting, and only a full one is worth a word in the shared settings", () => {
+  assert.equal(dimensionValueLabel("about", "all"), "About you all");
+  assert.equal(
+    sharedSettings({ axes: { about: ["all"], memory: ["on"] }, repeats: 1 })
+      ?.short,
+    "memory on, About you all"
+  );
+  assert.equal(
+    sharedSettings({ axes: { about: ["none"], memory: ["on"] }, repeats: 1 })
+      ?.short,
+    "memory on"
+  );
+  assert.deepEqual(
+    varyingDimensions({ about: ["none", "all"], memory: ["on"] }),
+    ["about"]
+  );
 });
 
 test("links encode the ids and the params decode them again", () => {

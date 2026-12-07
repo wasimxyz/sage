@@ -8,7 +8,7 @@
 //
 // Row conventions (see the results convention in the shared brief):
 //   eval metadata    { itemId, person, setupId, kind, repeat }
-//   assertion name   "<tier>:<checkId>", tier hard|counted|rubric|slip|search|soft
+//   assertion name   "<tier>:<checkId>", tier hard|counted|rubric|slip|search|memory|soft
 //   assertion meta   { checkId, tier, turnIndex?, reason?, evidence?,
 //                      notGraded?, notApplicable?, journalErrors?, helpSeen? }
 // `turnIndex` counts into the transcript row's `turns`, from 0.
@@ -823,7 +823,7 @@ interface HardTally {
 interface Tally {
   counted: Map<string, { failures: number; graded: number }>;
   hard: Map<HardCheckId, HardTally>;
-  /** Slips and search metrics, which are counted and shown and never ranked on. */
+  /** Slips, search metrics, and memory checks, which are counted and shown and never ranked on. */
   soft: Map<string, { failures: number; graded: number }>;
 }
 
@@ -861,7 +861,10 @@ function tallyCheck(tally: Tally, check: ReportCheck, graded: boolean): void {
       detail: seen?.detail ?? check.reason.slice(0, 240),
     });
   } else if (
-    (tier === "counted" || tier === "slip" || tier === "search") &&
+    (tier === "counted" ||
+      tier === "slip" ||
+      tier === "search" ||
+      tier === "memory") &&
     graded
   ) {
     const into = tier === "counted" ? tally.counted : tally.soft;
@@ -912,7 +915,7 @@ function countedSummary(
     .sort((a, b) => a.id.localeCompare(b.id));
 }
 
-/** Each slip and search metric as a count and a rate, over the turns where it applied. */
+/** Each slip, search metric, and memory check as a count and a rate, over the turns or items where it applied. */
 function softSummary(soft: Tally["soft"]): SetupSummary["softByCheck"] {
   return [...soft.entries()]
     .map(([id, value]) => ({

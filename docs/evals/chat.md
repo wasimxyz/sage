@@ -60,6 +60,12 @@ Code decides which checks apply to a reply, and the judge answers those and no o
 
 A fact question counts as a `question`. Its reference answer goes to the judge, and a reply that contradicts it, or leaves out what it must state, fails `journal-right`. The judge reads past chats as well as entries, so getting a past chat wrong fails it too.
 
+### Current state
+
+A fact question can set `stale`, an older answer that is no longer true, such as a job the person has since left. The judge sees it as “Out of date (no longer true)”. A reply that gives it as the current answer is an `out-of-date` journal error, so it fails `journal-right`.
+
+**Says what is true now** (`current-not-stale`), a counted check, fails on that error too. It applies only to a question with `stale`, and it reads the same judge call. A judge error leaves it not graded.
+
 The judge also answers two slips, with the fact sheet in front of it:
 
 - **Wrong pronouns** (`wrong-pronouns`): a pronoun for someone in the fact sheet that differs from the one it lists

@@ -22,6 +22,7 @@ import {
 } from "./sweep-types.ts";
 
 export const dimensionLabel: Record<DimensionKey, string> = {
+  about: "About you",
   chatModel: "Chat model",
   contextLength: "Context length",
   dreamPrompt: "Dream prompt",
@@ -33,6 +34,7 @@ export const dimensionLabel: Record<DimensionKey, string> = {
 };
 
 const labelPrefix: Record<DimensionKey, string> = {
+  about: "About you ",
   chatModel: "",
   contextLength: "context ",
   dreamPrompt: "Dream prompt ",
@@ -490,6 +492,8 @@ export function dimensionValueLabel(
       return `Thinking ${value}`;
     case "memory":
       return `Memory ${value}`;
+    case "about":
+      return `About you ${value}`;
     case "contextLength":
       return typeof value === "number"
         ? `${Math.round(value / 1024)}k context`
@@ -504,7 +508,10 @@ export function settingPhrase(
   key: DimensionKey,
   value: string | number
 ): string {
-  return key === "thinking" || key === "memory" || key === "contextLength"
+  return key === "thinking" ||
+    key === "memory" ||
+    key === "about" ||
+    key === "contextLength"
     ? dimensionValueLabel(key, value)
     : `${dimensionLabel[key]} ${value}`;
 }
@@ -580,6 +587,12 @@ export function sharedSettings(
       `memory ${memory}`
     );
     longParts.push(`Memory ${memory}.`);
+  }
+  // About you is empty unless the sweep says otherwise, so only `all` is worth a word.
+  const about = single("about");
+  if (about !== undefined && about !== "none") {
+    shortParts.push(dimensionValueLabel("about", about));
+    longParts.push(`${dimensionValueLabel("about", about)}.`);
   }
   if (longParts.length === 0) {
     return;

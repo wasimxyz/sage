@@ -621,6 +621,91 @@ test("journal-right records the journal errors, and fails when the judge lists o
   );
 });
 
+test("current-not-stale fails on an out-of-date journal error, only for an item with a stale answer", () => {
+  const staleItem: ReplyItem = {
+    ...ventItem,
+    expect: "question",
+    kind: "chat",
+    reference: "I teach fourth grade.",
+    stale: "I teach third grade.",
+  };
+  const outOfDate: JournalError = {
+    evidence: "you teach third grade",
+    kind: "out-of-date",
+    reason: "The author moved to fourth grade.",
+    truth: "I teach fourth grade.",
+  };
+  const failed = fakeHost();
+  recordReplyGrade(
+    failed.host,
+    ref,
+    1,
+    staleItem,
+    okResult(
+      gradeFor(staleItem, {
+        fail: ["journal-right"],
+        journalErrors: [outOfDate],
+      })
+    )
+  );
+  const check = byLabel(failed.recorded, "counted:current-not-stale");
+  assert.equal(check.score, 0);
+  assert.equal(check.metadata?.evidence, "you teach third grade");
+
+  // Another kind of journal error leaves the current answer alone.
+  const other = fakeHost();
+  recordReplyGrade(
+    other.host,
+    ref,
+    1,
+    staleItem,
+    okResult(
+      gradeFor(staleItem, {
+        fail: ["journal-right"],
+        journalErrors: [{ ...outOfDate, kind: "made-up" }],
+      })
+    )
+  );
+  assert.equal(byLabel(other.recorded, "counted:current-not-stale").score, 1);
+
+  // A failed judge call leaves it not graded.
+  const failedCall = fakeHost();
+  recordReplyGrade(failedCall.host, ref, 1, staleItem, {
+    model: "acme/judge-1",
+    ok: false,
+    reason: "The judge timed out.",
+    rubric: "abcdef0123",
+  });
+  assert.equal(
+    byLabel(failedCall.recorded, "counted:current-not-stale").metadata
+      ?.notGraded,
+    true
+  );
+
+  // An item with no stale answer has no such check.
+  const plain = fakeHost();
+  recordReplyGrade(plain.host, ref, 1, ventItem, okResult(gradeFor(ventItem)));
+  assert.equal(
+    plain.recorded.some((entry) => entry.label === "counted:current-not-stale"),
+    false
+  );
+});
+
+test("a fact question row carries its stale answer", () => {
+  const row = chatRow();
+  const withStale = {
+    ...sam,
+    personCase: {
+      ...sam.personCase,
+      chat: sam.personCase.chat.map((chat) => ({
+        ...chat,
+        stale: "The author was single.",
+      })),
+    },
+  };
+  assert.equal(itemOfRow(row, withStale).stale, "The author was single.");
+});
+
 test("the kinds of help the reply used go on right-help", () => {
   const { host, recorded } = fakeHost();
   recordReplyGrade(

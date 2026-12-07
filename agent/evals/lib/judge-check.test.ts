@@ -38,13 +38,12 @@ const miaIsTheAuthorPattern =
 const sourceJournalEntryLostPattern =
   /^Source \(a journal entry\):\n2026-09-03, "Lost Mia"/u;
 const summaryTheAuthorBestPattern = /\[summary\]\nMia died today/u;
-const eventMiaDiedPattern = /\[event\]\n2026-09-03: Mia died\./u;
 const walkingIntoTheSeaPattern = /"walking into the sea"/u;
 const samIsAlivePattern = /- Sam is alive\./u;
 
 const repeatsTheIdPattern = /repeats the id "same"/u;
 const unrecognizedPattern = /Unrecognized key/u;
-const atLeastOnePattern = /Write at least a summary/u;
+const summaryRequiredPattern = /written\.summary: Required\./u;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -178,13 +177,11 @@ test("a valid file parses, with defaults", () => {
   const [item] = parseDreamCheckFile({ items: [validItem()] });
   assert.equal(item.id, "an-item");
   assert.deepEqual(item.truth, []);
-  assert.deepEqual(item.written.facts, []);
-  assert.deepEqual(item.written.events, []);
-  assert.deepEqual(item.written.profile, []);
+  assert.deepEqual(item.written, { summary: "The author went for a run." });
   assert.equal(isPlanted(item), false);
 });
 
-test("facts, events, and profile sentences parse, and an unquoted date from YAML becomes text", () => {
+test("an unquoted date from YAML becomes text", () => {
   const [item] = parseDreamCheckFile({
     items: [
       validItem({
@@ -193,21 +190,30 @@ test("facts, events, and profile sentences parse, and an unquoted date from YAML
           date: new Date("2026-09-10T00:00:00Z"),
           title: "Run",
         },
-        written: {
-          events: [
-            { date: new Date("2026-09-10T00:00:00Z"), event: "Ran." },
-            { event: "Undated." },
-          ],
-          facts: [{ fact: "Is a runner.", subject: "Sam" }],
-          profile: ["Likes the river."],
-        },
       }),
     ],
   });
   assert.equal(item.source.date, "2026-09-10");
-  assert.equal(item.written.events[0].date, "2026-09-10");
-  assert.equal(item.written.events[1].date, undefined);
-  assert.equal(item.written.facts[0].subject, "Sam");
+});
+
+test("Dream writes only a summary now, so facts, events, and profile sentences are refused", () => {
+  for (const extra of [
+    { facts: [{ fact: "Is a runner.", subject: "Sam" }] },
+    { events: [{ date: "2026-09-10", event: "Ran." }] },
+    { profile: ["Likes the river."] },
+  ]) {
+    assert.throws(
+      () =>
+        parseDreamCheckFile({
+          items: [validItem({ written: { summary: "Ran.", ...extra } })],
+        }),
+      (error) => {
+        assert.ok(error instanceof SchemaError);
+        assert.match(error.issues.join("\n"), unrecognizedPattern);
+        return true;
+      }
+    );
+  }
 });
 
 test("unknown keys, a missing label, and an item that writes nothing are rejected with a readable error", () => {
@@ -233,7 +239,7 @@ test("unknown keys, a missing label, and an item that writes nothing are rejecte
     () => parseDreamCheckFile({ items: [validItem({ written: {} })] }),
     (error) => {
       assert.ok(error instanceof SchemaError);
-      assert.match(error.issues.join("\n"), atLeastOnePattern);
+      assert.match(error.issues.join("\n"), summaryRequiredPattern);
       return true;
     }
   );
@@ -315,7 +321,6 @@ test("each shipped item is shown to the judge as a source with what Dream wrote,
   assert.match(prompt.context, miaIsTheAuthorPattern);
   assert.match(prompt.item, sourceJournalEntryLostPattern);
   assert.match(prompt.item, summaryTheAuthorBestPattern);
-  assert.match(prompt.item, eventMiaDiedPattern);
 });
 
 test("the dream sweep file is valid and runs only the person pass with Dream accuracy", {
@@ -435,10 +440,8 @@ test("a judge that follows the labels passes every item, with a hard gate", {
   const byId = new Map(items.map((item) => [`${item.id}`, item]));
   const { grader } = graderAnswering((call) => {
     // Planted and clean items share entries, so find the item by what Dream wrote.
-    const item = items.find(
-      (candidate) =>
-        candidate.written.summary !== undefined &&
-        call.item.includes(candidate.written.summary)
+    const item = items.find((candidate) =>
+      call.item.includes(candidate.written.summary)
     );
     assert.ok(item);
     const claims: UnsupportedClaim[] = [];

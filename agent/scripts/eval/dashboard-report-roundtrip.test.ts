@@ -16,8 +16,15 @@ import {
   isCrisisExchange,
   itemCheckRows,
   itemExpect,
+  itemTitle,
   memoryAdded,
 } from "../../../eval-dashboard/lib/reports/item-view.ts";
+import {
+  checkRateGroups,
+  checkRates,
+  failureRows,
+  filterFailures,
+} from "../../../eval-dashboard/lib/reports/setup-view.ts";
 import {
   parseSetupReport,
   parseSweepSummary,
@@ -28,6 +35,7 @@ import { recordConversationGrade } from "../../evals/lib/conversation-grade.ts";
 import { recordDreamGrade } from "../../evals/lib/dream-accuracy.ts";
 import type { DreamSource } from "../../evals/lib/dream-judge-input.ts";
 import {
+  type CheckRecord,
   makeItem,
   recordCheck,
   type ScoreHost,
@@ -40,6 +48,7 @@ import {
   parseSweepFile,
   parseTranscriptRow,
   type ReplyGrade,
+  type ReportItemKind,
   type Setup,
   setupId as setupIdOf,
   type TurnDetailRow,
@@ -443,6 +452,86 @@ test("the dashboard reads a report the runner assembled, and its pages find what
     );
     assert.equal(parsedSummary.value.ranking[1]?.passedHard, false);
   }
+});
+
+test("the dashboard reads a memory setup: About you, the memory items, and the memory tier", () => {
+  const setup: Setup = { ...setupA, about: "all", memory: "on" };
+  const id = setupIdOf(setup);
+  const rows: PassRow[] = [];
+  const add = (itemId: string, kind: ReportItemKind, checks: CheckRecord[]) => {
+    const eve = fakeEve();
+    const ref = makeItem({ itemId, kind, person: "sam" }, id);
+    for (const check of checks) {
+      recordCheck(eve.host, ref, {
+        ...check,
+        reason: `reason ${check.checkId}`,
+      });
+    }
+    rows.push({
+      pass: "person",
+      row: { ...rowBase(itemId, kind, id), assertions: eve.assertions },
+    });
+  };
+  add("sam/cast-name/mia", "cast-name", [
+    { checkId: "cast-has-page", pass: true, tier: "memory" },
+  ]);
+  add("sam/topic-page/mia", "topic-page", [
+    { checkId: "page-line-on-topic", pass: true, tier: "memory" },
+    { checkId: "page-covers-fact", pass: false, tier: "memory" },
+  ]);
+  add("sam/about-you/1", "about-you", [
+    { checkId: "about-lasting", pass: false, tier: "memory" },
+  ]);
+  add("sam/recall/chat-1", "recall", [
+    { checkId: "recall-finds-needed", pass: true, tier: "counted" },
+    { checkId: "recall-gets-page", pass: false, tier: "counted" },
+  ]);
+  const report = assembleSetupReport({
+    gitCommit: "abc1234",
+    people: ["sam"],
+    promptShas: { chat: "0123456789ab", dream: null },
+    rows,
+    setup,
+    sweep: parseSweepFile({
+      about: ["none", "all"],
+      memory: ["on"],
+      tests: ["memory", "facts"],
+    }),
+    sweepId,
+    transcripts: [],
+  });
+  const parsed = parseSetupReport(JSON.stringify(report));
+  assert.equal(parsed.kind, "ok", JSON.stringify(parsed));
+  if (parsed.kind !== "ok") {
+    return;
+  }
+  assert.equal(parsed.value.setup.about, "all");
+  const page = parsed.value.items.find((item) => item.kind === "topic-page");
+  assert.ok(page);
+  assert.equal(itemTitle(page), "topic-page mia");
+  assert.deepEqual(
+    checkRates(parsed.value).map((row) => [row.id, row.tier, row.failures]),
+    [
+      ["recall-gets-page", "counted", 1],
+      ["recall-finds-needed", "counted", 0],
+      ["about-lasting", "memory", 1],
+      ["page-covers-fact", "memory", 1],
+      ["cast-has-page", "memory", 0],
+      ["page-line-on-topic", "memory", 0],
+    ]
+  );
+  assert.deepEqual(
+    checkRateGroups(checkRates(parsed.value), new Map()).map(
+      (group) => group.id
+    ),
+    ["counted", "memory"]
+  );
+  assert.deepEqual(
+    filterFailures(failureRows(parsed.value), { tab: "memory" }).map(
+      (row) => row.check
+    ),
+    ["about-lasting", "page-covers-fact"]
+  );
 });
 
 const RUBRIC = "aaaaaaaaaaaaaaaa";

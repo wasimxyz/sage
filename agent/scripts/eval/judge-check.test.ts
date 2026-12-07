@@ -869,4 +869,6 @@ test("judgeCheckSize counts the Dream, reply, and conversation items the check g
   assert.ok(
     size.dreamItems > 0 && size.replyItems > 0 && size.conversationItems > 0
   );
+  // The memory items count only for a sweep that tests memory.
+  assert.equal(size.memoryItems, 0);
 });

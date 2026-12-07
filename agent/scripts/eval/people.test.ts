@@ -69,26 +69,41 @@ test("an item matches by its own tags or its person's", () => {
 
 test("countItems counts what a person holds", () => {
   const sam = makePerson("sam", {
+    cast: [
+      { name: "Mia", relation: "friend" },
+      { name: "Theo", relation: "brother" },
+    ],
     chat: [
       { question: "q1", reference: "r1" },
       { question: "q2", reference: "r2" },
     ],
     entries: 5,
-    // Answer-key facts and events no person check reads any more.
-    events: [{ entry: 1, reference: "e" }],
+    // Answer-key facts no person check reads.
     facts: [{ reference: "f", subject: "s" }],
+    openers: [
+      { ...opener("plain"), needs: [] },
+      { ...opener("with-needs"), needs: [1] },
+    ],
     retrieval: [{ expectEntry: 2, query: "q" }],
     summaries: [{ entry: 3, reference: "s" }],
   });
   assert.deepEqual(countItems(sam, []), {
+    castMembers: 2,
     chatRefs: 2,
     conversations: 0,
     conversationTurns: 0,
     entries: 5,
-    openers: 0,
+    openers: 2,
     personChecks: 2,
+    // Both questions, and the one opener with needs.
+    recallMessages: 3,
     summaryRefs: 1,
   });
+  // With onlyOpenersWithNeeds, an opener with no needs is not sent.
+  assert.equal(
+    countItems(sam, [], 0, undefined, { onlyOpenersWithNeeds: true }).openers,
+    1
+  );
 });
 
 test("the real people load and pass the data checks as of the pinned day", {
@@ -346,7 +361,7 @@ test("dataProblems refuses an alsoEmpty conversation that needs a search", () =>
 
 test("dataProblems names the person", () => {
   const sam = makePerson("sam", {
-    events: [{ entry: "no-such-stem", reference: "x" }],
+    summaries: [{ entry: "no-such-stem", reference: "x" }],
   });
   const problems = dataProblems([sam], EVAL_TODAY);
   assert.equal(problems.length, 1);

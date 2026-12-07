@@ -3,7 +3,9 @@
 // A unit starts one Sage (and so one Ollama) with the person's journal,
 // restores or builds the Dream snapshot, runs the person pass, then walks the
 // Chat prompts, chat models, context lengths, and thinking values. Each setup
-// gets a generation pass here and a grade pass in the background.
+// gets a generation pass here and a grade pass in the background. Setups with
+// `about: none` chat first. Then every About you suggestion is added, and the
+// `about: all` setups chat.
 
 import { copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -19,11 +21,17 @@ import {
 import { evalContentRoot } from "../../evals/lib/content.ts";
 import { evalDataRoot } from "../../evals/lib/dataset.ts";
 import {
+  aboutOf,
   type Memory,
   type Setup,
   type SweepFile,
   setupId as setupIdOf,
 } from "../../evals/lib/schema.ts";
+import {
+  ABOUT_PINS_FILE,
+  type PinAllInput,
+  pinAllSuggestions,
+} from "./about.ts";
 import { type ChatDay, rewriteChatTimes } from "./chat-times.ts";
 import {
   type PassFiles,
@@ -70,6 +78,8 @@ import {
 } from "./passes.ts";
 import type { LoadedPerson } from "./people.ts";
 import {
+  type ChatRound,
+  chatRounds,
   DREAM_ACCURACY_EVAL,
   type PassName,
   type PassPrefixes,
@@ -104,6 +114,8 @@ export interface RunContext {
     automateWait?: (cwd: string) => Promise<boolean>;
     /** What the memory monitor looks at. Defaults to `sysctl vm.swapusage` and Ollama's `/api/ps`. */
     memoryProbes?: MemoryProbes;
+    /** Adds every About you suggestion before `about: all` setups. Defaults to `pinAllSuggestions`. */
+    pinAboutYou?: (input: PinAllInput) => number[];
     /** Moves seeded past chats to their own days. Defaults to `rewriteChatTimes`. */
     rewriteChatTimes?: (dbPath: string, chats: readonly ChatDay[]) => void;
     seed?: (options: SeedOptions) => Promise<void>;
@@ -153,7 +165,8 @@ function realMemoryProbes(ollamaHost: string): MemoryProbes {
 }
 
 function setupLabel(setup: Setup): string {
-  return `${setup.chatModel} / ${setup.prompt} / think ${setup.thinking} / ctx ${setup.contextLength}`;
+  const about = aboutOf(setup) === "all" ? " / about all" : "";
+  return `${setup.chatModel} / ${setup.prompt} / think ${setup.thinking} / ctx ${setup.contextLength}${about}`;
 }
 
 function copyIfPresent(from: string, to: string): void {
@@ -460,18 +473,64 @@ async function runWithSage(unit: Unit): Promise<void> {
       await runPersonPass(unit);
     }
     if (unit.lists.chat.length > 0) {
-      for (const prompt of group.prompts) {
-        if (ctx.abort.aborted) {
-          break;
-        }
-        // biome-ignore lint/performance/noAwaitInLoops: one Chat server at a time.
-        await runPrompt(unit, prompt.prompt, prompt.setups);
-      }
+      await runChatRounds(unit, running.sage);
     }
   } finally {
     await stopSage(unit, running.sage);
   }
   log(`${label}: done with ${person.id}`);
+}
+
+/**
+ * One Chat server per round (`chatRounds`): the `about: none` setups of each
+ * prompt, then the `about: all` ones. Before the first `about: all` round,
+ * every About you suggestion is added, unless no setup of those rounds is
+ * left to chat.
+ */
+async function runChatRounds(unit: Unit, sage: SageRun): Promise<void> {
+  const { ctx } = unit;
+  let pinned = false;
+  for (const round of chatRounds(unit.group)) {
+    if (ctx.abort.aborted) {
+      break;
+    }
+    if (
+      round.about === "all" &&
+      !pinned &&
+      unit.group.memory === "on" &&
+      chatRounds(unit.group).some(
+        (later) =>
+          later.about === "all" &&
+          later.setups.some((setup) => leftToChat(unit, setup))
+      )
+    ) {
+      pinSuggestions(unit, sage);
+      pinned = true;
+    }
+    // biome-ignore lint/performance/noAwaitInLoops: one Chat server at a time.
+    await runPrompt(unit, round);
+  }
+}
+
+/** True when a setup can run and an earlier run did not finish its chat. */
+function leftToChat(unit: Unit, setup: Setup): boolean {
+  return runnable(unit, setup) && !unit.progress.isDone(chatStep(unit, setup));
+}
+
+/**
+ * Adds every About you suggestion Dream left, and lists their ids in the
+ * person's run folder. Only memory-on units have About you.
+ */
+function pinSuggestions(unit: Unit, sage: SageRun): void {
+  const pin = unit.ctx.hooks?.pinAboutYou ?? pinAllSuggestions;
+  const ids = pin({
+    automationCwd: sage.automationCwd,
+    dbPath: join(unit.dataDir, "app.db"),
+    outFile: join(unit.personFiles.dir, ABOUT_PINS_FILE),
+  });
+  log(
+    `${unit.label}: added ${ids.length} About you suggestion${ids.length === 1 ? "" : "s"}`
+  );
 }
 
 function personStep(unit: Unit): Step {
@@ -651,13 +710,16 @@ async function stopSage(unit: Unit, sage: SageRun): Promise<void> {
   await waitForOllamaGone(ctx.ollama.host);
 }
 
-/** One Chat server from one overlay, then each of the prompt's setups in order. */
-async function runPrompt(
-  unit: Unit,
-  promptName: string,
-  setups: readonly Setup[]
-): Promise<void> {
+/**
+ * One Chat server from one overlay, then each of the round's setups in order.
+ * An `about: all` round has a log of its own, because a server's log starts
+ * empty and the prompt's `about: none` round ran first.
+ */
+async function runPrompt(unit: Unit, round: ChatRound): Promise<void> {
   const { ctx } = unit;
+  const { prompt: promptName, setups } = round;
+  const logName =
+    round.about === "all" ? `${promptName}-about-all` : promptName;
   // Setups whose replies an earlier run saved need no Chat server. They only
   // need grading, if that did not finish either.
   const pending: Setup[] = [];
@@ -681,7 +743,7 @@ async function runPrompt(
     const server = await startEveServer({
       agentDir: ctx.agentDir,
       discoveryFile: recall?.discoveryFile ?? unit.discoveryFile,
-      logFile: join(unit.personFiles.dir, `eve-${promptName}.log`),
+      logFile: join(unit.personFiles.dir, `eve-${logName}.log`),
       ollamaBaseUrl: ollamaApiBase(ctx.ollama.host),
       root: overlay.root,
       today: EVAL_TODAY,

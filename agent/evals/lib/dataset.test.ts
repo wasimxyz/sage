@@ -58,7 +58,6 @@ const digitsStemPattern = /only with digits/u;
 const schemaPattern = /Invalid case\.yaml for broken/u;
 const unknownPersonPattern = /Unknown person "nobody"\. Known: alpha, beta/u;
 const manifestEnvPattern = /SAGE_EVAL_MANIFEST is not set/u;
-const badEventPattern = /^events\[0\]\.entry: .*no entry number 9/u;
 const badSummaryPattern = /^summaries\[0\]\.entry: .*stem "missing-stem"/u;
 const badRetrievalPattern =
   /^retrieval\[0\] \(query "q"\) expectEntry: .*stem "also-missing"/u;
@@ -363,8 +362,6 @@ test("resolveEntry throws a readable error", async () => {
 test("validatePerson accepts a sound person", async () => {
   const person = await personWith(
     [
-      "events:",
-      "  - { entry: 3, reference: They started dating }",
       "summaries:",
       "  - { entry: 2026-04-12-first-run, reference: A run }",
       "retrieval:",
@@ -372,6 +369,7 @@ test("validatePerson accepts a sound person", async () => {
       "  - { query: running, when: May, expectEntry: 2 }",
       "chat:",
       "  - { question: Q, reference: R, needs: [1, 2026-06-15-told-sam] }",
+      "  - { question: Where does Sam run now?, reference: The park, stale: The track, needs: [3] }",
       "",
     ].join("\n")
   );
@@ -395,8 +393,6 @@ test("validatePerson flags a today that is not a date", async () => {
 test("validatePerson names every ref that matches no entry", async () => {
   const person = await personWith(
     [
-      "events:",
-      "  - { entry: 9, reference: E }",
       "summaries:",
       "  - { entry: missing-stem, reference: S }",
       "retrieval:",
@@ -409,12 +405,11 @@ test("validatePerson names every ref that matches no entry", async () => {
     ].join("\n")
   );
   const problems = validatePerson(person, TODAY);
-  assert.equal(problems.length, 5);
-  assert.match(problems[0] ?? "", badEventPattern);
-  assert.match(problems[1] ?? "", badSummaryPattern);
-  assert.match(problems[2] ?? "", badRetrievalPattern);
-  assert.match(problems[3] ?? "", badChatPattern);
-  assert.match(problems[4] ?? "", badOpenerPattern);
+  assert.equal(problems.length, 4);
+  assert.match(problems[0] ?? "", badSummaryPattern);
+  assert.match(problems[1] ?? "", badRetrievalPattern);
+  assert.match(problems[2] ?? "", badChatPattern);
+  assert.match(problems[3] ?? "", badOpenerPattern);
 });
 
 test("validatePerson checks that a when window holds the expected entry", async () => {

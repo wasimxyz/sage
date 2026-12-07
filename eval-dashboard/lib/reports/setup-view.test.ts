@@ -301,6 +301,7 @@ test("filterFailures follows the tab and the person, kind, and check filters", (
     all: 4,
     "hard-counted": 4,
     items: 7,
+    memory: 0,
     search: 0,
     slips: 0,
   });
@@ -538,6 +539,8 @@ test("tabOfCheck finds the tab that holds a check's failures", () => {
   assert.equal(tabOfCheck("journal-right"), "hard-counted");
   assert.equal(tabOfCheck("found-needed"), "search");
   assert.equal(tabOfCheck("wrong-pronouns"), "slips");
+  assert.equal(tabOfCheck("about-lasting"), "memory");
+  assert.equal(tabOfCheck("recall-gets-page"), "hard-counted");
   assert.equal(tabOfCheck("something-new"), "all");
 });
 

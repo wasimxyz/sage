@@ -474,12 +474,14 @@ export function setupDifferences(
   }));
 }
 
-/** The settings both share, as a sentence for the "Everything else is the same" tip. */
+/** The settings both share, as a sentence for the "Everything else is the same" tip. An empty About you goes unsaid. */
 export function sharedSettingsText(
   a: SetupDimensions,
   b: SetupDimensions
 ): string {
-  const same = dimensionKeys.filter((key) => a[key] === b[key]);
+  const same = dimensionKeys.filter(
+    (key) => a[key] === b[key] && !(key === "about" && a[key] === "none")
+  );
   return same.map((key) => settingPhrase(key, a[key])).join(", ");
 }
 
@@ -907,7 +909,7 @@ function changeRowOf(row: CheckDelta): ChangeRow {
   };
 }
 
-/** The deltas as the chart groups them: the checks that decide the ranking, then the search checks and slips. A group with no row is left out. */
+/** The deltas as the chart groups them: the checks that decide the ranking, then the search checks and slips, then the memory checks. A group with no row is left out. */
 export function changeGroups(deltas: readonly CheckDelta[]): ChangeGroup[] {
   const groups: ChangeGroup[] = [
     {
@@ -921,6 +923,10 @@ export function changeGroups(deltas: readonly CheckDelta[]): ChangeGroup[] {
       rows: deltas
         .filter((row) => row.tier === "search" || row.tier === "slip")
         .map(changeRowOf),
+    },
+    {
+      name: "Memory",
+      rows: deltas.filter((row) => row.tier === "memory").map(changeRowOf),
     },
   ];
   return groups.filter((group) => group.rows.length > 0);

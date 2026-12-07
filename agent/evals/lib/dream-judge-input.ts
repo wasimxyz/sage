@@ -93,12 +93,7 @@ const LAYOUT_PROBE_SOURCES: DreamSource[] = [
     sourceId: "2000-01-01-first",
     sourceKind: "entry",
     sourceText: '2000-01-01, "First"\n\nFirst body.',
-    written: [
-      { itemKind: "summary", text: "Summary text." },
-      { itemKind: "profile", text: "Profile text." },
-      { itemKind: "fact", text: "Subject: Fact text." },
-      { itemKind: "event", text: "2000-01-01: Event text." },
-    ],
+    written: [{ itemKind: "summary", text: "Summary text." }],
   },
   {
     sourceId: "chat-1",

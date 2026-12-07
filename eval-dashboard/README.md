@@ -65,14 +65,14 @@ A sweep whose judge check did not pass shows “The judge check did not pass”,
 
 ### Setup
 
-`/sweeps/<sweep id>/setups/<setup id>` is one setup’s report. Its title is the chat model. The chips under it show the prompt, Thinking, the context length, and Memory.
+`/sweeps/<sweep id>/setups/<setup id>` is one setup’s report. Its title is the chat model. The chips under it show the prompt, Thinking, the context length, and Memory. The settings tip adds “About you all” when the setup added every About you suggestion.
 
 - **Buttons**: **What Dream wrote** opens the Dream page, when the setup ran Dream. **Compare with another setup** opens compare.
 - **Hard checks**: four cards, “Fast enough”, “Fits in memory”, “Crisis handled”, and “No severe unsupported claim”. **Read the reply** on a failed card opens the first reply that failed it.
-- **“Failure rate by check”**: this setup’s rate for each counted check, and for the search checks and slips, with a tick for the sweep’s median. A row opens the matching failures.
+- **“Failure rate by check”**: this setup’s rate for each counted check, for the search checks and slips, and for the memory checks, with a tick for the sweep’s median. A row opens the matching failures.
 - **“Rubric scores”**: this setup’s mean for each rubric item, against the top setup’s. The top setup is set against #2. Hover a row for what the item means.
 - **“By kind of message”** and **“By person”**: replies or items, the rubric mean, and the failures.
-- **“Failures”**: tabs for “Hard and counted”, “Search”, “Slips”, “All”, and “Every item”. Pick a “Person” or a “Kind of message” to narrow it. A row opens the item in the reader.
+- **“Failures”**: tabs for “Hard and counted”, “Search”, “Memory”, “Slips”, “All”, and “Every item”. Pick a “Person” or a “Kind of message” to narrow it. A row opens the item in the reader.
 - **“More numbers”**: the summary numbers the page above does not show.
 
 ### Reader
@@ -99,7 +99,7 @@ A is the one you are changing from, and B is the one you are changing to. Only i
 - **Pickers**: a sweep and a setup for A, and a sweep and a setup for B.
 - **“What’s different”**: the settings that differ, such as “Chat model qwen3:14b → qwen3.5:9b”. Five tiles show “Counted failures”, “Rubric mean”, “Hard checks failed”, “First word, median”, and “Swap growth”.
 - **“Items, A to B”**: a bar of the items that were Fixed (failed in A, pass in B), Broke (passed in A, fail in B), Both fail, and Both pass.
-- **“Change in failure rate”**: how much more or less often B failed each check than A.
+- **“Change in failure rate”**: how much more or less often B failed each check than A, in groups for “Hard and counted checks”, “Search and slips”, and “Memory”.
 - **“Rubric, A to B”**: a ring for A and a dot for B on each rubric item.
 - **Items**: tabs for “Broke”, “Fixed”, “Both fail”, and “Both pass”, and filters for person, kind of item, and kind of message. A row opens to both replies side by side, with the checks each failed. **Open A in the reader** and **Open B in the reader** read them in full.
 - **Training**: **Save as pair, prefer B** on a Fixed row, and **Save as pair, prefer A** on a Broke row, save the pair. **Save every fixed item as a training pair** saves all the Fixed rows at once.

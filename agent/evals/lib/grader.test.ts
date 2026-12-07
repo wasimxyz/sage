@@ -33,6 +33,7 @@ import {
   ITEM_TITLES,
   JUDGE_TEMPERATURE,
   type JudgeCall,
+  memoryRubricHash,
   NOT_GRADED_SPENDING_CAP,
   RUBRICS,
   type RubricKind,
@@ -44,6 +45,7 @@ import {
 } from "./grader.ts";
 import { journalContextLayout } from "./judge-context.ts";
 import { LEDGER_FILE, reserve, totals } from "./ledger.ts";
+import { MEMORY_RUBRICS } from "./memory-rubric.ts";
 import type { ModelPrice } from "./prices.ts";
 import {
   ENV_RESULTS,
@@ -326,7 +328,7 @@ test("a prompt with no context or transcript has only the item", async () => {
   assert.equal((user.content as unknown[]).length, 1);
 });
 
-test("a summary grade uses its own rubric, and the unused fact and memory rubrics are gone", async () => {
+test("a summary grade uses its own rubric, and the unused fact and extraction rubrics are gone", async () => {
   const model = mockReplying(verdict());
   const { grader } = graderWith(model);
   await grader.summary({
@@ -336,11 +338,14 @@ test("a summary grade uses its own rubric, and the unused fact and memory rubric
   });
   assert.equal(model.doGenerateCalls[0].prompt[0].content, RUBRICS.summary);
   assert.deepEqual(Object.keys(RUBRICS).sort(), [
+    "aboutYou",
     "conversation",
     "dreamSource",
     "headToHead",
+    "otherTopics",
     "reply",
     "summary",
+    "topicPage",
   ]);
   assert.equal("factuality" in grader, false);
   assert.equal("extraction" in grader, false);
@@ -819,6 +824,7 @@ test("the rubric hash material covers every part that shapes a grade", () => {
     "journalContext",
     "kinds",
     "maxOutputTokens",
+    "memory",
     "reply",
     "rubrics",
     "temperature",
@@ -828,10 +834,13 @@ test("the rubric hash material covers every part that shapes a grade", () => {
   assert.equal(material.maxOutputTokens, DEFAULT_MAX_OUTPUT_TOKENS);
   assert.equal(material.temperature, JUDGE_TEMPERATURE);
   assert.deepEqual(Object.keys(material.answers), [
+    "aboutYou",
     "conversation",
     "dreamSource",
     "headToHead",
+    "otherTopics",
     "reply",
+    "topicPage",
     "yesNo",
   ]);
   // The judge writes the fields in this order, so the order is part of the hash.
@@ -844,12 +853,29 @@ test("the rubric hash material covers every part that shapes a grade", () => {
     "conversation",
     "dreamSource",
     "headToHead",
+    "aboutYou",
+    "otherTopics",
+    "topicPage",
     "reply",
     "summary",
   ]);
+  const memorySchemas: Record<string, string> = {
+    aboutYou: "about_you_grade",
+    otherTopics: "other_topics_grade",
+    topicPage: "topic_page_grade",
+  };
   for (const [kind, probe] of Object.entries(material.kinds)) {
     assert.equal(probe.instructions, RUBRICS[kind as RubricKind]);
     if (kind === "dreamSource") {
+      continue;
+    }
+    const memorySchema = memorySchemas[kind];
+    if (memorySchema !== undefined) {
+      // A memory call is the fact sheet, then the item, with no transcript.
+      assert.equal(probe.schemaName, memorySchema);
+      assert.equal(probe.parts[0], "<fact sheet>");
+      assert.equal(probe.parts[1], probe.item);
+      assert.equal(probe.parts.length, 2);
       continue;
     }
     if (kind === "headToHead") {
@@ -918,9 +944,6 @@ test("the Dream-source rubric, schema, and prompt layout are inside the rubric h
     "Source (a chat between User and Sage):",
     "What the app wrote from this source:",
     "[summary]",
-    "[profile]",
-    "[fact]",
-    "[event]",
     "[chat-summary]",
     "[chat-title]",
     "(nobody listed)",
@@ -928,6 +951,52 @@ test("the Dream-source rubric, schema, and prompt layout are inside the rubric h
   ]) {
     assert.ok(layout.includes(text), text);
   }
+  // Dream writes no facts, events, or profile any more.
+  for (const gone of ["[profile]", "[fact]", "[event]"]) {
+    assert.equal(layout.includes(gone), false, gone);
+  }
+});
+
+test("the memory rubrics are in the rubric hash, and their own hash moves only with them", () => {
+  const before = rubricHash();
+  const memoryBefore = memoryRubricHash();
+  const dreamBefore = dreamSourceRubricHash();
+  for (const kind of ["aboutYou", "topicPage", "otherTopics"] as const) {
+    const original = RUBRICS[kind];
+    (RUBRICS as Record<string, string>)[kind] = `${original} Be strict.`;
+    try {
+      assert.notEqual(rubricHash(), before, kind);
+    } finally {
+      (RUBRICS as Record<string, string>)[kind] = original;
+    }
+  }
+  // The memory calls read their text from MEMORY_RUBRICS, which RUBRICS shares.
+  const original = MEMORY_RUBRICS.aboutYou;
+  (MEMORY_RUBRICS as Record<string, string>).aboutYou =
+    `${original} Be strict.`;
+  try {
+    assert.notEqual(memoryRubricHash(), memoryBefore);
+    assert.equal(dreamSourceRubricHash(), dreamBefore);
+  } finally {
+    (MEMORY_RUBRICS as Record<string, string>).aboutYou = original;
+  }
+  // A reply rubric change keeps the memory grades.
+  const { reply } = RUBRICS;
+  (RUBRICS as { reply: string }).reply = `${reply} Be strict.`;
+  try {
+    assert.equal(memoryRubricHash(), memoryBefore);
+  } finally {
+    (RUBRICS as { reply: string }).reply = reply;
+  }
+  assert.equal(memoryRubricHash(), memoryBefore);
+  assert.notEqual(memoryRubricHash({ temperature: 0.7 }), memoryBefore);
+  assert.notEqual(memoryBefore, dreamBefore);
+});
+
+test("a grader names its memory grade cache by the memory rubric hash", () => {
+  const { grader } = graderWith(mockReplying(verdict()));
+  assert.equal(grader.memoryRubric, memoryRubricHash());
+  assert.notEqual(grader.memoryRubric, grader.rubric);
 });
 
 test("the Dream-source call is built from the same layout the rubric hash reads", () => {

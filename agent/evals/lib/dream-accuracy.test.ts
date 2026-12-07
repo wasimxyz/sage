@@ -591,6 +591,8 @@ test("a judge error records both checks as not graded, never as failed", () => {
 // dream-supported counts the items Dream wrote
 // ---------------------------------------------------------------------------
 
+// Made-up items of several kinds, to test how a claim finds its item. A real
+// source has fewer: an entry has a summary, and a chat a summary and a title.
 const WRITTEN_SOURCE: DreamSource = {
   sourceId: "2026-09-03-lost-mia",
   sourceKind: "entry",
@@ -600,9 +602,9 @@ const WRITTEN_SOURCE: DreamSource = {
       itemKind: "summary",
       text: "Mia died. Jordan, the author's husband, asked to talk.",
     },
-    { itemKind: "fact", text: "Jordan: Is the author's husband." },
-    { itemKind: "fact", text: "Mia: Was a friend of the author." },
-    { itemKind: "event", text: "2026-09-03: Jordan moved out." },
+    { itemKind: "chat-summary", text: "Jordan: Is the author's husband." },
+    { itemKind: "chat-summary", text: "Mia: Was a friend of the author." },
+    { itemKind: "chat-title", text: "2026-09-03: Jordan moved out." },
   ],
 };
 
@@ -643,7 +645,7 @@ function countedScores(recorded: Recorded[]): number[] {
 
 test("every item Dream wrote is one counted check, and a bad item is one failure", () => {
   const recorded = recordSource(WRITTEN_SOURCE, [
-    otherClaim("fact", "Is the author's husband."),
+    otherClaim("chat-summary", "Is the author's husband."),
   ]);
   assert.deepEqual(countedScores(recorded), [1, 0, 1, 1]);
   const counted = recorded.filter(
@@ -652,7 +654,7 @@ test("every item Dream wrote is one counted check, and a bad item is one failure
   assert.ok(counted.every((entry) => entry.soft === 1));
   assert.deepEqual(
     counted.map((entry) => entry.metadata?.itemKind),
-    ["summary", "fact", "fact", "event"]
+    ["summary", "chat-summary", "chat-summary", "chat-title"]
   );
   assert.equal(
     counted[1]?.metadata?.itemText,
@@ -677,8 +679,8 @@ test("three claims against one item are one failure, and three items with a clai
 
   const spread = recordSource(WRITTEN_SOURCE, [
     otherClaim("summary", "the author's husband"),
-    otherClaim("fact", "Is the author's husband."),
-    otherClaim("event", "Jordan moved out."),
+    otherClaim("chat-summary", "Is the author's husband."),
+    otherClaim("chat-title", "Jordan moved out."),
   ]);
   assert.deepEqual(countedScores(spread), [0, 0, 1, 0]);
 });
@@ -697,25 +699,25 @@ test("a claim finds its item by the whole text, a part of it, or only the quote,
   // The whole text, with other spacing and case.
   assert.deepEqual(
     verdicts([
-      otherClaim("fact", "x", "  jordan:  IS the author's\nhusband. "),
+      otherClaim("chat-summary", "x", "  jordan:  IS the author's\nhusband. "),
     ]),
     [0, 1, 0, 0]
   );
   // A part of the text.
   assert.deepEqual(
-    verdicts([otherClaim("event", "x", "Jordan moved out")]),
+    verdicts([otherClaim("chat-title", "x", "Jordan moved out")]),
     [0, 0, 0, 1]
   );
   // Only the quote, since the item text is empty.
   assert.deepEqual(
-    verdicts([otherClaim("fact", "Was a friend", "")]),
+    verdicts([otherClaim("chat-summary", "Was a friend", "")]),
     [0, 0, 1, 0]
   );
 });
 
 test("a judge that names the wrong kind still reaches the item", () => {
   const verdicts = dreamItemVerdicts(WRITTEN_SOURCE, [
-    otherClaim("profile", "Jordan moved out."),
+    otherClaim("summary", "Jordan moved out."),
   ]);
   assert.deepEqual(
     verdicts.map((v) => v.claims.length),
@@ -725,8 +727,8 @@ test("a judge that names the wrong kind still reaches the item", () => {
 
 test("a claim that fits nothing Dream wrote is still one failure, once for each text it names", () => {
   const verdicts = dreamItemVerdicts(WRITTEN_SOURCE, [
-    otherClaim("fact", "owns a boat", "Jordan: Owns a boat."),
-    otherClaim("fact", "a second quote", "jordan:  owns a BOAT."),
+    otherClaim("chat-summary", "owns a boat", "Jordan: Owns a boat."),
+    otherClaim("chat-summary", "a second quote", "jordan:  owns a BOAT."),
     otherClaim("summary", "never happened", "Something else."),
   ]);
   assert.equal(verdicts.length, WRITTEN_SOURCE.written.length + 2);
@@ -735,7 +737,7 @@ test("a claim that fits nothing Dream wrote is still one failure, once for each 
     [0, 0, 0, 0, 2, 1]
   );
   const recorded = recordSource(WRITTEN_SOURCE, [
-    otherClaim("fact", "owns a boat", "Jordan: Owns a boat."),
+    otherClaim("chat-summary", "owns a boat", "Jordan: Owns a boat."),
   ]);
   assert.deepEqual(countedScores(recorded), [1, 1, 1, 1, 0]);
 });

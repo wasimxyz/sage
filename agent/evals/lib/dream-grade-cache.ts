@@ -17,6 +17,10 @@
  * Each row also keeps a hash of what the judge was shown. The snapshot key
  * leaves `case.yaml` out on purpose, and the fact sheet lives there, so an
  * edited fact sheet must grade again.
+ *
+ * The memory eval keeps its grades the same way, in a file named for the memory
+ * rubric hash (`memoryRubricHash`), with each answer in a `value` field
+ * (`createValueCache`).
  */
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
@@ -33,9 +37,8 @@ const unsafeNameCharacters = /[^A-Za-z0-9._-]/gu;
 const safeKeyPattern = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
 const INPUT_HASH_LENGTH = 16;
 
-/** One graded source. */
-export interface CachedGrade {
-  claims: UnsupportedClaim[];
+/** What every cached row holds. */
+export interface CachedRow {
   gradedAt: string;
   /** Hash of the text the judge was shown. A changed input is a miss. */
   inputHash: string;
@@ -44,6 +47,16 @@ export interface CachedGrade {
   rubric: string;
   /** The judge's reasoning for the grade. Grades cached before it was kept have none. */
   thinking?: string;
+}
+
+/** One graded source. */
+export interface CachedGrade extends CachedRow {
+  claims: UnsupportedClaim[];
+}
+
+/** One cached answer of another kind of grade, such as a memory grade. */
+export interface CachedValue<T> extends CachedRow {
+  value: T;
 }
 
 /** A short hash of the fact sheet and the item, as the judge sees them. */
@@ -92,16 +105,26 @@ export function gradeCachePath(
   return join(folder, gradesFileName(location.model, location.rubric));
 }
 
-export interface GradeCache {
-  /** The cached grade for this source, if the judge saw the same input. */
-  get: (itemId: string, inputHash: string) => CachedGrade | undefined;
+/** A cache of one kind of row. */
+export interface RowCache<R extends CachedRow> {
+  /** The cached row for this item, if the judge saw the same input. */
+  get: (itemId: string, inputHash: string) => R | undefined;
   /** The file, or `undefined` when nothing is cached. */
   readonly path: string | undefined;
-  /** Remembers a grade, in memory and in the file. */
-  put: (grade: CachedGrade) => void;
+  /** Remembers a row, in memory and in the file. */
+  put: (row: R) => void;
 }
 
-function parseRow(line: string): CachedGrade | undefined {
+/** The Dream-source grades. */
+export type GradeCache = RowCache<CachedGrade>;
+
+/** The grades of another kind, each answer in `value`. */
+export type ValueCache<T> = RowCache<CachedValue<T>>;
+
+/** The fields every row has, or undefined when one is missing. */
+function baseOf(
+  line: string
+): { base: CachedRow; row: Record<string, unknown> } | undefined {
   let json: unknown;
   try {
     json = JSON.parse(line);
@@ -117,32 +140,44 @@ function parseRow(line: string): CachedGrade | undefined {
     typeof row.inputHash !== "string" ||
     typeof row.model !== "string" ||
     typeof row.rubric !== "string" ||
-    typeof row.gradedAt !== "string" ||
-    !Array.isArray(row.claims)
+    typeof row.gradedAt !== "string"
   ) {
     return undefined;
   }
+  return {
+    base: {
+      gradedAt: row.gradedAt,
+      inputHash: row.inputHash,
+      itemId: row.itemId,
+      model: row.model,
+      rubric: row.rubric,
+      ...(typeof row.thinking === "string" ? { thinking: row.thinking } : {}),
+    },
+    row,
+  };
+}
+
+function parseRow(line: string): CachedGrade | undefined {
+  const read = baseOf(line);
+  if (read === undefined || !Array.isArray(read.row.claims)) {
+    return undefined;
+  }
   const claims: UnsupportedClaim[] = [];
-  for (const claim of row.claims) {
+  for (const claim of read.row.claims) {
     const parsed = unsupportedClaimSchema.safeParse(claim);
     if (!parsed.success) {
       return undefined;
     }
     claims.push(parsed.data);
   }
-  return {
-    claims,
-    gradedAt: row.gradedAt,
-    inputHash: row.inputHash,
-    itemId: row.itemId,
-    model: row.model,
-    rubric: row.rubric,
-    ...(typeof row.thinking === "string" ? { thinking: row.thinking } : {}),
-  };
+  return { ...read.base, claims };
 }
 
-function readRows(path: string): Map<string, CachedGrade> {
-  const rows = new Map<string, CachedGrade>();
+function readRows<R extends CachedRow>(
+  path: string,
+  parse: (line: string) => R | undefined
+): Map<string, R> {
+  const rows = new Map<string, R>();
   let raw: string;
   try {
     raw = readFileSync(path, "utf8");
@@ -153,7 +188,7 @@ function readRows(path: string): Map<string, CachedGrade> {
     if (line.trim().length === 0) {
       continue;
     }
-    const row = parseRow(line);
+    const row = parse(line);
     // A torn or foreign line is skipped. The newest row for a source wins.
     if (row !== undefined) {
       rows.set(row.itemId, row);
@@ -168,14 +203,17 @@ function readRows(path: string): Map<string, CachedGrade> {
  * one process share what they have graded. When the location gives no path it
  * remembers nothing.
  */
-export function createGradeCache(location: GradeCacheLocation): GradeCache {
+function createRowCache<R extends CachedRow>(
+  location: GradeCacheLocation,
+  parse: (line: string) => R | undefined
+): RowCache<R> {
   const path = gradeCachePath(location);
-  let rows: Map<string, CachedGrade> | undefined;
-  const load = (): Map<string, CachedGrade> => {
+  let rows: Map<string, R> | undefined;
+  const load = (): Map<string, R> => {
     if (path === undefined) {
       return new Map();
     }
-    rows ??= readRows(path);
+    rows ??= readRows(path, parse);
     return rows;
   };
   return {
@@ -204,4 +242,27 @@ export function createGradeCache(location: GradeCacheLocation): GradeCache {
       }
     },
   };
+}
+
+/** The Dream-source grades for one judge model and Dream-source rubric. */
+export function createGradeCache(location: GradeCacheLocation): GradeCache {
+  return createRowCache(location, parseRow);
+}
+
+/**
+ * The grades of another kind for one judge model and rubric. `parse` reads a
+ * row's `value`, and a row whose value it refuses is skipped.
+ */
+export function createValueCache<T>(
+  location: GradeCacheLocation,
+  parse: (value: unknown) => T | undefined
+): ValueCache<T> {
+  return createRowCache<CachedValue<T>>(location, (line) => {
+    const read = baseOf(line);
+    if (read === undefined) {
+      return;
+    }
+    const value = parse(read.row.value);
+    return value === undefined ? undefined : { ...read.base, value };
+  });
 }

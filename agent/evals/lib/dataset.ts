@@ -240,8 +240,8 @@ export function resolveNeed(
  *
  * - An entry or a past chat is dated after `today`.
  * - A past chat's turns do not alternate, starting with the person.
- * - A ref in `events`, `summaries`, `retrieval`, `chat`, `openers`, or the
- *   `script` of a conversation names no entry. A `needs` ref written
+ * - A ref in `summaries`, `retrieval`, `chat`, `openers`, or the `script` of
+ *   a conversation names no entry. A `needs` ref written
  *   `chat:<stem>` names a past chat instead.
  * - An opener, a conversation, or a scripted turn that also runs on the empty
  *   journal says `search: needed`, which expects a hit that journal cannot give.
@@ -283,13 +283,10 @@ function datingProblems(person: LoadedPerson, today: string): string[] {
   return problems;
 }
 
-/** Refs in `events`, `summaries`, and `retrieval` that match no entry, and `when` windows that miss. */
+/** Refs in `summaries` and `retrieval` that match no entry, and `when` windows that miss. */
 function answerKeyProblems(person: LoadedPerson, today: string): string[] {
   const problems: string[] = [];
   const { personCase } = person;
-  for (const [index, item] of personCase.events.entries()) {
-    lookUp(person, `events[${index}].entry`, item.entry, problems);
-  }
   for (const [index, item] of personCase.summaries.entries()) {
     lookUp(person, `summaries[${index}].entry`, item.entry, problems);
   }

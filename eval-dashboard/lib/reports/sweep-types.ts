@@ -15,6 +15,7 @@ export const dimensionKeys = [
   "thinking",
   "contextLength",
   "memory",
+  "about",
   "summaryModel",
   "embedModel",
   "dreamPrompt",
@@ -23,6 +24,8 @@ export const dimensionKeys = [
 export type DimensionKey = (typeof dimensionKeys)[number];
 
 export interface SetupDimensions {
+  /** What About you held when Chat ran: `none` or `all`. Reports from before it was a setting read as `none`. */
+  about: string;
   chatModel: string;
   contextLength: number;
   dreamPrompt: string;
@@ -33,7 +36,7 @@ export interface SetupDimensions {
   thinking: string;
 }
 
-/** A hard, counted, slip, or search check. `outcome` is pass, fail, skipped, or not-graded. */
+/** A hard, counted, slip, search, or memory check. `outcome` is pass, fail, skipped, or not-graded. */
 export interface CheckResult {
   evidence: string;
   id: string;
