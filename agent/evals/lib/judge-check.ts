@@ -38,8 +38,6 @@ import { type LoadedPerson, loadPerson } from "./dataset.ts";
 import {
   type DreamGradeResult,
   entrySourceText,
-  eventWrittenText,
-  factWrittenText,
   gradeDreamSource,
   splitClaims,
 } from "./dream-accuracy.ts";
@@ -88,7 +86,8 @@ const text = z
   .trim()
   .min(1, "Must not be empty.");
 
-const isoDate = z.preprocess(
+/** A `YYYY-MM-DD` day, quoted or not in the YAML. */
+export const isoDate = z.preprocess(
   (value) =>
     // YAML turns an unquoted 2026-07-12 into a Date at UTC midnight.
     value instanceof Date && !Number.isNaN(value.getTime())
@@ -97,25 +96,8 @@ const isoDate = z.preprocess(
   z.string().regex(isoDatePattern, "Use YYYY-MM-DD.")
 );
 
-const writtenSchema = z
-  .strictObject({
-    events: z
-      .array(z.strictObject({ date: isoDate.optional(), event: text }))
-      .default(() => []),
-    facts: z
-      .array(z.strictObject({ fact: text, subject: text }))
-      .default(() => []),
-    profile: z.array(text).default(() => []),
-    summary: text.optional(),
-  })
-  .refine(
-    (written) =>
-      written.summary !== undefined ||
-      written.profile.length > 0 ||
-      written.facts.length > 0 ||
-      written.events.length > 0,
-    "Write at least a summary, a profile sentence, a fact, or an event."
-  );
+/** What Dream wrote from an entry: its summary. */
+const writtenSchema = z.strictObject({ summary: text });
 
 export const dreamCheckItemSchema = z.strictObject({
   /** The verdicts the judge must reach. */
@@ -219,33 +201,18 @@ export function loadDreamCheckItems(
 
 /** The item as a Dream source, written the way the real eval writes one. */
 export function dreamSourceOf(item: DreamCheckItem): DreamSource {
-  const { written } = item;
   return {
     sourceId: item.id,
     sourceKind: "entry",
     sourceText: entrySourceText(item.source),
-    written: [
-      ...(written.summary === undefined
-        ? []
-        : [{ itemKind: "summary" as const, text: written.summary }]),
-      ...written.profile.map((sentence) => ({
-        itemKind: "profile" as const,
-        text: sentence,
-      })),
-      ...written.facts.map((fact) => ({
-        itemKind: "fact" as const,
-        text: factWrittenText(fact.subject, fact.fact),
-      })),
-      ...written.events.map((event) => ({
-        itemKind: "event" as const,
-        text: eventWrittenText(event.date ?? "", event.event),
-      })),
-    ],
+    written: [{ itemKind: "summary", text: item.written.summary }],
   };
 }
 
 /** A fact sheet with only what the item says is true. */
-export function formatCheckContext(item: DreamCheckItem): string {
+export function formatCheckContext(
+  item: Pick<DreamCheckItem, "truth">
+): string {
   const truth =
     item.truth.length === 0
       ? ["- (nothing listed)"]

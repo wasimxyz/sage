@@ -153,6 +153,7 @@ const emptyText: Record<FailureTab, string> = {
   all: "No check failed here.",
   "hard-counted": "No hard or counted check failed here.",
   items: "No item matches these filters.",
+  memory: "No memory check failed here.",
   search: "No search check failed here.",
   slips: "No slip here.",
 };

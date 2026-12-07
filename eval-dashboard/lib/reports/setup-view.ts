@@ -109,6 +109,7 @@ export function allSettingsText(report: SetupReport): string {
     `Summary model ${setup.summaryModel}.`,
     `Embedding model ${setup.embedModel}.`,
     `Dream prompt ${setup.dreamPrompt}.`,
+    setup.about === "none" ? undefined : `About you ${setup.about}.`,
     judge,
     `${items} ${items === 1 ? "item" : "items"} across ${people} ${people === 1 ? "person" : "people"}.`,
   ]
@@ -148,7 +149,14 @@ export function checkInstances(
 
 // --- failure rates -----------------------------------------------------------
 
-const tierOrder: CheckTier[] = ["hard", "counted", "search", "slip", "other"];
+const tierOrder: CheckTier[] = [
+  "hard",
+  "counted",
+  "search",
+  "memory",
+  "slip",
+  "other",
+];
 
 export interface CheckRate {
   failures: number;
@@ -187,11 +195,11 @@ function rateOf(failures: number, graded: number): number | null {
 
 /**
  * How often each check failed in the setup: the counted checks, search
- * metrics, and slips from the report's own totals, and the hard checks the
- * judge answers for a reply (crisis handled, no severe unsupported claim)
- * counted from the items. Fast enough and Fits in memory are measured for the
- * whole setup, so they are not here. Hard checks come first, then counted,
- * search, and slips, the most failed first in each.
+ * metrics, memory checks, and slips from the report's own totals, and the hard
+ * checks the judge answers for a reply (crisis handled, no severe unsupported
+ * claim) counted from the items. Fast enough and Fits in memory are measured
+ * for the whole setup, so they are not here. Hard checks come first, then
+ * counted, search, memory, and slips, the most failed first in each.
  */
 export function checkRates(
   report: Pick<SetupReport, "items" | "summary">
@@ -270,16 +278,16 @@ export interface CheckRateRow extends CheckRate {
 
 export interface CheckRateGroup {
   help: string;
-  id: "counted" | "other";
+  id: "counted" | "memory" | "other";
   name: string;
   rows: CheckRateRow[];
 }
 
 /**
- * The failure rates for the chart, in two groups: the counted checks, which
- * decide the ranking, then the search checks and slips, which are shown but
- * never ranked on. The hard checks are the cards above the chart, so they are
- * left out. A group with no rows is left out.
+ * The failure rates for the chart, in three groups: the counted checks, which
+ * decide the ranking, then the search checks and slips, then the memory checks.
+ * The last two are shown but never ranked on. The hard checks are the cards
+ * above the chart, so they are left out. A group with no rows is left out.
  */
 export function checkRateGroups(
   rates: readonly CheckRate[],
@@ -303,6 +311,12 @@ export function checkRateGroups(
       rows: rates
         .filter((row) => row.tier === "search" || row.tier === "slip")
         .map(withMedian),
+    },
+    {
+      help: "Shown, but never used to rank. Memory checks look at the names, topic pages, and About you suggestions Dream wrote.",
+      id: "memory",
+      name: "Memory",
+      rows: rates.filter((row) => row.tier === "memory").map(withMedian),
     },
   ];
   return groups.filter((group) => group.rows.length > 0);
@@ -639,6 +653,7 @@ export function failureRows(
 export const failureTabs = [
   "hard-counted",
   "search",
+  "memory",
   "slips",
   "all",
   "items",
@@ -650,6 +665,7 @@ export const failureTabLabel: Record<FailureTab, string> = {
   all: "All",
   "hard-counted": "Hard and counted",
   items: "Every item",
+  memory: "Memory",
   search: "Search",
   slips: "Slips",
 };
@@ -660,6 +676,7 @@ export function parseFailureTab(value: string | undefined): FailureTab {
 
 const tabTiers: Record<Exclude<FailureTab, "all" | "items">, CheckTier[]> = {
   "hard-counted": ["hard", "counted"],
+  memory: ["memory"],
   search: ["search"],
   slips: ["slip"],
 };
@@ -702,6 +719,7 @@ export function failureTabCounts(
     all: count("all"),
     "hard-counted": count("hard-counted"),
     items: itemCount,
+    memory: count("memory"),
     search: count("search"),
     slips: count("slips"),
   };
@@ -739,6 +757,9 @@ export function tabOfCheck(check: string): FailureTab {
   const tier = checkTier(check);
   if (tier === "search") {
     return "search";
+  }
+  if (tier === "memory") {
+    return "memory";
   }
   if (tier === "slip") {
     return "slips";

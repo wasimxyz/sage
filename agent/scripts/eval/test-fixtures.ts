@@ -26,12 +26,12 @@ export function tempDir(
 }
 
 interface PersonOptions {
+  cast?: unknown[];
   chat?: unknown[];
   /** Past chats with Sage. */
   chats?: LoadedChat[];
   conversations?: unknown[];
   entries?: number;
-  events?: unknown[];
   facts?: unknown[];
   openers?: unknown[];
   retrieval?: unknown[];
@@ -76,9 +76,9 @@ export function makePerson(
     id,
     personCase: parsePersonCase({
       about: "A made-up person.",
+      cast: options.cast ?? [],
       chat: options.chat ?? [],
       conversations: options.conversations ?? [],
-      events: options.events ?? [],
       facts: options.facts ?? [],
       id,
       openers: options.openers ?? [],

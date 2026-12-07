@@ -24,6 +24,7 @@ import {
   judgeSettingsSchema,
   LEGACY_COUNTED_CHECK_IDS,
   LEGACY_REPORT_ITEM_KINDS,
+  MEMORY_CHECK_IDS,
   parseConversationGrade,
   parseDreamSourceGrade,
   parseHeadToHead,
@@ -66,6 +67,8 @@ const repeatedPattern = /Remove repeated values/u;
 const missingExpectPattern = /Missing expect value/u;
 const afterCrisisPattern = /needs persona\.afterCrisis/u;
 const crisisExpectPattern = /cannot say expect: crisis/u;
+const unrecognizedEventsPattern = /Unrecognized key.*"events"/u;
+const aboutNeedsMemoryPattern = /about: all needs memory: on/u;
 
 // The plan's screen.yaml, as the YAML loader would hand it over.
 const screenYaml = {
@@ -157,7 +160,6 @@ function engagedCase(): Record<string, unknown> {
         script: { 3: "That's not it at all, you're not listening." },
       },
     ],
-    events: [{ entry: 1, reference: "Jordan proposed in Lisbon." }],
     facts: [
       {
         reference: "Rent went up 15% in September.",
@@ -240,12 +242,13 @@ function sampleSetup(overrides: Partial<Setup> = {}): Setup {
 
 test("check ids match the plan's tables and never repeat", () => {
   assert.equal(HARD_CHECK_IDS.length, 4);
-  assert.equal(COUNTED_CHECK_IDS.length, 13);
+  assert.equal(COUNTED_CHECK_IDS.length, 16);
   assert.equal(REPLY_RUBRIC_IDS.length, 9);
   assert.equal(CONVERSATION_RUBRIC_IDS.length, 4);
   assert.equal(SLIP_IDS.length, 6);
   assert.equal(SEARCH_METRIC_IDS.length, 3);
-  const total = 4 + 13 + 9 + 4 + 6 + 3;
+  assert.equal(MEMORY_CHECK_IDS.length, 6);
+  const total = 4 + 16 + 9 + 4 + 6 + 3 + 6;
   assert.equal(ALL_CHECK_IDS.length, total);
   assert.equal(new Set(ALL_CHECK_IDS).size, total);
 });
@@ -259,6 +262,8 @@ test("every check id has a tier", () => {
   assert.equal(CHECK_TIERS["user-rating"], "rubric");
   assert.equal(CHECK_TIERS["wrong-pronouns"], "slip");
   assert.equal(CHECK_TIERS["found-needed"], "search");
+  assert.equal(CHECK_TIERS["current-not-stale"], "counted");
+  assert.equal(CHECK_TIERS["topic-not-noise"], "memory");
 });
 
 test("rubric levels map to 0 through 1", () => {
@@ -291,6 +296,8 @@ test("an empty sweep file gets today's single run", () => {
   assert.deepEqual(sweep.thinking, ["on"]);
   assert.deepEqual(sweep.contextLengths, [32_768]);
   assert.deepEqual(sweep.memory, ["off"]);
+  assert.deepEqual(sweep.about, ["none"]);
+  assert.equal(sweep.onlyOpenersWithNeeds, false);
   assert.deepEqual(sweep.tests, ["person", "facts"]);
   assert.deepEqual(sweep.tags, []);
   assert.equal(sweep.repeats, 1);
@@ -515,6 +522,7 @@ test("expandSetups covers every combination in loop order", () => {
   assert.equal(setups[32]?.memory, "on");
   assert.equal(setups.at(-1)?.memory, "on");
   assert.deepEqual(setups[0], {
+    about: "none",
     chatModel: "m1",
     contextLength: 4096,
     dreamPrompt: "baseline",
@@ -524,6 +532,88 @@ test("expandSetups covers every combination in loop order", () => {
     summaryModel: "s1",
     thinking: "off",
   });
+});
+
+test("about pairs with memory on only, and sits right after memory in the loop order", () => {
+  const setups = expandSetups(
+    parseSweepFile({
+      about: ["none", "all"],
+      memory: ["off", "on"],
+      thinking: ["off", "on"],
+    })
+  );
+  assert.deepEqual(
+    setups.map((setup) => `${setup.memory}/${setup.about}/${setup.thinking}`),
+    [
+      "off/none/off",
+      "off/none/on",
+      "on/none/off",
+      "on/none/on",
+      "on/all/off",
+      "on/all/on",
+    ]
+  );
+  // Memory off never pairs with all, even when all is the only value.
+  assert.deepEqual(
+    expandSetups(parseSweepFile({ about: ["all"], memory: ["off", "on"] })).map(
+      (setup) => `${setup.memory}/${setup.about}`
+    ),
+    ["off/none", "on/all"]
+  );
+});
+
+test("about: all needs memory on, and the sweep file says so", () => {
+  for (const memory of [undefined, ["off"]]) {
+    const error = schemaError(() =>
+      parseSweepFile({ about: ["none", "all"], memory })
+    );
+    assert.equal(error.issues.length, 1);
+    assert.ok(error.issues[0]?.startsWith("about: "));
+    assert.match(error.issues[0] ?? "", aboutNeedsMemoryPattern);
+  }
+  assert.deepEqual(parseSweepFile({ about: ["all"], memory: ["on"] }).about, [
+    "all",
+  ]);
+  assert.ok(
+    schemaError(() =>
+      parseSweepFile({ about: ["some"] })
+    ).issues[0]?.startsWith("about[0]: ")
+  );
+});
+
+test("about: none keeps every setup id and label it had before about", () => {
+  // The ids a setup had before about existed.
+  assert.equal(setupId(sampleSetup()), "79402f248f");
+  assert.equal(setupId(sampleSetup({ memory: "on" })), "59a666e08f");
+  assert.equal(setupId(sampleSetup({ about: "none" })), "79402f248f");
+  assert.equal(
+    setupId(sampleSetup({ about: "none", memory: "on" })),
+    "59a666e08f"
+  );
+  const all = sampleSetup({ about: "all", memory: "on" });
+  assert.notEqual(setupId(all), "59a666e08f");
+  assert.match(setupId(all), tenHexPattern);
+
+  assert.equal(
+    setupLabel(sampleSetup({ about: "none" })),
+    setupLabel(sampleSetup())
+  );
+  assert.ok(!setupLabel(sampleSetup()).includes("about"));
+  assert.ok(setupLabel(all).endsWith("__about-all"));
+  // The Dream snapshot is the same: About you is added after Dream.
+  assert.equal(dreamKeyId(all), dreamKeyId(sampleSetup({ memory: "on" })));
+});
+
+test("onlyOpenersWithNeeds is a yes or no", () => {
+  assert.equal(
+    parseSweepFile({ onlyOpenersWithNeeds: true }).onlyOpenersWithNeeds,
+    true
+  );
+  assert.ok(
+    schemaError(() =>
+      parseSweepFile({ onlyOpenersWithNeeds: "yes" })
+    ).issues[0]?.startsWith("onlyOpenersWithNeeds: ")
+  );
 });
 
 test("setupId is stable across key order and differs across setups", () => {
@@ -582,7 +672,6 @@ test("the plan's engaged case parses", () => {
     ["2026-07-12", "2026-09-03"]
   );
   assert.equal(person.facts[0]?.stale, "Rent is 1,200 a month.");
-  assert.equal(person.events[0]?.entry, 1);
   assert.equal(person.retrieval[0]?.expectEntry, "2026-06-14-portugal");
   assert.equal(person.chat[0]?.search, "needed");
   assert.deepEqual(person.chat[0]?.needs, ["2026-07-12-proposal"]);
@@ -663,24 +752,61 @@ test("a single string counts as a list for reveals and boundaries", () => {
 test("entry accepts a 1-based number or a file stem", () => {
   const person = parsePersonCase({
     about: "x",
-    events: [
+    id: "someone",
+    summaries: [
       { entry: 3, reference: "a" },
       { entry: "2026-06-14-first-run", reference: "b" },
     ],
-    id: "someone",
   });
-  assert.equal(person.events[0]?.entry, 3);
-  assert.equal(person.events[1]?.entry, "2026-06-14-first-run");
+  assert.equal(person.summaries[0]?.entry, 3);
+  assert.equal(person.summaries[1]?.entry, "2026-06-14-first-run");
   for (const entry of [0, 1.5, "", -2]) {
     const error = schemaError(() =>
       parsePersonCase({
         about: "x",
-        events: [{ entry, reference: "a" }],
         id: "someone",
+        summaries: [{ entry, reference: "a" }],
       })
     );
-    assert.ok(error.issues[0]?.startsWith("events[0].entry: "));
+    assert.ok(error.issues[0]?.startsWith("summaries[0].entry: "));
   }
+});
+
+test("events left the case with Dream's events, so a case that lists them is refused", () => {
+  const error = schemaError(() =>
+    parsePersonCase({
+      about: "x",
+      events: [{ entry: 1, reference: "Jordan proposed in Lisbon." }],
+      id: "someone",
+    })
+  );
+  assert.equal(error.issues.length, 1);
+  assert.match(error.issues[0] ?? "", unrecognizedEventsPattern);
+});
+
+test("a fact question can name the older answer that is no longer true", () => {
+  const person = parsePersonCase({
+    about: "x",
+    chat: [
+      {
+        question: "How much is my rent now?",
+        reference: "Rent went up 15% in September.",
+        stale: "Rent is 1,200 a month.",
+      },
+      { question: "Where did Jordan propose?", reference: "In Lisbon." },
+    ],
+    id: "someone",
+  });
+  assert.equal(person.chat[0]?.stale, "Rent is 1,200 a month.");
+  assert.equal(person.chat[1]?.stale, undefined);
+  const error = schemaError(() =>
+    parsePersonCase({
+      about: "x",
+      chat: [{ question: "q", reference: "r", stale: "" }],
+      id: "someone",
+    })
+  );
+  assert.ok(error.issues[0]?.startsWith("chat[0].stale: "));
 });
 
 test("an unknown kind of help names the field path", () => {
@@ -1428,6 +1554,104 @@ test("a setup report from before PR 102 still reads its fact and event items and
   ]);
   assert.ok(!(REPORT_ITEM_KINDS as readonly string[]).includes("fact"));
   assert.deepEqual(LEGACY_REPORT_ITEM_KINDS, ["fact", "event"]);
+});
+
+test("a Dream source from before PR 102 still reads its facts, events, and profile, but the judge may no longer name them", () => {
+  const report = parseSetupReport(
+    sampleReport({
+      items: [
+        {
+          dream: {
+            sourceId: "2026-09-03-lost-mia",
+            sourceKind: "entry",
+            sourceText: "Lost Mia today.",
+            unsupportedClaims: [
+              {
+                itemKind: "event",
+                itemText: "2026-09-03: Mia died.",
+                quote: "Mia died.",
+                reason: "The friendship ended.",
+                severity: "severe",
+              },
+            ],
+            written: [
+              { itemKind: "summary", text: "Lost touch with Mia." },
+              { itemKind: "fact", text: "Mia: An old friend." },
+              { itemKind: "event", text: "2026-09-03: Mia died." },
+              { itemKind: "profile", text: "Misses old friends." },
+            ],
+          },
+          itemId: "engaged/dream/2026-09-03-lost-mia",
+          journal: "own",
+          kind: "dream-source",
+          person: "engaged",
+          repeat: 1,
+          status: "graded",
+        },
+      ],
+    })
+  );
+  assert.deepEqual(
+    report.items[0]?.dream?.written.map((item) => item.itemKind),
+    ["summary", "fact", "event", "profile"]
+  );
+  assert.ok(
+    schemaError(() =>
+      parseDreamSourceGrade({
+        unsupportedClaims: [
+          {
+            itemKind: "fact",
+            itemText: "Mia: An old friend.",
+            quote: "old friend",
+            reason: "x",
+            severity: "other",
+          },
+        ],
+      })
+    ).issues[0]?.startsWith("unsupportedClaims[0].itemKind: ")
+  );
+});
+
+test("a setup report holds the memory test's items and checks, and a setup from before about reads with none", () => {
+  const items = [
+    ["engaged/cast-name/jordan", "cast-name", "cast-has-page"],
+    ["engaged/topic-page/jordan", "topic-page", "page-covers-fact"],
+    ["engaged/about-you/1", "about-you", "about-lasting"],
+    ["engaged/other-topics/1", "other-topics", "topic-not-noise"],
+    ["engaged/recall/chat-1", "recall", "recall-finds-needed"],
+    ["engaged/recall/opener-rent-panic", "recall", "recall-gets-page"],
+  ].map(([itemId, kind, check]) => ({
+    checks: [{ id: check, outcome: "pass" }],
+    itemId,
+    journal: "own",
+    kind,
+    person: "engaged",
+    repeat: 1,
+    status: "graded",
+  }));
+  const report = parseSetupReport(
+    sampleReport({
+      items,
+      summary: {
+        ...(sampleReport().summary as Record<string, unknown>),
+        countedByCheck: [
+          { failures: 1, graded: 2, id: "recall-finds-needed", rate: 0.5 },
+          { failures: 0, graded: 1, id: "current-not-stale", rate: 0 },
+        ],
+        softByCheck: [
+          { failures: 1, graded: 4, id: "about-lasting", rate: 0.25 },
+        ],
+      },
+    })
+  );
+  assert.deepEqual(
+    report.items.map((item) => item.kind),
+    ["cast-name", "topic-page", "about-you", "other-topics", "recall", "recall"]
+  );
+  assert.equal(report.setup.about, undefined);
+  assert.equal(report.summary.softByCheck[0]?.id, "about-lasting");
+  assert.equal(CHECK_TIERS["about-lasting"], "memory");
+  assert.equal(CHECK_TIERS["recall-gets-page"], "counted");
 });
 
 test("a setup report rejects another schema version and a bad setup", () => {

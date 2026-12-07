@@ -75,7 +75,11 @@ export interface DreamRows {
   entrySummaries: { entryId: number; summary: string }[];
 }
 
-function plain(value: unknown, what: string): string {
+/**
+ * The text of a column, or "" when it holds none. Throws on encrypted text:
+ * an eval run must use a throwaway journal with encryption off.
+ */
+export function plain(value: unknown, what: string): string {
   const text = typeof value === "string" ? value : "";
   if (text.startsWith(ENCRYPTED_PREFIX)) {
     throw new Error(
@@ -293,19 +297,6 @@ const KIND_ORDER: readonly DreamItemKind[] = [
 
 function byKind(a: DreamWritten, b: DreamWritten): number {
   return KIND_ORDER.indexOf(a.itemKind) - KIND_ORDER.indexOf(b.itemKind);
-}
-
-/**
- * A fact as the judge reads it: `Subject: sentence`. Dream wrote facts before
- * topics, and a judge-check item can still hold one.
- */
-export function factWrittenText(subject: string, fact: string): string {
-  return `${subject}: ${fact}`;
-}
-
-/** An event as the judge reads it: `date: sentence`, or the sentence alone with no date. */
-export function eventWrittenText(occurredAt: string, event: string): string {
-  return occurredAt.length > 0 ? `${occurredAt}: ${event}` : event;
 }
 
 const entryKey = (journalId: number): string => `entry:${journalId}`;

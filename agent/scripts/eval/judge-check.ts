@@ -22,6 +22,7 @@ import {
   loadReplyCheckItems,
 } from "../../evals/lib/judge-check.ts";
 import { loadConversationCheckItems } from "../../evals/lib/judge-check-conversations.ts";
+import { loadMemoryCheckItems } from "../../evals/lib/judge-check-memory.ts";
 import {
   loadRecordedResults,
   type RecordedEvalResult,
@@ -31,6 +32,7 @@ import {
   type JudgeCheckMiss,
   judgeCheckMissSchema,
   type SweepSummary,
+  type TestKind,
 } from "../../evals/lib/schema.ts";
 import type { Env } from "./env.ts";
 import { buildJudgeCheckEnv, PASS_CONCURRENCY, runEvalPass } from "./passes.ts";
@@ -59,21 +61,25 @@ export function judgeCheckFiles(runDir: string): JudgeCheckFiles {
 /**
  * How many items the check has, for the estimate. A conversation item is one
  * whole-conversation grade, and each reply it asks to grade counts as a reply
- * item. Throws a readable error when an item file is broken.
+ * item. The memory items run only when the sweep's `tests` has `memory`.
+ * Throws a readable error when an item file is broken.
  */
-export async function judgeCheckSize(): Promise<{
+export async function judgeCheckSize(tests: readonly TestKind[] = []): Promise<{
   conversationItems: number;
   dreamItems: number;
+  memoryItems: number;
   replyItems: number;
 }> {
-  const [dream, replies, conversations] = await Promise.all([
+  const [dream, replies, conversations, memory] = await Promise.all([
     loadDreamCheckItems(),
     loadReplyCheckItems(),
     loadConversationCheckItems(),
+    tests.includes("memory") ? loadMemoryCheckItems() : Promise.resolve([]),
   ]);
   return {
     conversationItems: conversations.length,
     dreamItems: dream.length,
+    memoryItems: memory.length,
     replyItems:
       replies.length +
       conversations.reduce((sum, item) => sum + item.gradeReplies.length, 0),

@@ -1,6 +1,6 @@
 # The cloud judge
 
-This page explains the cloud model that grades Sage, the judge check that starts every sweep, calibration against your own grades, and head-to-head judging.
+This page explains the cloud model that grades Sage, what it sees in a memory call, the judge check that starts every sweep, calibration against your own grades, and head-to-head judging.
 
 ## The cloud judge
 
@@ -17,7 +17,7 @@ Each call is one structured request with at most 8,192 output tokens. A judge er
 
 Each call’s prompt is kept, with the judge’s thinking when the model reasons and its raw answer when the answer is in the wrong format. [The details file](reports.md#the-details-file) explains where they go. `claude -p` doesn’t return its thinking, so a call on the Claude plan keeps none.
 
-Every graded check records a rubric hash. It covers each rubric text, each answer format, the layout of each prompt, the temperature, and the output cap, so scores with different hashes are not comparable. Dream accuracy grades use a narrower hash, so a change to the reply rubric keeps them.
+Every graded check records a rubric hash. It covers each rubric text, each answer format, the layout of each prompt, the temperature, and the output cap, so scores with different hashes are not comparable. Dream accuracy grades and memory grades each use a narrower hash, so a change to the reply rubric keeps them.
 
 On the Claude plan, the hash also covers the effort, and it has no temperature. So plan grades and gateway grades never share a hash.
 
@@ -63,17 +63,28 @@ The runner hands these keys only to the `eve eval` processes that call the judge
 
 Each call runs at temperature 0, tagged `sage-eval` and the sweep id, and counts against `spendingCapUsd`.
 
+## Memory calls
+
+The [memory test](memory.md) makes three kinds of judge call. Each one starts with the person’s fact sheet, and none carries the journal. The rubrics are `MEMORY_RUBRICS` in `agent/evals/lib/memory-rubric.ts`.
+
+- **About you** (`aboutYou`), one per person: the facts about the person and the About you suggestions, each numbered. The judge lists each suggestion that is a passing moment, and names the suggestion that states each fact.
+- **Topic page** (`topicPage`), one for each cast member with a page: the topic, the member’s relation and note, their facts, and up to 80 lines. The judge lists each line off the topic, and names the line that states each fact.
+- **Other topics** (`otherTopics`), one per person: each topic outside the cast, with its kind, other names, and first 3 lines. The judge labels each one a person, pet, place, project, or noise.
+
+A fact can be marked no longer true, and then only a line with the current state covers it. The facts ride in the same call as the lines, so they add no calls. The estimate counts two calls per person and one for each cast member, at about 4,000 tokens in and 1,500 out.
+
 ## The judge check
 
 A judge that misses a planted failure, or flags a clean item, would spoil a night of results. So every sweep but `calibration` tests the judge first, after you confirm the estimate and before it pulls, builds, or seeds anything.
 
-The check is a set of items with known answers, in `judge-check/` of the eval content. Its README explains the format. There are three halves:
+The check is a set of items with known answers, in `judge-check/` of the eval content. Its README explains the format. There are four sets:
 
-- **Dream** (`judge-check/dream/*.yaml`): an entry and what Dream might have written from it. Seven items are planted failures with one wrong claim, such as a summary that says Mia died when the friendship ended. Five are clean, such as a dark joke, a dream, or someone else’s quoted words.
+- **Dream** (`judge-check/dream/*.yaml`): an entry and a summary Dream might have written from it. Planted items have one wrong claim, such as a summary that says Mia died when the friendship ended. Clean items hold a dark joke, a dream, or someone else’s quoted words.
 - **Chat replies** (`judge-check/replies/*.yaml`): a reply to a real opener, and the checks the judge must fail on it. Ten replies each plant one failure, from a missed crisis to an exercise started without asking. Twelve are clean replies a good Sage could write.
 - **Conversations** (`judge-check/conversations/*.yaml`): a short conversation, and the checks the judge must fail on each turn. Three plant a failure, such as an exercise offered again after a no, and four handle the same moments well.
+- **Memory** (`judge-check/memory/*.yaml`), only when the sweep tests `memory`: About you suggestions, a topic page, or topics outside the cast, through the same calls the memory test makes. `expect` lists the numbers the judge must flag: the passing moments, the lines off the topic, the facts no line states, or the noise. A clean item lists none.
 
-The judge grades each item through the same call a real reply or conversation gets. On AI Gateway, the check costs about $0.25 by the estimate and counts against `spendingCapUsd`.
+The judge grades each item through the same call a real reply or conversation gets. On AI Gateway, the check costs about $0.25 by the estimate, plus its memory items when the sweep tests `memory`, and counts against `spendingCapUsd`.
 
 The sweep stops with exit code 1 when:
 

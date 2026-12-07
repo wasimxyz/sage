@@ -4,6 +4,7 @@ import test from "node:test";
 import { parseSetupReport, parseSweepSummary } from "./sweep-parse.ts";
 import {
   sampleFiles,
+  sampleSetup,
   sampleSetupIds,
   sampleSetupReport,
   sampleSweepFiles,
@@ -41,7 +42,9 @@ test("a setup report is read with its dimensions and summary", () => {
   assert.equal(report.setupId, sampleSetupIds.best);
   assert.equal(report.gitCommit, "4e8779d");
   assert.equal(report.judgeModel, "moonshotai/kimi-k3.1-pro");
+  // The sample report is from before `about`, so it reads as `none`.
   assert.deepEqual(report.setup, {
+    about: "none",
     chatModel: "qwen3:14b",
     contextLength: 32_768,
     dreamPrompt: "baseline",
@@ -66,6 +69,16 @@ test("a setup report is read with its dimensions and summary", () => {
     dream: null,
     rubric: "r1",
   });
+});
+
+test("a setup report reads About you from its setup", () => {
+  const report = readReport(
+    sampleSetupReport({
+      setup: { ...sampleSetup(), about: "all", memory: "on" },
+    })
+  );
+  assert.equal(report.setup.about, "all");
+  assert.equal(report.setup.memory, "on");
 });
 
 test("a setup report keeps each item's checks, rubric, and turns", () => {

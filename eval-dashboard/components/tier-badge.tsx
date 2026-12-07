@@ -5,13 +5,14 @@ import { cn } from "@/lib/utils";
 const tierClass: Record<CheckTier, string> = {
   counted: "bg-tier-counted-soft text-tier-counted",
   hard: "bg-tier-hard-soft text-tier-hard",
+  memory: "bg-tier-search-soft text-tier-search",
   other: "bg-tier-slip-soft text-tier-slip",
   rubric: "bg-tier-slip-soft text-tier-slip",
   search: "bg-tier-search-soft text-tier-search",
   slip: "bg-tier-slip-soft text-tier-slip",
 };
 
-/** The tier of a check as a small badge: Hard, Counted, Search, or Slip. */
+/** The tier of a check as a small badge: Hard, Counted, Search, Memory, or Slip. */
 export function TierBadge({
   className,
   tier,

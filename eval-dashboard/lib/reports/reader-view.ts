@@ -576,9 +576,9 @@ export function exchangeNotes(
 
 // --- cards -------------------------------------------------------------------
 
-/** Which border a card gets: red for a hard, counted, or unknown check, blue for a search check, plain for a slip. */
+/** Which border a card gets: red for a hard, counted, or unknown check, blue for a search or memory check, plain for a slip. */
 export function cardTone(tier: CheckTier): "fail" | "search" | "slip" {
-  if (tier === "search") {
+  if (tier === "search" || tier === "memory") {
     return "search";
   }
   return tier === "slip" ? "slip" : "fail";

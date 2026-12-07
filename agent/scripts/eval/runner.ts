@@ -399,6 +399,7 @@ async function planSweep(
   const selected = selectPeople(everyone, sweep.tags, {
     conversations: sweep.tests.includes("conversations"),
     excludeTags: sweep.excludeTags,
+    onlyOpenersWithNeeds: sweep.onlyOpenersWithNeeds,
     openers: sweep.tests.includes("openers"),
   });
   if (selected.length === 0) {
@@ -574,7 +575,7 @@ async function printEstimate(
   const estimate = estimateRun({
     dreamMisses: await dreamMissesFor(plan, planned.peopleById, digests),
     history: loadTimingHistory(join(agentDir, "evals", "reports")),
-    judgeCheck: await judgeCheckSize(),
+    judgeCheck: await judgeCheckSize(sweep.tests),
     plan,
     prices: {
       judge: book.prices[ids.judge] ?? DEFAULT_PRICE,

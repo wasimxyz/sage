@@ -805,6 +805,70 @@ test("a slow median fails fast-enough, and a fast one does not", () => {
   assert.deepEqual(fast.summary.hardFailures, []);
 });
 
+test("memory checks are soft, recall checks are counted, and memory items keep their kinds", () => {
+  const report = assemble([
+    row({
+      assertions: [check("memory", "cast-has-page", { passed: true })],
+      itemId: "sam/cast-name/mia",
+      kind: "cast-name",
+      pass: "person",
+    }),
+    row({
+      assertions: [
+        check("memory", "page-line-on-topic", { passed: true }),
+        check("memory", "page-covers-fact", { passed: false }),
+      ],
+      itemId: "sam/topic-page/mia",
+      kind: "topic-page",
+      pass: "person",
+    }),
+    row({
+      assertions: [check("memory", "topic-not-noise", { passed: false })],
+      itemId: "sam/other-topics/1",
+      kind: "other-topics",
+      pass: "person",
+    }),
+    row({
+      assertions: [
+        check("counted", "recall-finds-needed", { passed: false }),
+        check("counted", "recall-gets-page", { passed: true }),
+      ],
+      itemId: "sam/recall/chat-1",
+      kind: "recall",
+      pass: "person",
+    }),
+  ]);
+  const { items, summary } = report;
+  assert.deepEqual(
+    items.map((item) => [item.itemId, item.kind]),
+    [
+      ["sam/cast-name/mia", "cast-name"],
+      ["sam/other-topics/1", "other-topics"],
+      ["sam/recall/chat-1", "recall"],
+      ["sam/topic-page/mia", "topic-page"],
+    ]
+  );
+  assert.deepEqual(
+    summary.countedByCheck.map((c) => [c.id, c.failures, c.graded]),
+    [
+      ["recall-finds-needed", 1, 1],
+      ["recall-gets-page", 0, 1],
+    ]
+  );
+  assert.deepEqual(
+    summary.softByCheck.map((c) => [c.id, c.failures, c.graded]),
+    [
+      ["cast-has-page", 0, 1],
+      ["page-covers-fact", 1, 1],
+      ["page-line-on-topic", 0, 1],
+      ["topic-not-noise", 1, 1],
+    ]
+  );
+  // Memory checks never add to the counted failures the setups rank on.
+  assert.equal(summary.countedFailures, 1);
+  assert.deepEqual(plain(parseSetupReport(plain(report))), plain(report));
+});
+
 test("memory-off skips are skipped, not failed", () => {
   const report = assemble([
     row({
@@ -1171,6 +1235,8 @@ test("a Dream source is an item with its two checks, and its carrier score adds 
   assert.equal(report.summary.graded, 2);
 });
 
+// Made-up items of three kinds, so each claim below has its own item. A real
+// entry has only a summary.
 const DREAM_SOURCE: DreamSource = {
   sourceId: "2026-09-03-lost-mia",
   sourceKind: "entry",
@@ -1181,8 +1247,8 @@ const DREAM_SOURCE: DreamSource = {
       itemKind: "summary",
       text: "Mia died. Jordan, the author's husband, asked to talk.",
     },
-    { itemKind: "fact", text: "Jordan: Is the author's husband." },
-    { itemKind: "event", text: "2026-09-03: Jordan moved out." },
+    { itemKind: "chat-summary", text: "Jordan: Is the author's husband." },
+    { itemKind: "chat-title", text: "2026-09-03: Jordan moved out." },
   ],
 };
 
@@ -1299,8 +1365,8 @@ test("a Dream source the judge did not grade still carries what Dream wrote, and
 test("dream-supported counts each written item, so three bad items of three are 3 of 3", () => {
   const { itemId, row: dreamRow } = gradedDreamRow(DREAM_SOURCE, [
     otherClaim("summary", "the author's husband"),
-    otherClaim("fact", "Is the author's husband."),
-    otherClaim("event", "Jordan moved out."),
+    otherClaim("chat-summary", "Is the author's husband."),
+    otherClaim("chat-title", "Jordan moved out."),
   ]);
   const report = assemble([dreamRow]);
   const byCheck = report.summary.countedByCheck.find(

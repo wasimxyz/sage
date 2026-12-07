@@ -10,7 +10,7 @@ The people, prompts, and sweep files are the eval content, a checkout of the pri
 
 - **Person**: one made-up author, a folder of Markdown entries plus a `case.yaml` answer key. `data/README.md` in the eval content explains the format.
 - **Sweep**: a YAML file in `agent/evals/content/sweeps/` that lists the values to try. The runner runs every combination.
-- **Setup**: one combination: the summary, embedding, and chat models, the Dream and Chat prompts, Thinking, context length, and the memory build.
+- **Setup**: one combination: the summary, embedding, and chat models, the Dream and Chat prompts, Thinking, context length, the memory build, and what About you holds.
 - **Hard check**: one failure fails the setup.
 - **Counted check**: failures are counted, and fewer is better. It never fails a setup by itself.
 - **Soft check**: recorded, and never fails or counts.
@@ -29,6 +29,7 @@ These eval files make up the passes:
 - **Summaries** (`person/summaries.eval.ts`): each entry has a summary, and the judge scores it.
 - **Retrieval** (`person/retrieval.eval.ts`): journal search puts the expected entry first.
 - **Dream accuracy** (`person/dream-accuracy.eval.ts`): nothing Dream wrote says more than its source, as [Grading Dream](dream.md) explains.
+- **Memory** (`person/memory.eval.ts`): with memory on, Dream’s names, topic pages, and About you hold what the answer key says, and recall finds what a question needs, as [Grading memory](memory.md) explains.
 - **Chat facts** (`chat/facts.eval.ts`): Chat answers questions about the journal. With `expectTool: true`, a soft check looks for a search call, and with `expectWhen: true`, for a `search_journal` call that passed `when`.
 - **Openers** (`chat/openers.eval.ts`) and **conversations** (`chat/conversations.eval.ts`): one message, or several turns with a simulated user, as [Grading Chat](chat.md) explains.
 - **Replies** (`grade/replies.eval.ts`) and **conversation grades** (`grade/conversations.eval.ts`): the judge grades every saved reply and conversation.
@@ -46,6 +47,7 @@ Judge scores are tracked data, not merge blockers. Use the hard and counted chec
 - [How a run works](runs.md): the runner’s stages, the throwaway Sage, the Chat servers, the Dream cache, and the memory readings
 - [Grading Chat](chat.md): openers, conversations, the simulated user, and every Chat check
 - [Grading Dream](dream.md): Dream accuracy and comparing Dream prompts
+- [Grading memory](memory.md): Dream’s names, topic pages, and About you, recall, and About you in Chat
 - [The cloud judge](judge.md): the judge, the judge check, calibration, and head-to-head judging
 - [Reading reports](reports.md): the report files, every check, the ranking, and fixing runner failures
 - [Eval suite internals](../../agent/evals/README.md): the runner’s modules, the eval files, and the shared helpers, for changing the suite

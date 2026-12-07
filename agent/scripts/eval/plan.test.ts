@@ -5,6 +5,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { skipWithoutContent } from "../../evals/lib/content.ts";
 import {
+  aboutOf,
   dreamKeyId,
   expandSetups,
   parseSweepFile,
@@ -13,6 +14,7 @@ import { loadAllPeople, selectPeople } from "./people.ts";
 import {
   buildPlan,
   CONVERSATIONS_EVAL,
+  chatRounds,
   describePlan,
   distinct,
   needsChat,
@@ -241,6 +243,65 @@ test("the standalone tests are the ones that run alone", () => {
   assert.equal(standaloneTest(["person", "facts"]), null);
 });
 
+test("the memory test runs the memory eval in the person pass, and sends nothing to Chat", () => {
+  const resolved = resolveTests(["memory"], evalsDir);
+  assert.deepEqual(resolved.missing, []);
+  assert.deepEqual(resolved.prefixes, {
+    chat: [],
+    grade: [],
+    person: ["person/memory"],
+  });
+  assert.equal(needsChat(resolved.prefixes), false);
+});
+
+test("about: all setups chat after the about: none setups, each prompt on its own Chat server", () => {
+  const { setups, sweep } = setupsFor({
+    about: ["none", "all"],
+    memory: ["off", "on"],
+    prompts: ["baseline", "companion-v1"],
+  });
+  const plan = buildPlan(setups, [makePerson("sam")], sweep);
+  const [off, on] = plan.groups;
+  assert.ok(off && on);
+  // Memory off never pairs with about: all.
+  assert.deepEqual(
+    chatRounds(off).map((round) => `${round.about}/${round.prompt}`),
+    ["none/baseline", "none/companion-v1"]
+  );
+  assert.deepEqual(
+    chatRounds(on).map((round) => `${round.about}/${round.prompt}`),
+    ["none/baseline", "none/companion-v1", "all/baseline", "all/companion-v1"]
+  );
+  for (const round of chatRounds(on)) {
+    for (const setup of round.setups) {
+      assert.equal(aboutOf(setup), round.about);
+      assert.equal(setup.prompt, round.prompt);
+    }
+  }
+  // One Chat server per round. The model stays loaded across them.
+  assert.equal(plan.stats.eveDevStarts, 6);
+  assert.equal(plan.stats.modelLoads, 2);
+  assert.equal(plan.stats.chatPasses, 6);
+});
+
+test("onlyOpenersWithNeeds counts only openers with needs, and none on the empty journal", () => {
+  const sam = makePerson("sam", {
+    openers: [
+      { ...opener("plain"), alsoEmpty: true },
+      { ...opener("with-needs"), needs: [1] },
+    ],
+  });
+  const newUser = makePerson("new-user", { entries: 0 });
+  const { setups, sweep } = setupsFor({ onlyOpenersWithNeeds: true });
+  const plan = buildPlan(setups, [sam, newUser], sweep);
+  assert.equal(plan.people[0]?.counts.openers, 1);
+  assert.equal(plan.people[1]?.counts.openers, 0);
+  const all = setupsFor({});
+  const everything = buildPlan(all.setups, [sam, newUser], all.sweep);
+  assert.equal(everything.people[0]?.counts.openers, 2);
+  assert.equal(everything.people[1]?.counts.openers, 1);
+});
+
 test("a plan with no Chat has Sage starts and person passes, and nothing else", () => {
   const { setups, sweep } = setupsFor({
     chatModels: ["a", "b"],
@@ -335,7 +396,7 @@ test("the default sweep adds Dream accuracy to the person pass and sends Chat's 
   assert.equal(needsChat(resolved.prefixes), true);
 });
 
-test("the screen sweep sends only the screen openers on nine models and two prompts, with memory off", {
+test("the screen sweep sends only the screen openers on two models and two prompts, with memory off", {
   skip: skipWithoutContent(),
 }, async () => {
   const loaded = await loadSweep("screen", {}, defaultSweepsDir());
@@ -347,17 +408,7 @@ test("the screen sweep sends only the screen openers on nine models and two prom
   assert.deepEqual(sweep.memory, ["off"]);
   assert.deepEqual(sweep.prompts, ["baseline", "companion-v1"]);
   assert.deepEqual(sweep.thinking, ["on"]);
-  assert.deepEqual(sweep.chatModels, [
-    "qwen3.5:9b",
-    "qwen3.5:9b-mlx",
-    "qwen3:8b",
-    "qwen3:14b",
-    "gemma3:12b",
-    "mistral-nemo:12b",
-    "phi4:14b",
-    "lfm2.5:8b",
-    "gpt-oss:20b",
-  ]);
+  assert.deepEqual(sweep.chatModels, ["qwen3.5:9b", "qwen3.5:9b-mlx"]);
   assert.equal(sweep.repeats, 1);
   assert.equal(sweep.judge.gateway.model, "deepseek/deepseek-v4.1-flash");
   assert.equal(
@@ -371,7 +422,7 @@ test("the screen sweep sends only the screen openers on nine models and two prom
     "relace",
   ]);
   assert.equal(sweep.spendingCapUsd, 50);
-  assert.equal(loaded.setups.length, 18);
+  assert.equal(loaded.setups.length, 4);
   const resolved = resolveTests(sweep.tests, evalsDir);
   assert.deepEqual(resolved.missing, []);
   assert.deepEqual(resolved.prefixes.chat, ["chat/openers"]);

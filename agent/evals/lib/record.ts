@@ -6,8 +6,8 @@
  *   `{ checkId, tier, itemId, person, setupId, repeat, ... }`.
  * - Hard checks gate: one miss fails the eve eval. Counted checks are soft
  *   with a bar of 1, so a miss marks the eval `scored` and never fails it.
- *   Everything else (rubric items, slips, search metrics, plain scores) is
- *   soft with no bar.
+ *   Everything else (rubric items, slips, search metrics, memory checks,
+ *   plain scores) is soft with no bar.
  * - A check the judge could not grade is recorded with `notGraded: true`. It
  *   never gates and never carries a bar, because a judge error is not a
  *   failure.

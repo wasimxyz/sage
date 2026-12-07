@@ -21,6 +21,7 @@ import test from "node:test";
 import { cachedDreamEntry } from "../../evals/lib/cache.ts";
 import { contentRootIn } from "../../evals/lib/content.ts";
 import {
+  aboutOf,
   dreamKeyId,
   expandSetups,
   parseSweepFile,
@@ -1278,4 +1279,153 @@ test("a person pass that was not finished runs again from scratch, and the chat 
     1
   );
   assert.equal(rig.seeded.count, 1, "the Dream cache answered");
+});
+
+// ---------------------------------------------------------------------------
+// About you for `about: all`
+// ---------------------------------------------------------------------------
+
+/** A pin hook that logs to the same file as the fake processes, so the order shows. */
+function pinHook(rig: Rig): NonNullable<RunContext["hooks"]>["pinAboutYou"] {
+  return (input) => {
+    writeFileSync(
+      input.outFile,
+      `${JSON.stringify({ pinned: [7, 8] }, null, 2)}\n`
+    );
+    writeFileSync(
+      rig.calls,
+      `${JSON.stringify({ dbPath: input.dbPath, kind: "pin", outFile: input.outFile })}\n`,
+      { flag: "a" }
+    );
+    return [7, 8];
+  };
+}
+
+test("about: all adds the suggestions after the person pass and the about: none setups, before the first about: all chat", async (t) => {
+  const rig = await makeRig(t, {
+    sweep: {
+      about: ["none", "all"],
+      memory: ["on"],
+      tests: ["person", "facts"],
+    },
+  });
+  rig.ctx.hooks = { ...rig.ctx.hooks, pinAboutYou: pinHook(rig) };
+  await runPersonUnit(rig.ctx, rig.group, "sam");
+  await rig.ctx.pool.drain();
+  assert.deepEqual(rig.ctx.failures, []);
+
+  const setups = expandSetups(rig.ctx.sweep);
+  const none = setups.find((setup) => aboutOf(setup) === "none");
+  const all = setups.find((setup) => aboutOf(setup) === "all");
+  assert.ok(none && all);
+  const order = readCalls(rig.calls)
+    .filter(
+      (call) =>
+        call.kind === "pin" ||
+        (call.kind === "eval" &&
+          (call.pass === "person" || call.pass === "chat") &&
+          !(call.prefixes as string[]).includes("--list"))
+    )
+    .map((call) =>
+      call.kind === "pin" ? "pin" : `${call.pass}:${call.setupId}`
+    );
+  assert.deepEqual(order, [
+    `person:${setupIdOf(none)}`,
+    `chat:${setupIdOf(none)}`,
+    "pin",
+    `chat:${setupIdOf(all)}`,
+  ]);
+
+  const pin = readCalls(rig.calls).find((call) => call.kind === "pin");
+  const sage = readCalls(rig.calls).find((call) => call.kind === "sage");
+  assert.ok(pin && sage);
+  assert.equal(pin.dbPath, join(String(sage.dataDir), "app.db"));
+  const personDir = personPassFiles(
+    rig.runDir,
+    rig.group.dreamKeyId,
+    "sam"
+  ).dir;
+  assert.equal(pin.outFile, join(personDir, "about-pins.json"));
+  assert.deepEqual(
+    JSON.parse(readFileSync(join(personDir, "about-pins.json"), "utf8")),
+    { pinned: [7, 8] }
+  );
+});
+
+test("each Chat round keeps its own eve log, so the about: all server does not write over the about: none one", async (t) => {
+  const rig = await makeRig(t, {
+    sweep: {
+      about: ["none", "all"],
+      memory: ["on"],
+      tests: ["person", "facts"],
+    },
+  });
+  rig.ctx.hooks = { ...rig.ctx.hooks, pinAboutYou: pinHook(rig) };
+  await runPersonUnit(rig.ctx, rig.group, "sam");
+  await rig.ctx.pool.drain();
+  assert.deepEqual(rig.ctx.failures, []);
+
+  const ports = readCalls(rig.calls)
+    .filter((call) => call.kind === "dev")
+    .map((call) => call.port);
+  assert.equal(ports.length, 2, "one Chat server for each round");
+  const personDir = personPassFiles(
+    rig.runDir,
+    rig.group.dreamKeyId,
+    "sam"
+  ).dir;
+  const logs = readdirSync(personDir)
+    .filter((name) => name.startsWith("eve-"))
+    .sort();
+  assert.deepEqual(logs, ["eve-baseline-about-all.log", "eve-baseline.log"]);
+  const texts = logs.map((name) => readFileSync(join(personDir, name), "utf8"));
+  for (const port of ports) {
+    assert.equal(
+      texts.filter((text) => text.includes(`127.0.0.1:${port}/`)).length,
+      1,
+      `the server on port ${port} has its own log`
+    );
+  }
+});
+
+test("a memory-off unit never adds About you suggestions", async (t) => {
+  const rig = await makeRig(t, {
+    sweep: {
+      about: ["none", "all"],
+      memory: ["off", "on"],
+      tests: ["person", "facts"],
+    },
+  });
+  rig.ctx.hooks = { ...rig.ctx.hooks, pinAboutYou: pinHook(rig) };
+  const off = rig.plan.groups.find((group) => group.memory === "off");
+  assert.ok(off);
+  await runPersonUnit(rig.ctx, off, "sam");
+  await rig.ctx.pool.drain();
+  assert.deepEqual(rig.ctx.failures, []);
+  assert.equal(evalCalls(rig, "chat").length, 1);
+  assert.equal(
+    readCalls(rig.calls).filter((call) => call.kind === "pin").length,
+    0
+  );
+});
+
+test("a resumed unit whose about: all setups all finished adds nothing", async (t) => {
+  const rig = await makeRig(t, {
+    sweep: {
+      about: ["none", "all"],
+      memory: ["on"],
+      tests: ["person", "facts"],
+    },
+  });
+  rig.ctx.hooks = { ...rig.ctx.hooks, pinAboutYou: pinHook(rig) };
+  await runPersonUnit(rig.ctx, rig.group, "sam");
+  await rig.ctx.pool.drain();
+  rig.ctx.listCache = new Map();
+  await runPersonUnit(rig.ctx, rig.group, "sam");
+  await rig.ctx.pool.drain();
+  assert.deepEqual(rig.ctx.failures, []);
+  assert.equal(
+    readCalls(rig.calls).filter((call) => call.kind === "pin").length,
+    1
+  );
 });

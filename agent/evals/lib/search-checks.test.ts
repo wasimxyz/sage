@@ -804,7 +804,6 @@ function ownerOf(): LoadedPerson {
       cast: [],
       chat: [],
       conversations: [],
-      events: [],
       facts: [],
       id: "sam",
       openers: [],

@@ -41,6 +41,7 @@ type Obj = Record<string, unknown>;
 class ShapeError extends Error {}
 
 const axisKeys: Record<DimensionKey, string> = {
+  about: "about",
   chatModel: "chatModels",
   contextLength: "contextLengths",
   dreamPrompt: "dreamPrompts",
@@ -141,6 +142,8 @@ function readSetupReport(root: Obj): SetupReport {
 
 function readDimensions(setup: Obj): SetupDimensions {
   return {
+    // Reports from before `about` ran with nothing in About you.
+    about: textOr(setup, "about", "none", "setup"),
     chatModel: requiredText(setup, "chatModel", "setup"),
     contextLength: requiredNumber(setup, "contextLength", "setup"),
     dreamPrompt: requiredText(setup, "dreamPrompt", "setup"),

@@ -36,8 +36,14 @@ export const ESTIMATE_DEFAULTS = {
   gradeTailMinutes: 3,
   // About 20 seconds a call, two at a time. The check runs before any local work.
   judgeCheckSecondsPerItem: 10,
+  // One judge call each for About you and the topics outside the cast, and one
+  // for each cast member's page. A cached grade costs nothing.
+  memorySecondsPerCall: 20,
   modelLoadSeconds: 30,
   personCheckSeconds: 4,
+  // One recall request for each fact question and each opener with needs. Sage
+  // embeds the message and searches, with no model reply.
+  recallSecondsPerMessage: 2,
   replySeconds: { off: 25, on: 60 },
   sageStartSeconds: 20,
   // The simulated user's call for each person message after the opening.
@@ -54,6 +60,8 @@ export const ESTIMATE_TOKENS = {
   },
   dreamSourceJudge: { inputTokens: 5000, outputTokens: 1000 },
   factJudge: { inputTokens: 3000, outputTokens: 400 },
+  // The fact sheet, then a page of lines, the suggestions, or the topics.
+  memoryJudge: { inputTokens: 4000, outputTokens: 1500 },
   replyJudge: {
     cachedInputTokens: 9600,
     inputTokens: 12_000,
@@ -128,13 +136,15 @@ export interface EstimateInput {
   history: TimingHistory;
   /**
    * The items of the judge check, which every sweep runs first. A Dream item
-   * costs one source grade and a reply item one reply grade. Leave it out for
-   * a plan that has no check.
+   * costs one source grade, a reply item one reply grade, and a memory item
+   * one memory grade. Leave it out for a plan that has no check.
    */
   judgeCheck?: {
     /** Whole-conversation grades. Each conversation item's graded replies count as `replyItems`. */
     conversationItems?: number;
     dreamItems: number;
+    /** Only when the sweep tests memory. */
+    memoryItems?: number;
     replyItems: number;
   };
   plan: RunPlan;
@@ -258,6 +268,15 @@ function addPersonPass(
     sums.personSecs +=
       person.counts.entries * ESTIMATE_DEFAULTS.dreamAccuracySecondsPerSource;
   }
+  // Only memory-on setups have memory. A page is graded only when Dream made
+  // one, so counting every cast member runs high.
+  if (wants("memory") && group.memory === "on" && !person.empty) {
+    const calls = 2 + person.counts.castMembers;
+    addCalls(sums, "judge", calls, prices.judge, ESTIMATE_TOKENS.memoryJudge);
+    sums.personSecs +=
+      calls * ESTIMATE_DEFAULTS.memorySecondsPerCall +
+      person.counts.recallMessages * ESTIMATE_DEFAULTS.recallSecondsPerMessage;
+  }
 }
 
 /** Chat replies, the judge's grading of them, and the simulated user, for one setup. */
@@ -320,6 +339,7 @@ export function estimateRun(input: EstimateInput): Estimate {
   const check = {
     conversationItems: 0,
     dreamItems: 0,
+    memoryItems: 0,
     replyItems: 0,
     ...input.judgeCheck,
   };
@@ -344,10 +364,20 @@ export function estimateRun(input: EstimateInput): Estimate {
       check.conversationItems,
       input.prices.judge,
       ESTIMATE_TOKENS.conversationJudge
+    ) +
+    addCalls(
+      sums,
+      "judge",
+      check.memoryItems,
+      input.prices.judge,
+      ESTIMATE_TOKENS.memoryJudge
     );
-  const checkSecs =
-    (check.dreamItems + check.replyItems + check.conversationItems) *
-    defaults.judgeCheckSecondsPerItem;
+  const checkItems =
+    check.dreamItems +
+    check.replyItems +
+    check.conversationItems +
+    check.memoryItems;
+  const checkSecs = checkItems * defaults.judgeCheckSecondsPerItem;
   for (const group of plan.groups) {
     for (const person of plan.people) {
       addPersonPass(sums, input, group, person);
@@ -368,8 +398,6 @@ export function estimateRun(input: EstimateInput): Estimate {
     defaults.gradeTailMinutes * 60;
   const totalSecs =
     fixedSecs + checkSecs + sums.dreamSecs + sums.personSecs + sums.chatSecs;
-  const checkItems =
-    check.dreamItems + check.replyItems + check.conversationItems;
   const lines = [
     ...(checkItems === 0
       ? []

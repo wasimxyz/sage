@@ -255,6 +255,25 @@ test("the labels show the thinking trap, the way of talking, and the search expe
   assert.ok(full.includes("- Searching the journal: needed"));
 });
 
+test("a fact question with a stale answer shows it as out of date", () => {
+  const plain = replyGradeCall(inputOf()).item;
+  assert.equal(plain.includes("Out of date"), false);
+  const { item } = replyGradeCall(
+    inputOf({
+      item: itemOf({
+        expect: "question",
+        fits: [],
+        kind: "chat",
+        reference: "The author lives in Lisbon.",
+        stale: "The author lives in Porto.",
+      }),
+    })
+  );
+  assert.ok(
+    item.includes("- Out of date (no longer true): The author lives in Porto.")
+  );
+});
+
 test("an item with no fits or avoid says none are listed", () => {
   const { item } = replyGradeCall(
     inputOf({ item: itemOf({ avoid: [], fits: [] }) })

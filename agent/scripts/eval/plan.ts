@@ -1,16 +1,20 @@
 // The list of work, in the order the runner does it.
 //
 //   memory -> (summary model, embed model, Dream prompt) -> person
-//     -> Chat prompt -> chat model -> context length -> thinking
+//     -> About you -> Chat prompt -> chat model -> context length -> thinking
 //
 // The outer loops restart Sage (and its Ollama), because each Sage holds one
 // person's journal. The inner loops change only what the Chat agent asks for,
-// so a model stays loaded while the settings around it change.
+// so a model stays loaded while the settings around it change. Setups with
+// `about: none` run first. Then every About you suggestion is added, and the
+// `about: all` setups run.
 
 import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import {
+  type About,
+  aboutOf,
   dreamKeyId,
   type Memory,
   type Setup,
@@ -54,6 +58,7 @@ export const TEST_EVALS: Readonly<
   "dream-accuracy": { person: [DREAM_ACCURACY_EVAL] },
   facts: { chat: ["chat/facts"], grade: ["grade/replies"] },
   "head-to-head": { grade: ["grade/head-to-head"] },
+  memory: { person: ["person/memory"] },
   openers: { chat: ["chat/openers"], grade: ["grade/replies"] },
   person: {
     person: ["person/summaries", "person/retrieval"],
@@ -127,6 +132,16 @@ export interface PlanPrompt {
   setups: Setup[];
 }
 
+/** One Chat server's setups: one prompt, with About you as it is for them. */
+export interface ChatRound {
+  about: About;
+  prompt: string;
+  setups: Setup[];
+}
+
+/** The order About you rounds run in. `all` adds to About you, so it goes last. */
+const ABOUT_ORDER: readonly About[] = ["none", "all"];
+
 /** Setups that share one Dream snapshot per person. */
 export interface PlanGroup {
   dreamKeyId: string;
@@ -197,6 +212,24 @@ function groupSetups(setups: readonly Setup[]): PlanGroup[] {
   return groups;
 }
 
+/**
+ * The Chat servers a group starts for each person, in order: each prompt's
+ * `about: none` setups, then each prompt's `about: all` setups. A sweep with
+ * no `about: all` has one round per prompt.
+ */
+export function chatRounds(group: Pick<PlanGroup, "prompts">): ChatRound[] {
+  const rounds: ChatRound[] = [];
+  for (const about of ABOUT_ORDER) {
+    for (const prompt of group.prompts) {
+      const setups = prompt.setups.filter((setup) => aboutOf(setup) === about);
+      if (setups.length > 0) {
+        rounds.push({ about, prompt: prompt.prompt, setups });
+      }
+    }
+  }
+  return rounds;
+}
+
 function countModelLoads(groups: readonly PlanGroup[], people: number): number {
   // Each Sage start also starts its own Ollama, so the first pass of a person
   // loads its model. Later passes load again only when the model or the
@@ -204,8 +237,8 @@ function countModelLoads(groups: readonly PlanGroup[], people: number): number {
   let loads = 0;
   for (const group of groups) {
     let previous: string | null = null;
-    for (const prompt of group.prompts) {
-      for (const setup of prompt.setups) {
+    for (const round of chatRounds(group)) {
+      for (const setup of round.setups) {
         const key = `${setup.chatModel}\0${setup.contextLength}`;
         if (key !== previous) {
           loads += 1;
@@ -220,17 +253,20 @@ function countModelLoads(groups: readonly PlanGroup[], people: number): number {
 export function buildPlan(
   setups: readonly Setup[],
   people: readonly LoadedPerson[],
-  sweep: Pick<SweepFile, "tags">,
+  sweep: Pick<SweepFile, "tags"> &
+    Partial<Pick<SweepFile, "onlyOpenersWithNeeds">>,
   options: { chat?: boolean } = {}
 ): RunPlan {
   const chat = options.chat ?? true;
   const groups = groupSetups(setups);
+  const onlyOpenersWithNeeds = sweep.onlyOpenersWithNeeds === true;
   const planPeople: PlanPerson[] = people.map((person) => ({
     counts: countItems(
       person,
       sweep.tags,
-      emptyJournalOpenerCount(person, people, sweep.tags),
-      emptyJournalConversationCount(person, people, sweep.tags)
+      emptyJournalOpenerCount(person, people, sweep.tags, onlyOpenersWithNeeds),
+      emptyJournalConversationCount(person, people, sweep.tags),
+      { onlyOpenersWithNeeds }
     ),
     empty: person.empty,
     id: person.id,
@@ -242,8 +278,8 @@ export function buildPlan(
     }
   }
   const personCount = planPeople.length;
-  const promptCount = groups.reduce(
-    (sum, group) => sum + group.prompts.length,
+  const roundCount = groups.reduce(
+    (sum, group) => sum + chatRounds(group).length,
     0
   );
   return {
@@ -254,7 +290,7 @@ export function buildPlan(
     setups: [...setups],
     stats: {
       chatPasses: chat ? setups.length * personCount : 0,
-      eveDevStarts: chat ? promptCount * personCount : 0,
+      eveDevStarts: chat ? roundCount * personCount : 0,
       gradePasses: chat ? setups.length * personCount : 0,
       modelLoads: chat ? countModelLoads(groups, personCount) : 0,
       personPasses: groups.length * personCount,

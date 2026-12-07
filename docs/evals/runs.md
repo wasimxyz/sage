@@ -1,6 +1,6 @@
 # How a run works
 
-This page explains what the runner does after you start a sweep: its stages, the throwaway Sage it starts for each person, the Chat servers and their token, what memory added before each reply, the Dream cache, and the memory readings. [Running evals](running.md) covers the commands.
+This page explains what the runner does after you start a sweep: its stages, the throwaway Sage it starts for each person, the Chat servers and their token, what memory added before each reply, adding About you, the Dream cache, and the memory readings. [Running evals](running.md) covers the commands.
 
 ## What a run does
 
@@ -21,8 +21,8 @@ A unit is one person under one Dream snapshot. For each unit, the runner:
 1. Makes a throwaway data directory and copies in the Dream snapshot when the cache has one.
 2. Starts Sage there. Sage starts its own Ollama on `127.0.0.1:11436`, because it is not in an app bundle.
 3. On a cache miss, seeds the person’s entries through the bridge with `agent/scripts/seed-dataset.ts`, waits for Dream, and saves the snapshot.
-4. Runs the person pass: summaries, retrieval, and Dream accuracy when the sweep names it.
-5. Starts a Chat server for each Chat prompt. For each setup, it loads the chat model, runs the chat pass, and hands the grade pass to a background pool.
+4. Runs the person pass: summaries, retrieval, and Dream accuracy and the memory test when the sweep names them.
+5. Starts a Chat server for each Chat prompt. For each setup, it loads the chat model, runs the chat pass, and hands the grade pass to a background pool. With `about: all` setups, it adds About you first, as [Adding About you](#adding-about-you) explains.
 6. Stops Sage, copies its log and manifest to `agent/evals/reports/`, and waits for its Ollama to exit.
 
 The `new-user` unit also sends everyone’s `alsoEmpty` openers and conversations, because its journal is the empty one.
@@ -57,6 +57,21 @@ With memory on, Chat’s recall asks Sage for the topic pages, About you, and th
 6. The proxy stops with the Chat server.
 
 Chat sends one message at a time, so the new lines belong to the turn. A line counts when its `latest` starts the message sent. Each Sage turn then holds `recalled`, and `recallFailed` when no recall came back with an answer, as [What a setup report holds](reports.md#what-a-setup-report-holds) explains.
+
+The memory test calls recall too, from the person pass, with no proxy. It sends each question as Chat would on a first turn, as [Grading memory](memory.md#recall) explains.
+
+## Adding About you
+
+A setup with `about: all` runs Chat with every About you suggestion added, as [About you in Chat](memory.md#about-you-in-chat) explains. In a memory-on unit, the runner:
+
+1. Runs the person pass, so the memory test reads About you as Dream left it.
+2. Runs the `about: none` setups, with a Chat server for each Chat prompt.
+3. Reads the ids of the suggestions from the unit’s `app.db`, read-only.
+4. Adds them with the `memory.topicSave` bridge command, at most 60 lines a call, as `agent/scripts/eval/about.ts` shows.
+5. Writes the ids to `about-pins.json` in `dream/<snapshot id>/<person>/` of the run folder.
+6. Runs the `about: all` setups, with a new Chat server for each Chat prompt.
+
+The Dream snapshot stays as Dream left it, so each unit adds the lines again, and so does a resume. A memory-off unit never adds any.
 
 ## Chat prompts
 
@@ -101,7 +116,7 @@ The Dream accuracy grades are kept in the same folder, as [The grade cache](drea
 Packaged builds leave memory off, so the runner builds Sage once for each `memory` value in the sweep. `default.yaml` runs both, and `deep-memory-on.yaml` runs memory on.
 
 - With memory off, Dream writes no names or lines, and Chat has no `facts__search_memories` tool.
-- With memory on, the runner records what memory added before each reply, as [What memory added](#what-memory-added) explains.
+- With memory on, the runner records what memory added before each reply, as [What memory added](#what-memory-added) explains. The memory test and `about: all` need memory on.
 - Summaries, retrieval, and Chat facts run with either build.
 - Each memory value has its own Dream snapshots. [Memories](../agent/memories.md) explains the feature.
 

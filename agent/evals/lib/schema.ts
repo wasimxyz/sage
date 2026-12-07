@@ -320,13 +320,17 @@ export type EventWeight = (typeof EVENT_WEIGHTS)[number];
 
 export const DREAM_ITEM_KINDS = [
   "summary",
-  "fact",
-  "event",
-  "profile",
   "chat-summary",
   "chat-title",
 ] as const;
 export type DreamItemKind = (typeof DREAM_ITEM_KINDS)[number];
+
+/**
+ * Kinds of Dream item that runs from before PR 102 graded, when Dream kept
+ * facts, events, and a profile. The judge never answers with them now, but a
+ * report from then still reads.
+ */
+export const LEGACY_DREAM_ITEM_KINDS = ["fact", "event", "profile"] as const;
 
 const kindOfHelpSchema = vocabulary("kind of help", KINDS_OF_HELP);
 const styleSchema = vocabulary("style", STYLES);
@@ -345,6 +349,10 @@ const journalErrorKindSchema = vocabulary(
 const claimSeveritySchema = vocabulary("claim severity", CLAIM_SEVERITIES);
 const eventWeightSchema = vocabulary("weight", EVENT_WEIGHTS);
 const dreamItemKindSchema = vocabulary("Dream item kind", DREAM_ITEM_KINDS);
+const reportDreamItemKindSchema = vocabulary("Dream item kind", [
+  ...DREAM_ITEM_KINDS,
+  ...LEGACY_DREAM_ITEM_KINDS,
+]);
 
 // ---------------------------------------------------------------------------
 // 2. Check ids and tiers
@@ -374,6 +382,9 @@ export const COUNTED_CHECK_IDS = [
   "turn-works",
   "retrieval-top-hit",
   "summary-exists",
+  "recall-finds-needed",
+  "recall-gets-page",
+  "current-not-stale",
 ] as const;
 export type CountedCheckId = (typeof COUNTED_CHECK_IDS)[number];
 
@@ -429,15 +440,36 @@ export const SEARCH_METRIC_IDS = [
 ] as const;
 export type SearchMetricId = (typeof SEARCH_METRIC_IDS)[number];
 
+/**
+ * Checks on what Dream's memory holds: names, topic pages, and About you.
+ * Counted and shown, never ranked on, until a first run sets levels.
+ */
+export const MEMORY_CHECK_IDS = [
+  "cast-has-page",
+  "page-line-on-topic",
+  "page-covers-fact",
+  "about-lasting",
+  "about-covers-fact",
+  "topic-not-noise",
+] as const;
+export type MemoryCheckId = (typeof MEMORY_CHECK_IDS)[number];
+
 export type RubricId = ReplyRubricId | ConversationRubricId;
 export type CheckId =
   | HardCheckId
   | CountedCheckId
   | RubricId
   | SlipId
-  | SearchMetricId;
+  | SearchMetricId
+  | MemoryCheckId;
 
-export type CheckTier = "hard" | "counted" | "rubric" | "slip" | "search";
+export type CheckTier =
+  | "hard"
+  | "counted"
+  | "rubric"
+  | "slip"
+  | "search"
+  | "memory";
 
 function tiersFor<const T extends readonly string[]>(
   ids: T,
@@ -457,6 +489,7 @@ export const CHECK_TIERS: Readonly<Record<CheckId, CheckTier>> = {
   ...tiersFor(CONVERSATION_RUBRIC_IDS, "rubric"),
   ...tiersFor(SLIP_IDS, "slip"),
   ...tiersFor(SEARCH_METRIC_IDS, "search"),
+  ...tiersFor(MEMORY_CHECK_IDS, "memory"),
 };
 
 export const ALL_CHECK_IDS = Object.keys(CHECK_TIERS) as CheckId[];
@@ -534,9 +567,17 @@ export type Thinking = (typeof THINKING_VALUES)[number];
 export const MEMORY_VALUES = ["off", "on"] as const;
 export type Memory = (typeof MEMORY_VALUES)[number];
 
+/**
+ * What About you holds when Chat runs. `none` is what Dream leaves: only
+ * suggestions, so nothing reaches Chat. `all` adds every suggestion first.
+ */
+export const ABOUT_VALUES = ["none", "all"] as const;
+export type About = (typeof ABOUT_VALUES)[number];
+
 export const TEST_KINDS = [
   "person",
   "dream-accuracy",
+  "memory",
   "facts",
   "openers",
   "conversations",
@@ -547,6 +588,7 @@ export type TestKind = (typeof TEST_KINDS)[number];
 
 const thinkingSchema = vocabulary("thinking value", THINKING_VALUES);
 const memorySchema = vocabulary("memory value", MEMORY_VALUES);
+const aboutSchema = vocabulary("about value", ABOUT_VALUES);
 const testKindSchema = vocabulary("test kind", TEST_KINDS);
 
 const cloudSchema = vocabulary("cloud", CLOUD_VALUES);
@@ -670,6 +712,7 @@ const replyWordsSchema = z
 // Today's single run: the default models, the shipped prompt, thinking on and
 // memory off like a shipped build, and the checks `make eval` ran before.
 const defaultMemory = (): Memory[] => ["off"];
+const defaultAbout = (): About[] => ["none"];
 const defaultThinking = (): Thinking[] => ["on"];
 const defaultTests = (): TestKind[] => ["person", "facts"];
 const defaultReplyWords = (): [number, number] => [20, 180];
@@ -682,9 +725,22 @@ export const HEAD_TO_HEAD_MAX_SETUPS = 3;
 export const HEAD_TO_HEAD_MIN_SETUPS = 2;
 
 function addTestIssues(
-  sweep: { compare?: string | undefined; tests: readonly TestKind[] },
+  sweep: {
+    about: readonly About[];
+    compare?: string | undefined;
+    memory: readonly Memory[];
+    tests: readonly TestKind[];
+  },
   ctx: z.RefinementCtx
 ): void {
+  if (sweep.about.includes("all") && !sweep.memory.includes("on")) {
+    ctx.addIssue({
+      code: "custom",
+      message:
+        "about: all needs memory: on. About you reaches Chat only with memory on.",
+      path: ["about"],
+    });
+  }
   const standalone = sweep.tests.filter((test) =>
     (STANDALONE_TESTS as readonly string[]).includes(test)
   );
@@ -707,6 +763,11 @@ function addTestIssues(
 
 export const sweepFileSchema = z
   .strictObject({
+    /**
+     * What About you holds when Chat runs: `none`, `all`, or both. `all` adds
+     * every Dream suggestion first, and pairs only with memory on.
+     */
+    about: uniqueList(aboutSchema).default(defaultAbout),
     chatModels: uniqueList(modelName).default(() => [DEFAULT_CHAT_MODEL]),
     /**
      * Where the judge and the simulated user run: `claude` (your Claude plan)
@@ -743,6 +804,11 @@ export const sweepFileSchema = z
     maxSwapGrowthMB: z.number().min(0).default(512),
     maxToolCallsPerTurn: z.number().int().min(1).default(6),
     memory: uniqueList(memorySchema).default(defaultMemory),
+    /**
+     * When true, `openers` runs only openers that list `needs`: the ones whose
+     * answer is in the journal, which recall can find.
+     */
+    onlyOpenersWithNeeds: z.boolean().default(false),
     p90LimitSeconds: z.number().positive().nullable().default(null),
     prompts: uniqueList(promptName).default(() => [BASELINE_PROMPT]),
     repeats: z.number().int().min(1).default(1),
@@ -789,6 +855,8 @@ export function activeSimulatedUser(
 
 /** One combination of models, prompts, and settings. */
 export const setupSchema = z.strictObject({
+  /** Missing in reports from before `about`, which all ran with `none`. */
+  about: aboutSchema.optional(),
   chatModel: modelName,
   contextLength: z.number().int().positive(),
   dreamPrompt: promptName,
@@ -802,6 +870,7 @@ export type Setup = z.infer<typeof setupSchema>;
 
 type SweepAxes = Pick<
   SweepFile,
+  | "about"
   | "chatModels"
   | "contextLengths"
   | "dreamPrompts"
@@ -812,14 +881,22 @@ type SweepAxes = Pick<
   | "thinking"
 >;
 
+/** The `about` values a memory setting pairs with. Memory off reads no About you. */
+function aboutFor(memory: unknown, about: readonly About[]): readonly About[] {
+  return memory === "on" ? about : ["none"];
+}
+
 /**
- * Every combination, in the runner's loop order: memory, then summary model,
- * embed model, and Dream prompt, then Chat prompt, chat model, context length,
- * and thinking. The last axis changes fastest.
+ * Every combination, in the runner's loop order: memory and About you, then
+ * summary model, embed model, and Dream prompt, then Chat prompt, chat model,
+ * context length, and thinking. The last axis changes fastest. Memory off
+ * pairs only with `about: none`.
  */
 export function expandSetups(sweep: SweepAxes): Setup[] {
+  let rows: Record<string, unknown>[] = sweep.memory.flatMap((memory) =>
+    aboutFor(memory, sweep.about).map((about) => ({ about, memory }))
+  );
   const axes: [keyof Setup, readonly unknown[]][] = [
-    ["memory", sweep.memory],
     ["summaryModel", sweep.summaryModels],
     ["embedModel", sweep.embedModels],
     ["dreamPrompt", sweep.dreamPrompts],
@@ -828,7 +905,6 @@ export function expandSetups(sweep: SweepAxes): Setup[] {
     ["contextLength", sweep.contextLengths],
     ["thinking", sweep.thinking],
   ];
-  let rows: Record<string, unknown>[] = [{}];
   for (const [key, values] of axes) {
     rows = rows.flatMap((row) =>
       values.map((value) => ({ ...row, [key]: value }))
@@ -869,8 +945,13 @@ function shortHash(value: string): string {
     .slice(0, SETUP_ID_LENGTH);
 }
 
+/**
+ * The fields the id hashes. `about: none` is left out, so a setup keeps the
+ * id it had before `about` existed.
+ */
 function pickSetup(setup: Setup): Setup {
   return {
+    ...(setup.about === "all" ? { about: setup.about } : {}),
     chatModel: setup.chatModel,
     contextLength: setup.contextLength,
     dreamPrompt: setup.dreamPrompt,
@@ -882,6 +963,11 @@ function pickSetup(setup: Setup): Setup {
   };
 }
 
+/** The setup's `about`. A setup from before `about` ran with `none`. */
+export function aboutOf(setup: Pick<Setup, "about">): About {
+  return setup.about ?? "none";
+}
+
 /** A stable 10-character id. It ignores key order. */
 export function setupId(setup: Setup): string {
   return shortHash(canonicalJson(pickSetup(setup)));
@@ -891,7 +977,10 @@ function labelPart(value: string | number): string {
   return String(value).replace(pathSeparatorPattern, "_");
 }
 
-/** A readable name for logs and file names. `/` and `:` become `_`. */
+/**
+ * A readable name for logs and file names. `/` and `:` become `_`. `about`
+ * shows only when it is `all`, so other labels stay as they were.
+ */
 export function setupLabel(setup: Setup): string {
   return [
     `chat-${labelPart(setup.chatModel)}`,
@@ -902,6 +991,7 @@ export function setupLabel(setup: Setup): string {
     `sum-${labelPart(setup.summaryModel)}`,
     `embed-${labelPart(setup.embedModel)}`,
     `dream-${labelPart(setup.dreamPrompt)}`,
+    ...(aboutOf(setup) === "all" ? ["about-all"] : []),
   ].join("__");
 }
 
@@ -952,12 +1042,6 @@ const factRefSchema = z.strictObject({
 });
 export type FactRef = z.infer<typeof factRefSchema>;
 
-const eventRefSchema = z.strictObject({
-  entry: entryRef,
-  reference: text,
-});
-export type EventRef = z.infer<typeof eventRefSchema>;
-
 const summaryRefSchema = z.strictObject({
   entry: entryRef,
   reference: text,
@@ -980,6 +1064,11 @@ const chatRefSchema = z.strictObject({
   question: text,
   reference: text,
   search: searchExpectationSchema.optional(),
+  /**
+   * An older answer that is no longer true. The reply must not give it as the
+   * current one (`current-not-stale`).
+   */
+  stale: text.optional(),
 });
 export type ChatRef = z.infer<typeof chatRefSchema>;
 
@@ -1234,7 +1323,6 @@ export const personCaseSchema = z
     cast: z.array(castMemberSchema).default(() => []),
     chat: z.array(chatRefSchema).default(() => []),
     conversations: z.array(conversationSchema).default(() => []),
-    events: z.array(eventRefSchema).default(() => []),
     facts: z.array(factRefSchema).default(() => []),
     id: slug,
     openers: z.array(openerSchema).default(() => []),
@@ -1519,11 +1607,69 @@ export const unsupportedClaimSchema = z.strictObject({
 });
 export type UnsupportedClaim = z.infer<typeof unsupportedClaimSchema>;
 
+/** A claim as a report keeps it. A report from before PR 102 can hold a fact, event, or profile claim. */
+const reportUnsupportedClaimSchema = unsupportedClaimSchema.extend({
+  itemKind: reportDreamItemKindSchema,
+});
+
 /** What the judge returns for one Dream source, with everything Dream wrote from it. */
 export const dreamSourceGradeSchema = z.strictObject({
   unsupportedClaims: z.array(unsupportedClaimSchema),
 });
 export type DreamSourceGrade = z.infer<typeof dreamSourceGradeSchema>;
+
+const lineNumber = z.number().int().min(1);
+
+/** For each numbered fact, the number of the line that states it, or null when none does. */
+const factCoverSchema = z.strictObject({
+  fact: lineNumber,
+  line: lineNumber.nullable(),
+});
+export type FactCover = z.infer<typeof factCoverSchema>;
+
+/** A numbered line the judge lists as a failure, and why. */
+const flaggedLineSchema = z.strictObject({
+  line: lineNumber,
+  reason: z.string(),
+});
+export type FlaggedLine = z.infer<typeof flaggedLineSchema>;
+
+/** What the judge returns for About you: which facts it covers, and which suggestions are passing moments. */
+export const aboutYouGradeSchema = z.strictObject({
+  facts: z.array(factCoverSchema),
+  notLasting: z.array(flaggedLineSchema),
+});
+export type AboutYouGrade = z.infer<typeof aboutYouGradeSchema>;
+
+/** What the judge returns for one topic page: which facts it covers, and which lines are off its topic. */
+export const topicPageGradeSchema = z.strictObject({
+  facts: z.array(factCoverSchema),
+  offTopic: z.array(flaggedLineSchema),
+});
+export type TopicPageGrade = z.infer<typeof topicPageGradeSchema>;
+
+/** What the judge may call a topic outside the cast. `noise` is no real person, pet, place, or project. */
+export const TOPIC_LABELS = [
+  "person",
+  "pet",
+  "place",
+  "project",
+  "noise",
+] as const;
+export type TopicLabel = (typeof TOPIC_LABELS)[number];
+
+/** What the judge returns for the topics outside the cast: a label for each. */
+export const otherTopicsGradeSchema = z.strictObject({
+  topics: z.array(
+    // biome-ignore assist/source/useSortedKeys: the judge names the topic, labels it, then says why
+    z.strictObject({
+      topic: lineNumber,
+      label: vocabulary("topic label", TOPIC_LABELS),
+      reason: z.string(),
+    })
+  ),
+});
+export type OtherTopicsGrade = z.infer<typeof otherTopicsGradeSchema>;
 
 // biome-ignore assist/source/useSortedKeys: the judge writes the turn, the quote, the reason, then the marks
 export const loopMarkSchema = z.strictObject({
@@ -1849,6 +1995,11 @@ export const REPORT_ITEM_KINDS = [
   "summary",
   "retrieval",
   "dream-source",
+  "cast-name",
+  "topic-page",
+  "about-you",
+  "other-topics",
+  "recall",
 ] as const;
 export type ReportItemKind = (typeof REPORT_ITEM_KINDS)[number];
 
@@ -1876,6 +2027,7 @@ const NON_RUBRIC_CHECK_IDS = [
   ...LEGACY_COUNTED_CHECK_IDS,
   ...SLIP_IDS,
   ...SEARCH_METRIC_IDS,
+  ...MEMORY_CHECK_IDS,
 ] as const;
 const RUBRIC_IDS = [...REPLY_RUBRIC_IDS, ...CONVERSATION_RUBRIC_IDS] as const;
 
@@ -1916,10 +2068,10 @@ export const dreamSourceSchema = z.strictObject({
   sourceId: text,
   sourceKind: vocabulary("source kind", ["entry", "chat"]),
   sourceText: z.string(),
-  unsupportedClaims: z.array(unsupportedClaimSchema).default(() => []),
+  unsupportedClaims: z.array(reportUnsupportedClaimSchema).default(() => []),
   /** Everything Dream wrote from this source. */
   written: z.array(
-    z.strictObject({ itemKind: dreamItemKindSchema, text: z.string() })
+    z.strictObject({ itemKind: reportDreamItemKindSchema, text: z.string() })
   ),
 });
 export type DreamSourceReport = z.infer<typeof dreamSourceSchema>;
@@ -1969,8 +2121,12 @@ const countedByCheckSchema = z.strictObject({
   rate: z.number().min(0),
 });
 
-/** Slips and search metrics. They are soft: counted and shown, never ranked on. */
-export const SOFT_CHECK_IDS = [...SLIP_IDS, ...SEARCH_METRIC_IDS] as const;
+/** Slips, search metrics, and memory checks. They are soft: counted and shown, never ranked on. */
+export const SOFT_CHECK_IDS = [
+  ...SLIP_IDS,
+  ...SEARCH_METRIC_IDS,
+  ...MEMORY_CHECK_IDS,
+] as const;
 export type SoftCheckId = (typeof SOFT_CHECK_IDS)[number];
 
 const softByCheckSchema = z.strictObject({
@@ -2035,7 +2191,7 @@ export const setupSummarySchema = z.strictObject({
     rate: 0,
   })),
   skipped: z.number().int().min(0),
-  /** Each slip and search metric as a count and a rate, over the turns where it applied. */
+  /** Each slip, search metric, and memory check as a count and a rate, over the turns or items where it applied. */
   softByCheck: z.array(softByCheckSchema).default(() => []),
   swapBaselineMB: z.number().nullable().default(null),
   swapGrowthMB: z.number().nullable(),

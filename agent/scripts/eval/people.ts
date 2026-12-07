@@ -122,7 +122,8 @@ export function personInSweep(
  * covered too, even if nothing of their own matches. Pass `openers: false` for
  * a sweep that sends none. Conversations work the same way, but only when the
  * caller passes `conversations: true`. People whose tags hold one of
- * `excludeTags` are left out, and so are their `alsoEmpty` items.
+ * `excludeTags` are left out, and so are their `alsoEmpty` items. With
+ * `onlyOpenersWithNeeds`, no opener runs on the empty journal.
  */
 export function selectPeople(
   people: readonly LoadedPerson[],
@@ -130,6 +131,7 @@ export function selectPeople(
   options: {
     conversations?: boolean;
     excludeTags?: readonly string[];
+    onlyOpenersWithNeeds?: boolean;
     openers?: boolean;
   } = {}
 ): LoadedPerson[] {
@@ -140,7 +142,12 @@ export function selectPeople(
     (person) => person.id === EMPTY_JOURNAL_PERSON && person.empty
   );
   const needsHost =
-    (options.openers !== false && needsEmptyJournal(chosen, sweepTags)) ||
+    (options.openers !== false &&
+      needsEmptyJournal(
+        chosen,
+        sweepTags,
+        options.onlyOpenersWithNeeds === true
+      )) ||
     (options.conversations === true &&
       needsEmptyJournalForConversations(chosen, sweepTags));
   if (host === undefined || chosen.includes(host) || !needsHost) {
@@ -154,6 +161,8 @@ export function selectPeople(
 // ---------------------------------------------------------------------------
 
 export interface ItemCounts {
+  /** Cast members: a page each, at most, for the memory test. */
+  castMembers: number;
   chatRefs: number;
   conversations: number;
   /** Replies the simulated user's conversations can reach, at maxTurns. */
@@ -163,25 +172,32 @@ export interface ItemCounts {
   openers: number;
   /** Summary and retrieval references. */
   personChecks: number;
+  /** Fact questions and openers with `needs`: the memory test's recall requests. */
+  recallMessages: number;
   /** Summary references, the only ones in the person pass that the judge scores. */
   summaryRefs: number;
 }
 
 /**
  * How many openers other people send on the empty journal, for the person
- * whose Sage has it. Zero for anyone else.
+ * whose Sage has it. Zero for anyone else, and zero with `onlyWithNeeds`.
  */
 export function emptyJournalOpenerCount(
   person: LoadedPerson,
   covered: readonly LoadedPerson[],
-  sweepTags: readonly string[]
+  sweepTags: readonly string[],
+  onlyWithNeeds = false
 ): number {
   if (person.id !== EMPTY_JOURNAL_PERSON || !person.empty) {
     return 0;
   }
   return covered
     .filter((other) => other.id !== person.id)
-    .reduce((sum, other) => sum + alsoEmptyOpeners(other, sweepTags).length, 0);
+    .reduce(
+      (sum, other) =>
+        sum + alsoEmptyOpeners(other, sweepTags, onlyWithNeeds).length,
+      0
+    );
 }
 
 /**
@@ -209,18 +225,26 @@ export function emptyJournalConversationCount(
   return total;
 }
 
+/**
+ * What a person holds that the sweep runs. With `onlyOpenersWithNeeds`, only
+ * openers that list `needs` count.
+ */
 export function countItems(
   person: LoadedPerson,
   sweepTags: readonly string[],
   emptyJournalOpeners = 0,
-  emptyJournalConversations = { conversations: 0, turns: 0 }
+  emptyJournalConversations = { conversations: 0, turns: 0 },
+  options: { onlyOpenersWithNeeds?: boolean } = {}
 ): ItemCounts {
-  const { chat, conversations, openers, retrieval, summaries } =
+  const { cast, chat, conversations, openers, retrieval, summaries } =
     person.personCase;
   const matchingConversations = conversations.filter((conversation) =>
     itemMatchesTags(person, conversation.tags, sweepTags)
   );
+  const openerMatches = (opener: (typeof openers)[number]) =>
+    itemMatchesTags(person, opener.tags, sweepTags);
   return {
+    castMembers: cast.length,
     chatRefs: chat.length,
     conversations:
       matchingConversations.length + emptyJournalConversations.conversations,
@@ -231,10 +255,17 @@ export function countItems(
       ) + emptyJournalConversations.turns,
     entries: person.entries.length,
     openers:
-      openers.filter((opener) =>
-        itemMatchesTags(person, opener.tags, sweepTags)
+      openers.filter(
+        (opener) =>
+          openerMatches(opener) &&
+          (options.onlyOpenersWithNeeds !== true || opener.needs.length > 0)
       ).length + emptyJournalOpeners,
     personChecks: summaries.length + retrieval.length,
+    recallMessages:
+      chat.length +
+      openers.filter(
+        (opener) => openerMatches(opener) && opener.needs.length > 0
+      ).length,
     summaryRefs: summaries.length,
   };
 }

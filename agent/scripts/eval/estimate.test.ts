@@ -31,7 +31,7 @@ import { buildPlan } from "./plan.ts";
 import { assembleSetupReport } from "./report.ts";
 import { thinkingOffWhereImpossible } from "./runner.ts";
 import { loadSweep } from "./sweep.ts";
-import { conversation, makePerson, tempDir } from "./test-fixtures.ts";
+import { conversation, makePerson, opener, tempDir } from "./test-fixtures.ts";
 
 const pattern1 = /simulated user/u;
 const judgeCheck41Pattern = /^Judge check: 41 items/u;
@@ -287,6 +287,68 @@ test("Dream accuracy is one judge call and some time for each entry, and Chat ad
   assert.ok(Math.abs(chat.hours - noChat.hours - saved / 3600) < 1e-9);
 });
 
+test("the memory test is one judge call for About you, one for the topics outside the cast, and one per cast member, plus recall time, on memory-on setups only", () => {
+  const sam = makePerson("sam", {
+    cast: [
+      { name: "Mia", relation: "friend" },
+      { name: "Theo", relation: "brother" },
+    ],
+    chat: [{ question: "q", reference: "r" }],
+    entries: 4,
+    openers: [{ ...opener("with-needs"), needs: [1] }, opener("plain")],
+  });
+  const empty = makePerson("new-user", {
+    cast: [{ name: "Mia", relation: "friend" }],
+    entries: 0,
+  });
+  const without = estimateRun(
+    inputFor({ memory: ["on"], tests: ["person"] }, [sam, empty])
+  );
+  const withMemory = estimateRun(
+    inputFor({ memory: ["on"], tests: ["person", "memory"] }, [sam, empty])
+  );
+  // The empty journal has no memory, so only Sam's 2 + 2 calls count.
+  const perCall = costUsd(prices.judge, ESTIMATE_TOKENS.memoryJudge);
+  assert.ok(
+    Math.abs(withMemory.costUsd - without.costUsd - 4 * perCall) < 1e-9
+  );
+  // One question and one opener with needs go to recall.
+  const seconds =
+    4 * ESTIMATE_DEFAULTS.memorySecondsPerCall +
+    2 * ESTIMATE_DEFAULTS.recallSecondsPerMessage;
+  assert.ok(Math.abs(withMemory.hours - without.hours - seconds / 3600) < 1e-9);
+
+  // A memory-off snapshot has no memory to check.
+  const off = estimateRun(
+    inputFor({ memory: ["off"], tests: ["person", "memory"] }, [sam])
+  );
+  const offWithout = estimateRun(
+    inputFor({ memory: ["off"], tests: ["person"] }, [sam])
+  );
+  assert.equal(off.costUsd, offWithout.costUsd);
+});
+
+test("the judge check counts its memory items, each one memory grade", () => {
+  const input = inputFor({ tests: ["person"] }, [makePerson("sam")]);
+  const without = estimateRun({
+    ...input,
+    judgeCheck: { dreamItems: 12, replyItems: 22 },
+  });
+  const withMemory = estimateRun({
+    ...input,
+    judgeCheck: { dreamItems: 12, memoryItems: 6, replyItems: 22 },
+  });
+  const added = 6 * costUsd(prices.judge, ESTIMATE_TOKENS.memoryJudge);
+  assert.ok(Math.abs(withMemory.costUsd - without.costUsd - added) < 1e-9);
+  assert.ok(
+    Math.abs(
+      withMemory.hours -
+        without.hours -
+        (6 * ESTIMATE_DEFAULTS.judgeCheckSecondsPerItem) / 3600
+    ) < 1e-9
+  );
+});
+
 test("the judge check adds its items' cost and time, and a plan with no check adds nothing", () => {
   const input = inputFor({ tests: ["person"] }, [makePerson("sam")]);
   const without = estimateRun(input);
@@ -307,18 +369,9 @@ test("the judge check adds its items' cost and time, and a plan with no check ad
   assert.match(withCheck.lines[0] ?? "", judgeCheckLinePattern);
 });
 
-// The screen runs over two nights with --resume, with a $50 cap. The estimate
-// runs on default timings until a real report gives it better ones, so the
+// The screen has a $50 cap. The estimate runs on default timings until a real report gives it better ones, so the
 // hours here are a guard against growth and not a forecast.
 const SCREEN_HOURS_BUDGET = 14;
-
-// The screen's chat models that Ollama lists without the thinking capability.
-// The runner learns this from Ollama, so the test names them.
-const SCREEN_CANNOT_THINK = new Set([
-  "gemma3:12b",
-  "mistral-nemo:12b",
-  "phi4:14b",
-]);
 
 // The spending cap applies on AI Gateway, so the shipped sweeps are costed as
 // gateway runs. A plan run is not billed within the plan's limits.
@@ -366,11 +419,8 @@ test("smoke.yaml's estimate, judge check included, fits its spending cap with ro
 test("screen.yaml sends no fact questions, and its estimate, judge check included, is under its cap and its hours budget", {
   skip: skipWithoutContent(),
 }, async () => {
-  const { estimate, setups, sweep } = await estimateShipped(
-    "screen",
-    SCREEN_CANNOT_THINK
-  );
-  assert.equal(setups.length, 18);
+  const { estimate, setups, sweep } = await estimateShipped("screen");
+  assert.equal(setups.length, 4);
   assert.deepEqual(sweep.tests, ["person", "openers"]);
   assert.ok(
     estimate.costUsd <= sweep.spendingCapUsd,

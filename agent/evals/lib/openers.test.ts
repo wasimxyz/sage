@@ -179,6 +179,23 @@ test("the sweep needs the empty journal only when someone has a matching alsoEmp
   assert.equal(EMPTY_JOURNAL_PERSON, "new-user");
 });
 
+test("onlyOpenersWithNeeds sends only openers with needs, and nothing on the empty journal", () => {
+  const needy = personOf("needy", [
+    opener("plain", { alsoEmpty: true }),
+    opener("with-needs", { needs: [1] }),
+  ]);
+  assert.deepEqual(
+    matchingOpeners(needy, [], true).map((item) => item.id),
+    ["with-needs"]
+  );
+  assert.deepEqual(idsOf(openerRuns(needy, [], [], true)), [
+    "needy/with-needs/own",
+  ]);
+  assert.deepEqual(idsOf(openerRuns(newUser, [needy, newUser], [], true)), []);
+  assert.equal(needsEmptyJournal([needy], [], true), false);
+  assert.equal(needsEmptyJournal([needy], []), true);
+});
+
 test("an empty-journal run has its own item key, apart from the person's own run", () => {
   assert.equal(openerKey("eulogy", "own"), "eulogy");
   assert.equal(openerKey("eulogy", "empty"), "eulogy.empty");

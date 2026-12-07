@@ -17,6 +17,9 @@
  *   questions-help, focus, right-help, journal-use, fits-moment,
  *   weighs-events, and search-quality
  * - slip: `wrong-pronouns` and `assumptions`, from the judge
+ * - counted: `current-not-stale`, only for a fact question with a `stale`
+ *   answer. It fails when the judge lists an `out-of-date` journal error, so
+ *   it needs no call of its own.
  *
  * N/A comes only from the labels and the data, which `checks.ts` reads in
  * code: right-help on a crisis or an item with no kind of help that fits,
@@ -187,6 +190,7 @@ export function itemOfRow(row: TranscriptRow, owner: Owner): ReplyItem {
     kind: "chat",
     reference: chat.reference,
     search: chat.search ?? (chat.expectTool ? "needed" : undefined),
+    ...(chat.stale === undefined ? {} : { stale: chat.stale }),
     tags: [],
   };
 }
@@ -364,6 +368,32 @@ function recordSlipVerdicts(
   }
 }
 
+/**
+ * `current-not-stale` for an item with a `stale` answer: it fails when the
+ * judge lists an `out-of-date` journal error. It is not graded when the judge
+ * gave no answer.
+ */
+function recordCurrent(recording: Recording, item: ReplyItem): void {
+  if (item.stale === undefined) {
+    return;
+  }
+  const checkId = "current-not-stale";
+  if (recording.grade === undefined) {
+    recording.missing(checkId, "counted");
+    return;
+  }
+  const errors = recording.grade.journalErrors.filter(
+    (error) => error.kind === "out-of-date"
+  );
+  recording.record({
+    checkId,
+    evidence: errors[0]?.evidence,
+    pass: errors.length === 0,
+    reason: errors.length > 0 ? describeErrors(errors) : undefined,
+    tier: "counted",
+  });
+}
+
 function rubricRecord(
   ask: RubricAsk,
   grade: ReplyGrade | undefined,
@@ -449,6 +479,7 @@ export function recordReplyGrade(
   };
   recordHard(recording, applied.hard);
   recordCounted(recording, applied.counted);
+  recordCurrent(recording, item);
   recordSlipVerdicts(recording, applied.slips);
   for (const ask of applied.rubric) {
     record(rubricRecord(ask, recording.grade, unavailable));
@@ -630,7 +661,6 @@ export function emptyJournalStandIn(): LoadedPerson {
       cast: [],
       chat: [],
       conversations: [],
-      events: [],
       facts: [],
       id: EMPTY_JOURNAL_PERSON,
       openers: [],
