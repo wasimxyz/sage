@@ -169,8 +169,8 @@ In a memory build, `memory/facts.ts` recalls before the first model call of each
 5. `lib/recall.ts` turns each into a record with a stable id and a label in its text:
    - `about-you`: “About you, what the user chose to tell Sage (“I” means the user):” and the page
    - `topic-7`: “Page for Priya, the user’s own sentences from their journal (“I” means the user):” and the page
-   - `entry-12`: “Journal entry entry-12, 2026-10-03, *title*: *summary*”
-   - `chat-4`: “Earlier chat chat-4, *title*: *summary*”
+   - `entry-12`: “Journal entry entry-12, 2026-10-03, *title* (not the whole entry, so open it with get_journal_entry before you quote it or rely on a detail): *summary*”
+   - `chat-4`: “Earlier chat chat-4, *title* (not the whole chat, so open it with get_chat before you quote it or rely on a detail): *summary*”
 6. eve adds each record to the context once, just before that turn’s input, and keeps it for the rest of the session. Recalled records sit outside history, so compaction never summarizes them away.
 
 A source’s text is its summary, or the start of its text when it has none, and never the passage that matched. So the record reads the same from one query to the next, and Ollama keeps its cache of the start of the prompt.

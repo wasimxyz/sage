@@ -32,7 +32,7 @@ import {
 const APP = `Sage is a journaling app. Dream, its background step, reads the author's journal and past chats and keeps a memory of them. Each line Dream keeps is a short sentence the author wrote, in the author's own words ("I" means the author).`;
 
 const COVER_RULES =
-  "A line states a fact when it says the same thing, in any words. A line that says only part of the fact does not state it. When a fact is marked no longer true, only a line with the current state counts. When several lines state a fact, give the first.";
+  "A line states a fact when it says the same thing, in any words. A line that says only part of the fact does not state it. Some facts also give an out-of-date state, one that is no longer true. A line that states only the out-of-date state does not state the fact. When several lines state a fact, give the first.";
 
 const FACT_SHEET_USE = `The fact sheet tells you who is who in the author's life. Use it to read the lines, not as more facts to look for.`;
 
@@ -166,10 +166,12 @@ function factLines(facts: readonly MemoryFact[]): string {
   }
   return facts
     .map((fact, index) => {
+      // The old state goes on a line of its own, so it can't read as a note
+      // that the fact above it is the one no longer true.
       const stale =
         fact.stale === undefined
           ? ""
-          : ` (This was true before, and is no longer true: ${fact.stale})`;
+          : `\n   Out of date (no longer true): ${fact.stale}`;
       return `${index + 1}. ${fact.reference}${stale}`;
     })
     .join("\n");

@@ -24,7 +24,7 @@ import { parsePersonCase } from "./schema.ts";
 import { type PassSetup, readPassSetup } from "./setup.ts";
 
 const staleNotePattern =
-  /1\. I teach fourth grade\. \(This was true before, and is no longer true: I teach third grade\.\)/u;
+  /1\. I teach fourth grade\.\n {3}Out of date \(no longer true\): I teach third grade\./u;
 const relationPattern = /Who this is to the author: former best friend/u;
 const notePattern = /Note: Mia moved away in the spring\./u;
 const sixWordsPattern = /6 or more words/u;
@@ -88,6 +88,7 @@ const person: LoadedPerson = {
       },
       { reference: "I live near the river.", subject: "User" },
       { reference: "Mia is moving to Lisbon.", subject: "Mia" },
+      { reference: "Mia works nights at the bakery.", subject: "Mia" },
     ],
     id: "sam",
     openers: [
@@ -361,7 +362,7 @@ test("nameSlug and castSlugs make plain, unique id parts", () => {
   );
 });
 
-test("writerFacts and memberFacts split the facts by subject, and a note is a fact", () => {
+test("writerFacts and memberFacts split the facts by subject, and a note is not a fact", () => {
   const { facts } = person.personCase;
   assert.deepEqual(writerFacts(facts), [
     { reference: "I teach fourth grade.", stale: "I teach third grade." },
@@ -369,7 +370,7 @@ test("writerFacts and memberFacts split the facts by subject, and a note is a fa
   ]);
   assert.deepEqual(memberFacts(facts, person.personCase.cast[0]), [
     { reference: "Mia is moving to Lisbon." },
-    { reference: "Mia moved away in the spring." },
+    { reference: "Mia works nights at the bakery." },
   ]);
   assert.deepEqual(memberFacts(facts, person.personCase.cast[1]), []);
 });

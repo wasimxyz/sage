@@ -71,7 +71,7 @@ The [memory test](memory.md) makes three kinds of judge call. Each one starts wi
 - **Topic page** (`topicPage`), one for each cast member with a page: the topic, the member’s relation and note, their facts, and up to 80 lines. The judge lists each line off the topic, and names the line that states each fact.
 - **Other topics** (`otherTopics`), one per person: each topic outside the cast, with its kind, other names, and first 3 lines. The judge labels each one a person, pet, place, project, or noise.
 
-A fact can be marked no longer true, and then only a line with the current state covers it. The facts ride in the same call as the lines, so they add no calls. The estimate counts two calls per person and one for each cast member, at about 4,000 tokens in and 1,500 out.
+A fact can also give an older state, shown on its own line under the fact as “Out of date (no longer true)”, and a line that states only that older state doesn’t cover the fact. The facts ride in the same call as the lines, so they add no calls. The estimate counts two calls per person and one for each cast member, at about 4,000 tokens in and 1,500 out.
 
 ## The judge check
 

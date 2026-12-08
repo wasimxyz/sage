@@ -10,7 +10,7 @@ The answer keys come from the person’s `case.yaml`:
 
 - `cast`: the people and pets the person writes about, each with a `relation` and an optional `note`
 - `facts` whose `subject` is `user`: what the person says about themselves, so About you should hold them
-- `facts` whose `subject` is a cast name, and that member’s `note`: what their page should hold
+- `facts` whose `subject` is a cast name: what that member’s page should hold
 - `needs` on fact questions and openers: the entries and past chats a good answer depends on
 
 A fact can also set `stale`, an older value that is no longer true. Only a line with the current value covers it.
@@ -30,7 +30,7 @@ One item for each cast member, such as `sam/cast-name/mia`. **Named person has a
 One item for each cast member, such as `sam/topic-page/mia`. The id uses the name, because topic ids differ between snapshots. The judge sees the topic, the member’s relation and note, their facts, and up to 80 of the page’s lines.
 
 - **Page lines on topic** (`page-line-on-topic`): one check for each line. A line fails when it is about someone else, or names the topic in passing and says nothing about it.
-- **Page covers each fact** (`page-covers-fact`): one check for each fact and the note. It fails when no line states it.
+- **Page covers each fact** (`page-covers-fact`): one check for each fact. It fails when no line states it. The note is not a fact, because it often joins several facts and notes for the judge.
 
 A member with no page is skipped. A page with no lines fails every fact without a call.
 
