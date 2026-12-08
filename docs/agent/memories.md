@@ -99,7 +99,7 @@ About you’s text holds only the lines you added or wrote, and your edits to th
 A memory build reads memory for Chat before each turn, with no choice made by the model. [The eve app](eve-app.md#how-a-turn-recalls-memory) has the steps. A hidden topic or line is never read.
 
 - **Topic pages**: a page comes when your conversation names its topic, by its name or one of its other names. It comes once, and at most 3 pages come in a turn.
-- **Entries and chats**: when your message has at least 6 words, or names a topic, Chat adds up to 3 entries and chats that are close to it in meaning. Each comes as its title and summary. A time such as “last week” keeps them to that time, and the chat you are in is left out.
+- **Entries and chats**: when your message has at least 6 words, or names a topic, Chat adds up to 3 entries and chats that are close to it in meaning. Each comes as its title and summary, with a note to open the whole entry or chat before quoting it. A time such as “last week” keeps them to that time, and the chat you are in is left out.
 - **About you**: the page comes once, on the first turn of a session that has one. It holds only what you added or wrote.
 - **A search**: the agent can call `facts__search_memories` to search the topic pages by name or by meaning.
 

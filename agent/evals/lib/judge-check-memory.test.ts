@@ -28,7 +28,7 @@ const kindPattern = /kind/u;
 const truthPattern = /- Mia is the author's oldest friend\./u;
 const notLastingDetailPattern = /A job is not lasting\./u;
 const staleFactPattern =
-  /1\. I teach fourth grade\. \(This was true before, and is no longer true: I teach third grade\.\)/u;
+  /1\. I teach fourth grade\.\n {3}Out of date \(no longer true\): I teach third grade\./u;
 
 // ---------------------------------------------------------------------------
 // Made-up items

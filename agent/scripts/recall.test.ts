@@ -121,11 +121,12 @@ test("each part of the answer becomes a record with a stable id and a label", ()
     },
     {
       content:
-        "Journal entry entry-31, 2026-10-03, Lunch: Lunch with Priya, who is moving to Austin.",
+        "Journal entry entry-31, 2026-10-03, Lunch (not the whole entry, so open it with get_journal_entry before you quote it or rely on a detail): Lunch with Priya, who is moving to Austin.",
       id: "entry-31",
     },
     {
-      content: "Earlier chat chat-4, The move: They talked about the move.",
+      content:
+        "Earlier chat chat-4, The move (not the whole chat, so open it with get_chat before you quote it or rely on a detail): They talked about the move.",
       id: "chat-4",
     },
   ]);
@@ -146,8 +147,8 @@ test("a record with no title, date, or text still reads", () => {
     records.map((record) => record.content),
     [
       "Journal entry entry-1, 2026-10-03",
-      "Journal entry entry-2, Walk: A summary.",
-      "Earlier chat chat-3: Talked.",
+      "Journal entry entry-2, Walk (not the whole entry, so open it with get_journal_entry before you quote it or rely on a detail): A summary.",
+      "Earlier chat chat-3 (not the whole chat, so open it with get_chat before you quote it or rely on a detail): Talked.",
     ]
   );
 });

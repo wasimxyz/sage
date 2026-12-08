@@ -366,11 +366,12 @@ test("sendTurn reads only the recall lines its own turn wrote, and rebuilds the 
     },
     {
       content:
-        "Journal entry entry-12, 2026-10-03, Rent: The rent went up again.",
+        "Journal entry entry-12, 2026-10-03, Rent (not the whole entry, so open it with get_journal_entry before you quote it or rely on a detail): The rent went up again.",
       id: "entry-12",
     },
     {
-      content: "Earlier chat chat-4, Moving: We talked about the move.",
+      content:
+        "Earlier chat chat-4, Moving (not the whole chat, so open it with get_chat before you quote it or rely on a detail): We talked about the move.",
       id: "chat-4",
     },
   ]);

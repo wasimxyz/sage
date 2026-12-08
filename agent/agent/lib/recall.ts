@@ -155,9 +155,13 @@ function topicRecord(item: unknown): RecallRecord | null {
   };
 }
 
-// "Journal entry entry-12, 2026-10-03, Title: text" and "Earlier chat chat-4,
-// Title: text". The text is the source's summary, never the passage that
-// matched, so the record reads the same from one query to the next.
+// "Journal entry entry-12, 2026-10-03, Title (not the whole entry, ...): text"
+// and "Earlier chat chat-4, Title (not the whole chat, ...): text". The text is
+// the source's summary, or the start of its text when it has none, and never
+// the passage that matched, so the record reads the same from one query to the
+// next. The note sits beside the text because the rule in
+// `instructions/memory.ts` alone didn't stop a small model from quoting a
+// summary as the user's words.
 function sourceRecord(item: unknown): RecallRecord | null {
   if (!isRecord(item) || typeof item.id !== "string") {
     return null;
@@ -169,11 +173,18 @@ function sourceRecord(item: unknown): RecallRecord | null {
   const title = textOf(item.title);
   const text = textOf(item.text);
   const date = textOf(item.date);
-  const label = id.startsWith("entry-")
+  const entry = id.startsWith("entry-");
+  const label = entry
     ? `Journal entry ${id}${date.length > 0 ? `, ${date}` : ""}`
     : `Earlier chat ${id}`;
   const head = title.length > 0 ? `${label}, ${title}` : label;
-  return { content: text.length > 0 ? `${head}: ${text}` : head, id };
+  if (text.length === 0) {
+    return { content: head, id };
+  }
+  const note = entry
+    ? "not the whole entry, so open it with get_journal_entry before you quote it or rely on a detail"
+    : "not the whole chat, so open it with get_chat before you quote it or rely on a detail";
+  return { content: `${head} (${note}): ${text}`, id };
 }
 
 // The records for what Sage answered, leaving out any the session holds. What

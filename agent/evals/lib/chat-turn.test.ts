@@ -287,7 +287,8 @@ test("with a recall log, Sage's turn keeps what memory added, and the row still 
     assert.deepEqual(parseTranscriptRow(row), row);
     assert.deepEqual(row.turns[1].recalled, [
       {
-        content: "Journal entry entry-12, 2026-10-03, Move: Jordan moved.",
+        content:
+          "Journal entry entry-12, 2026-10-03, Move (not the whole entry, so open it with get_journal_entry before you quote it or rely on a detail): Jordan moved.",
         id: "entry-12",
       },
     ]);

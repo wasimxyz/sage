@@ -8,7 +8,7 @@
  *   entries has a topic with a page (`cast-has-page`). Code checks it.
  * - `<p>/topic-page/<slug>`, one per cast member with a page: the judge lists
  *   the lines off the topic (`page-line-on-topic`) and finds a line for each
- *   fact about the member and their note (`page-covers-fact`).
+ *   fact about the member (`page-covers-fact`).
  * - `<p>/about-you/1`: the judge lists the suggestions that are passing
  *   moments (`about-lasting`) and finds a suggestion for each fact about the
  *   writer (`about-covers-fact`).
@@ -146,18 +146,19 @@ export function writerFacts(facts: readonly FactRef[]): MemoryFact[] {
     .map(factOf);
 }
 
-/** The facts about one cast member, then their note: the key to their page. */
+/**
+ * The facts about one cast member: the key to their page. Their note is not a
+ * fact. It runs to several sentences, some meant only for the judge, so no one
+ * line could state it. The judge still sees it, beside the member's relation.
+ */
 export function memberFacts(
   facts: readonly FactRef[],
-  member: Pick<CastMember, "name" | "note">
+  member: Pick<CastMember, "name">
 ): MemoryFact[] {
   const name = normalizeName(member.name);
-  const about = facts
+  return facts
     .filter((fact) => normalizeName(fact.subject) === name)
     .map(factOf);
-  return member.note === undefined
-    ? about
-    : [...about, { reference: member.note }];
 }
 
 /** How many of the person's entries name the cast member, title or body. */
