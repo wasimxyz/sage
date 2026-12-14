@@ -637,9 +637,19 @@ const TOOL_CALL_SYNTAX = [
   /"name"\s*:\s*"[^"]+"\s*,\s*"(?:arguments|parameters)"\s*:/u,
 ] as const;
 const OLLAMA_PREFIX = "ollama/";
+/**
+ * eve records a Claude model by its AI Gateway id, with a dot before the last
+ * version number, so a step of `claude-haiku-5-5` shows as `claude-haiku-5.5`.
+ */
+const CLAUDE_VERSION = /^(claude-[a-z]+-\d+)-(\d+)$/u;
 
 function bareModelId(id: string): string {
   return id.startsWith(OLLAMA_PREFIX) ? id.slice(OLLAMA_PREFIX.length) : id;
+}
+
+/** A model id as eve records it, without the `ollama/` prefix. */
+function recordedModelId(id: string): string {
+  return bareModelId(id).replace(CLAUDE_VERSION, "$1.$2");
 }
 
 export interface TurnWorksInput {
@@ -680,7 +690,9 @@ export function checkTurnWorks(input: TurnWorksInput): {
   const asked = bareModelId(input.chatModel);
   const others = [
     ...new Set(
-      input.stepModelIds.map(bareModelId).filter((id) => id !== asked)
+      input.stepModelIds
+        .filter((id) => recordedModelId(id) !== recordedModelId(asked))
+        .map(bareModelId)
     ),
   ];
   if (others.length > 0) {

@@ -8,7 +8,7 @@ Each sweep has an id: the UTC start time and the sweep’s name, such as `2026-1
 
 - `<sweep id>__<setup id>.report.json`: one report for each setup. The setup id is a 10-character hash of the setup’s values, so the same setup gets the same id in every sweep. `about: none` is left out of the hash, so a setup keeps the id it had before `about` existed.
 - `<sweep id>__<setup id>__<person>.details.json`: the Chat turns’ thinking and steps, and each judge call, for one person of one setup. [The details file](#the-details-file) explains it. A run from before it was added has none.
-- `<sweep id>.sweep.json`: the sweep file with its defaults filled in, the estimated and real hours and cost, the result of [the judge check](#the-judge-check-result), the ranking of the setups, and, after a head-to-head run, [its result](#the-head-to-head-result)
+- `<sweep id>.sweep.json`: the sweep file with its defaults filled in, the estimated and real hours and cost, the result of [the judge check](#the-judge-check-result), the ranking of the setups, and, after a head-to-head run, [its result](#the-head-to-head-result). When the sweep names a [cloud model](running.md#cloud-models), `cloudModelUsd` gives what each one cost, at API prices on the Claude plan, and the real cost includes it.
 - `<sweep id>__<snapshot id>__<person>.sage.log`: what the throwaway Sage printed for one person. The snapshot id is a 10-character hash of the summary model, embedding model, Dream prompt, and memory value, so setups that share a Dream snapshot share it.
 - `<sweep id>__<snapshot id>__<person>.manifest.json`: the journal ids the seed step wrote, so you can trace an item back to database rows
 - `<run id>.calibration.json`: the agreement between the judge and your grades, written by the `calibration` sweep, as [The calibration report](#the-calibration-report) explains. The run id is that run’s own, not the sweep it sampled. The dashboard’s Judge trust page shows it.
@@ -97,6 +97,8 @@ In the report, each rubric score sits on the reply’s turn as `{ id, level, sco
 - The turn also lists the **kinds of help** the judge saw in the reply (`helpSeen`), and each **journal error** with its kind (`journalErrors`).
 
 The summary keeps the memory reading behind `fits-in-memory`: `swapBaselineMB` (swap in use before the worst pass), `swapGrowthMB` (the most it grew above that), and `modelSizeMB` (the largest total size of loaded models). They are `null` when swap could not be read, such as a run that did not generate.
+
+A setup whose chat model is a [cloud model](running.md#cloud-models) skips `fast-enough` and `fits-in-memory`, because its waits measure the network and it takes no memory on the Mac. Its `modelSizeMB` is `null`.
 
 ## Conversations
 
@@ -311,5 +313,7 @@ The [eval dashboard](../../eval-dashboard/README.md) reads the same files, local
 The dashboard saves two things that are not reports, both in the eval content. Your grades go to `agent/evals/content/calibration/grades.jsonl`, and the replies you mark for fine-tuning go to `agent/evals/content/training/marks.jsonl`. A mark points at a reply of a report, and the made-up people in the reports are the only source of training data. [Collecting training data](../../eval-dashboard/README.md#collecting-training-data) explains the file and the export.
 
 For a run on the Claude plan, the dashboard names the judge “on a Claude plan” (“on your Claude plan” on Judge trust), and marks every cost as API prices. A sweep shows its cost as “cost at API prices”, or “estimated cost at API prices” when the sweep did not record the real one, and its ranking has a “Cost at API prices” column. A setup’s “More numbers” shows “Cost at API prices”, an item’s header shows “cost at API prices”, and each judge call shows “Cost at API prices”.
+
+When a sweep names a cloud model, the help tip on its cost adds what each cloud model cost in Chat and Dream.
 
 [Uploading reports](running.md#uploading-reports) covers the upload.

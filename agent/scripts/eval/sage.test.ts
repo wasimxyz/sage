@@ -102,6 +102,7 @@ test("Sage's environment sets its folder and models, and drops what picks its mo
     PATH: "/usr/bin",
     SAGE_DATA_DIR: "/tmp/sage-eval-x",
     SAGE_EMBED_MODEL: "embed-m",
+    SAGE_EVAL_HIDE_WINDOW: "1",
     SAGE_OLLAMA_PATH: "/opt/ollama",
     SAGE_SUMMARY_MODEL: "sum-m",
   });
@@ -122,6 +123,22 @@ test("a Dream prompt folder reaches Sage only for a variant", () => {
       dreamPromptsDir: "/repo/agent/evals/dream-prompts/careful",
     }).SAGE_EVAL_DREAM_PROMPTS,
     "/repo/agent/evals/dream-prompts/careful"
+  );
+});
+
+test("the cloud stand-in's port reaches Sage only when a sweep names a cloud model", () => {
+  const base = {
+    base: { PATH: "/usr/bin", SAGE_EVAL_OLLAMA_PORT: "11435" },
+    dataDir: "/tmp/d",
+    embedModel: "e",
+    ollamaBin: "/o",
+    summaryModel: "s",
+  };
+  // A port left in the runner's shell never reaches Sage.
+  assert.equal(sageEnv(base).SAGE_EVAL_OLLAMA_PORT, undefined);
+  assert.equal(
+    sageEnv({ ...base, ollamaPort: 52_000 }).SAGE_EVAL_OLLAMA_PORT,
+    "52000"
   );
 });
 

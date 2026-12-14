@@ -15,7 +15,7 @@
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-
+import { isCloudModel } from "../../evals/lib/cloud-models.ts";
 import type {
   RecordedAssertion,
   RecordedEvalResult,
@@ -877,13 +877,21 @@ function tallyCheck(tally: Tally, check: ReportCheck, graded: boolean): void {
   }
 }
 
-/** The hard checks the runner decides itself: the speed limits and the swap limit. */
+/**
+ * The hard checks the runner decides itself: the speed limits and the swap
+ * limit. A cloud chat model skips both, because its waits measure the network
+ * and it takes no memory on this Mac.
+ */
 function addRunnerHardFailures(
   hard: Map<HardCheckId, HardTally>,
   waits: { medianMs: number | null; p90Ms: number | null },
   sweep: SweepFile,
-  swap: SwapReading | undefined
+  extras: { cloudModel?: boolean; swap?: SwapReading }
 ): void {
+  if (extras.cloudModel === true) {
+    return;
+  }
+  const { swap } = extras;
   const speed = speedVerdict(waits.medianMs, waits.p90Ms, sweep);
   if (speed.failed && !hard.has("fast-enough")) {
     hard.set("fast-enough", { count: 1, detail: speed.detail });
@@ -993,14 +1001,20 @@ export function summarize(
   items: readonly ReportItem[],
   transcripts: readonly TranscriptRow[],
   sweep: SweepFile,
-  extras: { costUsd: number; memory?: boolean; swap?: SwapReading }
+  extras: {
+    /** True when the chat model is a cloud model, which skips the speed and swap limits. */
+    cloudModel?: boolean;
+    costUsd: number;
+    memory?: boolean;
+    swap?: SwapReading;
+  }
 ): SetupSummary {
   const graded = items.filter((item) => item.status === "graded").length;
   const tally = tallyChecks(items);
   const waits = firstWordWaits(transcripts);
   const medianMs = median(waits);
   const p90Ms = percentile(waits, 90);
-  addRunnerHardFailures(tally.hard, { medianMs, p90Ms }, sweep, extras.swap);
+  addRunnerHardFailures(tally.hard, { medianMs, p90Ms }, sweep, extras);
 
   const countedByCheck = countedSummary(tally.counted);
   const countedFailures = countedByCheck.reduce(
@@ -1025,7 +1039,8 @@ export function summarize(
       .sort(
         (a, b) => HARD_CHECK_IDS.indexOf(a.id) - HARD_CHECK_IDS.indexOf(b.id)
       ),
-    modelSizeMB: extras.swap?.modelSizeMB ?? null,
+    modelSizeMB:
+      extras.cloudModel === true ? null : (extras.swap?.modelSizeMB ?? null),
     notGraded: items.filter((item) => item.status === "not-graded").length,
     rubricMean: mean(rubricScores),
     rubricSpread: spread(rubricByRepeat(items)),
@@ -1087,6 +1102,7 @@ export function assembleSetupReport(input: AssembleInput): SetupReport {
     setupId: setupIdOf(input.setup),
     simulatedUser: activeSimulatedUser(input.sweep),
     summary: summarize(items, input.transcripts, input.sweep, {
+      cloudModel: isCloudModel(input.setup.chatModel),
       costUsd: judgeCostOf(rows, input.personShare ?? 1),
       memory: input.setup.memory === "on",
       swap: input.swap,
@@ -1098,6 +1114,8 @@ export function assembleSetupReport(input: AssembleInput): SetupReport {
 
 export interface SweepSummaryInput {
   actual: { costUsd: number | null; hours: number | null };
+  /** What each cloud model cost, by name. Left out of the summary when empty. */
+  cloudModelUsd?: Readonly<Record<string, number>>;
   estimate: { costUsd: number; hours: number };
   judgeCheck: SweepSummary["judgeCheck"];
   reports: readonly SetupReport[];
@@ -1114,6 +1132,10 @@ export function assembleSweepSummary(input: SweepSummaryInput): SweepSummary {
   return parseSweepSummary(
     {
       actual: input.actual,
+      ...(input.cloudModelUsd === undefined ||
+      Object.keys(input.cloudModelUsd).length === 0
+        ? {}
+        : { cloudModelUsd: { ...input.cloudModelUsd } }),
       // The runner passes its whole estimate, and the summary keeps only these
       // two. A strict schema refuses the rest, such as its printed lines.
       estimate: {

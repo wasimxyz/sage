@@ -22,7 +22,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { EVAL_ENV, type Memory } from "../../evals/lib/schema.ts";
-import { type Env, withoutSecrets } from "./env.ts";
+import {
+  type Env,
+  EVAL_HIDE_WINDOW_ENV,
+  EVAL_OLLAMA_PORT_ENV,
+  withoutSecrets,
+} from "./env.ts";
 import {
   captureCommand,
   hasExited,
@@ -119,6 +124,11 @@ export interface SageEnvOptions {
   dreamPromptsDir?: string;
   embedModel: string;
   ollamaBin: string;
+  /**
+   * The cloud stand-in's port, when the sweep names a cloud model. Sage then
+   * uses the stand-in as its Ollama, and starts none of its own.
+   */
+  ollamaPort?: number;
   summaryModel: string;
 }
 
@@ -127,7 +137,8 @@ export interface SageEnvOptions {
  * with credentials removed, drops the variables that change how Sage picks its
  * mode or folder, and sets only what the eval needs. There is no
  * NATIVE_SDK_MODE: Sage picks the dev port and `SAGE_OLLAMA_PATH` because this
- * binary does not sit in an app bundle.
+ * binary does not sit in an app bundle. Sage starts with no window on screen
+ * and no Dock icon.
  */
 export function sageEnv(options: SageEnvOptions): Record<string, string> {
   const env: Record<string, string> = {};
@@ -139,11 +150,15 @@ export function sageEnv(options: SageEnvOptions): Record<string, string> {
     }
   }
   env.SAGE_DATA_DIR = options.dataDir;
+  env[EVAL_HIDE_WINDOW_ENV] = "1";
   env.SAGE_EMBED_MODEL = options.embedModel;
   env.SAGE_OLLAMA_PATH = options.ollamaBin;
   env.SAGE_SUMMARY_MODEL = options.summaryModel;
   if (options.dreamPromptsDir !== undefined) {
     env[EVAL_ENV.dreamPrompts] = options.dreamPromptsDir;
+  }
+  if (options.ollamaPort !== undefined) {
+    env[EVAL_OLLAMA_PORT_ENV] = String(options.ollamaPort);
   }
   return env;
 }

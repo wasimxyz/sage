@@ -14,6 +14,24 @@ const frame_changed_name: [:0]const u8 = "NSViewFrameDidChangeNotification";
 const reapply_after_appearance_s: f64 = 0.16;
 const webview_search_depth: u8 = 6;
 
+/// The variable that starts an eval-built Sage with no window on screen and no
+/// Dock icon. Only a build compiled with `-Dautomation=true` reads it; see
+/// `evalHidesWindow`.
+pub const eval_hide_window_env = "SAGE_EVAL_HIDE_WINDOW";
+
+/// Whether this launch starts hidden. The eval runner sets
+/// `SAGE_EVAL_HIDE_WINDOW=1` for each Sage it starts: it drives Sage through
+/// the automation folder, and the window only holds a blank page.
+///
+/// `automation` is the build's `-Dautomation` option. It is `comptime` for the
+/// same reason as in `ollama.evalPort`: when it is false, nothing after the
+/// first line is compiled, so a dev or packaged build never reads the variable.
+pub fn evalHidesWindow(comptime automation: bool, environ_map: *std.process.Environ.Map) bool {
+    if (comptime !automation) return false;
+    const value = environ_map.get(eval_hide_window_env) orelse return false;
+    return std.mem.eql(u8, value, "1");
+}
+
 var last_height: f64 = 36;
 var last_leading: ?f64 = null;
 var app_window: ?*anyopaque = null;
@@ -392,4 +410,25 @@ test "window.alignTitlebar writes ok json" {
     var buffer: [64]u8 = undefined;
     const json = try alignTitlebar("{\"height\":36,\"leading\":16}", &buffer);
     try std.testing.expectEqualStrings("{\"ok\":true,\"fullscreen\":false}", json);
+}
+
+test "evalHidesWindow ignores SAGE_EVAL_HIDE_WINDOW when the build has no automation" {
+    var env = std.process.Environ.Map.init(std.testing.allocator);
+    defer env.deinit();
+    try env.put(eval_hide_window_env, "1");
+
+    try std.testing.expect(!evalHidesWindow(false, &env));
+    // The same value does hide the window when the build has automation.
+    try std.testing.expect(evalHidesWindow(true, &env));
+}
+
+test "evalHidesWindow shows the window when the variable is unset or not 1" {
+    var env = std.process.Environ.Map.init(std.testing.allocator);
+    defer env.deinit();
+    try std.testing.expect(!evalHidesWindow(true, &env));
+
+    for ([_][]const u8{ "", "0", "true", "yes", " 1", "1 ", "11" }) |value| {
+        try env.put(eval_hide_window_env, value);
+        try std.testing.expect(!evalHidesWindow(true, &env));
+    }
 }

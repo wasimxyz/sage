@@ -124,6 +124,42 @@ test("a call that asks between busy graders still gets its turn", async () => {
   assert.ok(Math.max(...waits) < 2000, `waits: ${waits.join(", ")}`);
 });
 
+test("a priority call goes ahead of the calls that asked before it", async () => {
+  const dir = runDir();
+  const order: string[] = [];
+  let release = (): void => undefined;
+  const held = withClaudeSlot(
+    dir,
+    () =>
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    { slots: 1 }
+  );
+  await sleep(20);
+  const waiting = withClaudeSlot(
+    dir,
+    () => {
+      order.push("judge");
+      return Promise.resolve();
+    },
+    { slots: 1 }
+  );
+  await sleep(20);
+  const priority = withClaudeSlot(
+    dir,
+    () => {
+      order.push("stand-in");
+      return Promise.resolve();
+    },
+    { priority: true, slots: 1 }
+  );
+  await sleep(20);
+  release();
+  await Promise.all([held, waiting, priority]);
+  assert.deepEqual(order, ["stand-in", "judge"]);
+});
+
 test("a ticket left by a process that ended does not hold up the line", async () => {
   const dir = runDir();
   const queue = join(dir, CLAUDE_QUEUE_DIR);

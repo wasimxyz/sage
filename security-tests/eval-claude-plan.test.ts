@@ -1,10 +1,12 @@
-// On the Claude plan, the cloud judge and the simulated user run the unmodified
-// `claude` CLI. Each process signs in with the plan and nothing else: it gets no
-// API key, no token, and no Claude Code setting from the shell, so it can't
-// bill an API key or point at another server. It loads none of your CLAUDE.md,
-// plugins, hooks, MCP servers, or memory, runs no tools, and keeps no session
-// on disk. The only thing that leaves this Mac is the made-up cases under
-// agent/evals/content/data/, as on AI Gateway.
+// On the Claude plan, the cloud judge, the simulated user, and a cloud model a
+// sweep names for Chat and Dream run the unmodified `claude` CLI, through
+// agent/evals/lib/claude-cli.ts (eval-cloud-standin.test.ts checks that the
+// stand-in uses it). Each process signs in with the plan and nothing else: it
+// gets no API key, no token, and no Claude Code setting from the shell, so it
+// can't bill an API key or point at another server. It loads none of your
+// CLAUDE.md, plugins, hooks, MCP servers, or memory, runs no tools, and keeps
+// no session on disk. The only thing that leaves this Mac is the made-up cases
+// under agent/evals/content/data/, as on AI Gateway.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

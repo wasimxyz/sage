@@ -412,6 +412,7 @@ function readSweepSummary(root: Obj): SweepSummary {
     },
     axes: readAxes(sweep),
     cloud,
+    cloudModelUsd: readCloudModelUsd(root.cloudModelUsd),
     estimate: {
       costUsd: numberOr(estimate, "costUsd", 0, "estimate"),
       hours: numberOr(estimate, "hours", 0, "estimate"),
@@ -430,6 +431,20 @@ function readSweepSummary(root: Obj): SweepSummary {
 }
 
 /** The limits of the hard checks. A sweep from before one was recorded gets the runner's default. */
+/** `cloudModelUsd`, which a summary has only when its sweep named a cloud model. */
+function readCloudModelUsd(value: unknown): Record<string, number> {
+  if (value === undefined || value === null) {
+    return {};
+  }
+  const source = object(value, "cloudModelUsd");
+  return Object.fromEntries(
+    Object.keys(source).map((model) => [
+      model,
+      requiredNumber(source, model, "cloudModelUsd"),
+    ])
+  );
+}
+
 function readLimits(sweep: Obj): SweepLimits {
   return {
     maxSwapGrowthMB: numberOr(

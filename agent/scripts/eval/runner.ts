@@ -33,6 +33,7 @@ import {
   planRetryAt,
   waitUntil,
 } from "../../evals/lib/claude-plan.ts";
+import { cloudGatewayId, isCloudModel } from "../../evals/lib/cloud-models.ts";
 import {
   evalContentRoot,
   hasEvalContent,
@@ -72,6 +73,13 @@ import {
   simulatedUserProblem,
   spentUsd,
 } from "./cloud.ts";
+import {
+  type CloudStandIn,
+  gatewayLanguageModel,
+  STANDIN_LOG_NAME,
+  standInSpend,
+  startCloudStandIn,
+} from "./cloud-standin.ts";
 import { collectSetupData } from "./collect.ts";
 import {
   type DigestLookup,
@@ -481,25 +489,84 @@ interface Cleanup {
   elapsed: (() => void) | null;
   eveStub: EveServer | null;
   pull: PullServer | null;
+  /** The cloud stand-in, when a setup names a cloud model. */
+  standIn: CloudStandIn | null;
 }
 
 export interface OllamaCheck {
   bin: string;
   check: ModelCheck;
   digests: DigestLookup;
+  /** Where the checks went: the cloud stand-in when there is one. Defaults to `OLLAMA_HOST`. */
+  host?: string;
 }
 
-/** Starts the pull server and reads what Ollama has: capabilities and digests. */
+/** The cloud models the setups name, once each. */
+function cloudModelsOf(setups: readonly Setup[], chat: boolean): string[] {
+  return modelsOf(setups, chat).filter(isCloudModel);
+}
+
+/**
+ * Starts the cloud stand-in in front of the pull server. Its calls go where
+ * the sweep's `cloud` says, as the judge's do: `claude -p` on the Claude plan,
+ * or AI Gateway under the sweep's spending cap.
+ */
+async function startStandIn(
+  models: readonly string[],
+  run: { runDir: string; sweep: SweepFile; sweepId: string }
+): Promise<CloudStandIn> {
+  const book = await loadPriceBook(
+    models.map((model) => ({
+      fallback: DEFAULT_PRICE,
+      id: cloudGatewayId(model),
+    })),
+    priceCacheFile(run.runDir)
+  );
+  return await startCloudStandIn({
+    backendHost: OLLAMA_HOST,
+    capUsd: run.sweep.spendingCapUsd,
+    cloud: run.sweep.cloud,
+    ...(run.sweep.cloud === "gateway"
+      ? { languageModel: gatewayLanguageModel(gatewayCredentials()) }
+      : {}),
+    logFile: join(run.runDir, STANDIN_LOG_NAME),
+    models,
+    prices: Object.fromEntries(
+      models.map((model) => [
+        model,
+        book.prices[cloudGatewayId(model)] ?? DEFAULT_PRICE,
+      ])
+    ),
+    runDir: run.runDir,
+    sweepId: run.sweepId,
+  });
+}
+
+/**
+ * Starts the pull server, and the cloud stand-in in front of it when a setup
+ * names a cloud model. Then reads what Ollama has: capabilities and digests.
+ * With the stand-in, every check goes through it, so a cloud model counts as
+ * pulled.
+ */
 async function inspectModels(
   cleanup: Cleanup,
   setups: readonly Setup[],
   dryRun: boolean,
-  chat: boolean
+  chat: boolean,
+  run: { runDir: string; sweep: SweepFile; sweepId: string }
 ): Promise<OllamaCheck> {
   const bin = await fetchPinnedOllama(root);
   cleanup.pull = await startPullServer({ bin, host: OLLAMA_HOST });
+  const cloudModels = cloudModelsOf(setups, chat);
+  if (cloudModels.length > 0) {
+    cleanup.standIn = await startStandIn(cloudModels, run);
+    log(
+      `Cloud stand-in for ${cloudModels.join(", ")} is up at ${cleanup.standIn.host}`
+    );
+  }
+  const host = cleanup.standIn?.host ?? OLLAMA_HOST;
   const roles = modelRoles(setups, chat);
-  const check = await checkModels(OLLAMA_HOST, roles);
+  const check = await checkModels(host, roles);
   statusLine("Not pulled yet", check.missing);
   statusLine("Cannot think (these run with Thinking off)", check.cannotThink);
   if (check.problems.length > 0) {
@@ -512,7 +579,8 @@ async function inspectModels(
   return {
     bin,
     check,
-    digests: await snapshotDigests(modelsOf(setups, chat), OLLAMA_HOST),
+    digests: await snapshotDigests(modelsOf(setups, chat), host),
+    host,
   };
 }
 
@@ -559,6 +627,7 @@ async function printEstimate(
 ): Promise<Estimate> {
   const { sweep } = planned.loaded;
   const ids = cloudPriceIds(sweep);
+  const cloudModels = cloudModelsOf(plan.setups, true);
   const book = await loadPriceBook(
     [
       { fallback: DEFAULT_PRICE, id: ids.judge },
@@ -569,6 +638,10 @@ async function printEstimate(
             : DEFAULT_SIMULATED_USER_PRICE,
         id: ids.simulatedUser,
       },
+      ...cloudModels.map((model) => ({
+        fallback: DEFAULT_PRICE,
+        id: cloudGatewayId(model),
+      })),
     ],
     priceCacheFile(runDir)
   );
@@ -578,6 +651,12 @@ async function printEstimate(
     judgeCheck: await judgeCheckSize(sweep.tests),
     plan,
     prices: {
+      cloudModels: Object.fromEntries(
+        cloudModels.map((model) => [
+          model,
+          book.prices[cloudGatewayId(model)] ?? DEFAULT_PRICE,
+        ])
+      ),
       judge: book.prices[ids.judge] ?? DEFAULT_PRICE,
       simulatedUser:
         book.prices[ids.simulatedUser] ?? DEFAULT_SIMULATED_USER_PRICE,
@@ -611,10 +690,16 @@ function cloudPriceIds(sweep: SweepFile): {
 }
 
 /**
- * Why the judge and the simulated user cannot run. On AI Gateway they need a
- * key. On the Claude plan the claude CLI must be signed in with a plan.
+ * Why the judge, the simulated user, and any cloud model for Chat and Dream
+ * cannot run. On AI Gateway they need a key. On the Claude plan the claude CLI
+ * must be signed in with a plan.
  */
-async function cloudProblems(sweep: SweepFile): Promise<string[]> {
+async function cloudProblems(
+  sweep: SweepFile,
+  cloudModels: readonly string[] = []
+): Promise<string[]> {
+  // A cloud model for Chat and Dream goes where the judge goes, so it needs
+  // nothing more.
   if (sweep.cloud === "claude") {
     const problem = await claudeProblem();
     return problem === undefined ? [] : [problem];
@@ -622,8 +707,9 @@ async function cloudProblems(sweep: SweepFile): Promise<string[]> {
   if (Object.keys(gatewayCredentials()).length > 0) {
     return [];
   }
+  const also = cloudModels.length === 0 ? "" : ` or ${cloudModels.join(", ")}`;
   return [
-    `No AI_GATEWAY_API_KEY or VERCEL_OIDC_TOKEN is set, so the judge (${activeJudge(sweep).model}) cannot run on AI Gateway. Put one in agent/.env.local, or run on your Claude plan with CLOUD=claude.`,
+    `No AI_GATEWAY_API_KEY or VERCEL_OIDC_TOKEN is set, so the judge (${activeJudge(sweep).model})${also} cannot run on AI Gateway. Put one in agent/.env.local, or run on your Claude plan with CLOUD=claude.`,
   ];
 }
 
@@ -658,22 +744,30 @@ function cloudCredentials(sweep: SweepFile): Record<string, string> {
   return sweep.cloud === "claude" ? {} : credentialsFrom();
 }
 
-/** What the run's cloud calls came to, for the last line of a run. */
+/**
+ * What the run's cloud calls came to, for the last line of a run. `spent` is
+ * the whole ledger, the cloud models' calls included, and their share gets a
+ * figure of its own.
+ */
 function spendingLine(
   sweep: SweepFile,
   runDir: string,
-  spent: number,
-  estimated: number
+  actual: { cloudModelUsd: number; spent: number },
+  estimated: { cloudModelUsd: number; costUsd: number }
 ): string {
+  const models =
+    actual.cloudModelUsd > 0 || estimated.cloudModelUsd > 0
+      ? ` The cloud models' share was $${actual.cloudModelUsd.toFixed(2)} (estimated $${estimated.cloudModelUsd.toFixed(2)}).`
+      : "";
   if (sweep.cloud !== "claude") {
-    return `Cloud spending $${spent.toFixed(2)} (estimated $${estimated.toFixed(2)}).`;
+    return `Cloud spending $${actual.spent.toFixed(2)} (estimated $${estimated.costUsd.toFixed(2)}).${models}`;
   }
   const limit = planLimitReached(runDir);
   const at =
     limit === undefined || limit.at.length === 0
       ? ""
       : ` at ${new Date(limit.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
-  return `Claude plan: about $${spent.toFixed(2)} at API prices, not billed unless usage credits are on (estimated $${estimated.toFixed(2)}).${limit === undefined ? "" : ` The plan's usage limit was reached${at}, so later cloud calls were not graded.`}`;
+  return `Claude plan: about $${actual.spent.toFixed(2)} at API prices, not billed unless usage credits are on (estimated $${estimated.costUsd.toFixed(2)}).${models}${limit === undefined ? "" : ` The plan's usage limit was reached${at}, so later cloud calls were not graded.`}`;
 }
 
 async function confirmRun(options: CliOptions): Promise<void> {
@@ -712,7 +806,7 @@ export interface PulledModels {
 export async function pullMissing(
   inspected: OllamaCheck,
   setups: readonly Setup[],
-  deps: PullDeps = { host: OLLAMA_HOST, pull: pullModel },
+  deps: PullDeps = { host: inspected.host ?? OLLAMA_HOST, pull: pullModel },
   chat = true
 ): Promise<PulledModels> {
   for (const model of inspected.check.missing) {
@@ -841,7 +935,7 @@ function formatClock(time: Date): string {
 }
 
 interface RunFacts {
-  estimate: { costUsd: number; hours: number };
+  estimate: { cloudModelUsd: number; costUsd: number; hours: number };
   judgeCheck: SweepSummary["judgeCheck"];
   started: number;
   /** How long this session waited for the plan's usage limit to reset. */
@@ -895,9 +989,14 @@ async function writeAllReports(
     );
   }
   const spent = spentUsd(ctx.runDir);
+  const cloudModelUsd = standInSpend(
+    join(ctx.runDir, STANDIN_LOG_NAME),
+    cloudModelsOf(plan.setups, true)
+  );
   const hours = (Date.now() - run.started) / 3_600_000;
   const summary = assembleSweepSummary({
     actual: { costUsd: spent, hours },
+    cloudModelUsd,
     estimate: run.estimate,
     judgeCheck: run.judgeCheck,
     reports,
@@ -917,7 +1016,18 @@ async function writeAllReports(
       ? `, ${(run.waitedMs / 3_600_000).toFixed(1)} of them waiting for the Claude plan's usage limit to reset`
       : "";
   log(
-    `Took ${hours.toFixed(1)} hours${waited} (estimated ${run.estimate.hours.toFixed(1)}). ${spendingLine(ctx.sweep, ctx.runDir, spent, run.estimate.costUsd)}`
+    `Took ${hours.toFixed(1)} hours${waited} (estimated ${run.estimate.hours.toFixed(1)}). ${spendingLine(
+      ctx.sweep,
+      ctx.runDir,
+      {
+        cloudModelUsd: Object.values(cloudModelUsd).reduce(
+          (sum, usd) => sum + usd,
+          0
+        ),
+        spent,
+      },
+      run.estimate
+    )}`
   );
   return reports.length;
 }
@@ -1185,7 +1295,8 @@ async function sweepBody(
     cleanup,
     planned.setups,
     options.dryRun,
-    chat
+    chat,
+    { runDir, sweep, sweepId }
   );
   const cannotThink = new Set(inspected.check.cannotThink);
   let setups = thinkingOffWhereImpossible(planned.setups, cannotThink);
@@ -1196,7 +1307,10 @@ async function sweepBody(
     inspected.digests,
     runDir
   );
-  const missingKeys = await cloudProblems(sweep);
+  const missingKeys = await cloudProblems(
+    sweep,
+    cloudModelsOf(planned.setups, chat)
+  );
   for (const note of missingKeys) {
     console.error(note);
   }
@@ -1235,9 +1349,13 @@ async function sweepBody(
   const thinkers = pulled.cannotThink;
   setups = thinkingOffWhereImpossible(planned.setups, thinkers);
   plan = buildPlan(setups, planned.selected, sweep, { chat });
-  // Sage binds the port itself, so the pull server goes first.
-  await cleanup.pull?.stop();
-  cleanup.pull = null;
+  // Sage binds the port itself, so the pull server goes first. With the cloud
+  // stand-in, the pull server stays up: the stand-in passes every local model
+  // to it, and Sage uses the stand-in and starts no Ollama of its own.
+  if (cleanup.standIn === null) {
+    await cleanup.pull?.stop();
+    cleanup.pull = null;
+  }
 
   heading("Building Sage");
   const builds = await buildAll(plan, runDir);
@@ -1252,7 +1370,15 @@ async function sweepBody(
     failures: [],
     filters: options.eveFilters,
     listCache: new Map(),
-    ollama: { bin: inspected.bin, host: OLLAMA_HOST },
+    ollama:
+      cleanup.standIn === null
+        ? { bin: inspected.bin, host: OLLAMA_HOST }
+        : {
+            bin: inspected.bin,
+            host: cleanup.standIn.host,
+            limitedCalls: cleanup.standIn.limitedCalls,
+            standInPort: cleanup.standIn.port,
+          },
     overlays,
     passesWithFailures: 0,
     people: peopleById,
@@ -1546,7 +1672,14 @@ async function runStandaloneSweep(
   } else {
     reportHeadToHead(activeJudge(sweep), inputs, result.rows, roots, spent);
   }
-  log(spendingLine(sweep, roots.runDir, spent, estimatedUsd));
+  log(
+    spendingLine(
+      sweep,
+      roots.runDir,
+      { cloudModelUsd: 0, spent },
+      { cloudModelUsd: 0, costUsd: estimatedUsd }
+    )
+  );
   for (const problem of result.problems) {
     console.error(problem);
   }
@@ -1598,7 +1731,12 @@ function reportHeadToHead(
 }
 
 async function runSweep(options: CliOptions): Promise<number> {
-  const cleanup: Cleanup = { elapsed: null, eveStub: null, pull: null };
+  const cleanup: Cleanup = {
+    elapsed: null,
+    eveStub: null,
+    pull: null,
+    standIn: null,
+  };
   const abort: { aborted: boolean } = { aborted: false };
   const onSignal = (signal: string): void => {
     if (abort.aborted) {
@@ -1635,6 +1773,7 @@ async function runSweep(options: CliOptions): Promise<number> {
   } finally {
     cleanup.elapsed?.();
     await cleanup.eveStub?.stop();
+    await cleanup.standIn?.stop();
     await cleanup.pull?.stop();
     killAllTracked();
     removeBuilds(root);

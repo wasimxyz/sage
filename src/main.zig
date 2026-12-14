@@ -4058,6 +4058,12 @@ pub fn main(init: std.process.Init) !void {
     // on 11436.
     const ollama_bundled = ollama_server.runsFromBundle(init.io);
     ollama.port = ollama.portForMode(ollama_bundled, build_options.local);
+    // An eval run with a cloud model points Sage at the runner's stand-in.
+    // Only a build compiled with -Dautomation=true reads
+    // SAGE_EVAL_OLLAMA_PORT, as with SAGE_EVAL_DREAM_PROMPTS below.
+    if (ollama.evalPort(build_options.automation, init.environ_map)) |eval_port| {
+        ollama.port = eval_port;
+    }
     // Also set before any thread starts. Only a build compiled with
     // -Dautomation=true reads SAGE_EVAL_DREAM_PROMPTS, the same flag that adds
     // `zero://inline`. In every other build `resolveDreamPrompts` compiles to
@@ -4164,6 +4170,10 @@ pub fn main(init: std.process.Init) !void {
         .window_title = if (dev_mode) "Sage (dev)" else "Sage",
         .bundle_id = app_id,
         .data_dir = data_dir,
+        // An eval run starts Sage with no window on screen and no Dock icon.
+        // Only a build compiled with -Dautomation=true reads
+        // SAGE_EVAL_HIDE_WINDOW, as with SAGE_EVAL_OLLAMA_PORT above.
+        .hidden = window_chrome.evalHidesWindow(build_options.automation, init.environ_map),
         .icon_path = "assets/AppIcon.icns",
         .bridge = app.bridge(dev_mode),
         .builtin_bridge = .{

@@ -293,6 +293,12 @@ export interface SweepSummary {
   actual: { costUsd: number | null; hours: number | null };
   axes: SweepAxes;
   cloud: Cloud;
+  /**
+   * What each cloud model cost for Chat and Dream, by name: at API prices on
+   * the Claude plan, as for the judge. `actual` includes it. Empty when the
+   * sweep named none.
+   */
+  cloudModelUsd: Record<string, number>;
   estimate: { costUsd: number; hours: number };
   judgeCheckMisses: JudgeCheckMiss[];
   judgeCheckPassed: boolean;
