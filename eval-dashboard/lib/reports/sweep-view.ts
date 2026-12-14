@@ -5,7 +5,13 @@ import {
   hardCheckHelp,
   hardCheckIds,
 } from "./check-info.ts";
-import { formatDay, formatMs, formatRate, formatScore } from "./format.ts";
+import {
+  formatDay,
+  formatMs,
+  formatRate,
+  formatScore,
+  formatUsd,
+} from "./format.ts";
 import {
   type Cloud,
   type DimensionKey,
@@ -533,6 +539,21 @@ export function costTip(cloud: Cloud): string {
   return cloud === "claude"
     ? "What the judge and the simulated user would cost at API prices. They ran on your Claude plan, so you did not pay this unless usage credits are on."
     : "What the judge and the simulated user cost on AI Gateway.";
+}
+
+/**
+ * The cloud models' share of a sweep's cost, for its help tip. Empty when the
+ * sweep named none. They ran where the judge did, so `costTip` covers them.
+ */
+export function cloudModelsCostTip(
+  cloudModelUsd: Readonly<Record<string, number>>
+): string {
+  const entries = Object.entries(cloudModelUsd);
+  if (entries.length === 0) {
+    return "";
+  }
+  const parts = entries.map(([model, usd]) => `${formatUsd(usd)} for ${model}`);
+  return `It also counts ${parts.join(" and ")} in Chat and Dream.`;
 }
 
 // --- settings every setup shares --------------------------------------------

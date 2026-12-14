@@ -29,6 +29,12 @@ const checkpointRetryMs = 200;
  * Files whose contents affect Dream artifacts. Extend this list if dream
  * logic moves out of these paths. `main.zig` makes the embeddings saved with
  * each entry, and `topics.zig` imports `search.zig`.
+ *
+ * The cloud stand-in (`agent/scripts/eval/cloud-standin.ts`) also shapes what
+ * a cloud summary model writes, but it is left out on purpose: listing it here
+ * would clear every local model's snapshots too. Its source is hashed into the
+ * digest it gives each cloud model instead, and the key below holds that
+ * digest, so an edit to it clears only the cloud models' snapshots.
  */
 export const dreamSourceFiles = [
   "src/dream.zig",

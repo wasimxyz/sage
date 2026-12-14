@@ -79,7 +79,7 @@ const fs = require("node:fs");
 const http = require("node:http");
 fs.mkdirSync(".zig-cache/native-sdk-automation", { recursive: true });
 fs.writeFileSync("agent-server.json", JSON.stringify({ socket: "/tmp/x.sock", token: "sage-token-0123456789" }));
-fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ kind: "sage", cwd: process.cwd(), dataDir: process.env.SAGE_DATA_DIR, dreamPrompts: process.env.SAGE_EVAL_DREAM_PROMPTS ?? null, gateway: process.env.AI_GATEWAY_API_KEY ?? null }) + "\\n");
+fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ kind: "sage", cwd: process.cwd(), dataDir: process.env.SAGE_DATA_DIR, dreamPrompts: process.env.SAGE_EVAL_DREAM_PROMPTS ?? null, gateway: process.env.AI_GATEWAY_API_KEY ?? null, ollamaPort: process.env.SAGE_EVAL_OLLAMA_PORT ?? null }) + "\\n");
 const [host, port] = process.env.FAKE_OLLAMA_HOST.split(":");
 const server = http.createServer((req, res) => {
   const chunks = [];
@@ -99,8 +99,15 @@ const server = http.createServer((req, res) => {
     res.end("{}");
   });
 });
-server.listen(Number(port), host, () => console.log("fake sage is up"));
-process.on("SIGTERM", () => server.close(() => process.exit(0)));
+if (process.env.SAGE_EVAL_OLLAMA_PORT) {
+  // As Sage does when the cloud stand-in holds its port: no Ollama of its own.
+  const timer = setInterval(() => {}, 1000);
+  console.log("fake sage is up");
+  process.on("SIGTERM", () => { clearInterval(timer); process.exit(0); });
+} else {
+  server.listen(Number(port), host, () => console.log("fake sage is up"));
+  process.on("SIGTERM", () => server.close(() => process.exit(0)));
+}
 `;
 
 const fakeEveScript = `
@@ -413,6 +420,38 @@ test("with memory on, the Chat server reads Sage through the recall proxy, and o
     existsSync(join(String(sage.dataDir), "agent-server.recall.json")),
     false
   );
+});
+
+test("with the cloud stand-in, Sage gets its port and nothing waits for the stand-in to go", async (t) => {
+  const rig = await makeRig(t);
+  const { ctx } = rig;
+  const [hostname = "", port = ""] = ctx.ollama.host.split(":");
+  // The stand-in stays up for the whole sweep and answers like Ollama.
+  const standIn = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      res.setHeader("content-type", "application/json");
+      res.end("{}");
+    });
+  });
+  await new Promise<void>((resolve) => {
+    standIn.listen(Number(port), hostname, resolve);
+  });
+  t.after(() => {
+    standIn.close();
+    standIn.closeAllConnections();
+  });
+  ctx.ollama = { ...ctx.ollama, standInPort: Number(port) };
+  await runPersonUnit(ctx, rig.group, "sam");
+  await ctx.pool.drain();
+  assert.deepEqual(ctx.failures, []);
+
+  const calls = readCalls(rig.calls);
+  const sage = calls.find((call) => call.kind === "sage");
+  const dev = calls.find((call) => call.kind === "dev");
+  assert.ok(sage && dev);
+  assert.equal(sage.ollamaPort, port);
+  assert.equal(dev.ollama, `http://${ctx.ollama.host}/api`);
 });
 
 test("a unit seeds, runs the person pass, chats against the overlay server, and grades in the background", async (t) => {
@@ -1240,6 +1279,85 @@ test("a chat pass that crashes is not marked done, and its replies are not grade
     }),
     true
   );
+});
+
+test("a chat the Claude plan's usage limit stopped is not marked done, graded, or counted as failed", async (t) => {
+  const rig = await makeRig(t);
+  // Every turn failed, as when the stand-in could not reach the cloud model.
+  fakeEve(
+    rig.ctx.agentDir,
+    fakeEveScript.replace(
+      '} else if (pass === "chat") {',
+      '} else if (pass === "chat") { process.exitCode = 1;'
+    )
+  );
+  // The stand-in's calls during the chat pass were stopped by the limit.
+  rig.ctx.ollama = {
+    ...rig.ctx.ollama,
+    limitedCalls: () => evalCalls(rig, "chat").length,
+  };
+  await runPersonUnit(rig.ctx, rig.group, "sam");
+  await rig.ctx.pool.drain();
+  const [setup] = expandSetups(rig.ctx.sweep);
+  assert.ok(setup);
+  const id = setupIdOf(setup);
+  assert.deepEqual(rig.ctx.failures, []);
+  assert.equal(rig.ctx.passesWithFailures, 0);
+  assert.equal(
+    isDone(rig.runDir, { kind: "chat", person: "sam", setupId: id }),
+    false
+  );
+  assert.equal(evalCalls(rig, "grade").length, 0);
+  // Dream finished before the limit, so its snapshot is kept for the rerun.
+  forgetProgress(rig);
+  rig.ctx.ollama = { ...rig.ctx.ollama, limitedCalls: () => 0 };
+  fakeEve(rig.ctx.agentDir, fakeEveScript);
+  await runPersonUnit(rig.ctx, rig.group, "sam");
+  await rig.ctx.pool.drain();
+  assert.equal(rig.seeded.count, 1);
+  assert.equal(
+    isDone(rig.runDir, { kind: "chat", person: "sam", setupId: id }),
+    true
+  );
+});
+
+test("Dream the Claude plan's usage limit stopped saves no snapshot, and the unit stops without a failure", async (t) => {
+  const rig = await makeRig(t);
+  const seed = rig.ctx.hooks?.seed;
+  assert.ok(seed);
+  let limited = 0;
+  rig.ctx.ollama = { ...rig.ctx.ollama, limitedCalls: () => limited };
+  rig.ctx.hooks = {
+    ...rig.ctx.hooks,
+    seed: async (options) => {
+      await seed(options);
+      limited += 1;
+    },
+  };
+  await runPersonUnit(rig.ctx, rig.group, "sam");
+  await rig.ctx.pool.drain();
+  assert.deepEqual(rig.ctx.failures, []);
+  assert.equal(evalCalls(rig, "person").length, 0);
+  assert.equal(evalCalls(rig, "chat").length, 0);
+
+  // A seed that fails once the limit stops Dream is not a failure either.
+  rig.ctx.hooks = {
+    ...rig.ctx.hooks,
+    seed: () => {
+      limited += 1;
+      return Promise.reject(new Error("Dream did not finish."));
+    },
+  };
+  await runPersonUnit(rig.ctx, rig.group, "sam");
+  assert.deepEqual(rig.ctx.failures, []);
+
+  // Once the limit resets, the person seeds again: no snapshot was saved.
+  rig.ctx.hooks = { ...rig.ctx.hooks, seed };
+  await runPersonUnit(rig.ctx, rig.group, "sam");
+  await rig.ctx.pool.drain();
+  assert.deepEqual(rig.ctx.failures, []);
+  assert.equal(rig.seeded.count, 2);
+  assert.equal(evalCalls(rig, "chat").length, 1);
 });
 
 test("a run that was stopped does not mark its passes done", async (t) => {

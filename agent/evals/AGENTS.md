@@ -18,7 +18,7 @@ Only the user runs evals. A run costs cloud money and hours of the Mac's time. D
 - A new check needs its id in `CHECK_TIERS`, a `recordCheck` call, a test, and an entry in `eval-dashboard/lib/reports/check-info.ts`.
 - An eval file loads cheaply and never throws while it loads. It sends turns with `sendTurn`, never `.send(`, and records only through `lib/record.ts`.
 - `rubricHash()` must cover every line of judge prompt text.
-- `dreamSourceFiles` and `seedSourceFiles` in `lib/cache.ts` list every file that changes what Dream reads, seeding scripts included.
+- `dreamSourceFiles` and `seedSourceFiles` in `lib/cache.ts` list every file that changes what Dream reads, seeding scripts included. The cloud stand-in is the one exception: the digest it gives a cloud model covers its source.
 - When the judge model, the simulated-user model, or a sweep changes, update the cost estimates in their tests and in `docs/evals/running.md` and `docs/evals/judge.md`.
 - The AI Gateway key goes in `agent/.env.local`. Keep it out of tracked files, uploads, and logs.
 - The Claude plan backend only ever runs the unmodified `claude` CLI (`lib/claude-cli.ts`). Never use the Agent SDK, read the plan's token, or pass one to another tool. Anthropic allows neither.

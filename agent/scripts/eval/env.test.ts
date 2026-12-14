@@ -169,7 +169,14 @@ test("uploadEnv gives the upload the Blob variables and no gateway key", () => {
 });
 
 test("the variables only Sage reads are kept out of every other process", () => {
-  assert.deepEqual([...SAGE_ONLY_ENV], ["SAGE_EVAL_DREAM_PROMPTS"]);
+  assert.deepEqual(
+    [...SAGE_ONLY_ENV],
+    [
+      "SAGE_EVAL_DREAM_PROMPTS",
+      "SAGE_EVAL_OLLAMA_PORT",
+      "SAGE_EVAL_HIDE_WINDOW",
+    ]
+  );
   const base = {
     AI_GATEWAY_API_KEY: "secret",
     HOME: "/home/x",

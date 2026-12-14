@@ -38,7 +38,7 @@ Each `claude` process:
 - Ends its system prompt with a line that tells the model to go by the prompt’s own dates and facts. Claude Code still adds today’s real date, your account email, and its own environment to each call, and no setting turns that off. The rubric hash covers the line, but not what Claude Code adds.
 - Gets only `HOME`, `PATH`, `USER`, `LOGNAME`, `SHELL`, the locale, the temp folder, and the proxy and certificate variables from your shell. No API key, token, or Claude Code setting reaches it, so it signs in with your plan and nothing else.
 
-At most four `claude` processes run at once, so they don’t push Ollama into swap. Calls take a free slot in the order they asked, so the simulated user never waits behind a stream of judge calls.
+At most four `claude` processes run at once, so they don’t push Ollama into swap. Calls take a free slot in the order they asked, so the simulated user never waits behind a stream of judge calls. A [cloud model](running.md#cloud-models)’s calls go first, because Sage and Chat wait on them with time limits.
 
 `claude -p` has no temperature setting, so plan grades vary a little more between runs than gateway grades.
 

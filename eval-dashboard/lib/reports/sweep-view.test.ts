@@ -17,6 +17,7 @@ import type {
   SweepListItem,
 } from "./sweep-types.ts";
 import {
+  cloudModelsCostTip,
   colorAxisOf,
   compareSweepsNewestFirst,
   costLabel,
@@ -215,6 +216,14 @@ test("the cost is named as the API would bill it on the Claude plan", () => {
   assert.equal(costLabel("gateway"), "Cost");
   assert.equal(costNoun("gateway"), "cost");
   assert.match(costTip("gateway"), aiGateway);
+});
+
+test("the cost tip names what each cloud model cost, and says nothing without one", () => {
+  assert.equal(cloudModelsCostTip({}), "");
+  assert.equal(
+    cloudModelsCostTip({ "claude-haiku-5-5": 0.314 }),
+    "It also counts $0.31 for claude-haiku-5-5 in Chat and Dream."
+  );
 });
 
 test("setupName gives the chat model and the other settings that vary", () => {

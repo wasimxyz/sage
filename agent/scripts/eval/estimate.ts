@@ -6,13 +6,15 @@
 // gateway's prices, and include the judge check that every sweep runs first.
 // On the Claude plan nothing is billed unless usage credits are on: the dollars are what the calls would
 // cost at API prices, next to the number of calls and tokens, which is what
-// uses up the plan's limits. These are rough: the point is to catch a sweep
-// that would take three nights or blow the spending cap, not to predict the
-// minute.
+// uses up the plan's limits. A cloud model the sweep names for Chat or Dream
+// runs where the judge does, so its dollars count the same way. These are
+// rough: the point is to catch a sweep that would take three nights or blow
+// the spending cap, not to predict the minute.
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
+import { isCloudModel } from "../../evals/lib/cloud-models.ts";
 import { costUsd } from "../../evals/lib/prices.ts";
 import {
   type Cloud,
@@ -22,12 +24,19 @@ import {
   type SetupReport,
   type SweepFile,
 } from "../../evals/lib/schema.ts";
-import type { ModelPrice } from "./cloud.ts";
+import { DEFAULT_PRICE, type ModelPrice } from "./cloud.ts";
 import type { PlanGroup, RunPlan } from "./plan.ts";
 
 /** What the estimate assumes when it has nothing better. Seconds unless noted. */
 export const ESTIMATE_DEFAULTS = {
   buildMinutes: 3,
+  // Calls, not seconds. A Chat reply often searches the journal first, then
+  // answers.
+  cloudChatCallsPerReply: 2,
+  // Calls, not seconds. With memory off, Dream summarizes each entry once.
+  // With memory on, it also lists the names, a page of lines for each topic
+  // the entry touches, and the About you lines.
+  cloudDreamCallsPerEntry: { off: 1, on: 4 },
   // One judge call per source. A cached grade costs nothing, so a run that
   // reuses its grades takes less.
   dreamAccuracySecondsPerSource: 20,
@@ -52,6 +61,15 @@ export const ESTIMATE_DEFAULTS = {
 
 /** Tokens per cloud call. The judge's prompt is mostly a cacheable prefix. */
 export const ESTIMATE_TOKENS = {
+  // A cloud chat model's call: Chat's instructions and tools, which repeat,
+  // then the conversation and any journal the search found.
+  cloudChatCall: {
+    cachedInputTokens: 4000,
+    inputTokens: 6000,
+    outputTokens: 300,
+  },
+  // A cloud summary model's Dream call: the prompt, then an entry or a window of it.
+  cloudDreamCall: { inputTokens: 2500, outputTokens: 400 },
   // One call for a whole conversation: the journal, then every exchange.
   conversationJudge: {
     cachedInputTokens: 9600,
@@ -148,11 +166,23 @@ export interface EstimateInput {
     replyItems: number;
   };
   plan: RunPlan;
-  prices: { judge: ModelPrice; simulatedUser: ModelPrice };
+  prices: {
+    /**
+     * API prices for the cloud models the sweep names for Chat or
+     * Dream, by the name the sweep uses. A cloud model missing here is priced
+     * at `DEFAULT_PRICE`.
+     */
+    cloudModels?: Readonly<Record<string, ModelPrice>>;
+    judge: ModelPrice;
+    simulatedUser: ModelPrice;
+  };
   sweep: SweepFile;
 }
 
 export interface Estimate {
+  /** The cloud models' share of `costUsd`. */
+  cloudModelUsd: number;
+  /** Every cloud call, the cloud models' included. */
   costUsd: number;
   dreamMissCount: number;
   hours: number;
@@ -197,14 +227,34 @@ interface Sums {
   inputTokens: number;
   judgeUsd: number;
   missCount: number;
+  /** Calls to the cloud models for Chat and Dream. */
+  modelCalls: number;
+  modelUsd: number;
   outputTokens: number;
   personSecs: number;
   simUsd: number;
 }
 
 interface CallTokens {
+  cachedInputTokens?: number;
   inputTokens: number;
   outputTokens: number;
+}
+
+/** Adds `count` calls to `model` when it is a cloud model. A local model costs nothing. */
+function addModelCalls(
+  sums: Sums,
+  input: EstimateInput,
+  model: string,
+  count: number,
+  tokens: CallTokens
+): void {
+  if (!isCloudModel(model) || count === 0) {
+    return;
+  }
+  const price = input.prices.cloudModels?.[model] ?? DEFAULT_PRICE;
+  sums.modelCalls += count;
+  sums.modelUsd += count * costUsd(price, tokens);
 }
 
 /** Adds `count` cloud calls of one kind: their tokens, and their cost at `price`. Returns the cost. */
@@ -245,6 +295,14 @@ function addPersonPass(
   ) {
     sums.dreamSecs += dreamSeconds(group, person.counts.entries);
     sums.missCount += 1;
+    addModelCalls(
+      sums,
+      input,
+      group.summaryModel,
+      person.counts.entries *
+        ESTIMATE_DEFAULTS.cloudDreamCallsPerEntry[group.memory],
+      ESTIMATE_TOKENS.cloudDreamCall
+    );
   }
   if (wants("person")) {
     sums.personSecs +=
@@ -298,6 +356,13 @@ function addSetupChat(
     replies * perReply +
     (conversationTurns - conversations) *
       ESTIMATE_DEFAULTS.simulatedUserSeconds;
+  addModelCalls(
+    sums,
+    input,
+    setup.chatModel,
+    replies * ESTIMATE_DEFAULTS.cloudChatCallsPerReply,
+    ESTIMATE_TOKENS.cloudChatCall
+  );
   addCalls(sums, "judge", replies, prices.judge, ESTIMATE_TOKENS.replyJudge);
   addCalls(
     sums,
@@ -332,6 +397,8 @@ export function estimateRun(input: EstimateInput): Estimate {
     inputTokens: 0,
     judgeUsd: 0,
     missCount: 0,
+    modelCalls: 0,
+    modelUsd: 0,
     outputTokens: 0,
     personSecs: 0,
     simUsd: 0,
@@ -408,16 +475,35 @@ export function estimateRun(input: EstimateInput): Estimate {
     `Person checks: about ${(sums.personSecs / 3600).toFixed(2)} h`,
     `Chat: about ${(sums.chatSecs / 3600).toFixed(1)} h of replies`,
     `Setup: about ${(fixedSecs / 3600).toFixed(1)} h for builds, ${stats.sageStarts} Sage starts, ${stats.eveDevStarts} Chat server starts, and about ${stats.modelLoads} model loads`,
-    input.sweep.cloud === "claude"
-      ? `Cloud: Claude plan, about ${sums.calls} call${sums.calls === 1 ? "" : "s"} with ${millions(sums.inputTokens)} input and ${millions(sums.outputTokens)} output tokens. At API prices that is about $${sums.judgeUsd.toFixed(2)} for the judge and $${sums.simUsd.toFixed(2)} for the simulated user, not billed unless usage credits are on.`
-      : `Cloud: about $${sums.judgeUsd.toFixed(2)} for the judge and $${sums.simUsd.toFixed(2)} for the simulated user`,
+    ...cloudLines(sums, input.sweep.cloud),
   ];
   return {
-    costUsd: sums.judgeUsd + sums.simUsd,
+    cloudModelUsd: sums.modelUsd,
+    costUsd: sums.judgeUsd + sums.simUsd + sums.modelUsd,
     dreamMissCount: sums.missCount,
     hours: totalSecs / 3600,
     lines,
   };
+}
+
+/** The judge's and the simulated user's line, then the cloud models' when the sweep names one. */
+function cloudLines(sums: Sums, cloud: Cloud): string[] {
+  const plural = (count: number): string => (count === 1 ? "" : "s");
+  const onPlan = cloud === "claude";
+  const lines = [
+    onPlan
+      ? `Cloud: Claude plan, about ${sums.calls} call${plural(sums.calls)} with ${millions(sums.inputTokens)} input and ${millions(sums.outputTokens)} output tokens. At API prices that is about $${sums.judgeUsd.toFixed(2)} for the judge and $${sums.simUsd.toFixed(2)} for the simulated user, not billed unless usage credits are on.`
+      : `Cloud: about $${sums.judgeUsd.toFixed(2)} for the judge and $${sums.simUsd.toFixed(2)} for the simulated user`,
+  ];
+  if (sums.modelCalls > 0) {
+    const calls = `about ${sums.modelCalls} call${plural(sums.modelCalls)} for Chat and Dream`;
+    lines.push(
+      onPlan
+        ? `Cloud models: ${calls} on your Claude plan, about $${sums.modelUsd.toFixed(2)} at API prices`
+        : `Cloud models: ${calls}, about $${sums.modelUsd.toFixed(2)}`
+    );
+  }
+  return lines;
 }
 
 /** `12345678` as `12.3M`, and small counts as they are. */
@@ -464,7 +550,9 @@ export function formatEstimate(
     out.push(`  ${PLAN_LIMIT_NOTE}`, `  ${USAGE_CREDITS_NOTE}`);
   } else if (estimate.costUsd > options.capUsd) {
     out.push(
-      `  The estimate is over the $${options.capUsd} spending cap. Past the cap, the rest is marked "not graded".`
+      estimate.cloudModelUsd > 0
+        ? `  The estimate is over the $${options.capUsd} spending cap. Past the cap, the rest is marked "not graded", and the cloud models' Chat and Dream calls fail.`
+        : `  The estimate is over the $${options.capUsd} spending cap. Past the cap, the rest is marked "not graded".`
     );
   }
   out.push(

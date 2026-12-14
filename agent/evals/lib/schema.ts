@@ -2348,6 +2348,13 @@ export const sweepSummarySchema = z.strictObject({
     costUsd: z.number().min(0).nullable(),
     hours: z.number().min(0).nullable(),
   }),
+  /**
+   * What each cloud model cost for Chat and Dream, by the name the sweep
+   * uses. It ran where `cloud` says, as the judge did, so on the Claude plan
+   * this is at API prices. `actual` includes it. Only when the sweep named a
+   * cloud model.
+   */
+  cloudModelUsd: z.record(text, z.number().min(0)).optional(),
   estimate: z.strictObject({
     costUsd: z.number().min(0),
     hours: z.number().min(0),

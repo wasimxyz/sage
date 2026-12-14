@@ -21,7 +21,7 @@ Three builds can run side by side, because each has its own app id, data folder,
 | Sage | `make package`, or a release | `com.wasimxyz.sage` | 2001 | 11435 |
 | Sage Local | `make package-local` | `com.wasimxyz.sage-local` | 2002 | 11437 |
 
-`make eval` and `make seed-dev` run like the dev build, on Ollama port 11436. Sage never uses port 11434, where an Ollama you run yourself listens.
+`make eval` and `make seed-dev` run like the dev build, on Ollama port 11436. A sweep that names a [cloud model](evals/running.md#cloud-models) points Sage at the runner’s stand-in on another port instead, through `SAGE_EVAL_OLLAMA_PORT`, which only an automation build reads. Sage never uses port 11434, where an Ollama you run yourself listens.
 
 ## The bridge
 
