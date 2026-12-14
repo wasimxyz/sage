@@ -11,7 +11,9 @@ function page(parts: Partial<PendingPage>): PendingPage {
   return {
     chatIds: [],
     entryIds: [],
+    lineIds: [],
     moreEntries: false,
+    moreLines: false,
     moreSummaries: false,
     summaryIds: [],
     ...parts,
@@ -25,15 +27,16 @@ test("one page with nothing more is the whole answer", async () => {
   const pending = await collectPendingEmbeddings((after) => {
     calls.push(after);
     return Promise.resolve(
-      page({ chatIds: [7], entryIds: [1, 2], summaryIds: [2] })
+      page({ chatIds: [7], entryIds: [1, 2], lineIds: [5], summaryIds: [2] })
     );
   });
   assert.deepEqual(pending, {
     chatIds: [7],
     entryIds: [1, 2],
+    lineIds: [5],
     summaryIds: [2],
   });
-  assert.deepEqual(calls, [{ entryAfter: 0, summaryAfter: 0 }]);
+  assert.deepEqual(calls, [{ entryAfter: 0, lineAfter: 0, summaryAfter: 0 }]);
 });
 
 test("pages continue after the last id of each list", async () => {
@@ -60,10 +63,10 @@ test("pages continue after the last id of each list", async () => {
     return Promise.resolve(pages[calls.length - 1] ?? page({}));
   });
   assert.deepEqual(calls, [
-    { entryAfter: 0, summaryAfter: 0 },
-    { entryAfter: 2, summaryAfter: 2 },
+    { entryAfter: 0, lineAfter: 0, summaryAfter: 0 },
+    { entryAfter: 2, lineAfter: 0, summaryAfter: 2 },
     // Entries ended on the second page, and their cursor moved past them.
-    { entryAfter: 4, summaryAfter: 3 },
+    { entryAfter: 4, lineAfter: 0, summaryAfter: 3 },
   ]);
   assert.deepEqual(pending.entryIds, [1, 2, 3, 4]);
   assert.deepEqual(pending.summaryIds, [1, 2, 3, 4, 5]);
@@ -78,7 +81,29 @@ test("a page that says more follows but holds nothing ends the read", async () =
     return Promise.resolve(page({ moreEntries: true, moreSummaries: true }));
   });
   assert.equal(calls, 1);
-  assert.deepEqual(pending, { chatIds: [], entryIds: [], summaryIds: [] });
+  assert.deepEqual(pending, {
+    chatIds: [],
+    entryIds: [],
+    lineIds: [],
+    summaryIds: [],
+  });
+});
+
+test("lines page on their own, after the other lists end", async () => {
+  const calls: PendingCursor[] = [];
+  const pages = [
+    page({ entryIds: [1], lineIds: [10, 11], moreLines: true }),
+    page({ lineIds: [12] }),
+  ];
+  const pending = await collectPendingEmbeddings((after) => {
+    calls.push(after);
+    return Promise.resolve(pages[calls.length - 1] ?? page({}));
+  });
+  assert.deepEqual(calls, [
+    { entryAfter: 0, lineAfter: 0, summaryAfter: 0 },
+    { entryAfter: 1, lineAfter: 11, summaryAfter: 0 },
+  ]);
+  assert.deepEqual(pending.lineIds, [10, 11, 12]);
 });
 
 test("a page that never stops saying more is read a bounded number of times", async () => {

@@ -67,11 +67,11 @@ Sage never gives a deleted entry’s or chat’s id to a new one. So `get_journa
 
 ### How a search ranks
 
-A search by meaning leaves out matches that score under a cutoff against the query. Each kind of vector has its own cutoff in `src/journal.zig`: `min_summary_score` for a summary, `min_chunk_score` for a chunk of an entry, `min_chat_score` for a chat message, and `min_topic_line_score` for a topic’s line. An entry matches by meaning when its summary or any of its chunks reaches its own cutoff.
+A search by meaning leaves out matches that score under a cutoff against the query. Each kind of vector has its own cutoff: one for a summary, one for a chunk of an entry, one for a chat message, and one for a topic’s line. Each embedding model scores on a scale of its own, so each model in `embed_models` in `src/ollama.zig` has its own four, and a search uses the ones for the model Sage uses now (`Store.embed_cutoffs` in `src/journal.zig`). An entry matches by meaning when its summary or any of its chunks reaches its own cutoff.
 
-The values were measured with `nomic-embed-text` and its task prefixes on the dev seed in `scripts/seed`: 25 entries, 55 questions with known right entries, and the seeded chat messages. A summary needs 0.50, and a chunk and a chat message need 0.52. Each keeps about 95% of right matches and drops nearly every match for an unrelated question.
+The `nomic-embed-text` values were measured with its task prefixes on the dev seed in `scripts/seed`: 25 entries, 55 questions with known right entries, and the seeded chat messages. A summary needs 0.50, and a chunk and a chat message need 0.52. Each keeps about 95% of right matches and drops nearly every match for an unrelated question. A topic’s line uses 0.52 too, a value that was not measured on lines.
 
-A topic’s line uses 0.52 too, a value that has not been measured on lines. Another embedding model needs its own values.
+The `embeddinggemma` and `qwen3-embedding:0.6b` values were measured the same way, on 57 questions with known right entries and 20 unrelated ones, with each sentence of an entry standing in for a topic’s line. Their scores run lower, and so do their cutoffs: 0.22 to 0.27 for `embeddinggemma`, and 0.27 to 0.35 for `qwen3-embedding:0.6b`. Each keeps 96 to 100% of right matches and drops 98 to 100% of matches for an unrelated question.
 
 A search by words reads the text itself, in `src/search.zig`, and the rest of this section covers it:
 
@@ -127,7 +127,7 @@ Evals set `SAGE_TODAY` to pin it. Packaged Chat never does.
 
 Sage keeps one embedding for each User and Sage message, so a search ranks both what you said and what Sage replied. The words of a message come from the text stored with its embedding, so a message needs its row before a search by words can find it. [Chat storage](storage.md#the-message-index) covers when messages get their embeddings. A search works like `search_journal`:
 
-- **`query`**: messages are ranked by meaning and by words. A message stays when it scores at least 0.52 (`min_chat_score` in `src/journal.zig`) or is among the top 25 by its words, and each chat shows at most 2 messages. Results are grouped by chat, and each hit has a message number.
+- **`query`**: messages are ranked by meaning and by words. A message stays when it reaches the chat cutoff of the embedding model Sage uses, 0.52 for `nomic-embed-text` (see [How a search ranks](#how-a-search-ranks)), or is among the top 25 by its words, and each chat shows at most 2 messages. Results are grouped by chat, and each hit has a message number.
 - **`when` alone**: the chats from that time, picked evenly, oldest first, 10 by default. Each shows Dream’s summary, or its first message when Dream hasn’t summarized it.
 - **`when` and `query`**: only messages from that time are ranked.
 

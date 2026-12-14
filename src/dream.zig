@@ -5,8 +5,10 @@ const ollama = @import("ollama.zig");
 const topics = @import("topics.zig");
 
 const status_timeout_ms = 10_000;
-const generate_timeout_ms = 120_000;
-const summarize_timeout_ms = 300_000;
+/// Each embedding call's limit. Embedding never thinks, so a call that takes
+/// this long is stuck. The summary model's calls have no limit: they think
+/// first, and only a stop ends them.
+const embed_timeout_ms = 120_000;
 /// An entry's chunks go to Ollama this many at a time, so a long entry's many
 /// chunks do not race one time limit.
 const embed_chunks_per_call = 32;
@@ -165,6 +167,8 @@ pub const Job = struct {
     names: topics.Names = .{},
     model_name: []const u8 = "",
     summary_model_name: []const u8 = "",
+    /// How the summary model's calls ask it to think, from `/api/show`.
+    think: ollama.Think = .model_default,
     err: ?anyerror = null,
     generation: u64 = 0,
 
@@ -213,6 +217,18 @@ pub fn abort(host: Host, message: []const u8) void {
         return;
     }
     finish(host, false, message);
+}
+
+/// What a run that Stop Dream ended reports. Items it finished stay saved, and
+/// the next Dream does the rest.
+pub const stopped_message = "Dream stopped.";
+
+/// Stop Dream from the stop dialog. The call in flight ends, because its watch
+/// sees the epoch move, and its item stays pending. False when no run is going.
+pub fn stop(host: Host) bool {
+    if (!host.runner.busy()) return false;
+    abort(host, stopped_message);
+    return true;
 }
 
 /// Stop a running Dream without a window event. Used when Delete All Data
@@ -318,12 +334,23 @@ fn runItemJob(
     } else {
         job.model_name = status.embed_model_name;
         job.summary_model_name = status.summary_model_name;
+        if (itemNeedsSummaryModel(job)) job.think = summaryThink(io, allocator, job.summary_model_name);
         runItemPhases(io, allocator, job) catch |err| {
             job.err = err;
         };
     }
     queue.push(io, job);
     services.wake() catch {};
+}
+
+/// Dream thinks whenever the summary model can. A model `/api/show` cannot
+/// read gets no `think` field, which Ollama accepts from any model.
+fn summaryThink(io: std.Io, allocator: std.mem.Allocator, model_name: []const u8) ollama.Think {
+    var show_abort: ollama.Abort = .{ .io = io };
+    const watchdog = ollama.startWatchdog(&show_abort, status_timeout_ms);
+    defer ollama.finishWatchdog(&show_abort, watchdog);
+    const info = ollama.showModel(io, allocator, model_name, &show_abort) catch return .model_default;
+    return ollama.dreamThink(info);
 }
 
 fn runItemPhases(io: std.Io, allocator: std.mem.Allocator, job: *Job) !void {
@@ -334,13 +361,13 @@ fn runItemPhases(io: std.Io, allocator: std.mem.Allocator, job: *Job) !void {
                 const chunks = try ollama.chunkText(allocator, job.text);
                 job.chunks = chunks;
                 if (chunks.len > 0) {
-                    job.vectors = try ollama.embedInBatches(io, allocator, chunks, job.model_name, .document, embed_chunks_per_call, generate_timeout_ms);
+                    job.vectors = try ollama.embedInBatches(io, allocator, chunks, job.model_name, .document, embed_chunks_per_call, embed_timeout_ms);
                 }
             },
             .conversation => {
                 const texts = try job.chat_batch.texts(allocator);
                 defer allocator.free(texts);
-                job.vectors = try ollama.embedInBatches(io, allocator, texts, job.model_name, .document, journal.chat_index_batch_messages, generate_timeout_ms);
+                job.vectors = try ollama.embedInBatches(io, allocator, texts, job.model_name, .document, journal.chat_index_batch_messages, embed_timeout_ms);
             },
         }
     }
@@ -348,16 +375,20 @@ fn runItemPhases(io: std.Io, allocator: std.mem.Allocator, job: *Job) !void {
     if (job.need_summary) {
         if (cancel.stopped()) return error.DreamStopped;
         var summarize_abort: ollama.Abort = .{ .io = io };
-        const summarize_watchdog = ollama.startWatchdog(&summarize_abort, summarize_timeout_ms);
+        const summarize_watch = ollama.startStopWatch(&summarize_abort, cancel);
         const summary = switch (job.source) {
-            .entry => ollama.summarize(io, allocator, job.text, job.summary_model_name, &summarize_abort),
-            .conversation => ollama.summarizeChat(io, allocator, job.text, job.summary_model_name, &summarize_abort),
+            .entry => ollama.summarize(io, allocator, job.text, job.summary_model_name, job.think, &summarize_abort),
+            .conversation => ollama.summarizeChat(io, allocator, job.text, job.summary_model_name, job.think, &summarize_abort),
         };
-        ollama.finishWatchdog(&summarize_abort, summarize_watchdog);
+        ollama.finishWatchdog(&summarize_abort, summarize_watch);
+        if (cancel.stopped()) {
+            if (summary) |value| allocator.free(value) else |_| {}
+            return error.DreamStopped;
+        }
         job.summary = try summary;
         const chunks = [_][]const u8{job.summary};
         var embed_abort: ollama.Abort = .{ .io = io };
-        const embed_watchdog = ollama.startWatchdog(&embed_abort, generate_timeout_ms);
+        const embed_watchdog = ollama.startWatchdog(&embed_abort, embed_timeout_ms);
         const vectors = ollama.embed(io, allocator, &chunks, job.model_name, .document, &embed_abort);
         ollama.finishWatchdog(&embed_abort, embed_watchdog);
         const owned = try vectors;
@@ -373,9 +404,9 @@ fn runItemPhases(io: std.Io, allocator: std.mem.Allocator, job: *Job) !void {
         const trimmed_recent = std.mem.trim(u8, job.recent_text, " \t\r\n");
         if (trimmed_recent.len > 0 and !cancel.stopped()) {
             var title_abort: ollama.Abort = .{ .io = io };
-            const title_watchdog = ollama.startWatchdog(&title_abort, generate_timeout_ms);
-            const titled = ollama.titleChat(io, allocator, job.recent_text, job.summary_model_name, &title_abort);
-            ollama.finishWatchdog(&title_abort, title_watchdog);
+            const title_watch = ollama.startStopWatch(&title_abort, cancel);
+            const titled = ollama.titleChat(io, allocator, job.recent_text, job.summary_model_name, job.think, &title_abort);
+            ollama.finishWatchdog(&title_abort, title_watch);
             if (titled) |value| {
                 job.title = value;
             } else |_| {}
@@ -383,7 +414,7 @@ fn runItemPhases(io: std.Io, allocator: std.mem.Allocator, job: *Job) !void {
     }
 
     if (needsNamesCall(job)) {
-        job.names = try topics.findNames(io, allocator, userWords(job), job.summary_model_name, summarize_timeout_ms, cancel);
+        job.names = try topics.findNames(io, allocator, userWords(job), job.summary_model_name, job.think, cancel);
     }
 
     if (needsAboutCall(job)) try findAbout(io, allocator, job, cancel);
@@ -398,7 +429,7 @@ fn findAbout(io: std.Io, allocator: std.mem.Allocator, job: *Job, cancel: topics
         .spans = job.user_days,
         .fallback = if (job.source == .entry) job.source_date else job.mentioned_on,
     };
-    job.found_lines = try topics.findAboutLines(io, arena, userWords(job), days, job.source_date, job.summary_model_name, summarize_timeout_ms, cancel);
+    job.found_lines = try topics.findAboutLines(io, arena, userWords(job), days, job.source_date, job.summary_model_name, job.think, cancel);
     job.found_vectors = try embedFound(io, arena, job.found_lines, job.model_name, cancel);
 }
 
@@ -409,7 +440,7 @@ fn embedFound(io: std.Io, arena: std.mem.Allocator, found: []const topics.FoundL
     if (cancel.stopped()) return error.DreamStopped;
     const texts = try arena.alloc([]const u8, found.len);
     for (found, texts) |line, *slot| slot.* = line.text;
-    return ollama.embedInBatches(io, arena, texts, model_name, .document, embed_chunks_per_call, generate_timeout_ms);
+    return ollama.embedInBatches(io, arena, texts, model_name, .document, embed_chunks_per_call, embed_timeout_ms);
 }
 
 /// A worker for one mention's lines: the model lists lines from the topic's
@@ -439,6 +470,7 @@ fn runLinesJob(
     } else {
         job.model_name = status.embed_model_name;
         job.summary_model_name = status.summary_model_name;
+        job.think = summaryThink(io, allocator, job.summary_model_name);
         runLinePhases(io, job) catch |err| {
             job.err = err;
         };
@@ -458,7 +490,7 @@ fn runLinePhases(io: std.Io, job: *Job) !void {
         job.line_names,
         job.source_date,
         job.summary_model_name,
-        summarize_timeout_ms,
+        job.think,
         cancel,
     );
     job.found_vectors = try embedFound(io, arena, job.found_lines, job.model_name, cancel);
@@ -1196,8 +1228,8 @@ fn emitFailed(host: Host, message: []const u8) void {
 fn statusMessage(err: anyerror, models: ollama.ModelPrefixes, buffer: []u8) []const u8 {
     return switch (err) {
         error.OllamaNotRunning => "Local AI is not running.",
-        error.SummaryModelNotPulled => ollama.summaryNotPulledMessage(buffer, models.summary),
-        error.ModelNotPulled => ollama.embedNotPulledMessage(buffer, models.embed),
+        error.SummaryModelNotPulled => ollama.summaryNotPulledMessage(buffer, &models.summary),
+        error.ModelNotPulled => ollama.embedNotPulledMessage(buffer, &models.embed),
         error.OllamaTimeout => "Local AI did not answer in time.",
         else => "Could not start dreaming.",
     };

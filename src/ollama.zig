@@ -21,88 +21,256 @@ pub fn portForMode(bundled: bool, local: bool) u16 {
     return if (local) local_port else packaged_port;
 }
 
-/// Any pulled tag of the embedding model counts (e.g. `nomic-embed-text:latest`);
-/// the status check reports the exact name it found. Override with `SAGE_EMBED_MODEL`.
+/// The embedding model Sage uses unless Settings › Dream picks another. Any
+/// pulled tag of it counts (e.g. `nomic-embed-text:latest`), and the status
+/// check reports the exact name it found. `SAGE_EMBED_MODEL` overrides both.
 pub const model_prefix = "nomic-embed-text";
-/// The summary model tag. A pulled model whose name starts with it counts.
-/// Override with `SAGE_SUMMARY_MODEL`.
+/// The summary model tag Dream uses unless Settings › Dream picks another. A
+/// pulled model whose name starts with it counts. `SAGE_SUMMARY_MODEL`
+/// overrides both.
 pub const summary_model = "qwen3.5:9b";
+/// The model Tidy uses unless Settings › Dictation picks another. No variable
+/// overrides it.
+pub const tidy_model = "qwen3.5:9b";
 
-/// Embedding and summary prefixes resolved once from `environ_map` in `main`.
-pub const ModelPrefixes = struct {
-    embed: []const u8 = model_prefix,
-    summary: []const u8 = summary_model,
+/// The longest model name Sage accepts, as `validModelName` checks.
+pub const max_model_name_bytes = 128;
 
-    pub fn fromEnv(environ_map: *std.process.Environ.Map) ModelPrefixes {
-        return .{
-            .embed = modelPrefixFrom(environ_map.get("SAGE_EMBED_MODEL"), model_prefix),
-            .summary = modelPrefixFrom(environ_map.get("SAGE_SUMMARY_MODEL"), summary_model),
+/// How a model name picks one of the pulled models.
+pub const Match = enum {
+    /// Any pulled name that starts with it, so `qwen3.5:9b` takes
+    /// `qwen3.5:9b-mlx`. Built-in defaults and the `SAGE_*_MODEL` variables.
+    prefix,
+    /// Only the same name. A model picked in Settings, which lists pulled tags.
+    exact,
+    /// Any tag of the same model, so `nomic-embed-text` takes
+    /// `nomic-embed-text:v1.5`. An embedding model from `embed_models`, whose
+    /// entry can hold it to one size (`isEmbedEntryModel`).
+    family,
+};
+
+/// Where a model choice came from. Settings shows it, and the not-downloaded
+/// messages say where to fix it.
+pub const Source = enum { default, saved, env };
+
+/// A model name held by value, so a worker thread can keep its own copy while
+/// Settings changes the saved one.
+pub const ModelName = struct {
+    bytes: [max_model_name_bytes]u8 = [_]u8{0} ** max_model_name_bytes,
+    len: usize = 0,
+    match: Match = .prefix,
+    source: Source = .default,
+
+    pub fn init(name: []const u8, match: Match, source: Source) ModelName {
+        var model: ModelName = .{ .match = match, .source = source };
+        const used = @min(name.len, max_model_name_bytes);
+        for (name[0..used], 0..) |byte, index| model.bytes[index] = byte;
+        model.len = used;
+        return model;
+    }
+
+    pub fn text(self: *const ModelName) []const u8 {
+        return self.bytes[0..self.len];
+    }
+
+    /// Whether `pulled`, a name from `/api/tags`, is this model.
+    pub fn matches(self: *const ModelName, pulled: []const u8) bool {
+        const name = self.text();
+        if (name.len == 0) return false;
+        return switch (self.match) {
+            .prefix => std.mem.startsWith(u8, pulled, name),
+            .exact => std.mem.eql(u8, pulled, name),
+            .family => if (embedModelFor(name)) |entry|
+                isEmbedEntryModel(entry, pulled)
+            else
+                std.mem.eql(u8, modelFamily(pulled), modelFamily(name)),
         };
     }
 };
 
-/// Pick an override when it is present and non-empty; otherwise `fallback`.
-pub fn modelPrefixFrom(env_value: ?[]const u8, fallback: []const u8) []const u8 {
-    if (env_value) |value| {
-        if (value.len > 0) return value;
+/// The models each job uses. `main` reads the variables once, and each job gets
+/// a copy with the Settings choices applied (`model_settings.resolve`).
+pub const ModelPrefixes = struct {
+    embed: ModelName = ModelName.init(model_prefix, .family, .default),
+    summary: ModelName = ModelName.init(summary_model, .prefix, .default),
+    tidy: ModelName = ModelName.init(tidy_model, .prefix, .default),
+
+    pub fn fromEnv(environ_map: *std.process.Environ.Map) ModelPrefixes {
+        var models: ModelPrefixes = .{};
+        if (envModel(environ_map.get("SAGE_EMBED_MODEL"))) |name| models.embed = ModelName.init(name, .prefix, .env);
+        if (envModel(environ_map.get("SAGE_SUMMARY_MODEL"))) |name| models.summary = ModelName.init(name, .prefix, .env);
+        return models;
     }
-    return fallback;
+};
+
+/// A variable's model name when it is present and non-empty.
+fn envModel(env_value: ?[]const u8) ?[]const u8 {
+    const value = env_value orelse return null;
+    return if (value.len > 0) value else null;
 }
 
-/// Tells the user to download the summary model when it is missing.
-pub fn summaryNotPulledMessage(buffer: []u8, prefix: []const u8) []const u8 {
-    return std.fmt.bufPrint(
-        buffer,
-        "The summary model is not downloaded. Download {s} in Settings › Models.",
-        .{prefix},
-    ) catch "The summary model is not downloaded.";
+/// Tells the user how to get the summary model back when it is missing.
+pub fn summaryNotPulledMessage(buffer: []u8, model: *const ModelName) []const u8 {
+    const fallback = "The summary model is not downloaded.";
+    return switch (model.source) {
+        .saved => std.fmt.bufPrint(buffer, "The summary model {s} is not downloaded. Pick another in Settings › Dream.", .{model.text()}) catch fallback,
+        .default, .env => std.fmt.bufPrint(buffer, "The summary model is not downloaded. Download {s} in Settings › Models.", .{model.text()}) catch fallback,
+    };
 }
 
-/// Tells the user to download the embedding model when it is missing.
-pub fn embedNotPulledMessage(buffer: []u8, prefix: []const u8) []const u8 {
-    return std.fmt.bufPrint(
-        buffer,
-        "The embedding model is not downloaded. Download {s} in Settings › Models.",
-        .{prefix},
-    ) catch "The embedding model is not downloaded.";
+/// Tells the user how to get the embedding model back when it is missing. Every
+/// form starts with the same sentence, which Chat's index matches.
+pub fn embedNotPulledMessage(buffer: []u8, model: *const ModelName) []const u8 {
+    const fallback = "The embedding model is not downloaded.";
+    return switch (model.source) {
+        .default, .saved => std.fmt.bufPrint(buffer, "The embedding model is not downloaded. Download {s} in Settings › Dream.", .{model.text()}) catch fallback,
+        .env => std.fmt.bufPrint(buffer, "The embedding model is not downloaded. Download {s} with Ollama.", .{model.text()}) catch fallback,
+    };
+}
+
+/// Tells the user how to get Tidy's model back when it is missing.
+pub fn tidyNotPulledMessage(buffer: []u8, model: *const ModelName) []const u8 {
+    const fallback = "The Tidy model is not downloaded.";
+    return switch (model.source) {
+        .saved => std.fmt.bufPrint(buffer, "The Tidy model {s} is not downloaded. Pick another in Settings › Dictation.", .{model.text()}) catch fallback,
+        .default, .env => std.fmt.bufPrint(buffer, "The Tidy model is not downloaded. Download {s} in Settings › Models.", .{model.text()}) catch fallback,
+    };
 }
 
 /// What a text is embedded for. A model that was trained with task prefixes
 /// reads a stored passage and a search query differently.
 pub const EmbedTask = enum { query, document };
 
-const EmbedPrefixes = struct {
-    /// The model name without its registry path or tag.
-    family: []const u8,
-    query: []const u8,
-    document: []const u8,
+/// The lowest score a vector needs to count as a match in a search by meaning.
+/// Each embedding model scores on its own scale, so each has its own.
+pub const Cutoffs = struct {
+    /// An entry's summary.
+    summary: f32,
+    /// A passage of an entry, a chunk of at most `max_chunk_bytes`.
+    chunk: f32,
+    /// A chat message.
+    chat: f32,
+    /// A line of a topic page or of About you.
+    line: f32,
 };
 
-/// The prefixes each embedding model expects, keyed by model name. Ollama adds
-/// none. A model that is not listed gets no prefix, because
-/// `SAGE_EMBED_MODEL` can name any model and a wrong prefix would hurt it.
-const embed_prefix_table = [_]EmbedPrefixes{
-    .{ .family = "nomic-embed-text", .query = "search_query: ", .document = "search_document: " },
+/// An embedding model that Settings › Dream offers.
+pub const EmbedModel = struct {
+    /// The model name without its registry path or tag.
+    family: []const u8,
+    /// The name Settings downloads. A tag that names a size, like `:0.6b`,
+    /// holds the entry to that size: another size is another model, with
+    /// scores on a scale of its own.
+    tag: []const u8,
+    /// What goes in front of a search query and of a stored passage. Ollama
+    /// adds none.
+    query: []const u8,
+    document: []const u8,
+    cutoffs: Cutoffs,
+    /// The context Sage loads the model with, in tokens, or null for the one
+    /// the model sets. A model that sets none gets as much as the Mac's memory
+    /// allows from Ollama.
+    context_tokens: ?u32 = null,
 };
+
+/// The embedding models Settings › Dream offers, with what each expects. A model
+/// is added here only after its cutoffs are measured against nomic's on the dev
+/// seed. Another size of a listed model, which only `SAGE_EMBED_MODEL` can
+/// name, gets that entry's prefixes and cutoffs. A model that is not listed at
+/// all gets no prefix and nomic's cutoffs, because a wrong prefix would hurt it.
+pub const embed_models = [_]EmbedModel{
+    // Measured on the dev seed (2026-11-30): with these cutoffs a search kept
+    // about 95% of right matches and dropped about 99% of matches for nonsense.
+    .{
+        .family = "nomic-embed-text",
+        .tag = "nomic-embed-text",
+        .query = "search_query: ",
+        .document = "search_document: ",
+        .cutoffs = .{ .summary = 0.50, .chunk = 0.52, .chat = 0.52, .line = 0.52 },
+    },
+    // Measured against nomic on the dev seed (2026-12-13), with 57 queries that
+    // have a right entry and 20 that have none. The right entry came first for
+    // 74% of queries (nomic: 70%) and in the first three for 91% (nomic: 89%).
+    // These cutoffs kept 98 to 100% of right matches and dropped over 99% of
+    // matches for nonsense. The prefixes are the model card's.
+    .{
+        .family = "embeddinggemma",
+        .tag = "embeddinggemma",
+        .query = "task: search result | query: ",
+        .document = "title: none | text: ",
+        .cutoffs = .{ .summary = 0.22, .chunk = 0.25, .chat = 0.27, .line = 0.27 },
+    },
+    // Measured the same way (2026-12-13): the right entry came first for 74% of
+    // queries and in the first three for 93%. These cutoffs kept 96 to 100% of
+    // right matches and dropped 98 to 99.9% of matches for nonsense. The query
+    // prefix is the model card's, which ranked better than one written for a
+    // journal. Ollama would load it with a 32K context, 4.5 GB on a 48 GB Mac.
+    // At 2,048 tokens, the context nomic loads with, it takes 0.9 GB.
+    .{
+        .family = "qwen3-embedding",
+        .tag = "qwen3-embedding:0.6b",
+        .query = "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:",
+        .document = "",
+        .cutoffs = .{ .summary = 0.27, .chunk = 0.31, .chat = 0.35, .line = 0.34 },
+        .context_tokens = 2048,
+    },
+};
+
+/// The cutoffs for a model that `embed_models` does not list.
+pub const default_cutoffs: Cutoffs = embed_models[0].cutoffs;
+
+/// The `embed_models` entry for `model_name`, by family.
+pub fn embedModelFor(model_name: []const u8) ?*const EmbedModel {
+    const family = modelFamily(model_name);
+    for (&embed_models) |*entry| {
+        if (std.mem.eql(u8, entry.family, family)) return entry;
+    }
+    return null;
+}
+
+/// The cutoffs a search uses with vectors from `model_name`.
+pub fn cutoffsFor(model_name: []const u8) Cutoffs {
+    const entry = embedModelFor(model_name) orelse return default_cutoffs;
+    return entry.cutoffs;
+}
 
 /// The text to put in front of an input for `model_name` and `task`. Empty for
 /// a model that is not in the table.
 pub fn embedPrefix(model_name: []const u8, task: EmbedTask) []const u8 {
-    const family = modelFamily(model_name);
-    for (embed_prefix_table) |entry| {
-        if (std.mem.eql(u8, entry.family, family)) {
-            return switch (task) {
-                .query => entry.query,
-                .document => entry.document,
-            };
-        }
-    }
-    return "";
+    const entry = embedModelFor(model_name) orelse return "";
+    return switch (task) {
+        .query => entry.query,
+        .document => entry.document,
+    };
+}
+
+/// Whether `name` is one of the embedding models Settings offers, so Chat and
+/// Settings › Models leave it out of the chat models.
+pub fn isListedEmbedModel(name: []const u8) bool {
+    return embedModelFor(name) != null;
+}
+
+/// Whether `pulled`, a name from `/api/tags`, is `entry`'s model. An entry
+/// whose tag names a size takes only that size, so a Settings choice of
+/// `qwen3-embedding:0.6b` never runs `qwen3-embedding:latest`, which is the
+/// 8B model. Other entries take any tag.
+pub fn isEmbedEntryModel(entry: *const EmbedModel, pulled: []const u8) bool {
+    if (!std.mem.eql(u8, modelFamily(pulled), entry.family)) return false;
+    const size = modelTag(entry.tag) orelse return true;
+    return std.mem.eql(u8, modelTag(pulled) orelse "latest", size);
+}
+
+/// `v1.5` from `registry.example/library/nomic-embed-text:v1.5`, or null when
+/// the name has no tag.
+fn modelTag(model_name: []const u8) ?[]const u8 {
+    const tail = if (std.mem.lastIndexOfScalar(u8, model_name, '/')) |at| model_name[at + 1 ..] else model_name;
+    const at = std.mem.indexOfScalar(u8, tail, ':') orelse return null;
+    return tail[at + 1 ..];
 }
 
 /// `nomic-embed-text` from `nomic-embed-text:latest` or
 /// `registry.example/library/nomic-embed-text:v1.5`.
-fn modelFamily(model_name: []const u8) []const u8 {
+pub fn modelFamily(model_name: []const u8) []const u8 {
     const tail = if (std.mem.lastIndexOfScalar(u8, model_name, '/')) |at| model_name[at + 1 ..] else model_name;
     return if (std.mem.indexOfScalar(u8, tail, ':')) |at| tail[0..at] else tail;
 }
@@ -177,14 +345,13 @@ const names_schema =
     ",\"items\":{\"type\":\"string\"}}" ++
     "},\"required\":[\"name\",\"kind\",\"also\"]}}},\"required\":[\"names\"]}";
 
-/// Naming is as repeatable as the model allows: no randomness, a fixed seed, and a
-/// cap on the reply. A full reply of 24 names with their other names runs about
-/// 700 tokens.
+/// Naming is as repeatable as the model allows: no randomness and a fixed seed.
+/// The reply has no cap, because Dream thinks first and a thinking model needs
+/// room. Each call sets `think` from the model.
 const names_options: GenerateOptions = .{
     .format = names_schema,
     .temperature = 0,
     .seed = 42,
-    .num_predict = 1024,
 };
 
 const names_prompt_prefix =
@@ -223,13 +390,12 @@ const quotes_schema =
     std.fmt.comptimePrint("{d}", .{quotes_per_call}) ++
     ",\"items\":{\"type\":\"string\"}}},\"required\":[\"quotes\"]}";
 
-/// Picking sentences is as repeatable as the model allows, like naming. A full
-/// reply of 3 sentences runs about 300 tokens.
+/// Picking sentences is as repeatable as the model allows, like naming, and has
+/// no cap on the reply either.
 const quotes_options: GenerateOptions = .{
     .format = quotes_schema,
     .temperature = 0,
     .seed = 42,
-    .num_predict = 512,
 };
 
 const lines_prompt_prefix =
@@ -587,6 +753,40 @@ pub fn finishWatchdog(abort: *Abort, thread: ?std.Thread) void {
     if (thread) |t| t.join();
 }
 
+/// What ends a call that has no time limit: Sage locking, or the run the call
+/// belongs to stopping. The loop thread moves `epoch` whenever it stops a run.
+pub const Stop = struct {
+    /// The run's live epoch.
+    epoch: ?*const std.atomic.Value(u64) = null,
+    /// The epoch the call started in.
+    expected: u64 = 0,
+
+    pub fn stopped(self: Stop) bool {
+        if (unload_after_request.load(.acquire)) return true;
+        const live = self.epoch orelse return false;
+        return live.load(.acquire) != self.expected;
+    }
+};
+
+/// Start a thread that fires `abort` once `stop` says so, so a call with no time
+/// limit still ends when Dream stops or Sage locks. Pair it with
+/// `finishWatchdog`, like `startWatchdog`.
+pub fn startStopWatch(abort: *Abort, stop: Stop) ?std.Thread {
+    return std.Thread.spawn(.{}, stopWatchMain, .{ abort, stop }) catch null;
+}
+
+fn stopWatchMain(abort: *Abort, stop: Stop) void {
+    const step_ms: i64 = 100;
+    while (true) {
+        std.Io.sleep(abort.io, .fromMilliseconds(step_ms), .awake) catch return;
+        if (abort.done.load(.acquire)) return;
+        if (stop.stopped()) {
+            abort.fire();
+            return;
+        }
+    }
+}
+
 fn watchdogMain(abort: *Abort, timeout_ms: i64) void {
     const step_ms: i64 = 100;
     var elapsed: i64 = 0;
@@ -614,7 +814,7 @@ pub fn checkStatus(
 
     const names = listPulledNames(io, a, abort) orelse
         return .{ .running = false, .model_pulled = false };
-    if (firstPrefixed(names, models.embed)) |name| {
+    if (firstMatching(names, &models.embed)) |name| {
         const owned = allocator.dupe(u8, name) catch
             return .{ .running = true, .model_pulled = false, .model_name = "" };
         return .{ .running = true, .model_pulled = true, .model_name = owned };
@@ -638,15 +838,212 @@ pub fn checkSummaryStatus(
     const names = listPulledNames(io, a, abort) orelse
         return .{ .running = false, .embed_pulled = false, .summary_pulled = false };
     var status: SummaryStatus = .{ .running = true, .embed_pulled = false, .summary_pulled = false };
-    if (firstPrefixed(names, models.embed)) |name| {
+    if (firstMatching(names, &models.embed)) |name| {
         status.embed_model_name = allocator.dupe(u8, name) catch "";
         status.embed_pulled = status.embed_model_name.len > 0;
     }
-    if (firstPrefixed(names, models.summary)) |name| {
+    if (firstMatching(names, &models.summary)) |name| {
         status.summary_model_name = allocator.dupe(u8, name) catch "";
         status.summary_pulled = status.summary_model_name.len > 0;
     }
     return status;
+}
+
+pub const ModelStatus = struct {
+    running: bool,
+    /// The pulled tag that is the model, or empty when it is not pulled.
+    name: []const u8 = "",
+};
+
+/// Check whether Ollama is running and which pulled tag is `model`. Caller
+/// owns `name` via `allocator` when it is not empty.
+pub fn checkModel(io: std.Io, allocator: std.mem.Allocator, abort: ?*Abort, model: *const ModelName) ModelStatus {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const names = listPulledNames(io, arena.allocator(), abort) orelse return .{ .running = false };
+    const name = firstMatching(names, model) orelse return .{ .running = true };
+    return .{ .running = true, .name = allocator.dupe(u8, name) catch "" };
+}
+
+/// A thinking level, such as `medium`, held by value.
+pub const Level = struct {
+    bytes: [32]u8 = [_]u8{0} ** 32,
+    len: usize = 0,
+
+    pub fn init(name: []const u8) Level {
+        var level: Level = .{};
+        const used = @min(name.len, level.bytes.len);
+        @memcpy(level.bytes[0..used], name[0..used]);
+        level.len = used;
+        return level;
+    }
+
+    pub fn text(self: *const Level) []const u8 {
+        return self.bytes[0..self.len];
+    }
+};
+
+/// What `/api/show` says a model can do.
+pub const ModelInfo = struct {
+    completion: bool = false,
+    embedding: bool = false,
+    /// `capabilities` holds `thinking`.
+    thinking: bool = false,
+    /// The reply has a `thinking.values` list. A model without one takes
+    /// `true` and `false`.
+    thinking_values: bool = false,
+    /// `thinking.values` holds `false`: the model can answer without thinking.
+    skips_thinking: bool = false,
+    /// `thinking.values` holds `true`.
+    takes_true: bool = false,
+    /// `thinking.default` when it is a level, such as `medium` for gpt-oss.
+    default_level: Level = .{},
+};
+
+/// The `think` field of a generate request.
+pub const Think = union(enum) {
+    /// Leave the field out, so the model does what it does by default.
+    model_default,
+    off,
+    on,
+    level: Level,
+};
+
+/// Dream thinks whenever the model can: `true`, or the model's default level
+/// for one that takes only levels, such as gpt-oss. A model that cannot think
+/// gets no field, because Ollama refuses `true` for it.
+pub fn dreamThink(info: ModelInfo) Think {
+    if (!info.thinking) return .model_default;
+    if (!info.thinking_values or info.takes_true) return .on;
+    if (info.default_level.len > 0) return .{ .level = info.default_level };
+    return .model_default;
+}
+
+/// Tidy never thinks. A model that can only think gets no field, and Settings
+/// › Dictation does not offer it.
+pub fn tidyThink(info: ModelInfo) Think {
+    if (!info.thinking) return .model_default;
+    if (!info.thinking_values or info.skips_thinking) return .off;
+    return .model_default;
+}
+
+/// Whether the model can answer without thinking, which Tidy needs.
+pub fn canSkipThinking(info: ModelInfo) bool {
+    return !info.thinking or !info.thinking_values or info.skips_thinking;
+}
+
+/// Read `capabilities` and `thinking` from a `/api/show` body.
+pub fn parseModelInfo(a: std.mem.Allocator, body: []const u8) !ModelInfo {
+    var parsed = try std.json.parseFromSlice(std.json.Value, a, body, .{});
+    defer parsed.deinit();
+    if (parsed.value != .object) return error.InvalidResponse;
+    var info: ModelInfo = .{};
+    if (parsed.value.object.get("capabilities")) |capabilities| {
+        if (capabilities == .array) {
+            for (capabilities.array.items) |item| {
+                if (item != .string) continue;
+                if (std.mem.eql(u8, item.string, "completion")) info.completion = true;
+                if (std.mem.eql(u8, item.string, "embedding")) info.embedding = true;
+                if (std.mem.eql(u8, item.string, "thinking")) info.thinking = true;
+            }
+        }
+    }
+    const thinking = parsed.value.object.get("thinking") orelse return info;
+    if (thinking != .object) return info;
+    if (thinking.object.get("values")) |values| {
+        if (values == .array) {
+            info.thinking_values = true;
+            for (values.array.items) |value| {
+                if (value != .bool) continue;
+                if (value.bool) info.takes_true = true else info.skips_thinking = true;
+            }
+        }
+    }
+    if (thinking.object.get("default")) |default| {
+        if (default == .string and default.string.len <= info.default_level.bytes.len) {
+            info.default_level = Level.init(default.string);
+        }
+    }
+    return info;
+}
+
+/// POST `/api/show` for `name` and read what the model can do.
+pub fn showModel(io: std.Io, allocator: std.mem.Allocator, name: []const u8, abort: ?*Abort) !ModelInfo {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    var request_body = std.ArrayList(u8).empty;
+    try appendModelObject(&request_body, a, name, "}");
+
+    const address = std.Io.net.IpAddress.resolve(io, host, port) catch return error.OllamaNotRunning;
+    const stream = std.Io.net.IpAddress.connect(&address, io, .{ .mode = .stream, .protocol = .tcp }) catch return error.OllamaNotRunning;
+    defer stream.close(io);
+    if (abort) |handle| handle.arm(stream);
+    defer if (abort) |handle| handle.disarm();
+
+    var header_buffer: [384]u8 = undefined;
+    const header = std.fmt.bufPrint(
+        &header_buffer,
+        "POST /api/show HTTP/1.1\r\nHost: {s}\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n",
+        .{ host, request_body.items.len },
+    ) catch return error.RequestTooLarge;
+    var write_buffer: [4096]u8 = undefined;
+    var stream_writer = std.Io.net.Stream.writer(stream, io, &write_buffer);
+    try stream_writer.interface.writeAll(header);
+    try stream_writer.interface.writeAll(request_body.items);
+    try stream_writer.interface.flush();
+
+    var response = std.ArrayList(u8).empty;
+    var reader_buffer: [8192]u8 = undefined;
+    var dest_buffer: [8192]u8 = undefined;
+    var stream_reader = std.Io.net.Stream.reader(stream, io, &reader_buffer);
+    while (true) {
+        const len = stream_reader.interface.readSliceShort(&dest_buffer) catch break;
+        if (len == 0) break;
+        try response.appendSlice(a, dest_buffer[0..len]);
+    }
+
+    if (abort) |handle| {
+        if (handle.fired.load(.acquire)) return error.OllamaTimeout;
+    }
+    if (!statusIs2xx(response.items)) return error.OllamaRequestFailed;
+    const body = httpBody(response.items, a) orelse return error.InvalidResponse;
+    return parseModelInfo(a, body);
+}
+
+/// One pulled model and what it can do, for Settings.
+pub const PulledModel = struct {
+    name: []u8,
+    info: ModelInfo,
+};
+
+/// Every pulled model that runs on this Mac, with what `/api/show` says it can
+/// do. A model `/api/show` fails for is left out. Null when Ollama is not
+/// reachable. Caller owns each name and the slice via `allocator`.
+pub fn listModelInfo(io: std.Io, allocator: std.mem.Allocator, abort: ?*Abort) ?[]PulledModel {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const names = listPulledNames(io, arena.allocator(), abort) orelse return null;
+    var models = std.ArrayList(PulledModel).empty;
+    for (names) |name| {
+        const info = showModel(io, allocator, name, abort) catch continue;
+        const owned = allocator.dupe(u8, name) catch continue;
+        models.append(allocator, .{ .name = owned, .info = info }) catch {
+            allocator.free(owned);
+            continue;
+        };
+    }
+    return models.toOwnedSlice(allocator) catch {
+        for (models.items) |model| allocator.free(model.name);
+        models.deinit(allocator);
+        return &.{};
+    };
+}
+
+pub fn freePulledModels(allocator: std.mem.Allocator, models: []PulledModel) void {
+    for (models) |model| allocator.free(model.name);
+    allocator.free(models);
 }
 
 pub const ChatModels = struct {
@@ -675,7 +1072,7 @@ pub fn listChatModels(
         names.deinit(allocator);
     }
     for (pulled) |name| {
-        if (std.mem.startsWith(u8, name, models.embed)) continue;
+        if (isEmbedModelName(name, &models.embed)) continue;
         const owned = allocator.dupe(u8, name) catch continue;
         names.append(allocator, owned) catch {
             allocator.free(owned);
@@ -1152,15 +1549,16 @@ pub fn embed(
 /// Ask the summary model for a short plain-text summary of `text`. Caller
 /// owns the returned slice via `allocator`. Empty entries get a fixed
 /// sentence so they still receive an embedding. Residual `<think>` blocks
-/// are stripped even when the request asked the model not to think.
+/// are stripped, since a model may write its thinking into the reply.
 pub fn summarize(
     io: std.Io,
     allocator: std.mem.Allocator,
     text: []const u8,
     model_name: []const u8,
+    think: Think,
     abort: ?*Abort,
 ) ![]u8 {
-    return summarizeWithPrefix(io, allocator, text, model_name, abort, dream_prompts.summary, "This journal entry is empty.", max_summary_input_bytes);
+    return summarizeWithPrefix(io, allocator, text, model_name, think, abort, dream_prompts.summary, "This journal entry is empty.", max_summary_input_bytes);
 }
 
 /// Same as `summarize`, with a prompt written for a chat transcript.
@@ -1169,9 +1567,10 @@ pub fn summarizeChat(
     allocator: std.mem.Allocator,
     text: []const u8,
     model_name: []const u8,
+    think: Think,
     abort: ?*Abort,
 ) ![]u8 {
-    return summarizeWithPrefix(io, allocator, text, model_name, abort, dream_prompts.chat_summary, "This conversation is empty.", max_summary_input_bytes);
+    return summarizeWithPrefix(io, allocator, text, model_name, think, abort, dream_prompts.chat_summary, "This conversation is empty.", max_summary_input_bytes);
 }
 
 /// Ask the summary model for a short title from recent chat messages.
@@ -1182,6 +1581,7 @@ pub fn titleChat(
     allocator: std.mem.Allocator,
     text: []const u8,
     model_name: []const u8,
+    think: Think,
     abort: ?*Abort,
 ) ![]u8 {
     const trimmed = std.mem.trim(u8, text, " \t\r\n");
@@ -1200,7 +1600,7 @@ pub fn titleChat(
     try prompt.appendSlice(a, dream_prompts.chat_title);
     try prompt.appendSlice(a, input);
 
-    const cleaned = try generateText(io, a, prompt.items, model_name, .{}, abort);
+    const cleaned = try generateText(io, a, prompt.items, model_name, .{ .think = think }, abort);
     return clipChatTitle(allocator, cleaned);
 }
 
@@ -1216,6 +1616,7 @@ pub fn tidy(
     allocator: std.mem.Allocator,
     text: []const u8,
     model_name: []const u8,
+    think: Think,
     abort: ?*Abort,
 ) ![]u8 {
     const trimmed = std.mem.trim(u8, text, " \t\r\n");
@@ -1235,7 +1636,7 @@ pub fn tidy(
     try prompt.appendSlice(a, tidy_end_marker);
     try prompt.append(a, '\n');
 
-    const reply = try generateText(io, a, prompt.items, model_name, .{}, abort);
+    const reply = try generateText(io, a, prompt.items, model_name, .{ .think = think }, abort);
     const checked = tidyOutputOk(a, trimmed, reply) orelse return error.TidyChangedWords;
     return try allocator.dupe(u8, checked);
 }
@@ -1470,6 +1871,7 @@ fn summarizeWithPrefix(
     allocator: std.mem.Allocator,
     text: []const u8,
     model_name: []const u8,
+    think: Think,
     abort: ?*Abort,
     prefix: []const u8,
     empty_text: []const u8,
@@ -1491,7 +1893,7 @@ fn summarizeWithPrefix(
     try prompt.appendSlice(a, prefix);
     try prompt.appendSlice(a, input);
 
-    const cleaned = try generateText(io, a, prompt.items, model_name, .{}, abort);
+    const cleaned = try generateText(io, a, prompt.items, model_name, .{ .think = think }, abort);
     if (cleaned.len == 0) return error.EmptySummary;
     return try allocator.dupe(u8, cleaned);
 }
@@ -1508,6 +1910,7 @@ pub fn listNames(
     allocator: std.mem.Allocator,
     window: []const u8,
     model_name: []const u8,
+    think: Think,
     abort: ?*Abort,
 ) ![]u8 {
     const trimmed = std.mem.trim(u8, window, " \t\r\n");
@@ -1518,7 +1921,9 @@ pub fn listNames(
     const a = arena.allocator();
 
     const prompt = try buildNamesPrompt(a, dream_prompts.names, trimmed);
-    const reply = try generateText(io, a, prompt, model_name, names_options, abort);
+    var options = names_options;
+    options.think = think;
+    const reply = try generateText(io, a, prompt, model_name, options, abort);
     return try allocator.dupe(u8, reply);
 }
 
@@ -1535,6 +1940,7 @@ pub fn listTopicLines(
     source_date: []const u8,
     input: []const u8,
     model_name: []const u8,
+    think: Think,
     abort: ?*Abort,
 ) ![]u8 {
     const trimmed = std.mem.trim(u8, input, " \t\r\n");
@@ -1545,7 +1951,9 @@ pub fn listTopicLines(
     const a = arena.allocator();
 
     const prompt = try buildLinesPrompt(a, dream_prompts.lines, topic, source_date, trimmed);
-    const reply = try generateText(io, a, prompt, model_name, quotes_options, abort);
+    var options = quotes_options;
+    options.think = think;
+    const reply = try generateText(io, a, prompt, model_name, options, abort);
     return try allocator.dupe(u8, reply);
 }
 
@@ -1558,6 +1966,7 @@ pub fn listAboutLines(
     source_date: []const u8,
     window: []const u8,
     model_name: []const u8,
+    think: Think,
     abort: ?*Abort,
 ) ![]u8 {
     const trimmed = std.mem.trim(u8, window, " \t\r\n");
@@ -1568,7 +1977,9 @@ pub fn listAboutLines(
     const a = arena.allocator();
 
     const prompt = try buildLinesPrompt(a, dream_prompts.about, "", source_date, trimmed);
-    const reply = try generateText(io, a, prompt, model_name, quotes_options, abort);
+    var options = quotes_options;
+    options.think = think;
+    const reply = try generateText(io, a, prompt, model_name, options, abort);
     return try allocator.dupe(u8, reply);
 }
 
@@ -2008,11 +2419,17 @@ fn walkTiptap(out: *std.ArrayList(u8), a: std.mem.Allocator, value: std.json.Val
     }
 }
 
-fn firstPrefixed(names: []const []const u8, prefix: []const u8) ?[]const u8 {
+fn firstMatching(names: []const []const u8, model: *const ModelName) ?[]const u8 {
     for (names) |name| {
-        if (std.mem.startsWith(u8, name, prefix)) return name;
+        if (model.matches(name)) return name;
     }
     return null;
+}
+
+/// Whether `name` is an embedding model, which no chat list shows: one that
+/// Settings › Dream offers, or the one Sage uses now.
+fn isEmbedModelName(name: []const u8, current: *const ModelName) bool {
+    return isListedEmbedModel(name) or current.matches(name);
 }
 
 /// GET `/api/tags` and return pulled model names allocated in `a`.
@@ -2113,6 +2530,9 @@ pub const GenerateOptions = struct {
     seed: ?i64 = null,
     /// The most tokens the reply may hold.
     num_predict: ?u32 = null,
+    /// Whether the model thinks before it answers. Ollama keeps the thinking
+    /// out of `response`.
+    think: Think = .off,
 };
 
 fn buildGenerateRequestBody(a: std.mem.Allocator, model_name: []const u8, prompt: []const u8, options: GenerateOptions) ![]u8 {
@@ -2122,7 +2542,16 @@ fn buildGenerateRequestBody(a: std.mem.Allocator, model_name: []const u8, prompt
     try writeJsonString(&request_body, a, model_name);
     try request_body.appendSlice(a, ",\"prompt\":");
     try writeJsonString(&request_body, a, prompt);
-    try request_body.appendSlice(a, ",\"stream\":false,\"think\":false");
+    try request_body.appendSlice(a, ",\"stream\":false");
+    switch (options.think) {
+        .model_default => {},
+        .off => try request_body.appendSlice(a, ",\"think\":false"),
+        .on => try request_body.appendSlice(a, ",\"think\":true"),
+        .level => |level| {
+            try request_body.appendSlice(a, ",\"think\":");
+            try writeJsonString(&request_body, a, level.text());
+        },
+    }
     if (options.format) |schema| {
         // The schema is JSON text already, so it goes in as an object.
         try request_body.appendSlice(a, ",\"format\":");
@@ -2148,7 +2577,8 @@ fn buildGenerateRequestBody(a: std.mem.Allocator, model_name: []const u8, prompt
 }
 
 /// The body of an `/api/embed` call. Each input starts with the prefix the
-/// model expects for `task`.
+/// model expects for `task`. A listed model with a context of Sage's own gets
+/// it as `num_ctx`.
 fn buildEmbedRequestBody(
     a: std.mem.Allocator,
     model_name: []const u8,
@@ -2168,7 +2598,14 @@ fn buildEmbedRequestBody(
         try writeJsonEscaped(&request_body, a, chunk);
         try request_body.append(a, '"');
     }
-    try request_body.appendSlice(a, "]}");
+    try request_body.append(a, ']');
+    const context_tokens = if (embedModelFor(model_name)) |entry| entry.context_tokens else null;
+    if (context_tokens) |tokens| {
+        const options = try std.fmt.allocPrint(a, ",\"options\":{{\"num_ctx\":{d}}}", .{tokens});
+        defer a.free(options);
+        try request_body.appendSlice(a, options);
+    }
+    try request_body.append(a, '}');
     return try request_body.toOwnedSlice(a);
 }
 
@@ -2391,7 +2828,7 @@ fn jsonNumber(value: std.json.Value) f64 {
     };
 }
 
-test "naming asks for its schema, no randomness, a fixed seed, and a capped reply" {
+test "naming asks for its schema, no randomness, a fixed seed, and no cap on the reply" {
     const allocator = std.testing.allocator;
     const body = try buildGenerateRequestBody(allocator, "qwen3.5:9b", "prompt", names_options);
     defer allocator.free(body);
@@ -2413,7 +2850,8 @@ test "naming asks for its schema, no randomness, a fixed seed, and a capped repl
     const options = root.get("options").?.object;
     try std.testing.expectEqual(@as(f64, 0), jsonNumber(options.get("temperature").?));
     try std.testing.expectEqual(@as(i64, 42), options.get("seed").?.integer);
-    try std.testing.expectEqual(@as(i64, 1024), options.get("num_predict").?.integer);
+    // A thinking model needs room to think, so Dream caps no reply.
+    try std.testing.expect(options.get("num_predict") == null);
 }
 
 test "the built-in names prompt shows the schema it sends and an empty example" {
@@ -2435,7 +2873,7 @@ test "a names prompt labels the text and cues the reply, even with a prompt file
     try std.testing.expectEqualStrings("Custom prompt.\n\nText: Lunch with Priya.\nJSON: ", overridden);
 }
 
-test "listing lines asks for its schema, no randomness, a fixed seed, and a capped reply" {
+test "listing lines asks for its schema, no randomness, a fixed seed, and no cap on the reply" {
     const allocator = std.testing.allocator;
     const body = try buildGenerateRequestBody(allocator, "qwen3.5:9b", "prompt", quotes_options);
     defer allocator.free(body);
@@ -2457,7 +2895,139 @@ test "listing lines asks for its schema, no randomness, a fixed seed, and a capp
     const options = root.get("options").?.object;
     try std.testing.expectEqual(@as(f64, 0), jsonNumber(options.get("temperature").?));
     try std.testing.expectEqual(@as(i64, 42), options.get("seed").?.integer);
-    try std.testing.expectEqual(@as(i64, 512), options.get("num_predict").?.integer);
+    try std.testing.expect(options.get("num_predict") == null);
+}
+
+test "a request sends think as the mode says, and leaves it out for the model's default" {
+    const allocator = std.testing.allocator;
+    const Case = struct { think: Think, want: ?[]const u8 };
+    const cases = [_]Case{
+        .{ .think = .model_default, .want = null },
+        .{ .think = .off, .want = "\"think\":false" },
+        .{ .think = .on, .want = "\"think\":true" },
+        .{ .think = .{ .level = Level.init("medium") }, .want = "\"think\":\"medium\"" },
+    };
+    for (cases) |case| {
+        var options = names_options;
+        options.think = case.think;
+        const body = try buildGenerateRequestBody(allocator, "m", "p", options);
+        defer allocator.free(body);
+        if (case.want) |want| {
+            try std.testing.expect(std.mem.indexOf(u8, body, want) != null);
+        } else {
+            try std.testing.expect(std.mem.indexOf(u8, body, "\"think\"") == null);
+        }
+    }
+}
+
+test "parseModelInfo reads capabilities and the thinking values of each kind of model" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // gpt-oss takes only levels, and thinks at medium by default.
+    const gpt_oss = try parseModelInfo(a, "{\"capabilities\":[\"completion\",\"tools\",\"thinking\"],\"thinking\":{\"values\":[\"low\",\"medium\",\"high\"],\"default\":\"medium\"}}");
+    try std.testing.expect(gpt_oss.completion and gpt_oss.thinking and !gpt_oss.embedding);
+    try std.testing.expect(!gpt_oss.takes_true and !gpt_oss.skips_thinking);
+    try std.testing.expectEqualStrings("medium", gpt_oss.default_level.text());
+    try std.testing.expectEqualStrings("medium", dreamThink(gpt_oss).level.text());
+    try std.testing.expect(tidyThink(gpt_oss) == .model_default);
+    try std.testing.expect(!canSkipThinking(gpt_oss));
+
+    // qwen3.5 turns thinking on and off.
+    const qwen = try parseModelInfo(a, "{\"capabilities\":[\"completion\",\"vision\",\"tools\",\"thinking\"],\"thinking\":{\"values\":[false,true],\"default\":true}}");
+    try std.testing.expect(qwen.takes_true and qwen.skips_thinking);
+    try std.testing.expect(dreamThink(qwen) == .on);
+    try std.testing.expect(tidyThink(qwen) == .off);
+    try std.testing.expect(canSkipThinking(qwen));
+
+    // lfm2.5 says it thinks, but only takes false.
+    const lfm = try parseModelInfo(a, "{\"capabilities\":[\"completion\",\"tools\",\"thinking\"],\"thinking\":{\"values\":[false],\"default\":false}}");
+    try std.testing.expect(dreamThink(lfm) == .model_default);
+    try std.testing.expect(tidyThink(lfm) == .off);
+
+    // A thinking model with no values list takes true and false.
+    const older = try parseModelInfo(a, "{\"capabilities\":[\"completion\",\"thinking\"]}");
+    try std.testing.expect(dreamThink(older) == .on);
+    try std.testing.expect(tidyThink(older) == .off);
+
+    // A model that cannot think gets no field from either.
+    const plain = try parseModelInfo(a, "{\"capabilities\":[\"completion\"]}");
+    try std.testing.expect(dreamThink(plain) == .model_default);
+    try std.testing.expect(tidyThink(plain) == .model_default);
+    try std.testing.expect(canSkipThinking(plain));
+
+    const nomic = try parseModelInfo(a, "{\"capabilities\":[\"embedding\"]}");
+    try std.testing.expect(nomic.embedding and !nomic.completion);
+
+    try std.testing.expectError(error.InvalidResponse, parseModelInfo(a, "[]"));
+}
+
+test "each listed embedding model has its own prefixes and cutoffs, and others get nomic's cutoffs" {
+    const nomic = cutoffsFor("nomic-embed-text:latest");
+    try std.testing.expectEqual(@as(f32, 0.50), nomic.summary);
+    try std.testing.expectEqual(@as(f32, 0.52), nomic.chunk);
+    try std.testing.expectEqualStrings("search_query: ", embedPrefix("nomic-embed-text:v1.5", .query));
+    try std.testing.expect(isListedEmbedModel("nomic-embed-text:latest"));
+
+    const other = cutoffsFor("custom-embed:latest");
+    try std.testing.expectEqual(default_cutoffs.summary, other.summary);
+    try std.testing.expectEqualStrings("", embedPrefix("custom-embed:latest", .document));
+    try std.testing.expect(!isListedEmbedModel("custom-embed:latest"));
+    for (embed_models) |entry| {
+        try std.testing.expect(isListedEmbedModel(entry.tag));
+        try std.testing.expectEqualStrings(entry.family, modelFamily(entry.tag));
+    }
+
+    const gemma = cutoffsFor("embeddinggemma:latest");
+    try std.testing.expectEqual(@as(f32, 0.22), gemma.summary);
+    try std.testing.expectEqualStrings("task: search result | query: ", embedPrefix("embeddinggemma:300m", .query));
+    try std.testing.expectEqualStrings("title: none | text: ", embedPrefix("embeddinggemma", .document));
+    const qwen = cutoffsFor("qwen3-embedding:0.6b");
+    try std.testing.expectEqual(@as(f32, 0.31), qwen.chunk);
+    try std.testing.expect(std.mem.startsWith(u8, embedPrefix("qwen3-embedding:0.6b", .query), "Instruct: "));
+    try std.testing.expectEqualStrings("", embedPrefix("qwen3-embedding:0.6b", .document));
+}
+
+test "an entry whose tag names a size takes only that size" {
+    const qwen = embedModelFor("qwen3-embedding").?;
+    try std.testing.expect(isEmbedEntryModel(qwen, "qwen3-embedding:0.6b"));
+    try std.testing.expect(isEmbedEntryModel(qwen, "registry.example:5000/library/qwen3-embedding:0.6b"));
+    try std.testing.expect(!isEmbedEntryModel(qwen, "qwen3-embedding:8b"));
+    try std.testing.expect(!isEmbedEntryModel(qwen, "qwen3-embedding:latest"));
+    try std.testing.expect(!isEmbedEntryModel(qwen, "qwen3-embedding"));
+
+    const gemma = embedModelFor("embeddinggemma").?;
+    try std.testing.expect(isEmbedEntryModel(gemma, "embeddinggemma:latest"));
+    try std.testing.expect(isEmbedEntryModel(gemma, "embeddinggemma:300m"));
+    try std.testing.expect(!isEmbedEntryModel(gemma, "embeddinggemma-2:latest"));
+
+    // A Settings choice holds the family, and still takes only the listed size.
+    const choice = ModelName.init("qwen3-embedding", .family, .saved);
+    try std.testing.expect(choice.matches("qwen3-embedding:0.6b"));
+    try std.testing.expect(!choice.matches("qwen3-embedding:latest"));
+    const names = [_][]const u8{ "qwen3-embedding:latest", "qwen3-embedding:8b", "qwen3-embedding:0.6b" };
+    try std.testing.expectEqualStrings("qwen3-embedding:0.6b", firstMatching(&names, &choice).?);
+}
+
+test "an embed request sends the context a listed model is held to, and none for others" {
+    const allocator = std.testing.allocator;
+    const chunks = [_][]const u8{"Plain text."};
+
+    const qwen_body = try buildEmbedRequestBody(allocator, "qwen3-embedding:0.6b", &chunks, .query);
+    defer allocator.free(qwen_body);
+    var qwen = try std.json.parseFromSlice(std.json.Value, allocator, qwen_body, .{ .allocate = .alloc_always });
+    defer qwen.deinit();
+    try std.testing.expectEqual(@as(i64, 2048), qwen.value.object.get("options").?.object.get("num_ctx").?.integer);
+    try std.testing.expect(std.mem.endsWith(u8, qwen.value.object.get("input").?.array.items[0].string, "\nQuery:Plain text."));
+
+    for ([_][]const u8{ "nomic-embed-text:latest", "embeddinggemma:latest", "mxbai-embed-large" }) |model| {
+        const body = try buildEmbedRequestBody(allocator, model, &chunks, .document);
+        defer allocator.free(body);
+        var parsed = try std.json.parseFromSlice(std.json.Value, allocator, body, .{ .allocate = .alloc_always });
+        defer parsed.deinit();
+        try std.testing.expect(parsed.value.object.get("options") == null);
+    }
 }
 
 test "the built-in lines and About you prompts show the schema, an empty example, and the rules" {
@@ -2817,6 +3387,28 @@ test "watchdog stays quiet when work finishes first" {
     try std.testing.expect(!abort.fired.load(.acquire));
 }
 
+test "a stop watch ends its call once the run's epoch moves, and not before" {
+    var epoch = std.atomic.Value(u64).init(3);
+    var abort: Abort = .{ .io = std.testing.io };
+    const watch = startStopWatch(&abort, .{ .epoch = &epoch, .expected = 3 });
+    try std.Io.sleep(std.testing.io, .fromMilliseconds(250), .awake);
+    try std.testing.expect(!abort.fired.load(.acquire));
+
+    epoch.store(4, .release);
+    var waited: u32 = 0;
+    while (!abort.fired.load(.acquire) and waited < 40) : (waited += 1) {
+        try std.Io.sleep(std.testing.io, .fromMilliseconds(50), .awake);
+    }
+    finishWatchdog(&abort, watch);
+    try std.testing.expect(abort.fired.load(.acquire));
+
+    // A call that finished first is left alone.
+    var finished: Abort = .{ .io = std.testing.io };
+    const idle = startStopWatch(&finished, .{ .epoch = &epoch, .expected = 4 });
+    finishWatchdog(&finished, idle);
+    try std.testing.expect(!finished.fired.load(.acquire));
+}
+
 test "stripThink removes a think block and trims" {
     try std.testing.expectEqualStrings(
         "Fog sat low over the trail.",
@@ -2968,29 +3560,66 @@ test "hardwareInfo reports at least one core and some RAM" {
     try std.testing.expect(info.chip_name.len > 0);
 }
 
-test "modelPrefixFrom keeps the default when the override is missing or empty" {
-    try std.testing.expectEqualStrings(model_prefix, modelPrefixFrom(null, model_prefix));
-    try std.testing.expectEqualStrings(model_prefix, modelPrefixFrom("", model_prefix));
-    try std.testing.expectEqualStrings("llama3.2", modelPrefixFrom("llama3.2", model_prefix));
-    try std.testing.expectEqualStrings(summary_model, modelPrefixFrom(null, summary_model));
-    try std.testing.expectEqualStrings("qwen3:4b", modelPrefixFrom("qwen3:4b", summary_model));
+test "envModel keeps the default when the variable is missing or empty" {
+    try std.testing.expect(envModel(null) == null);
+    try std.testing.expect(envModel("") == null);
+    try std.testing.expectEqualStrings("llama3.2", envModel("llama3.2").?);
 }
 
 test "ModelPrefixes.fromEnv reads SAGE_EMBED_MODEL and SAGE_SUMMARY_MODEL" {
     var env = std.process.Environ.Map.init(std.testing.allocator);
     defer env.deinit();
     const defaults = ModelPrefixes.fromEnv(&env);
-    try std.testing.expectEqualStrings(model_prefix, defaults.embed);
-    try std.testing.expectEqualStrings(summary_model, defaults.summary);
+    try std.testing.expectEqualStrings(model_prefix, defaults.embed.text());
+    try std.testing.expectEqual(Source.default, defaults.embed.source);
+    try std.testing.expectEqualStrings(summary_model, defaults.summary.text());
+    try std.testing.expectEqualStrings(tidy_model, defaults.tidy.text());
 
     try env.put("SAGE_EMBED_MODEL", "custom-embed");
     try env.put("SAGE_SUMMARY_MODEL", "qwen3:4b");
     const overridden = ModelPrefixes.fromEnv(&env);
-    try std.testing.expectEqualStrings("custom-embed", overridden.embed);
-    try std.testing.expectEqualStrings("qwen3:4b", overridden.summary);
+    try std.testing.expectEqualStrings("custom-embed", overridden.embed.text());
+    try std.testing.expectEqual(Source.env, overridden.embed.source);
+    try std.testing.expectEqual(Match.prefix, overridden.embed.match);
+    try std.testing.expectEqualStrings("qwen3:4b", overridden.summary.text());
+    // No variable names Tidy's model.
+    try std.testing.expectEqualStrings(tidy_model, overridden.tidy.text());
 
     try env.put("SAGE_EMBED_MODEL", "");
-    try std.testing.expectEqualStrings(model_prefix, ModelPrefixes.fromEnv(&env).embed);
+    try std.testing.expectEqualStrings(model_prefix, ModelPrefixes.fromEnv(&env).embed.text());
+}
+
+test "a model name matches by prefix, exactly, or by family" {
+    const prefix = ModelName.init("qwen3.5:9b", .prefix, .default);
+    try std.testing.expect(prefix.matches("qwen3.5:9b-mlx"));
+    try std.testing.expect(!prefix.matches("qwen3:8b"));
+    const exact = ModelName.init("qwen3.5:9b", .exact, .saved);
+    try std.testing.expect(exact.matches("qwen3.5:9b"));
+    try std.testing.expect(!exact.matches("qwen3.5:9b-mlx"));
+    const family = ModelName.init("nomic-embed-text", .family, .default);
+    try std.testing.expect(family.matches("nomic-embed-text:latest"));
+    try std.testing.expect(family.matches("registry.example:5000/library/nomic-embed-text:v1.5"));
+    try std.testing.expect(!family.matches("nomic-embed-text-v2-moe:latest"));
+    try std.testing.expect(!(ModelName{}).matches("anything"));
+}
+
+test "the not-downloaded messages say where to fix each model" {
+    var buffer: [256]u8 = undefined;
+    try std.testing.expectEqualStrings(
+        "The summary model is not downloaded. Download qwen3.5:9b in Settings › Models.",
+        summaryNotPulledMessage(&buffer, &ModelName.init("qwen3.5:9b", .prefix, .default)),
+    );
+    try std.testing.expectEqualStrings(
+        "The summary model gpt-oss:20b is not downloaded. Pick another in Settings › Dream.",
+        summaryNotPulledMessage(&buffer, &ModelName.init("gpt-oss:20b", .exact, .saved)),
+    );
+    // Chat's index matches the first sentence of every form.
+    try std.testing.expect(std.mem.startsWith(u8, embedNotPulledMessage(&buffer, &ModelName.init("nomic-embed-text", .family, .default)), "The embedding model is not downloaded."));
+    try std.testing.expect(std.mem.startsWith(u8, embedNotPulledMessage(&buffer, &ModelName.init("x", .prefix, .env)), "The embedding model is not downloaded."));
+    try std.testing.expectEqualStrings(
+        "The Tidy model lfm2.5:8b is not downloaded. Pick another in Settings › Dictation.",
+        tidyNotPulledMessage(&buffer, &ModelName.init("lfm2.5:8b", .exact, .saved)),
+    );
 }
 
 /// The absolute path of a test's temporary folder.
@@ -3407,9 +4036,9 @@ test "tidyOutputOk rejects a reply that answers the text" {
 }
 
 test "tidy refuses empty and oversized input before it reaches the model" {
-    try std.testing.expectError(error.EmptyTidy, tidy(std.testing.io, std.testing.allocator, "  \n", "m", null));
+    try std.testing.expectError(error.EmptyTidy, tidy(std.testing.io, std.testing.allocator, "  \n", "m", .off, null));
     const big = try std.testing.allocator.alloc(u8, max_tidy_input_bytes + 1);
     defer std.testing.allocator.free(big);
     @memset(big, 'a');
-    try std.testing.expectError(error.TidyTooLong, tidy(std.testing.io, std.testing.allocator, big, "m", null));
+    try std.testing.expectError(error.TidyTooLong, tidy(std.testing.io, std.testing.allocator, big, "m", .off, null));
 }

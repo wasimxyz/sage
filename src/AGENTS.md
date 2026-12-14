@@ -53,7 +53,7 @@ A removed command gets a test that says it is gone.
 
 ## Docs
 
-- Ollama: https://docs.ollama.com/llms.txt. Fetch it on any Ollama change. `src/ollama.zig` calls `/api/generate`, `/api/embed`, `/api/tags`, `/api/ps`, `/api/pull`, and `/api/delete`.
+- Ollama: https://docs.ollama.com/llms.txt. Fetch it on any Ollama change. `src/ollama.zig` calls `/api/generate`, `/api/embed`, `/api/tags`, `/api/show`, `/api/ps`, `/api/pull`, and `/api/delete`.
 - Native SDK: https://native-sdk.dev/llms.txt. It describes the newest release, not 0.11.1.
 
 ## Skills

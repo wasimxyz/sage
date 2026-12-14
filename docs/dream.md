@@ -1,6 +1,6 @@
 # Dream
 
-This page explains Dream, the job that catches up on entries and chats that changed since its last run. It covers what Dream does in each build, how you start it, and what the sidebar shows while it runs. The code is `src/dream.zig`, with `src/topics.zig` for the names and lines steps, and the sidebar button is `frontend/src/components/dream-nav.tsx`.
+This page explains Dream, the job that catches up on entries and chats that changed since its last run. It covers what Dream does in each build, how you start it, and what the sidebar shows while it runs. The code is `src/dream.zig`, with `src/topics.zig` for the names and lines steps, and the sidebar button is `frontend/src/components/dream-nav.tsx`. Settings > Dream (`frontend/src/components/settings-dream.tsx`) picks its summary and embedding models.
 
 ## What Dream does
 
@@ -22,12 +22,18 @@ In a memory build, Dream also:
 
 ## Embedding prefixes
 
-`nomic-embed-text` reads a stored passage and a search query differently, and Ollama adds nothing to tell them apart. So Sage puts a prefix in front of each text it embeds:
+An embedding model reads a stored passage and a search query differently, and Ollama adds nothing to tell them apart. So Sage puts a prefix in front of each text it embeds. For `nomic-embed-text`, the default:
 
 - `search_document: ` for an entry chunk, an entry summary, a chat message, a chat summary, and a line Dream picks for a topic page or About you
 - `search_query: ` for the query of a search of entries, chats, or topics, and for the newest message when Chat recalls memory before a turn
 
-Another embedding model gets no prefix.
+Settings > Dream lists three embedding models. Each has its own prefixes and its own search cutoffs in `embed_models` in `src/ollama.zig`. The prefixes come from each model card, and the cutoffs were measured against `nomic-embed-text` on the dev seed:
+
+- `nomic-embed-text`: the prefixes above
+- `embeddinggemma`: `task: search result | query: ` before a query, and `title: none | text: ` before a passage
+- `qwen3-embedding:0.6b`: an `Instruct:` line before a query, and nothing before a passage. Sage loads it with a 2,048-token context, the one `nomic-embed-text` loads with. Ollama would otherwise give it 32K tokens on a Mac with a lot of memory, which takes 4.5 GB.
+
+A listed tag that names a size takes only that size. `qwen3-embedding:latest` is the 8B model, so Settings > Dream shows Qwen 3 Embedding 0.6B as not downloaded until `qwen3-embedding:0.6b` is. Another size that `SAGE_EMBED_MODEL` names gets the listed size’s prefixes and cutoffs. A model the list doesn’t hold at all gets no prefix and `nomic-embed-text`’s cutoffs.
 
 A change to the prefixes means embedding everything again. Migration `0027_embed_prefixes.sql` did that for the first ones: it cleared the chunk and chat message vectors, and set each stored summary’s `embed_version` to 0.
 
@@ -45,7 +51,7 @@ In a memory build, Dream lists the names in each changed entry or chat. A name i
 
 - **What it reads**: only your own words, which are an entry whole or the User messages of a chat. Sage cuts the text into windows of about 8 KiB at paragraph breaks, asks about each, and joins the answers. A source of more than 32 windows is read up to there.
 - **The shape of the answer**: Sage sends a JSON schema in the request’s `format`. The prompt shows the same schema and three examples, one of them empty. A window lists at most 24 names, each with a kind and up to 3 other names the text gives it.
-- **Steady settings**: temperature 0, a fixed seed, and a cap of 1,024 tokens on the reply. Sage adds the labels `Text:` and `JSON:` around the window, so a prompt file cannot leave them out.
+- **Steady settings**: temperature 0 and a fixed seed. The reply has no length cap, because a model that thinks needs room to think. Sage adds the labels `Text:` and `JSON:` around the window, so a prompt file cannot leave them out.
 - **What Sage keeps**: a name only when its window holds it as a whole word. A name that starts with a capital must match the capitals, so Will is not the verb in “I will go”. A possessive such as “Mom’s” holds the name Mom.
 - **Words without spaces**: Han characters and kana each count as a word, as they do in search, so a Chinese or Japanese name needs no spaces around it. A space in a name matches a line break or several spaces too.
 - **What Sage drops**: an other name that its window does not hold, and the names I, me, Sage, and User. A reply that holds no names, or none the text holds, ends with no topics.
@@ -72,7 +78,7 @@ A line is one of your own sentences. The model only picks sentences, by quoting 
 4. Code turns each quote into a line, as [From quote to line](#from-quote-to-line) explains.
 5. Sage embeds each line that passes, as a stored passage, and one write merges them into the page.
 
-Each request has the same settings as the names step: a JSON schema in `format`, temperature 0, a fixed seed, and a cap of 512 tokens on the reply. The schema is `{ "quotes": [string] }`, with at most 3 quotes. The prompt shows the schema and three examples, one of them empty and one that skips a sentence about a single moment.
+Each request has the same settings as the names step: a JSON schema in `format`, temperature 0, a fixed seed, and no cap on the reply. The schema is `{ "quotes": [string] }`, with at most 3 quotes. The prompt shows the schema and three examples, one of them empty and one that skips a sentence about a single moment.
 
 The prompt says to copy each quote exactly, and that an empty list is a fine answer. Sage adds the `The text is dated`, `Topic:`, `Text:`, and `JSON:` labels, so a prompt file cannot leave them out.
 
@@ -171,7 +177,36 @@ The line work runs even when no source is pending.
 
 Sage lists at most 4,096 sources at a time, and at most 4,096 mentions at a time, because the store refuses a longer list. When a batch runs out, it lists the next one after the last item of the batch, so one run reaches every pending item. An item that fails stays pending for the next Dream.
 
-The summary model is `qwen3.5:9b` unless `SAGE_SUMMARY_MODEL` names another one. Each call has its own time limit: 10 seconds for the status check, 2 minutes for an embedding or a title, and 5 minutes for a summary, one window of names, or one call to pick sentences.
+The summary model is the one picked in Settings > Dream, or `qwen3.5:9b` when none is. `SAGE_SUMMARY_MODEL` wins over both. Each item reads the choice when it starts, so a change in Settings reaches the next item, even in a run that is going.
+
+## Thinking and time limits
+
+Dream thinks whenever the summary model can. Before each item, Sage asks Ollama’s `/api/show` what the model takes for `think`:
+
+- A model that takes `true`, such as `qwen3.5:9b`, gets `"think": true`.
+- A model that takes only levels, such as `gpt-oss:20b`, gets its default level, such as `"think": "medium"`.
+- A model that can’t think, or takes only `false`, gets no `think` field.
+
+The thinking comes back apart from the answer, and Sage keeps only the answer. A `<think>` block left in a summary is cut off.
+
+Thinking takes time, so Dream’s model calls have no time limit and no cap on the reply. Only the status check keeps its 10 seconds, and an embedding its 2 minutes. A call ends when you stop Dream, when Sage locks, or when you delete data in Settings > Data.
+
+## Stopping Dream
+
+While Dream runs, click Dreaming… in the sidebar. A dialog titled “Stop Dream?” says “What Dream finished stays saved. The next Dream picks up the rest.” **Stop Dream** calls `dream.stop`. The call in flight ends, its item stays pending, and the run ends with “Dream stopped.”
+
+## Switching the embedding model
+
+Settings > Dream lists the three embedding models in [Embedding prefixes](#embedding-prefixes). One that isn’t downloaded shows a **Download** button. Picking another one asks “Switch to {model}?” and says “Sage clears the search index and builds it again with the new model. Until it finishes, search finds less. Your entries, chats, summaries, and memories stay.”
+
+**Switch** calls `dream.switchEmbedModel`, which stops a running Dream and, in one write:
+
+- saves the choice
+- deletes the entry chunk and chat message vectors, and the chat index state
+- sets each entry summary’s `embed_version` to 0, so it keeps its text and only its vector is made again
+- clears the vector of each line Dream picked
+
+Embed jobs that started before the switch drop their vectors, the same way they do after a delete in Settings > Data. The page then runs the stale pass, which embeds the entries, summaries, chat messages, and lines again. A line Dream picked gets its vector from Dream’s wording, which an edited line keeps in `origin_text`. Chat summary vectors stay, because no search reads them. Until the pass finishes, search finds less.
 
 ## Swapping the prompts in eval builds
 
@@ -209,9 +244,9 @@ Hover Dream to see when it last finished. While Dream runs, a ring takes the dot
 ## When Dream cannot run
 
 - **Local AI is down**: Dream reads the same check as Chat, every 4s. When that check says local AI is down, clicking Dream opens a dialog titled “Local AI isn’t running”, with a “Start local AI” button. Once local AI answers, the dialog asks you to confirm the Dream.
-- **A model is missing**: Dream stops with a message such as “The summary model is not downloaded. Download qwen3.5:9b in Settings › Models.”
+- **A model is missing**: Dream stops with a message that says where to fix it. The built-in summary model says “The summary model is not downloaded. Download qwen3.5:9b in Settings › Models.” A model picked in Settings > Dream says “The summary model gpt-oss:20b is not downloaded. Pick another in Settings › Dream.” A missing embedding model says “The embedding model is not downloaded. Download nomic-embed-text in Settings › Dream.”
 - **Sage is locked**: `dream.start` and `dream.status` answer “Sage is locked.”
-- **Sage locks during a Dream**: the Dream stops with “Dream stopped because Sage locked.” The model call in flight finishes, but Dream drops its result and makes no call after it, including the next window of a source and the next call for lines. Items done before the lock stay saved, and the next Dream does the rest.
+- **Sage locks during a Dream**: the Dream stops with “Dream stopped because Sage locked.” The model call in flight ends, and Dream makes no call after it, including the next window of a source and the next call for lines. Items done before the lock stay saved, and the next Dream does the rest.
 
 The Dream dialog, the Chat screen, and Settings > Models can start local AI for you, as [Models](models.md#when-ollama-is-not-running) explains.
 
@@ -223,3 +258,5 @@ Every action in Settings > Data cancels a running Dream. A Dream item that start
 
 - `dream.start`: checks Ollama and the models, then starts a run and answers with the number of items
 - `dream.status`: whether a run is going, how many items are done out of the total, when Dream last finished, and how many items are pending
+- `dream.stop`: stops a running Dream and answers `{ stopped }`, which is false when no run was going
+- `dream.switchEmbedModel`: switches to `{ family }`, one of the listed embedding models, and clears the old vectors. It is refused while `SAGE_EMBED_MODEL` is set. It answers like `settings.models`, which [Models](models.md#bridge-commands) explains.

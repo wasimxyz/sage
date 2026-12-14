@@ -55,7 +55,7 @@ if [ "$chats" = 1 ]; then
   [ -f "$library/qwen3.5/9b" ] ||
     fail "CHATS=1 needs qwen3.5:9b. Download it in Sage under Settings > Models, then run make seed-dev again. Nothing was deleted."
   case $(ls "$library/nomic-embed-text" 2>/dev/null) in
-    "") fail "CHATS=1 needs nomic-embed-text. Download it in Sage under Settings > Models, then run make seed-dev again. Nothing was deleted." ;;
+    "") fail "CHATS=1 needs nomic-embed-text. Download it in Sage under Settings > Dream, then run make seed-dev again. Nothing was deleted." ;;
   esac
 fi
 

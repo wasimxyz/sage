@@ -3,11 +3,20 @@ import {
   type FormEvent,
   useCallback,
   useEffect,
+  useMemo,
   useState,
 } from "react";
 import { toast } from "sonner";
 
 import { getAgentInstructions, saveAgentInstructions } from "@/bridge";
+import { useModelSettings } from "@/components/model-settings-provider";
+import { useOllama } from "@/components/ollama-provider";
+import {
+  type ModelOption,
+  modelOptions,
+  SettingsModelSelect,
+} from "@/components/settings-model-select";
+import { SettingsRow } from "@/components/settings-row";
 import {
   SettingsSection,
   settingsFieldClassName,
@@ -21,7 +30,15 @@ import {
   FieldLabel,
 } from "@/components/ui/field";
 import { Spinner } from "@/components/ui/spinner";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { CONTEXT_LENGTHS, formatContextLength } from "@/lib/chat/model-prefs";
+import {
+  chatDefaults,
+  fallbackChatModel,
+  type ModelSettingsPatch,
+  modelSettingsError,
+} from "@/lib/model-settings";
 import { cn } from "@/lib/utils";
 
 const maxUserBytes = 8 * 1024;
@@ -95,9 +112,10 @@ export function AgentSettings() {
 
   return (
     <SettingsSection
-      description="Extra instructions for Chat. New chats use the saved text."
+      description="What new chats start with, and extra instructions for Chat."
       title="Agent"
     >
+      <ChatDefaultRows />
       <form onSubmit={handleSubmit}>
         <FieldGroup className="mt-4">
           <Field>
@@ -137,6 +155,93 @@ export function AgentSettings() {
         </div>
       </form>
     </SettingsSection>
+  );
+}
+
+const contextLengthOptions: ModelOption[] = CONTEXT_LENGTHS.map((tokens) => ({
+  label: formatContextLength(tokens),
+  value: String(tokens),
+}));
+
+/**
+ * The model, Thinking, and context length every new chat starts with. A
+ * change in a chat changes only that chat.
+ */
+function ChatDefaultRows() {
+  const {
+    actions: { save },
+    state: { settings },
+  } = useModelSettings();
+  const {
+    state: { models },
+  } = useOllama();
+  const [busy, setBusy] = useState(false);
+  const names = models.kind === "ready" ? models.names : [];
+  const defaults = chatDefaults(settings);
+  const model =
+    defaults.model.length > 0 ? defaults.model : fallbackChatModel(names);
+  const options = useMemo(() => modelOptions(names, model), [model, names]);
+
+  const saveDefault = useCallback(
+    (patch: ModelSettingsPatch) => {
+      setBusy(true);
+      save(patch)
+        .catch((error: unknown) => {
+          toast.error(modelSettingsError(error, "Could not save the default."));
+        })
+        .finally(() => setBusy(false));
+    },
+    [save]
+  );
+  const handleModelChange = useCallback(
+    (name: string) => saveDefault({ chatModel: name }),
+    [saveDefault]
+  );
+  const handleThinkingChange = useCallback(
+    (checked: boolean) => saveDefault({ chatThinking: checked }),
+    [saveDefault]
+  );
+  const handleContextLengthChange = useCallback(
+    (value: string) => saveDefault({ chatContextLength: Number(value) }),
+    [saveDefault]
+  );
+
+  const disabled = busy || settings === null;
+  return (
+    <div className="mt-2 divide-y border-b">
+      <SettingsRow description="New chats start with this model." title="Model">
+        <SettingsModelSelect
+          disabled={disabled || models.kind !== "ready"}
+          label="Model"
+          onChange={handleModelChange}
+          options={options}
+          value={model}
+        />
+      </SettingsRow>
+      <SettingsRow
+        description="New chats think before they answer, when the model can."
+        title="Thinking"
+      >
+        <Switch
+          aria-label="Thinking"
+          checked={defaults.thinking}
+          disabled={disabled}
+          onCheckedChange={handleThinkingChange}
+        />
+      </SettingsRow>
+      <SettingsRow
+        description="How much of a new chat the model reads at once. A chat keeps its length after the first message."
+        title="Context length"
+      >
+        <SettingsModelSelect
+          disabled={disabled}
+          label="Context length"
+          onChange={handleContextLengthChange}
+          options={contextLengthOptions}
+          value={String(defaults.contextLength)}
+        />
+      </SettingsRow>
+    </div>
   );
 }
 

@@ -27,7 +27,7 @@ Sage makes few connections outside this Mac, and none of them carry your entries
 
 - **The update feed**: Sage fetches `native-update.json` from GitHub Releases when it starts, or when you first unlock it, and when you choose **Check for updates**. When you install an update, it downloads the update ZIP. [Releasing Sage](../release.md#how-installed-copies-update) has the steps.
 - **Ollama model downloads**: when you press Download in Settings or setup, the bundled Ollama pulls the model files from Ollama’s registry. The request names the model.
-- **The speech model**: when you press Download in Settings > Models, or start dictating without the model, macOS downloads its English speech model. macOS does this, not Sage, and no sound goes with it.
+- **The speech model**: when you press Download in Settings > Dictation, or start dictating without the model, macOS downloads its English speech model. macOS does this, not Sage, and no sound goes with it.
 
 Chat, Dream, search, and Tidy call the Ollama server on this Mac. Clicking a model name in Settings > Models opens its canirun.ai page in your browser, and that visit is your browser’s.
 

@@ -24,6 +24,7 @@ import {
   isMissingRowError,
   onDreamFinished,
 } from "@/bridge";
+import { useModelSettings } from "@/components/model-settings-provider";
 import { useOllama } from "@/components/ollama-provider";
 import { useHiddenIds } from "@/hooks/use-hidden-ids";
 import { startStoredChatsPass } from "@/lib/chat/convert-stored-chats";
@@ -45,17 +46,15 @@ import {
 } from "@/lib/chat/load-conversation";
 import {
   type ChatModelPrefs,
-  DEFAULT_CHAT_MODEL,
-  loadChatModelPrefs,
   normalizeChatModelId,
   normalizeContextLength,
   prefsFromConversation,
-  saveChatModelPrefs,
 } from "@/lib/chat/model-prefs";
 import type { ModelsLoad } from "@/lib/chat/models-load";
 import { keepsOpenPane } from "@/lib/chat/open-chat";
 import { deleteFailure } from "@/lib/delete-errors";
 import { handlerErrorMessage } from "@/lib/handler-errors";
+import { chatDefaults, fallbackChatModel } from "@/lib/model-settings";
 import type { OllamaStartLoad } from "@/lib/ollama-start";
 import {
   type CommitResult,
@@ -94,6 +93,12 @@ interface ChatState {
   contextLength: number;
   contextLengthLocked: boolean;
   conversations: ChatConversationMeta[];
+  /**
+   * What a new chat starts with: the Settings › Agent defaults, with Sage's
+   * pick for any left unset. A saved chat that never stored a choice falls
+   * back to it too.
+   */
+  defaultPrefs: ChatModelPrefs;
   error: string | null;
   /** True when the last read of the chat list failed. */
   listFailed: boolean;
@@ -255,7 +260,23 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     actions: { startOllama },
     state: { models, ollamaStart },
   } = useOllama();
-  const [prefs, setPrefs] = useState<ChatModelPrefs>(loadChatModelPrefs);
+  const {
+    state: { settings: modelSettings },
+  } = useModelSettings();
+  // The Settings › Agent defaults, with Sage's pick for a model left unset
+  // once local AI lists its models.
+  const defaultPrefs = useMemo<ChatModelPrefs>(() => {
+    const defaults = chatDefaults(modelSettings);
+    if (defaults.model.length > 0 || models.kind !== "ready") {
+      return defaults;
+    }
+    return { ...defaults, model: fallbackChatModel(models.names) };
+  }, [modelSettings, models]);
+  const defaultPrefsRef = useRef(defaultPrefs);
+  const [prefs, setPrefs] = useState<ChatModelPrefs>(defaultPrefs);
+  // Whether the open new chat has its own pick, which a later change of the
+  // defaults leaves alone.
+  const newChatPickedRef = useRef(false);
   const [contextLengthLocked, setContextLengthLocked] = useState(false);
   const [agent, setAgent] = useState<AgentHealth>({ kind: "checking" });
   const [agentToken, setAgentToken] = useState<string | null>(null);
@@ -273,19 +294,20 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     setError(null);
   }, []);
 
+  // A pick changes only the open chat. New chats start from the Settings ›
+  // Agent defaults.
   const updatePrefs = useCallback((patch: Partial<ChatModelPrefs>) => {
-    setPrefs((current) => {
-      const next = {
-        ...current,
-        ...patch,
-        contextLength: normalizeContextLength(
-          patch.contextLength ?? current.contextLength
-        ),
-        model: normalizeChatModelId(patch.model ?? current.model),
-      };
-      saveChatModelPrefs(next);
-      return next;
-    });
+    if (selectionRef.current.kind === "new") {
+      newChatPickedRef.current = true;
+    }
+    setPrefs((current) => ({
+      ...current,
+      ...patch,
+      contextLength: normalizeContextLength(
+        patch.contextLength ?? current.contextLength
+      ),
+      model: normalizeChatModelId(patch.model ?? current.model),
+    }));
   }, []);
 
   const refreshList = useCallback(async () => {
@@ -406,30 +428,33 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  // With no model chosen yet, pick one as soon as Ollama lists its models,
-  // and remember it for the next new chat.
+  // The defaults load after the first render, and Sage's own pick waits for
+  // local AI to list its models. Each lands on a new chat that has no pick of
+  // its own yet.
+  useEffect(() => {
+    defaultPrefsRef.current = defaultPrefs;
+    if (selectionRef.current.kind !== "new" || newChatPickedRef.current) {
+      return;
+    }
+    setPrefs(defaultPrefs);
+  }, [defaultPrefs]);
+
+  // A new chat picked before local AI listed its models may still have no
+  // model. It gets Sage's pick once the list comes.
   const noModelChosen = prefs.model.length === 0;
   useEffect(() => {
     if (!noModelChosen || models.kind !== "ready") {
       return;
     }
-    const { names } = models;
-    setPrefs((current) => {
-      if (current.model.length > 0) {
-        return current;
-      }
-      const model = names.includes(DEFAULT_CHAT_MODEL)
-        ? DEFAULT_CHAT_MODEL
-        : names[0];
-      const next = { ...current, model };
-      saveChatModelPrefs(next);
-      return next;
-    });
+    const { model } = defaultPrefsRef.current;
+    setPrefs((current) =>
+      current.model.length > 0 ? current : { ...current, model }
+    );
   }, [models, noModelChosen]);
 
   const applyConversationPrefs = useCallback(
     (conversation: ChatConversation) => {
-      setPrefs(prefsFromConversation(conversation, loadChatModelPrefs()));
+      setPrefs(prefsFromConversation(conversation, defaultPrefsRef.current));
       setContextLengthLocked(true);
     },
     []
@@ -464,7 +489,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const newChat = useCallback(() => {
     setError(null);
     setSelection({ kind: "new", load: emptyChatLoad });
-    setPrefs(loadChatModelPrefs());
+    newChatPickedRef.current = false;
+    setPrefs(defaultPrefsRef.current);
     setContextLengthLocked(false);
     setPaneKey((current) => current + 1);
   }, []);
@@ -649,6 +675,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         contextLength: prefs.contextLength,
         contextLengthLocked,
         conversations,
+        defaultPrefs,
         error,
         listFailed,
         listLoaded,
@@ -666,6 +693,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       agentToken,
       contextLengthLocked,
       conversations,
+      defaultPrefs,
       error,
       listFailed,
       listLoaded,

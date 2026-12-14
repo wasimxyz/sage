@@ -8,6 +8,7 @@ These paths are under `frontend/src/components/`:
 
 - **ChatProvider** (`chat-provider.tsx`): the conversation list, the open chat, the agent health check, and the Chat token from `chat.agentToken`
 - **OllamaProvider** (`ollama-provider.tsx`): whether Ollama is running, and its chat models. Chat, Dream, and Settings > Models share this one check.
+- **ModelSettingsProvider** (`model-settings-provider.tsx`): the models picked in Settings and the new-chat defaults, from `settings.models`. Chat and the Settings pages read them here, so a change shows in both at once.
 - **ChatDraftProvider** (`chat/chat-draft.tsx`): the text in the message box. It stays while you visit other screens, and New chat, opening a chat, or a lock clears it. Code that only sets it calls `useChatDraftActions()`, so a keystroke does not redraw the conversation.
 - **AppSidebar** (`app-sidebar.tsx`) and the chat list (`chat/chat-list.tsx`): the sidebar, and one row per saved chat in its Chat tab
 - **ChatRoute** (`chat-route.tsx`) and **ChatLayout** (`chat-layout.tsx`): open Chat and draw its main pane. AppShell mounts ChatRoute the first time Chat shows, and it then stays mounted, hidden, while other screens show.
@@ -80,9 +81,9 @@ The address bar follows Chat:
 
 Back and Forward move between the chats you opened, and reloading the page reopens the same view. After an unlock, the hash brings back the screen from before the lock. The rules live in `frontend/src/lib/route.ts` and `frontend/src/hooks/use-route-sync.ts`.
 
-Settings is a dialog over the screen, not a screen of its own (`settings-dialog.tsx`). The Settings row in the sidebar and ⌘, open it, and its sections, Agent, Models, Security, and Data, run down its left side.
+Settings is a dialog over the screen, not a screen of its own (`settings-dialog.tsx`). The Settings row in the sidebar and ⌘, open it, and its sections run down its left side under two headings, drawn like the sidebar’s date headings: Local AI holds Agent, Dream, Dictation, and Models, and Privacy holds Security and Data.
 
-While it is open, the address is `#/settings` for Agent, or `#/settings/models`, `#/settings/security`, or `#/settings/data`. Back, Esc, the close button, or a click outside closes it and leaves the screen under it as it was. A reload or an unlock with a settings address opens the dialog over a new chat.
+While it is open, the address is `#/settings` for Agent, or `#/settings/dream`, `#/settings/dictation`, `#/settings/models`, `#/settings/security`, or `#/settings/data`. Back, Esc, the close button, or a click outside closes it and leaves the screen under it as it was. A reload or an unlock with a settings address opens the dialog over a new chat.
 
 ## Dictating a message
 
@@ -198,14 +199,16 @@ The picker lists pulled chat models from `ollama.models`, without the embedding 
 
 The picker shows each model by name, such as Qwen 3.5 9B MLX for `qwen3.5:9b-mlx`, and hovering a row shows its tag. The search box matches both. [Model names](../models.md#model-names) explains where the names come from.
 
-A new chat starts with the last model, Thinking setting, and context length, saved in local storage under `sage-chat-prefs:v1`. With nothing saved yet, it uses `qwen3.5:9b` if that model is pulled, otherwise the first chat model, with a context length of `32768`. Delete all data clears that storage.
+A new chat starts with the Model, Thinking, and Context length defaults from Settings > Agent, which `settings.models` reads. A change in the picker changes only the open chat. A default left unset uses `qwen3.5:9b` if that model is pulled, otherwise the first chat model, with Thinking on and a context length of `32768`. The defaults are rows in `app_setting`, so Delete all data keeps them.
+
+Versions before Settings > Agent kept the last pick in local storage under `sage-chat-prefs:v1`. The first unlock after an update saves that pick as the defaults, unless Settings already has some, and removes the key. `ModelSettingsProvider` (`model-settings-provider.tsx`) does this, and Chat and Settings read the defaults from it.
 
 Each saved conversation keeps its own model, Thinking setting, and context length, and opening it restores them:
 
 - Changing the model or Thinking on a saved chat writes it through `chat.savePrefs` and does not move the row in the list.
 - The context length is set before the first message and never changes after that.
 - Older rows with no stored model use the last `model.started` event’s `modelId`, without eve’s `ollama/` prefix. eve’s converter names the model `unknown` for an old step that named none, and Chat skips those.
-- Older rows with no Thinking setting use the last choice for new chats, and older rows with no context length use `32768`.
+- Older rows with no Thinking setting use the Thinking default for new chats, and older rows with no context length use `32768`.
 
 ## When Ollama is down
 

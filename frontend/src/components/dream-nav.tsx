@@ -1,6 +1,8 @@
 import { MoonStarIcon } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { toast } from "sonner";
 
+import { stopDream } from "@/bridge";
 import { useDream } from "@/components/dream-provider";
 import { Hint } from "@/components/hint";
 import { useMemoryFeature } from "@/components/memory-feature-provider";
@@ -95,27 +97,71 @@ function PendingDot() {
   );
 }
 
-// The row can't be clicked while Dream runs. Its label dims as a disabled row
-// does, but the ring stays at full strength. A disabled button gets no hover,
-// so the tooltip hangs on a wrapper around it.
+// While Dream runs, its label dims, but the ring stays at full strength.
+// Clicking the row asks whether to stop it.
 function DreamingMenuButton({ className }: { className?: string }) {
   const {
     state: { done, total },
   } = useDream();
+  const [stopOpen, setStopOpen] = useState(false);
   const progress = formatDreamProgress(done, total);
+  const openStop = useCallback(() => setStopOpen(true), []);
   return (
-    <Hint label={progress} side="top">
-      <div>
+    <>
+      <Hint label={progress} side="top">
         <SidebarMenuButton
           aria-busy
-          className={cn("justify-between disabled:opacity-100", className)}
-          disabled
+          className={cn("justify-between", className)}
+          onClick={openStop}
         >
           <DreamMenuLabel className="opacity-50">Dreaming…</DreamMenuLabel>
           <DreamProgressRing done={done} label={progress} total={total} />
         </SidebarMenuButton>
-      </div>
-    </Hint>
+      </Hint>
+      <StopDreamDialog onOpenChange={setStopOpen} open={stopOpen} />
+    </>
+  );
+}
+
+function StopDreamDialog({
+  onOpenChange,
+  open,
+}: {
+  onOpenChange: (open: boolean) => void;
+  open: boolean;
+}) {
+  const [busy, setBusy] = useState(false);
+  const onStop = useCallback(() => {
+    setBusy(true);
+    stopDream()
+      .catch(() => {
+        toast.error("Could not stop Dream.");
+      })
+      .finally(() => {
+        setBusy(false);
+        onOpenChange(false);
+      });
+  }, [onOpenChange]);
+  return (
+    <Dialog onOpenChange={onOpenChange} open={open}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Stop Dream?</DialogTitle>
+          <DialogDescription>
+            What Dream finished stays saved. The next Dream picks up the rest.
+          </DialogDescription>
+        </DialogHeader>
+        <DialogActions>
+          <DialogClose render={<Button variant="secondary" />}>
+            Cancel
+          </DialogClose>
+          <Button disabled={busy} onClick={onStop} variant="destructive">
+            {busy ? <Spinner data-icon="inline-start" /> : null}
+            Stop Dream
+          </Button>
+        </DialogActions>
+      </DialogContent>
+    </Dialog>
   );
 }
 

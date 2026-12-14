@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { formatDreamError, ollamaDownDreamMessage } from "./dream-errors.ts";
+import {
+  formatDreamError,
+  isDreamStopped,
+  ollamaDownDreamMessage,
+} from "./dream-errors.ts";
 
 test("formatDreamError strips the bridge code from a local AI down start error", () => {
   assert.equal(
@@ -30,4 +34,13 @@ test("formatDreamError keeps other Dream messages without the bridge code", () =
 
 test("formatDreamError uses the fallback when the value has no message", () => {
   assert.equal(formatDreamError(null), "Could not start dreaming.");
+});
+
+test("a run Stop Dream ended reads as stopped, from an event or a start", () => {
+  assert.equal(isDreamStopped("Dream stopped."), true);
+  assert.equal(
+    isDreamStopped(new Error("handler_failed: Dream stopped.")),
+    true
+  );
+  assert.equal(isDreamStopped("Dream stopped because Sage locked."), false);
 });

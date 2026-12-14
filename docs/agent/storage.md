@@ -245,7 +245,7 @@ Settings > Data counts journal entries, conversations, index rows, and visible m
 | Conversations | `data.deleteConversations` | Every conversation, its transcript, embeddings, and summary, the topic mentions and support for lines that Dream wrote from it, each Dream line no entry supports, and any old fact or event from it that has not moved yet | Old facts and events you added, topics you pinned, hid, or made, lines you wrote, pinned, or hid, notes, and journal entries |
 | Embeddings | `data.deleteEmbeddings` | `entry_embedding`, `entry_summary`, `chat_embedding`, and `chat_summary` | Entries, conversations, memories, and memory embeddings |
 | Memories | `data.deleteMemories` | Every topic with its other names, mentions, lines, support, and notes, and About you, including rows you added and hidden rows, plus Dream times, and any old fact or event that has not moved into your notes yet | Entries and conversations |
-| Delete all data | `data.deleteAll` | Every entry, conversation, embedding, summary, memory, topic, line, and note | The lock password, Touch ID, encryption settings, and Chat instructions |
+| Delete all data | `data.deleteAll` | Every entry, conversation, embedding, summary, memory, topic, line, and note | The lock password, Touch ID, encryption settings, Chat instructions, and the models picked in Settings |
 
 After the Embeddings wipe, Sage embeds entries and indexes chat messages again, and the next Dream rebuilds summaries. The confirmation closes once the entries are embedded, and the chats are indexed in the background after them.
 
@@ -259,4 +259,4 @@ No action lowers the highest topic id, so an id that Chat has seen never names a
 
 All five actions refuse while Sage is locked or while a rewrite or file rebuild is running. Each one cancels a running Dream and marks older Dream work as stale, so it cannot write deleted rows back. Each one then rebuilds the SQLite file, and a failed rebuild still reports success because the rows are already gone.
 
-The Conversations and Delete all data actions also remove eve session files and restart Chat. The other actions refresh the open screens in place. Only Delete all data clears local storage, including the saved Chat picker choices, and reloads the window.
+The Conversations and Delete all data actions also remove eve session files and restart Chat. The other actions refresh the open screens in place. Only Delete all data clears local storage and reloads the window. The new-chat defaults live in the core, so they stay.

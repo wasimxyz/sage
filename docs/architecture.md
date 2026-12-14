@@ -76,9 +76,9 @@ Word search keeps nothing. Sage builds no keyword index, writes no table or file
 
 Ollama is the local model server that runs the models. Sage ships a pinned copy, starts it at launch on the Ollama port in [Builds](#builds), and stops it on quit. Sage uses it for these jobs:
 
-- **Embeddings**: `nomic-embed-text` turns entries, chat messages, summaries, and memories into vectors, so Chat can find them by meaning. Chat also matches the words of a query against the text itself, as [Searching](#searching) explains. Any pulled tag works, and `SAGE_EMBED_MODEL` changes the name Sage looks for.
-- **Dream**: the summary model writes entry and chat summaries and chat titles, and in a memory build it reads the names and the lines for topic pages and About you. The default is `qwen3.5:9b`, and `SAGE_SUMMARY_MODEL` changes it.
-- **Tidy**: the same summary model cleans up dictated or selected text through `POST /api/generate`. It waits behind Dream, because Ollama answers requests for one model in turn.
+- **Embeddings**: the embedding model turns entries, chat messages, summaries, and memories into vectors, so Chat can find them by meaning. Chat also matches the words of a query against the text itself, as [Searching](#searching) explains. The default is `nomic-embed-text`, Settings > Dream picks another, and `SAGE_EMBED_MODEL` wins over both.
+- **Dream**: the summary model writes entry and chat summaries and chat titles, and in a memory build it reads the names and the lines for topic pages and About you. It thinks when the model can. The default is `qwen3.5:9b`, Settings > Dream picks another, and `SAGE_SUMMARY_MODEL` wins over both.
+- **Tidy**: the Tidy model cleans up dictated or selected text through `POST /api/generate`, with thinking off. Settings > Dictation picks it. It waits behind Dream when the two share a model, because Ollama answers requests for one model in turn.
 - **Chat**: the eve agent calls the chat model you pick. The Chat screen lists pulled chat models through `ollama.models`.
 - **Model management**: Settings > Models downloads and deletes models, as [Models](models.md) explains.
 
@@ -86,7 +86,7 @@ Every Ollama call follows the same rules:
 
 - Chat and Dream call the native `/api` routes: `POST /api/chat`, `POST /api/generate`, and `POST /api/embed`.
 - Sage skips any model Ollama marks as cloud-hosted (`remote_host` or `remote_model` in `/api/tags`), so every model runs on this Mac.
-- Each call runs on a worker thread with a watchdog that closes the socket if the call runs past its timeout.
+- Each call runs on a worker thread with a watchdog that closes the socket if the call runs past its timeout. Dream’s model calls have no time limit, so theirs closes the socket when Dream stops, as [Dream](dream.md#thinking-and-time-limits) explains.
 
 The client is `src/ollama.zig`, the server process is `src/ollama_server.zig`, and Dream is in `src/dream.zig`, with its names, lines, and About you steps in `src/topics.zig`. [Dream](dream.md) covers what each Dream step sends.
 

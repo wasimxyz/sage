@@ -5,6 +5,14 @@ export const ollamaDownDreamMessage =
 
 export const ollamaDownDreamPrompt = "Start local AI so Sage can Dream.";
 
+/** How a run that Stop Dream ended reports. It is not a failure. */
+export const dreamStoppedMessage = "Dream stopped.";
+
+/** Whether a Dream message says Stop Dream ended the run. */
+export function isDreamStopped(error: unknown): boolean {
+  return handlerErrorMessage(error) === dreamStoppedMessage;
+}
+
 export function formatDreamError(
   error: unknown,
   fallback = "Could not start dreaming."

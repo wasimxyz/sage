@@ -5,6 +5,12 @@ import {
 import type { ExportCounts } from "./lib/export-data-flow";
 import { handlerErrorMessage } from "./lib/handler-errors.ts";
 import { memoryEnabledFrom } from "./lib/memory-feature.ts";
+import type {
+  ModelChoice,
+  ModelInfo,
+  ModelSettings,
+  ModelSettingsPatch,
+} from "./lib/model-settings.ts";
 import {
   collectPendingEmbeddings,
   type PendingCursor,
@@ -568,34 +574,48 @@ export async function generateSummaryEmbedding(
   return { updated: asBoolean(response.updated) };
 }
 
+/**
+ * Embeds one of Dream's lines again from its wording, after the embedding
+ * model changed.
+ */
+export async function generateLineEmbedding(
+  lineId: number
+): Promise<{ updated: boolean }> {
+  const response = asRecord(await invoke("embeddings.generate", { lineId }));
+  return { updated: asBoolean(response.updated) };
+}
+
+function asNumberList(value: unknown): number[] {
+  return Array.isArray(value) ? value.map((item) => asNumber(item)) : [];
+}
+
 async function readPendingPage(after: PendingCursor): Promise<PendingPage> {
   const response = asRecord(
     await invoke("embeddings.pending", {
       entryAfter: after.entryAfter,
+      lineAfter: after.lineAfter,
       summaryAfter: after.summaryAfter,
     })
   );
-  const { chatIds, ids, summaryIds } = response;
+  const { chatIds, ids, lineIds, summaryIds } = response;
   if (!Array.isArray(ids)) {
     throw new Error("Unexpected bridge response.");
   }
   return {
-    chatIds: Array.isArray(chatIds)
-      ? chatIds.map((item) => asNumber(item))
-      : [],
+    chatIds: asNumberList(chatIds),
     entryIds: ids.map((item) => asNumber(item)),
+    lineIds: asNumberList(lineIds),
     moreEntries: asBoolean(response.moreEntries),
+    moreLines: asBoolean(response.moreLines),
     moreSummaries: asBoolean(response.moreSummaries),
-    summaryIds: Array.isArray(summaryIds)
-      ? summaryIds.map((item) => asNumber(item))
-      : [],
+    summaryIds: asNumberList(summaryIds),
   };
 }
 
 /**
- * Everything that needs embedding: entries, chats, and entry summaries whose
- * vector is from an older recipe. Sage answers in pages, which this reads
- * through.
+ * Everything that needs embedding: entries, chats, entry summaries whose
+ * vector is from an older recipe or another model, and Dream's lines with no
+ * vector. Sage answers in pages, which this reads through.
  */
 export function listPendingEmbeddings(): Promise<PendingEmbeddings> {
   return collectPendingEmbeddings(readPendingPage);
@@ -620,6 +640,12 @@ export async function startDream(): Promise<DreamStartResult> {
     ok: asBoolean(response.ok),
     total: asNumber(response.total),
   };
+}
+
+/** Stops a running Dream. False when none was going. */
+export async function stopDream(): Promise<boolean> {
+  const response = asRecord(await invoke("dream.stop", {}));
+  return asBoolean(response.stopped);
 }
 
 export async function getDreamStatus(): Promise<DreamStatus> {
@@ -1185,6 +1211,92 @@ export async function listOllamaModels(): Promise<string[]> {
     throw new Error("Unexpected bridge response.");
   }
   return models.map((item) => asString(item));
+}
+
+function asModelChoice(value: NativeSdkJson | undefined): ModelChoice {
+  const record = asRecord(value ?? null);
+  const source = asString(record.source);
+  if (source !== "default" && source !== "env" && source !== "saved") {
+    throw new Error("Unexpected bridge response.");
+  }
+  return { name: asString(record.name), source };
+}
+
+function asModelSettings(value: NativeSdkJson): ModelSettings {
+  const response = asRecord(value);
+  const chat = asRecord(response.chat ?? null);
+  const defaults = asRecord(response.defaults ?? null);
+  const { embedModels } = response;
+  if (!Array.isArray(embedModels)) {
+    throw new Error("Unexpected bridge response.");
+  }
+  return {
+    chat: {
+      contextLength: asNumberOrNull(chat.contextLength),
+      model: asStringOrNull(chat.model),
+      thinking: asBooleanOrNull(chat.thinking),
+    },
+    defaults: {
+      embedModel: asString(defaults.embedModel),
+      summaryModel: asString(defaults.summaryModel),
+      tidyModel: asString(defaults.tidyModel),
+    },
+    embedModel: asModelChoice(response.embedModel),
+    embedModels: embedModels.map((item) => {
+      const entry = asRecord(item);
+      return { family: asString(entry.family), tag: asString(entry.tag) };
+    }),
+    summaryModel: asModelChoice(response.summaryModel),
+    tidyModel: asModelChoice(response.tidyModel),
+  };
+}
+
+/** The models each Settings picker shows, and what a new chat starts with. */
+export async function getModelSettings(): Promise<ModelSettings> {
+  return asModelSettings(await invoke("settings.models", {}));
+}
+
+/**
+ * Saves the fields `patch` names. Null goes back to the default. Answers the
+ * settings as they now are.
+ */
+export async function saveModelSettings(
+  patch: ModelSettingsPatch
+): Promise<ModelSettings> {
+  const payload: { [key: string]: NativeSdkJson } = {};
+  for (const [key, value] of Object.entries(patch)) {
+    if (value !== undefined) {
+      payload[key] = value;
+    }
+  }
+  return asModelSettings(await invoke("settings.saveModels", payload));
+}
+
+/**
+ * Switches Dream's embedding model to `family`. The core stops Dream and
+ * clears the old vectors, and the stale pass embeds everything again.
+ */
+export async function switchEmbedModel(family: string): Promise<ModelSettings> {
+  return asModelSettings(await invoke("dream.switchEmbedModel", { family }));
+}
+
+/** Every pulled model with what it can do. Empty while local AI is down. */
+export async function getModelInfo(): Promise<ModelInfo[]> {
+  const response = asRecord(await invoke("ollama.modelInfo", {}));
+  const { models } = response;
+  if (!Array.isArray(models)) {
+    throw new Error("Unexpected bridge response.");
+  }
+  return models.map((item) => {
+    const model = asRecord(item);
+    return {
+      completion: asBoolean(model.completion),
+      embedding: asBoolean(model.embedding),
+      name: asString(model.name),
+      skipsThinking: asBoolean(model.skipsThinking),
+      thinking: asBoolean(model.thinking),
+    };
+  });
 }
 
 // Local AI is down: the core starts Sage's bundled server and answers once

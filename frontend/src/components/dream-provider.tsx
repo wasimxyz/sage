@@ -23,7 +23,11 @@ import {
 } from "@/bridge";
 import { useOllama } from "@/components/ollama-provider";
 import { useVisiblePoll } from "@/hooks/use-visible-poll";
-import { formatDreamError, ollamaDownDreamMessage } from "@/lib/dream-errors";
+import {
+  formatDreamError,
+  isDreamStopped,
+  ollamaDownDreamMessage,
+} from "@/lib/dream-errors";
 import { dreamFinishMessage } from "@/lib/dream-finish";
 import { type OllamaStartLoad, ollamaStartFailed } from "@/lib/ollama-start";
 import { commitAll } from "@/lib/pending-deletes";
@@ -135,6 +139,10 @@ export function DreamProvider({ children }: { children: ReactNode }) {
       setTotal(0);
       totalRef.current = 0;
       const message = formatDreamError(error);
+      if (isDreamStopped(message)) {
+        toast(message);
+        return;
+      }
       if (message === ollamaDownDreamMessage) {
         markOllamaDown();
       }
@@ -224,12 +232,18 @@ export function DreamProvider({ children }: { children: ReactNode }) {
       onDreamFailed((payload) => {
         setRunning(false);
         const message = formatDreamError(payload.message);
+        // Stop Dream ended it. What it finished stays saved.
+        if (isDreamStopped(message)) {
+          toast(message);
+          refresh(true).catch(() => undefined);
+          return;
+        }
         if (message === ollamaDownDreamMessage) {
           markOllamaDown();
         }
         toast.error(message);
       }),
-    [markOllamaDown]
+    [markOllamaDown, refresh]
   );
 
   const state = useMemo<DreamState>(

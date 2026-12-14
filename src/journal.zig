@@ -36,18 +36,19 @@ const memory_search_max_hits: usize = 25;
 // seeded chat messages), using a local Ollama and no eval runner. Each keeps
 // about 95% of right matches and drops nearly every match for an unrelated
 // query. Other entries still overlap the right ones, so a cutoff only removes
-// the bulk of them; ranking does the rest. Another embedding model needs its
-// own values.
+// the bulk of them; ranking does the rest. Another embedding model has its own
+// values in `ollama.embed_models`, and a search reads the active model's from
+// `Store.embed_cutoffs`. The constants here are nomic's.
 
 /// An entry's summary vector. 0.50 kept 97% of right matches and dropped 99%
 /// of matches for unrelated queries.
-pub const min_summary_score: f32 = 0.50;
+pub const min_summary_score: f32 = ollama.default_cutoffs.summary;
 /// A passage of an entry (a chunk of at most `ollama.max_chunk_bytes`). 0.52
 /// kept 99% of right matches and dropped 99% of matches for unrelated queries.
-pub const min_chunk_score: f32 = 0.52;
+pub const min_chunk_score: f32 = ollama.default_cutoffs.chunk;
 /// A chat message. 0.52 kept every right match in a small sample and dropped
 /// over half of the other messages.
-pub const min_chat_score: f32 = 0.52;
+pub const min_chat_score: f32 = ollama.default_cutoffs.chat;
 /// The recipe that made a summary vector. A summary stored with a lower
 /// `embed_version` has the right text and a vector that does not fit queries
 /// made now, so a search does not read it until it is embedded again. Raise
@@ -677,6 +678,10 @@ pub const Store = struct {
     /// Bumped before data wipes so background jobs cannot write onto rows
     /// that the wipe deletes.
     data_generation: u64 = 0,
+    /// The score each kind of vector needs in a search by meaning, for the
+    /// embedding model that made the vectors. `main` sets it at launch and when
+    /// Settings › Dream switches the model.
+    embed_cutoffs: ollama.Cutoffs = ollama.default_cutoffs,
     /// The decrypted names and other names of every topic, for matching what
     /// Dream finds to a topic. Built when a source's names are written and
     /// dropped when a topic changes, when Sage locks, and when data is deleted,
@@ -804,14 +809,18 @@ pub const Store = struct {
     ///   made again.
     /// - `chatIds`: chats whose message index is due, the first
     ///   `pending_chat_limit` by id
+    /// - `lineIds`: Dream's topic and About you lines with no vector, which a
+    ///   switch of the embedding model leaves. Their wording stays, and only
+    ///   the vector is made again.
     ///
-    /// The payload may carry `entryAfter` and `summaryAfter`, the last id of
-    /// the page before. Each list holds at most `pending_page_limit` ids, so
-    /// the answer never reaches the store's row limit, and `moreEntries` or
-    /// `moreSummaries` says another page follows.
+    /// The payload may carry `entryAfter`, `summaryAfter`, and `lineAfter`, the
+    /// last id of the page before. Each list holds at most `pending_page_limit`
+    /// ids, so the answer never reaches the store's row limit, and
+    /// `moreEntries`, `moreSummaries`, or `moreLines` says another page follows.
     pub fn listPendingEmbeddings(self: *Store, payload: []const u8, output: []u8) ![]const u8 {
         const entry_after = jsonI64(payload, "entryAfter") orelse 0;
         const summary_after = jsonI64(payload, "summaryAfter") orelse 0;
+        const line_after = jsonI64(payload, "lineAfter") orelse 0;
         // One more than a page, to tell a full last page from a page with more behind it.
         const probe: i64 = @intCast(pending_page_limit + 1);
 
@@ -872,6 +881,24 @@ pub const Store = struct {
         const entry_ids = rows.rows.items[0..@min(rows.rows.items.len, pending_page_limit)];
         const summary_ids = summary_rows.rows.items[0..@min(summary_rows.rows.items.len, pending_page_limit)];
 
+        var line_rows = QueryRows.init(self.allocator);
+        defer line_rows.deinit();
+        const line_outcome = self.db.query(
+            \\SELECT id
+            \\FROM topic_line
+            \\WHERE id > ?1 AND origin = 'dream' AND embedding IS NULL
+            \\ORDER BY id
+            \\LIMIT ?2;
+        ,
+            &.{ .{ .integer = line_after }, .{ .integer = probe } },
+            &line_rows,
+            QueryRows.collect,
+        );
+        if (line_outcome != .ok) return error.SqliteQueryFailed;
+        if (line_rows.failed) return error.SqlitePageFailed;
+        const more_lines = line_rows.rows.items.len > pending_page_limit;
+        const line_ids = line_rows.rows.items[0..@min(line_rows.rows.items.len, pending_page_limit)];
+
         var writer = std.Io.Writer.fixed(output);
         try writer.writeAll("{\"ids\":[");
         for (entry_ids, 0..) |row, index| {
@@ -888,7 +915,12 @@ pub const Store = struct {
             if (index > 0) try writer.writeAll(",");
             try writer.print("{d}", .{row.id});
         }
-        try writer.print("],\"moreEntries\":{},\"moreSummaries\":{}}}", .{ more_entries, more_summaries });
+        try writer.writeAll("],\"lineIds\":[");
+        for (line_ids, 0..) |row, index| {
+            if (index > 0) try writer.writeAll(",");
+            try writer.print("{d}", .{row.id});
+        }
+        try writer.print("],\"moreEntries\":{},\"moreSummaries\":{},\"moreLines\":{}}}", .{ more_entries, more_summaries, more_lines });
         return writer.buffered();
     }
 
@@ -1257,7 +1289,7 @@ pub const Store = struct {
                 last_chat = row.conversation_id;
                 last_seq = row.seq;
                 const by_vector: VectorScore = if (request.vector) |query_vector|
-                    scoreVector(query_vector, row.embedding, min_chat_score)
+                    scoreVector(query_vector, row.embedding, self.embed_cutoffs.chat)
                 else
                     .unreadable;
                 // The text stored with the vector is the whole message, up to
@@ -2018,7 +2050,7 @@ pub const Store = struct {
     /// meaning to read), and, when the range holds no entries, the dates
     /// `nearest` to it.
     pub fn searchEntries(self: *Store, request: EntrySearch, writer: *std.Io.Writer) !void {
-        return self.searchEntriesWith(.{}, request, writer);
+        return self.searchEntriesWith(.{ .summary = self.embed_cutoffs.summary, .chunk = self.embed_cutoffs.chunk }, request, writer);
     }
 
     /// `searchEntries` with its cutoffs given, so a test can hold the two
@@ -4284,6 +4316,84 @@ pub const Store = struct {
     /// The summary of entry `entry_id` when its vector was made by an older
     /// recipe, so it needs embedding again. Null when the vector is current.
     /// `error.NotFound` when the entry has no summary. Caller frees the result.
+    /// Switch the embedding model. One write saves `setting`, the new choice,
+    /// and clears every vector the old model made, so a search never compares
+    /// a query with a vector from another model:
+    ///
+    /// - Entry passages and chat messages lose their rows, and the stale pass
+    ///   embeds them again.
+    /// - Summaries keep their text and go back to `embed_version` 0, as
+    ///   migration 0027 did, so they get a new vector without a new summary.
+    /// - Dream's lines lose their vector and get a new one from their wording.
+    ///
+    /// Chat summary vectors stay: no search reads them, and Dream writes a new
+    /// one when it next summarizes the chat. Like a data wipe, the switch drops
+    /// the embed jobs in flight, and it rebuilds the file so the deleted text
+    /// does not linger.
+    pub fn switchEmbedModel(self: *Store, setting: native_sdk.relational_store.Statement) !void {
+        self.beginDataWipe(false, false);
+        const outcome = self.db.exec(&.{
+            setting,
+            .{ .sql = "DELETE FROM entry_embedding;", .params = &.{} },
+            .{ .sql = "DELETE FROM chat_index_state;", .params = &.{} },
+            .{ .sql = "DELETE FROM chat_embedding;", .params = &.{} },
+            .{ .sql = "UPDATE entry_summary SET embed_version = 0;", .params = &.{} },
+            .{ .sql = "UPDATE topic_line SET embedding = NULL WHERE origin = 'dream';", .params = &.{} },
+        });
+        if (outcome != .ok) return error.SqliteWriteFailed;
+        self.scrubStorage() catch {};
+    }
+
+    pub const LineReembed = struct {
+        text: []u8,
+        updated_at: []u8,
+
+        pub fn deinit(self: LineReembed, allocator: std.mem.Allocator) void {
+            allocator.free(self.text);
+            allocator.free(self.updated_at);
+        }
+    };
+
+    /// The wording of Dream line `line_id`, to embed again after the embedding
+    /// model changed: Dream's own wording, which an edited line keeps in
+    /// `origin_text`. Null when the line has a vector or is not Dream's.
+    pub fn lineToReembed(self: *Store, line_id: i64) !?LineReembed {
+        var grid = try self.queryGrid(
+            "SELECT text, origin_text, updated_at FROM topic_line WHERE id = ?1 AND origin = 'dream' AND embedding IS NULL;",
+            &.{.{ .integer = line_id }},
+        );
+        defer grid.deinit();
+        if (grid.len() == 0) return null;
+        var aad: [96]u8 = undefined;
+        const origin = grid.text(0, "origin_text");
+        const text = if (origin.len > 0)
+            try self.decryptFromStorage(vault_mod.aadTopicLineOrigin(&aad, line_id), origin)
+        else
+            try self.decryptFromStorage(vault_mod.aadTopicLineText(&aad, line_id), grid.text(0, "text"));
+        errdefer self.allocator.free(text);
+        return .{ .text = text, .updated_at = try self.allocator.dupe(u8, grid.text(0, "updated_at")) };
+    }
+
+    /// Give Dream line `line_id` its new vector, when it still has none and
+    /// has not changed since `lineToReembed` read it. False otherwise.
+    pub fn setLineEmbedding(self: *Store, line_id: i64, updated_at: []const u8, vector: []const f32) !bool {
+        if (vector.len == 0) return error.InvalidEmbedding;
+        var grid = try self.queryGrid(
+            "SELECT id FROM topic_line WHERE id = ?1 AND origin = 'dream' AND embedding IS NULL AND updated_at IS ?2;",
+            &.{ .{ .integer = line_id }, .{ .text = updated_at } },
+        );
+        defer grid.deinit();
+        if (grid.len() == 0) return false;
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        const written = self.db.exec(&.{.{
+            .sql = "UPDATE topic_line SET embedding = ?2 WHERE id = ?1 AND embedding IS NULL;",
+            .params = &.{ .{ .integer = line_id }, .{ .blob = try encodeVector(arena.allocator(), vector) } },
+        }});
+        if (written != .ok) return error.SqliteWriteFailed;
+        return true;
+    }
+
     pub fn summaryToReembed(self: *Store, entry_id: i64) !?SummaryReembed {
         var rows = EmbeddingRows.init(self.allocator);
         defer rows.deinit();
@@ -5078,7 +5188,7 @@ pub const Store = struct {
                 for (0..grid.len()) |row| {
                     last_id = grid.int(row, "id");
                     const score = cosineSimilarityStored(query_vector, grid.text(row, "embedding")) orelse continue;
-                    if (score < min_topic_line_score) {
+                    if (score < self.embed_cutoffs.line) {
                         below_cutoff += 1;
                         continue;
                     }
@@ -8117,8 +8227,9 @@ pub const LineHead = struct {
 /// `POST /memory/topics/search`. Lines are stored with the document prefix and
 /// queries are embedded with the query prefix, as for entries. It starts at the
 /// entry chunk cutoff, because a line is a short passage of the same kind. It
-/// has not been measured on lines yet.
-pub const min_topic_line_score: f32 = 0.52;
+/// has not been measured on lines yet. This is nomic's, and a search reads the
+/// active model's from `Store.embed_cutoffs`.
+pub const min_topic_line_score: f32 = ollama.default_cutoffs.line;
 
 /// What one `memory.topicSave` may hold, so its write stays inside the store's
 /// 64 statements.
@@ -10073,6 +10184,78 @@ test "deleteEmbeddings removes only the four journal and chat indexes" {
     try std.testing.expectEqual(@as(i64, 2), try countSourceFacts(&store, "entry", 1));
 }
 
+test "switchEmbedModel saves the choice and clears every vector the old model made" {
+    var store = try testStore();
+    defer store.deinit();
+    try insertDataWipeFixture(&store);
+    const seeded = store.db.exec(&.{
+        .{ .sql = "INSERT INTO chat_index_state (conversation_id, indexed_at) VALUES (1, '2026-12-01T00:00:00.000Z');", .params = &.{} },
+        .{ .sql = "UPDATE entry_summary SET embed_version = 1;", .params = &.{} },
+        // A Dream line, a Dream line a person edited, and a line a person wrote.
+        .{ .sql = "INSERT INTO topic_line (id, topic_id, text, embedding, origin) VALUES (1, NULL, 'Dream line.', x'0000803f', 'dream');", .params = &.{} },
+        .{ .sql = "INSERT INTO topic_line (id, topic_id, text, embedding, origin, origin_text, pinned) VALUES (2, NULL, 'Edited line.', x'0000803f', 'dream', 'Dream wording.', 1);", .params = &.{} },
+        .{ .sql = "INSERT INTO topic_line (id, topic_id, text, origin, pinned) VALUES (3, NULL, 'Written line.', 'user', 1);", .params = &.{} },
+    });
+    try std.testing.expect(seeded == .ok);
+
+    try store.switchEmbedModel(.{
+        .sql = "INSERT INTO app_setting (key, value) VALUES ('dream.embed_model', 'embeddinggemma');",
+        .params = &.{},
+    });
+    // Embed jobs in flight see the new generation and drop their vectors.
+    try std.testing.expectEqual(@as(u64, 1), store.data_generation);
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM app_setting WHERE key = 'dream.embed_model';"));
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM entry_embedding;"));
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM chat_embedding;"));
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM chat_index_state;"));
+    // Summaries keep their text and wait for a new vector.
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM entry_summary WHERE summary = 'entry summary' AND embed_version = 0;"));
+    try std.testing.expectEqual(@as(i64, 2), try store.countDataRows("SELECT count(*) AS n FROM topic_line WHERE embedding IS NULL AND origin = 'dream';"));
+    try std.testing.expectEqual(@as(i64, 3), try store.countDataRows("SELECT count(*) AS n FROM topic_line;"));
+    // Chat summaries and the rest of memory stay.
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM chat_summary WHERE embedding IS NOT NULL;"));
+    try std.testing.expectEqual(@as(i64, 1), try countSourceDreamState(&store, "entry", 1));
+
+    // The stale pass lists every entry, the summary, the chat, and both Dream lines.
+    var output: [512]u8 = undefined;
+    try std.testing.expectEqualStrings(
+        "{\"ids\":[1,2,3],\"chatIds\":[1],\"summaryIds\":[1],\"lineIds\":[1,2],\"moreEntries\":false,\"moreSummaries\":false,\"moreLines\":false}",
+        try store.listPendingEmbeddings("{}", &output),
+    );
+    // The chat list has no pages, so a later page lists the chat again.
+    try std.testing.expectEqualStrings(
+        "{\"ids\":[],\"chatIds\":[1],\"summaryIds\":[],\"lineIds\":[2],\"moreEntries\":false,\"moreSummaries\":false,\"moreLines\":false}",
+        try store.listPendingEmbeddings("{\"entryAfter\":3,\"summaryAfter\":1,\"lineAfter\":1}", &output),
+    );
+}
+
+test "a Dream line is embedded again from Dream's wording, once" {
+    var store = try testStore();
+    defer store.deinit();
+    const seeded = store.db.exec(&.{
+        .{ .sql = "INSERT INTO topic_line (id, topic_id, text, origin, updated_at) VALUES (1, NULL, 'Dream line.', 'dream', '2026-12-01T00:00:00.000Z');", .params = &.{} },
+        .{ .sql = "INSERT INTO topic_line (id, topic_id, text, origin, origin_text, pinned, updated_at) VALUES (2, NULL, 'Edited line.', 'dream', 'Dream wording.', 1, '2026-12-01T00:00:00.000Z');", .params = &.{} },
+        .{ .sql = "INSERT INTO topic_line (id, topic_id, text, origin, pinned) VALUES (3, NULL, 'Written line.', 'user', 1);", .params = &.{} },
+    });
+    try std.testing.expect(seeded == .ok);
+
+    const plain = (try store.lineToReembed(1)).?;
+    defer plain.deinit(std.testing.allocator);
+    try std.testing.expectEqualStrings("Dream line.", plain.text);
+    const edited = (try store.lineToReembed(2)).?;
+    defer edited.deinit(std.testing.allocator);
+    try std.testing.expectEqualStrings("Dream wording.", edited.text);
+    // A line a person wrote has no vector to make.
+    try std.testing.expect((try store.lineToReembed(3)) == null);
+
+    // A line that changed since it was read keeps waiting.
+    try std.testing.expect(!(try store.setLineEmbedding(1, "2026-12-02T00:00:00.000Z", &.{ 1.0, 0.0 })));
+    try std.testing.expect(try store.setLineEmbedding(1, plain.updated_at, &.{ 1.0, 0.0 }));
+    try std.testing.expect(!(try store.setLineEmbedding(1, plain.updated_at, &.{ 1.0, 0.0 })));
+    try std.testing.expect((try store.lineToReembed(1)) == null);
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM topic_line WHERE id = 1 AND length(embedding) = 8;"));
+}
+
 test "deleteMemories removes user and hidden rows and clears Dream timestamps" {
     var store = try testStore();
     defer store.deinit();
@@ -10728,7 +10911,7 @@ test "pending embeddings include entries that were never embedded" {
     defer store.deinit();
     var output: [256]u8 = undefined;
     const json = try store.listPendingEmbeddings("{}", &output);
-    try std.testing.expectEqualStrings("{\"ids\":[1,2,3],\"chatIds\":[],\"summaryIds\":[],\"moreEntries\":false,\"moreSummaries\":false}", json);
+    try std.testing.expectEqualStrings("{\"ids\":[1,2,3],\"chatIds\":[],\"summaryIds\":[],\"lineIds\":[],\"moreEntries\":false,\"moreSummaries\":false,\"moreLines\":false}", json);
 }
 
 test "pending embeddings skip an entry whose embedding is current" {
@@ -10741,7 +10924,7 @@ test "pending embeddings skip an entry whose embedding is current" {
 
     var output: [256]u8 = undefined;
     const json = try store.listPendingEmbeddings("{}", &output);
-    try std.testing.expectEqualStrings("{\"ids\":[2,3],\"chatIds\":[],\"summaryIds\":[],\"moreEntries\":false,\"moreSummaries\":false}", json);
+    try std.testing.expectEqualStrings("{\"ids\":[2,3],\"chatIds\":[],\"summaryIds\":[],\"lineIds\":[],\"moreEntries\":false,\"moreSummaries\":false,\"moreLines\":false}", json);
 }
 
 test "pending embeddings include an entry edited after it was embedded" {
@@ -10762,7 +10945,7 @@ test "pending embeddings include an entry edited after it was embedded" {
 
     var output: [256]u8 = undefined;
     const json = try store.listPendingEmbeddings("{}", &output);
-    try std.testing.expectEqualStrings("{\"ids\":[1,2,3],\"chatIds\":[],\"summaryIds\":[],\"moreEntries\":false,\"moreSummaries\":false}", json);
+    try std.testing.expectEqualStrings("{\"ids\":[1,2,3],\"chatIds\":[],\"summaryIds\":[],\"lineIds\":[],\"moreEntries\":false,\"moreSummaries\":false,\"moreLines\":false}", json);
 }
 
 // --- encrypted store ---
@@ -12311,7 +12494,7 @@ test "chatMessagesToIndex returns new User and Sage messages until the index cat
     defer store.deinit();
     const id = try saveChatEvents(&store, "Sleep", two_turn_chat);
     var output: [256]u8 = undefined;
-    try std.testing.expectEqualStrings("{\"ids\":[1,2,3],\"chatIds\":[1],\"summaryIds\":[],\"moreEntries\":false,\"moreSummaries\":false}", try store.listPendingEmbeddings("{}", &output));
+    try std.testing.expectEqualStrings("{\"ids\":[1,2,3],\"chatIds\":[1],\"summaryIds\":[],\"lineIds\":[],\"moreEntries\":false,\"moreSummaries\":false,\"moreLines\":false}", try store.listPendingEmbeddings("{}", &output));
     try std.testing.expect(try store.chatIndexDue(id));
 
     var batch = try store.chatMessagesToIndex(id, chat_index_batch_messages);
@@ -12325,7 +12508,7 @@ test "chatMessagesToIndex returns new User and Sage messages until the index cat
     const vec = [_]f32{ 1, 0, 0 };
     try indexChatWith(&store, id, &vec);
     try std.testing.expect(!(try store.chatIndexDue(id)));
-    try std.testing.expectEqualStrings("{\"ids\":[1,2,3],\"chatIds\":[],\"summaryIds\":[],\"moreEntries\":false,\"moreSummaries\":false}", try store.listPendingEmbeddings("{}", &output));
+    try std.testing.expectEqualStrings("{\"ids\":[1,2,3],\"chatIds\":[],\"summaryIds\":[],\"lineIds\":[],\"moreEntries\":false,\"moreSummaries\":false,\"moreLines\":false}", try store.listPendingEmbeddings("{}", &output));
     try std.testing.expectEqual(@as(i64, 4), try store.countDataRows("SELECT count(*) AS n FROM chat_embedding;"));
 
     // strftime fractional seconds are milliseconds; wait so the save is later.
@@ -14132,7 +14315,7 @@ test "migration 27 clears chunk and message vectors and leaves summaries to be e
     // The next stale pass finds the work: every entry, the chat, and the summary.
     var output: [512]u8 = undefined;
     try std.testing.expectEqualStrings(
-        "{\"ids\":[1,2],\"chatIds\":[1],\"summaryIds\":[1],\"moreEntries\":false,\"moreSummaries\":false}",
+        "{\"ids\":[1,2],\"chatIds\":[1],\"summaryIds\":[1],\"lineIds\":[],\"moreEntries\":false,\"moreSummaries\":false,\"moreLines\":false}",
         try store.listPendingEmbeddings("{}", &output),
     );
 }
@@ -14186,7 +14369,7 @@ test "embeddings.pending pages through entries and summaries without passing the
     const first = try store.listPendingEmbeddings("{}", &output);
     try std.testing.expectEqual(pending_page_limit, idsIn(first, "\"ids\":["));
     try std.testing.expectEqual(pending_page_limit, idsIn(first, "\"summaryIds\":["));
-    try std.testing.expect(std.mem.endsWith(u8, first, "\"moreEntries\":true,\"moreSummaries\":true}"));
+    try std.testing.expect(std.mem.endsWith(u8, first, "\"moreEntries\":true,\"moreSummaries\":true,\"moreLines\":false}"));
     try std.testing.expect(std.mem.startsWith(u8, first, "{\"ids\":[1,2,3,"));
 
     // The next page starts after the last id of this one, and is the last.
@@ -14196,13 +14379,13 @@ test "embeddings.pending pages through entries and summaries without passing the
     try std.testing.expectEqual(total - pending_page_limit, idsIn(second, "\"ids\":["));
     try std.testing.expectEqual(total - pending_page_limit, idsIn(second, "\"summaryIds\":["));
     try std.testing.expect(std.mem.startsWith(u8, second, "{\"ids\":[4097,4098,"));
-    try std.testing.expect(std.mem.endsWith(u8, second, "\"moreEntries\":false,\"moreSummaries\":false}"));
+    try std.testing.expect(std.mem.endsWith(u8, second, "\"moreEntries\":false,\"moreSummaries\":false,\"moreLines\":false}"));
 
     // A page that ends exactly at the limit does not claim another.
     const exact_payload = try std.fmt.bufPrint(&payload_buf, "{{\"entryAfter\":{d},\"summaryAfter\":{d}}}", .{ total - pending_page_limit, total - pending_page_limit });
     const exact = try store.listPendingEmbeddings(exact_payload, &output);
     try std.testing.expectEqual(pending_page_limit, idsIn(exact, "\"ids\":["));
-    try std.testing.expect(std.mem.endsWith(u8, exact, "\"moreEntries\":false,\"moreSummaries\":false}"));
+    try std.testing.expect(std.mem.endsWith(u8, exact, "\"moreEntries\":false,\"moreSummaries\":false,\"moreLines\":false}"));
 }
 
 test "a summary's new vector is written only when the summary is the one that was read" {

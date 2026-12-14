@@ -8,7 +8,7 @@ A switch of two icon buttons at the right end of the title bar row, beside the t
 
 Each tab has its own rows at the top, then its list under a gray label, newest first. Dream and Settings sit at the bottom on both tabs.
 
-Settings opens as a dialog over the screen, with its sections down the left, and closing it leaves the screen as it was. ⌘B hides the whole sidebar. The code is `frontend/src/components/app-sidebar.tsx`, `frontend/src/lib/sidebar-tab.ts`, and `frontend/src/components/list-row.tsx`.
+Settings opens as a dialog over the screen, with its sections down the left under the headings Local AI and Privacy, and closing it leaves the screen as it was. ⌘B hides the whole sidebar. The code is `frontend/src/components/app-sidebar.tsx`, `frontend/src/lib/sidebar-tab.ts`, and `frontend/src/components/list-row.tsx`.
 
 Each tab keeps what was last open in it until Sage locks or quits. Journal comes back to the same entry.
 
@@ -74,7 +74,7 @@ A body over 1 MiB is refused. Long bodies travel to the core in 32 KiB chunks, a
 
 After you stop typing for 30 seconds, Sage embeds the entry through `embeddings.generate`. When Sage loads your entries, it also embeds any entry saved since its last embedding, and any summary whose vector is from an older recipe. If Ollama is down, Sage tries that pass again every 15 seconds.
 
-For `nomic-embed-text`, Sage puts `search_document: ` in front of each chunk and summary it embeds, and `search_query: ` in front of a search. Another embedding model gets no prefix. [Dream](dream.md#embedding-prefixes) explains why.
+For `nomic-embed-text`, Sage puts `search_document: ` in front of each chunk and summary it embeds, and `search_query: ` in front of a search. The other models Settings > Dream lists get prefixes of their own, and a model it doesn’t list gets none. [Dream](dream.md#embedding-prefixes) explains why.
 
 Saving also marks the entry for the next [Dream](dream.md), which refreshes its summary.
 
@@ -142,7 +142,7 @@ While Sage is locked, every command below answers “Sage is locked.”
 - `journal.save`: creates or updates one entry, sent in chunks
 - `journal.delete`: removes one entry
 - `journal.search`: text search over titles and bodies
-- `journal.tidy`: cleans up spoken or selected text with the summary model and answers with the new text, as [Dictation](dictation.md#tidy) explains
+- `journal.tidy`: cleans up spoken or selected text with the Tidy model and answers with the new text, as [Dictation](dictation.md#tidy) explains
 - `journal.importDialog` and `journal.readFile`: pick Markdown files and read them
 - `journal.exportDialog` and `journal.export`: pick a folder and write the export
 - `embeddings.status`: whether Ollama is running and the embedding model is pulled

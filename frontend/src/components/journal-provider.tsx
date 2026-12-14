@@ -13,6 +13,7 @@ import {
   deleteEntry,
   generateChatEmbeddings,
   generateEmbeddings,
+  generateLineEmbedding,
   generateSummaryEmbedding,
   getEntry,
   getOllamaStatus,
@@ -369,6 +370,15 @@ export function JournalProvider({ children }: { children: ReactNode }) {
     })
   );
 
+  // Dream's lines lose their vectors when the embedding model changes. Each
+  // gets a new one from its wording, on a queue of its own like the summaries.
+  const [lineEmbedQueue] = useState(() =>
+    createSummaryEmbedQueue({
+      embed: generateLineEmbedding,
+      onOllamaDown: scheduleStaleEmbeddingRetry,
+    })
+  );
+
   // Converting a chat saved before eve 1.0 renumbers its events and deletes
   // its message index, so the chat search can't find it until it is indexed
   // again. Queue it now rather than at the next launch.
@@ -404,7 +414,8 @@ export function JournalProvider({ children }: { children: ReactNode }) {
     if (
       pending.entryIds.length === 0 &&
       pending.chatIds.length === 0 &&
-      pending.summaryIds.length === 0
+      pending.summaryIds.length === 0 &&
+      pending.lineIds.length === 0
     ) {
       clearStaleEmbeddingRetry();
       return true;
@@ -431,12 +442,14 @@ export function JournalProvider({ children }: { children: ReactNode }) {
     chatIndexQueue.add(pending.chatIds, entriesDone);
     // Summaries with an old vector go the same way, on their own queue.
     summaryEmbedQueue.add(pending.summaryIds, entriesDone);
+    lineEmbedQueue.add(pending.lineIds, entriesDone);
     await entriesDone;
     return staleEmbeddingRetryTimerRef.current === null;
   }, [
     chatIndexQueue,
     clearStaleEmbeddingRetry,
     enqueueEmbed,
+    lineEmbedQueue,
     scheduleStaleEmbeddingRetry,
     summaryEmbedQueue,
   ]);

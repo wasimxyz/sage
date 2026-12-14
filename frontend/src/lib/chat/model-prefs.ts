@@ -1,3 +1,4 @@
+/** Where versions before Settings › Agent kept Chat's last pick. */
 const STORAGE_KEY = "sage-chat-prefs:v1";
 const OLLAMA_MODEL_PREFIX = "ollama/";
 
@@ -45,21 +46,20 @@ export function normalizeContextLength(value: unknown): ContextLength {
   return closest;
 }
 
-const defaultPrefs: ChatModelPrefs = {
-  contextLength: DEFAULT_CONTEXT_LENGTH,
-  model: "",
-  thinking: true,
-};
-
-export function loadChatModelPrefs(): ChatModelPrefs {
+/**
+ * Chat's last pick, which versions before Settings › Agent kept in local
+ * storage. Null when there is none. It is read once, to move it into the
+ * Agent defaults, then cleared.
+ */
+export function loadLegacyChatPrefs(): ChatModelPrefs | null {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw === null) {
-      return defaultPrefs;
+      return null;
     }
     const parsed: unknown = JSON.parse(raw);
     if (!isChatModelPrefs(parsed)) {
-      return defaultPrefs;
+      return null;
     }
     return {
       contextLength: normalizeContextLength(parsed.contextLength),
@@ -67,22 +67,15 @@ export function loadChatModelPrefs(): ChatModelPrefs {
       thinking: parsed.thinking,
     };
   } catch {
-    return defaultPrefs;
+    return null;
   }
 }
 
-export function saveChatModelPrefs(prefs: ChatModelPrefs): void {
+export function clearLegacyChatPrefs(): void {
   try {
-    localStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify({
-        contextLength: normalizeContextLength(prefs.contextLength),
-        model: normalizeChatModelId(prefs.model),
-        thinking: prefs.thinking,
-      })
-    );
+    localStorage.removeItem(STORAGE_KEY);
   } catch {
-    // Private mode, a full quota, or a disabled store should not break chat.
+    // Private mode or a disabled store: nothing was kept there either.
   }
 }
 

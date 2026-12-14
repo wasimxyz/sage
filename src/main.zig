@@ -14,6 +14,7 @@ const microphone = @import("microphone.zig");
 const session_lock = @import("session_lock.zig");
 const ollama = @import("ollama.zig");
 const onboarding_mod = @import("onboarding.zig");
+const model_settings = @import("model_settings.zig");
 const touchid = @import("touchid.zig");
 const vault_mod = @import("vault.zig");
 const window_chrome = @import("window.zig");
@@ -122,8 +123,13 @@ const command_names = [_][]const u8{
     "dictation.openSettings",
     "dictation.downloadModel",
     "journal.tidy",
+    "settings.models",
+    "settings.saveModels",
+    "dream.stop",
+    "dream.switchEmbedModel",
+    "ollama.modelInfo",
 };
-const async_handler_count = 14;
+const async_handler_count = 15;
 
 fn navigationOrigins(dev_mode: bool) []const []const u8 {
     if (dev_mode) return &navigation_origins_dev;
@@ -445,7 +451,11 @@ const App = struct {
     ollama_bundled: bool = false,
     data_dir: []const u8 = &.{},
     memory_mode_ready: bool = false,
+    /// The models the `SAGE_*_MODEL` variables name, or the built-in ones.
+    /// Jobs take `currentModels`, which applies the Settings choices.
     models: ollama.ModelPrefixes = .{},
+    /// The models picked in Settings, from `app_setting`.
+    model_settings: model_settings.Settings = .{},
     /// Copies of the vault flags, set at launch and whenever a handler
     /// persists a change. Any pending flag means the journal is still securing.
     rewrite_pending: bool = false,
@@ -719,6 +729,10 @@ const App = struct {
             .{ .name = "dictation.stop", .context = self, .invoke_fn = handleDictationStop },
             .{ .name = "dictation.openSettings", .context = self, .invoke_fn = handleDictationOpenSettings },
             .{ .name = "dictation.downloadModel", .context = self, .invoke_fn = handleDictationDownloadModel },
+            .{ .name = "settings.models", .context = self, .invoke_fn = handleSettingsModels },
+            .{ .name = "settings.saveModels", .context = self, .invoke_fn = handleSettingsSaveModels },
+            .{ .name = "dream.stop", .context = self, .invoke_fn = handleDreamStop },
+            .{ .name = "dream.switchEmbedModel", .context = self, .invoke_fn = handleDreamSwitchEmbedModel },
         };
         self.async_handlers = .{
             .{ .name = "embeddings.status", .context = self, .invoke_fn = handleEmbeddingsStatus },
@@ -735,6 +749,7 @@ const App = struct {
             .{ .name = "ollama.delete", .context = self, .invoke_fn = handleOllamaDelete },
             .{ .name = "ollama.setupStatus", .context = self, .invoke_fn = handleOllamaSetupStatus },
             .{ .name = "journal.tidy", .context = self, .invoke_fn = handleJournalTidy },
+            .{ .name = "ollama.modelInfo", .context = self, .invoke_fn = handleOllamaModelInfo },
         };
         return .{
             .policy = .{
@@ -813,8 +828,9 @@ fn sessionLock(self: *App) void {
     self.eve.stop();
     self.eve.clearWorldKey();
     // A running Dream stops here, so it does not load a model for each item
-    // that is left. Only the call already in flight finishes, and it unloads
-    // its model below.
+    // that is left. The summary model's call in flight ends too, because its
+    // watch sees the lock, and an embedding call in flight finishes and
+    // unloads its model below.
     dream.abort(dreamHost(self), dream_locked_message);
     // Each generate or embed call from here on unloads its model, and the
     // detached worker below unloads the ones already loaded.
@@ -1078,6 +1094,24 @@ fn handleDataDeleteAll(context: *anyopaque, invocation: native_sdk.bridge.Invoca
     return result;
 }
 
+/// The models a job uses: a `SAGE_*_MODEL` variable, then the Settings
+/// choice, then the built-in default. A job keeps its own copy, so a change in
+/// Settings reaches the next job.
+fn currentModels(self: *const App) ollama.ModelPrefixes {
+    return model_settings.resolve(self.models, self.model_settings);
+}
+
+/// Read the Settings choices and hand the store the cutoffs of the embedding
+/// model that made the vectors.
+fn loadModelSettings(self: *App) !void {
+    self.model_settings = try model_settings.Settings.load(self.store.allocator, &self.store.db);
+    syncEmbedCutoffs(self);
+}
+
+fn syncEmbedCutoffs(self: *App) void {
+    self.store.embed_cutoffs = ollama.cutoffsFor(currentModels(self).embed.text());
+}
+
 fn dreamHost(self: *App) dream.Host {
     return .{
         .store = &self.store,
@@ -1086,7 +1120,7 @@ fn dreamHost(self: *App) dream.Host {
         .runner = &self.dream_runner,
         .services = self.services,
         .runtime = self.runtime,
-        .models = self.models,
+        .models = currentModels(self),
         .memory_enabled = build_options.memory_enabled,
     };
 }
@@ -1305,6 +1339,127 @@ fn handleSystemHardware(context: *anyopaque, invocation: native_sdk.bridge.Invoc
     try journal.writeJsonStringStreaming(&writer, info.chip_name);
     try writer.print(",\"ramGb\":{d},\"cpuCores\":{d}}}", .{ info.ram_gb, info.cpu_cores });
     return writer.buffered();
+}
+
+// --- model settings ---
+
+/// `settings.models`: the models each Settings picker shows, where each came
+/// from, and what a new chat starts with.
+fn handleSettingsModels(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
+    _ = invocation;
+    const self: *App = @ptrCast(@alignCast(context));
+    try requireUnlocked(self);
+    var writer = std.Io.Writer.fixed(output);
+    try self.model_settings.writeJson(self.models, &writer);
+    return writer.buffered();
+}
+
+/// `settings.saveModels`: save what a new chat starts with, Dream's summary
+/// model, or Tidy's model. Each field the payload names is saved, and null
+/// goes back to the default. Answers like `settings.models`. The next job
+/// uses the new choice, and so does the next item of a Dream that is going.
+fn handleSettingsSaveModels(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
+    const self: *App = @ptrCast(@alignCast(context));
+    try requireReady(self);
+    try self.model_settings.save(self.store.allocator, &self.store.db, invocation.request.payload);
+    var writer = std.Io.Writer.fixed(output);
+    try self.model_settings.writeJson(self.models, &writer);
+    return writer.buffered();
+}
+
+/// `dream.switchEmbedModel`: switch to `{family}`, one of the embedding models
+/// Settings › Dream offers. It stops a running Dream, saves the choice, and
+/// clears the old vectors in one write, as `journal.Store.switchEmbedModel`
+/// says. The page then runs the stale pass, which embeds everything again.
+/// Refused while `SAGE_EMBED_MODEL` names the model. Answers like
+/// `settings.models`.
+fn handleDreamSwitchEmbedModel(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
+    const self: *App = @ptrCast(@alignCast(context));
+    try requireReady(self);
+    if (self.models.embed.source == .env) return error.EmbedModelFromEnv;
+    var family_buf: [ollama.max_model_name_bytes]u8 = undefined;
+    var used: usize = 0;
+    const family = journal.jsonString(invocation.request.payload, "family", &family_buf, &used) orelse return error.InvalidRequest;
+    var arena = std.heap.ArenaAllocator.init(self.store.allocator);
+    defer arena.deinit();
+    const statement = try model_settings.Settings.embedModelStatement(arena.allocator(), family);
+    dream.abortSilent(dreamHost(self));
+    try self.store.switchEmbedModel(statement);
+    self.model_settings.setEmbedModel(family);
+    syncEmbedCutoffs(self);
+    var writer = std.Io.Writer.fixed(output);
+    try self.model_settings.writeJson(self.models, &writer);
+    return writer.buffered();
+}
+
+/// `dream.stop`: Stop Dream. The call in flight ends, its item stays pending,
+/// and the run finishes with "Dream stopped." Answers `{stopped}`, false when
+/// no Dream was going.
+fn handleDreamStop(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
+    _ = invocation;
+    const self: *App = @ptrCast(@alignCast(context));
+    try requireUnlocked(self);
+    const stopped = dream.stop(dreamHost(self));
+    var writer = std.Io.Writer.fixed(output);
+    try writer.print("{{\"stopped\":{}}}", .{stopped});
+    return writer.buffered();
+}
+
+/// `ollama.modelInfo`: every pulled model with what `/api/show` says it can
+/// do, for the Settings pickers. It asks Ollama once per model, so it runs on
+/// a worker thread.
+fn handleOllamaModelInfo(context: *anyopaque, invocation: native_sdk.bridge.Invocation, responder: native_sdk.bridge.AsyncResponder) anyerror!void {
+    const self: *App = @ptrCast(@alignCast(context));
+    requireUnlocked(self) catch {
+        respondFail(responder, invocation.request.id, "Sage is locked.");
+        return;
+    };
+    startModelInfoJob(self, invocation, responder) catch {
+        respondFail(responder, invocation.request.id, "Could not list local AI models.");
+    };
+}
+
+fn startModelInfoJob(self: *App, invocation: native_sdk.bridge.Invocation, responder: native_sdk.bridge.AsyncResponder) !void {
+    const services = self.services orelse return error.RuntimeUnavailable;
+    const allocator = self.store.allocator;
+    const job = try allocator.create(EmbedJob);
+    errdefer allocator.destroy(job);
+    job.* = .{
+        .kind = .model_info,
+        .responder = responder,
+        .request_id = try allocator.dupe(u8, invocation.request.id),
+    };
+    errdefer allocator.free(job.request_id);
+    const thread = try std.Thread.spawn(.{}, runModelInfoJob, .{ self.io, allocator, self.embed_queue, services, job });
+    thread.detach();
+}
+
+fn runModelInfoJob(io: std.Io, allocator: std.mem.Allocator, queue: *EmbedQueue, services: native_sdk.platform.PlatformServices, job: *EmbedJob) void {
+    var abort: ollama.Abort = .{ .io = io };
+    const watchdog = ollama.startWatchdog(&abort, status_timeout_ms);
+    job.model_info = ollama.listModelInfo(io, allocator, &abort);
+    ollama.finishWatchdog(&abort, watchdog);
+    queue.push(io, job);
+    services.wake() catch {};
+}
+
+/// `{running, models: [{name, completion, embedding, thinking, skipsThinking}]}`.
+/// `skipsThinking` says the model can answer without thinking, which Tidy needs.
+fn writeModelInfo(writer: *std.Io.Writer, models: ?[]ollama.PulledModel) !void {
+    const list = models orelse return writer.writeAll("{\"running\":false,\"models\":[]}");
+    try writer.writeAll("{\"running\":true,\"models\":[");
+    for (list, 0..) |model, index| {
+        if (index > 0) try writer.writeByte(',');
+        try writer.writeAll("{\"name\":");
+        try journal.writeJsonStringStreaming(writer, model.name);
+        try writer.print(",\"completion\":{},\"embedding\":{},\"thinking\":{},\"skipsThinking\":{}}}", .{
+            model.info.completion,
+            model.info.embedding,
+            model.info.thinking,
+            ollama.canSkipThinking(model.info),
+        });
+    }
+    try writer.writeAll("]}");
 }
 
 // --- first-launch setup ---
@@ -2310,15 +2465,20 @@ const EmbedJob = struct {
     generation: u64 = 0,
     chat_id: i64 = 0,
     /// A `generate_summary` job's summary: when it was written, so the write
-    /// can tell that Dream has not replaced it since.
+    /// can tell that Dream has not replaced it since. A `generate_line` job
+    /// keeps the line's `updated_at` here, for the same check.
     summarized_at: []u8 = &.{},
+    /// A `generate_line` job's line.
+    line_id: i64 = 0,
+    /// Written by the `model_info` worker. Null when Ollama is not running.
+    model_info: ?[]ollama.PulledModel = null,
     /// The chat messages a `generate_chat` job embeds, read on the loop thread.
     chat_batch: journal.ChatIndexBatch = .{},
     /// A `tidy` job's text and its cleaned reply.
     tidy_text: []u8 = &.{},
     tidy_result: []u8 = &.{},
 
-    const Kind = enum { status, generate, generate_chat, generate_summary, models, start, delete, setup_status, tidy };
+    const Kind = enum { status, generate, generate_chat, generate_summary, generate_line, models, model_info, start, delete, setup_status, tidy };
 };
 
 fn handleEmbeddingsStatus(context: *anyopaque, invocation: native_sdk.bridge.Invocation, responder: native_sdk.bridge.AsyncResponder) anyerror!void {
@@ -2353,6 +2513,16 @@ fn handleEmbeddingsGenerate(context: *anyopaque, invocation: native_sdk.bridge.I
         };
         return;
     }
+    if (journal.jsonHas(invocation.request.payload, "lineId")) {
+        startGenerateLineJob(self, invocation, responder) catch |err| {
+            const message = switch (err) {
+                error.InvalidRequest => "Missing line id.",
+                else => "Could not start embedding.",
+            };
+            respondFail(responder, invocation.request.id, message);
+        };
+        return;
+    }
     if (journal.jsonHas(invocation.request.payload, "chatId")) {
         startGenerateChatJob(self, invocation, responder) catch |err| {
             const message = switch (err) {
@@ -2374,7 +2544,7 @@ fn handleEmbeddingsGenerate(context: *anyopaque, invocation: native_sdk.bridge.I
     };
 }
 
-/// Tidy spoken text with the summary model. The web view sends the text it
+/// Tidy spoken text with the Tidy model. The web view sends the text it
 /// selected and gets the cleaned text back. Every refusal is a message, and no
 /// error leaves this handler.
 fn handleJournalTidy(context: *anyopaque, invocation: native_sdk.bridge.Invocation, responder: native_sdk.bridge.AsyncResponder) anyerror!void {
@@ -2422,7 +2592,7 @@ fn startTidyJob(self: *App, invocation: native_sdk.bridge.Invocation, responder:
     };
     errdefer allocator.free(job.request_id);
     errdefer allocator.free(job.tidy_text);
-    const thread = try std.Thread.spawn(.{}, runTidyJob, .{ self.io, allocator, self.embed_queue, services, job, self.models });
+    const thread = try std.Thread.spawn(.{}, runTidyJob, .{ self.io, allocator, self.embed_queue, services, job, currentModels(self) });
     thread.detach();
 }
 
@@ -2524,7 +2694,7 @@ fn startStatusJob(self: *App, invocation: native_sdk.bridge.Invocation, responde
         .request_id = try allocator.dupe(u8, invocation.request.id),
     };
     errdefer allocator.free(job.request_id);
-    const thread = try std.Thread.spawn(.{}, runStatusJob, .{ self.io, allocator, self.embed_queue, services, job, self.models, &self.ollama_server });
+    const thread = try std.Thread.spawn(.{}, runStatusJob, .{ self.io, allocator, self.embed_queue, services, job, currentModels(self), &self.ollama_server });
     thread.detach();
 }
 
@@ -2539,7 +2709,7 @@ fn startModelsJob(self: *App, invocation: native_sdk.bridge.Invocation, responde
         .request_id = try allocator.dupe(u8, invocation.request.id),
     };
     errdefer allocator.free(job.request_id);
-    const thread = try std.Thread.spawn(.{}, runModelsJob, .{ self.io, allocator, self.embed_queue, services, job, self.models });
+    const thread = try std.Thread.spawn(.{}, runModelsJob, .{ self.io, allocator, self.embed_queue, services, job, currentModels(self) });
     thread.detach();
 }
 
@@ -2629,7 +2799,7 @@ fn startGenerateJob(self: *App, invocation: native_sdk.bridge.Invocation, respon
         .generation = self.store.data_generation,
     };
     errdefer allocator.free(job.request_id);
-    const thread = try std.Thread.spawn(.{}, runGenerateJob, .{ self.io, allocator, self.embed_queue, services, job, self.models });
+    const thread = try std.Thread.spawn(.{}, runGenerateJob, .{ self.io, allocator, self.embed_queue, services, job, currentModels(self) });
     thread.detach();
     chunks_owned = false;
 }
@@ -2669,7 +2839,46 @@ fn startGenerateSummaryJob(self: *App, invocation: native_sdk.bridge.Invocation,
         .generation = self.store.data_generation,
     };
     errdefer allocator.free(job.request_id);
-    const thread = try std.Thread.spawn(.{}, runGenerateJob, .{ self.io, allocator, self.embed_queue, services, job, self.models });
+    const thread = try std.Thread.spawn(.{}, runGenerateJob, .{ self.io, allocator, self.embed_queue, services, job, currentModels(self) });
+    thread.detach();
+    // The job owns the text and the time now.
+    stored_owned = false;
+}
+
+/// Embed a line of Dream's again, from its wording, after the embedding model
+/// changed. `updated` is false when the line had a vector already or changed
+/// while it was being embedded.
+fn startGenerateLineJob(self: *App, invocation: native_sdk.bridge.Invocation, responder: native_sdk.bridge.AsyncResponder) !void {
+    const services = self.services orelse return error.RuntimeUnavailable;
+    const allocator = self.store.allocator;
+    const id = journal.jsonI64(invocation.request.payload, "lineId") orelse return error.InvalidRequest;
+
+    // Reading and decrypting the line keeps the database on the loop thread;
+    // only the Ollama round-trip moves to a worker.
+    const stored = (try self.store.lineToReembed(id)) orelse {
+        try responder.success(invocation.request.id, "{\"chunks\":0,\"dimensions\":0,\"model\":\"\",\"updated\":false}");
+        return;
+    };
+    var stored_owned = true;
+    defer if (stored_owned) stored.deinit(allocator);
+
+    const chunks = try allocator.alloc([]const u8, 1);
+    errdefer allocator.free(chunks);
+    chunks[0] = stored.text;
+
+    const job = try allocator.create(EmbedJob);
+    errdefer allocator.destroy(job);
+    job.* = .{
+        .kind = .generate_line,
+        .responder = responder,
+        .request_id = try allocator.dupe(u8, invocation.request.id),
+        .line_id = id,
+        .chunks = chunks,
+        .summarized_at = stored.updated_at,
+        .generation = self.store.data_generation,
+    };
+    errdefer allocator.free(job.request_id);
+    const thread = try std.Thread.spawn(.{}, runGenerateJob, .{ self.io, allocator, self.embed_queue, services, job, currentModels(self) });
     thread.detach();
     // The job owns the text and the time now.
     stored_owned = false;
@@ -2706,7 +2915,7 @@ fn startGenerateChatJob(self: *App, invocation: native_sdk.bridge.Invocation, re
         .generation = self.store.data_generation,
     };
     errdefer allocator.free(job.request_id);
-    const thread = try std.Thread.spawn(.{}, runGenerateChatJob, .{ self.io, allocator, self.embed_queue, services, job, self.models });
+    const thread = try std.Thread.spawn(.{}, runGenerateChatJob, .{ self.io, allocator, self.embed_queue, services, job, currentModels(self) });
     thread.detach();
     batch_owned = false;
 }
@@ -2824,20 +3033,19 @@ fn runTidyJob(io: std.Io, allocator: std.mem.Allocator, queue: *EmbedQueue, serv
     var abort: ollama.Abort = .{ .io = io };
     const watchdog = ollama.startWatchdog(&abort, tidy_timeout_ms);
     defer ollama.finishWatchdog(&abort, watchdog);
-    const status = ollama.checkSummaryStatus(io, allocator, &abort, models);
-    defer {
-        if (status.embed_model_name.len > 0) allocator.free(status.embed_model_name);
-        if (status.summary_model_name.len > 0) allocator.free(status.summary_model_name);
-    }
+    const status = ollama.checkModel(io, allocator, &abort, &models.tidy);
+    defer if (status.name.len > 0) allocator.free(status.name);
     if (!status.running) {
         job.err = error.OllamaNotRunning;
         return;
     }
-    if (!status.summary_pulled) {
-        job.err = error.SummaryModelNotPulled;
+    if (status.name.len == 0) {
+        job.err = error.TidyModelNotPulled;
         return;
     }
-    job.tidy_result = ollama.tidy(io, allocator, job.tidy_text, status.summary_model_name, &abort) catch |err| {
+    // Tidy never thinks. A model `/api/show` cannot read gets no `think` field.
+    const think: ollama.Think = if (ollama.showModel(io, allocator, status.name, &abort)) |info| ollama.tidyThink(info) else |_| .model_default;
+    job.tidy_result = ollama.tidy(io, allocator, job.tidy_text, status.name, think, &abort) catch |err| {
         job.err = err;
         return;
     };
@@ -2858,9 +3066,9 @@ fn runPullJob(self: *App, name: []u8) void {
 /// `SAGE_SUMMARY_MODEL` set.
 fn writeSetupStatus(writer: *std.Io.Writer, status: ollama.SetupStatus, models: ollama.ModelPrefixes) !void {
     try writer.print("{{\"installed\":{},\"running\":{},\"embedModel\":", .{ status.installed, status.running });
-    try journal.writeJsonStringStreaming(writer, models.embed);
+    try journal.writeJsonStringStreaming(writer, models.embed.text());
     try writer.writeAll(",\"summaryModel\":");
-    try journal.writeJsonStringStreaming(writer, models.summary);
+    try journal.writeJsonStringStreaming(writer, models.summary.text());
     try writer.writeByte('}');
 }
 
@@ -2906,9 +3114,48 @@ fn completeEmbedJob(self: *App, job: *EmbedJob) void {
         job.chat_batch.deinit(allocator);
         for (job.chat_models.names) |name| allocator.free(name);
         if (job.chat_models.names.len > 0) allocator.free(job.chat_models.names);
+        if (job.model_info) |models| ollama.freePulledModels(allocator, models);
         allocator.destroy(job);
     }
     switch (job.kind) {
+        .model_info => {
+            var body = std.Io.Writer.Allocating.init(allocator);
+            defer body.deinit();
+            writeModelInfo(&body.writer, job.model_info) catch return;
+            job.responder.success(job.request_id, body.written()) catch {};
+        },
+        .generate_line => {
+            if (job.err) |err| {
+                var pulled_buf: [256]u8 = undefined;
+                const models = currentModels(self);
+                const message = switch (err) {
+                    error.OllamaNotRunning => "Local AI is not running.",
+                    error.ModelNotPulled => ollama.embedNotPulledMessage(&pulled_buf, &models.embed),
+                    error.OllamaTimeout => "Local AI did not answer in time.",
+                    else => "Embedding failed.",
+                };
+                respondFail(job.responder, job.request_id, message);
+                return;
+            }
+            if (job.generation != self.store.data_generation) {
+                respondFail(job.responder, job.request_id, "Journal data was deleted.");
+                return;
+            }
+            if (job.vectors.len != 1) {
+                respondFail(job.responder, job.request_id, "Embedding failed.");
+                return;
+            }
+            const updated = self.store.setLineEmbedding(job.line_id, job.summarized_at, job.vectors[0]) catch {
+                respondFail(job.responder, job.request_id, "Could not store the embeddings.");
+                return;
+            };
+            var buffer: [256]u8 = undefined;
+            var writer = std.Io.Writer.fixed(&buffer);
+            writer.print("{{\"chunks\":1,\"dimensions\":{d},\"model\":", .{job.vectors[0].len}) catch return;
+            writeJsonStringToWriter(&writer, job.model_name) catch return;
+            writer.print(",\"updated\":{}}}", .{updated}) catch return;
+            job.responder.success(job.request_id, writer.buffered()) catch {};
+        },
         .status => {
             var buffer: [128]u8 = undefined;
             const body = std.fmt.bufPrint(&buffer, "{{\"running\":{},\"modelPulled\":{}}}", .{ job.status.running, job.status.model_pulled }) catch return;
@@ -2930,7 +3177,7 @@ fn completeEmbedJob(self: *App, job: *EmbedJob) void {
                 var pulled_buf: [256]u8 = undefined;
                 const message = switch (err) {
                     error.OllamaNotRunning => "Local AI is not running.",
-                    error.ModelNotPulled => ollama.embedNotPulledMessage(&pulled_buf, self.models.embed),
+                    error.ModelNotPulled => ollama.embedNotPulledMessage(&pulled_buf, &currentModels(self).embed),
                     error.OllamaTimeout => "Local AI did not answer in time.",
                     else => "Embedding failed.",
                 };
@@ -2962,7 +3209,7 @@ fn completeEmbedJob(self: *App, job: *EmbedJob) void {
                 var pulled_buf: [256]u8 = undefined;
                 const message = switch (err) {
                     error.OllamaNotRunning => "Local AI is not running.",
-                    error.ModelNotPulled => ollama.embedNotPulledMessage(&pulled_buf, self.models.embed),
+                    error.ModelNotPulled => ollama.embedNotPulledMessage(&pulled_buf, &currentModels(self).embed),
                     error.OllamaTimeout => "Local AI did not answer in time.",
                     else => "Embedding failed.",
                 };
@@ -2993,7 +3240,7 @@ fn completeEmbedJob(self: *App, job: *EmbedJob) void {
                 var pulled_buf: [256]u8 = undefined;
                 const message = switch (err) {
                     error.OllamaNotRunning => "Local AI is not running.",
-                    error.ModelNotPulled => ollama.embedNotPulledMessage(&pulled_buf, self.models.embed),
+                    error.ModelNotPulled => ollama.embedNotPulledMessage(&pulled_buf, &currentModels(self).embed),
                     error.OllamaTimeout => "Local AI did not answer in time.",
                     else => "Embedding failed.",
                 };
@@ -3038,7 +3285,7 @@ fn completeEmbedJob(self: *App, job: *EmbedJob) void {
                 var pulled_buf: [256]u8 = undefined;
                 const message = switch (err) {
                     error.OllamaNotRunning => "Local AI is not running.",
-                    error.SummaryModelNotPulled => ollama.summaryNotPulledMessage(&pulled_buf, self.models.summary),
+                    error.TidyModelNotPulled => ollama.tidyNotPulledMessage(&pulled_buf, &currentModels(self).tidy),
                     error.TidyChangedWords => "Tidy would have changed your words, so Sage left them as they were.",
                     error.OllamaTimeout => "Local AI did not answer in time.",
                     else => "Could not tidy the text.",
@@ -3057,7 +3304,7 @@ fn completeEmbedJob(self: *App, job: *EmbedJob) void {
         .setup_status => {
             var body = std.Io.Writer.Allocating.init(allocator);
             defer body.deinit();
-            writeSetupStatus(&body.writer, .{ .installed = job.setup_installed, .running = job.setup_running }, self.models) catch return;
+            writeSetupStatus(&body.writer, .{ .installed = job.setup_installed, .running = job.setup_running }, currentModels(self)) catch return;
             job.responder.success(job.request_id, body.written()) catch {};
         },
         .start => {
@@ -3334,7 +3581,7 @@ fn startSearchEmbed(self: *App, job: *agent_server.Job) void {
         agent_server.closeJob(self.store.allocator, io, job);
         return;
     };
-    const thread = std.Thread.spawn(.{}, runSearchEmbed, .{ self.io, self.store.allocator, self.agent_queue, services, job, self.models }) catch {
+    const thread = std.Thread.spawn(.{}, runSearchEmbed, .{ self.io, self.store.allocator, self.agent_queue, services, job, currentModels(self) }) catch {
         agent_server.replyJson(io, job.stream, 500, "Internal Server Error", "{\"error\":\"internal\"}");
         agent_server.closeJob(self.store.allocator, io, job);
         return;
@@ -3881,6 +4128,7 @@ pub fn main(init: std.process.Init) !void {
     app.store.vault = &app.vault;
     app.lock = try lock_mod.Lock.init(std.heap.page_allocator, init.io, &app.store.db);
     app.onboarding = try onboarding_mod.Onboarding.init(std.heap.page_allocator, init.io, &app.store.db);
+    try loadModelSettings(&app);
     try app.store.setSecureDelete(true);
     syncPendingFlags(&app);
     dropUnusedTouchIdCopy(&app);
@@ -3943,6 +4191,7 @@ test {
     _ = keychain;
     _ = lock_mod;
     _ = onboarding_mod;
+    _ = model_settings;
     _ = menu;
     _ = update_sheet;
     _ = session_lock;
@@ -4097,6 +4346,7 @@ const EmbedTestRig = struct {
         self.app.store.vault = &self.app.vault;
         self.app.lock = try lock_mod.Lock.init(std.testing.allocator, std.testing.io, &self.app.store.db);
         self.app.onboarding = try onboarding_mod.Onboarding.init(std.testing.allocator, std.testing.io, &self.app.store.db);
+        try loadModelSettings(&self.app);
         self.app.services = .{ .context = probe, .wake_fn = WakeProbe.wake };
         self.app.pull_abort = .{ .io = std.testing.io };
         syncPendingFlags(&self.app);
@@ -4117,6 +4367,7 @@ const EmbedTestRig = struct {
         self.app.store.vault = &self.app.vault;
         self.app.onboarding.deinit();
         self.app.onboarding = try onboarding_mod.Onboarding.init(std.testing.allocator, std.testing.io, &self.app.store.db);
+        try loadModelSettings(&self.app);
         syncPendingFlags(&self.app);
         dropUnusedTouchIdCopy(&self.app);
     }
@@ -4226,7 +4477,10 @@ test "ollama.setupStatus answers through the worker queue" {
 test "ollama.setupStatus names the models from the environment" {
     var buffer: [256]u8 = undefined;
     var writer = std.Io.Writer.fixed(&buffer);
-    try writeSetupStatus(&writer, .{ .installed = true, .running = false }, .{ .embed = "custom-embed", .summary = "qwen3:4b" });
+    try writeSetupStatus(&writer, .{ .installed = true, .running = false }, .{
+        .embed = ollama.ModelName.init("custom-embed", .prefix, .env),
+        .summary = ollama.ModelName.init("qwen3:4b", .prefix, .env),
+    });
     try std.testing.expectEqualStrings(
         "{\"installed\":true,\"running\":false,\"embedModel\":\"custom-embed\",\"summaryModel\":\"qwen3:4b\"}",
         writer.buffered(),
@@ -5074,7 +5328,7 @@ test "stale embed jobs do not write after deleteAllData" {
     };
     completeEmbedJob(&rig.app, stale_embed);
     try std.testing.expect(std.mem.indexOf(u8, rig.capture.body(), "Journal data was deleted.") != null);
-    try std.testing.expectEqualStrings("{\"ids\":[4],\"chatIds\":[],\"summaryIds\":[],\"moreEntries\":false,\"moreSummaries\":false}", try rig.app.store.listPendingEmbeddings("{}", &output));
+    try std.testing.expectEqualStrings("{\"ids\":[4],\"chatIds\":[],\"summaryIds\":[],\"lineIds\":[],\"moreEntries\":false,\"moreSummaries\":false,\"moreLines\":false}", try rig.app.store.listPendingEmbeddings("{}", &output));
 
     rig.capture = .{};
     const fresh_embed = try allocator.create(EmbedJob);
@@ -5098,7 +5352,7 @@ test "stale embed jobs do not write after deleteAllData" {
         .generation = rig.app.store.data_generation,
     };
     completeEmbedJob(&rig.app, fresh_embed);
-    try std.testing.expectEqualStrings("{\"ids\":[],\"chatIds\":[],\"summaryIds\":[],\"moreEntries\":false,\"moreSummaries\":false}", try rig.app.store.listPendingEmbeddings("{}", &output));
+    try std.testing.expectEqualStrings("{\"ids\":[],\"chatIds\":[],\"summaryIds\":[],\"lineIds\":[],\"moreEntries\":false,\"moreSummaries\":false,\"moreLines\":false}", try rig.app.store.listPendingEmbeddings("{}", &output));
 }
 
 test "journal.export refuses while locked" {
@@ -7329,6 +7583,102 @@ fn tidyInvocation(id: []const u8, payload: []const u8) native_sdk.bridge.Invocat
     };
 }
 
+fn modelInvocation(command: []const u8, payload: []const u8) native_sdk.bridge.Invocation {
+    return .{ .request = .{ .id = "t-models", .command = command, .payload = payload }, .source = .{} };
+}
+
+test "the model settings commands are registered and refuse while locked" {
+    for ([_][]const u8{ "settings.models", "settings.saveModels", "dream.stop", "dream.switchEmbedModel", "ollama.modelInfo" }) |name| {
+        var found = false;
+        for (command_names) |known| found = found or std.mem.eql(u8, known, name);
+        try std.testing.expect(found);
+    }
+
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    rig.app.lock.unlocked = false;
+    var output: [2048]u8 = undefined;
+    const context: *anyopaque = @ptrCast(&rig.app);
+    try std.testing.expectError(error.Locked, handleSettingsModels(context, modelInvocation("settings.models", "{}"), &output));
+    try std.testing.expectError(error.Locked, handleSettingsSaveModels(context, modelInvocation("settings.saveModels", "{\"summaryModel\":\"gpt-oss:20b\"}"), &output));
+    try std.testing.expectError(error.Locked, handleDreamStop(context, modelInvocation("dream.stop", "{}"), &output));
+    try std.testing.expectError(error.Locked, handleDreamSwitchEmbedModel(context, modelInvocation("dream.switchEmbedModel", "{\"family\":\"nomic-embed-text\"}"), &output));
+    const response = try rig.callNow(handleOllamaModelInfo, modelInvocation("ollama.modelInfo", "{}"));
+    try expectFailedResponse(response, "Sage is locked.");
+    // Nothing was saved behind the refusal.
+    try std.testing.expectEqual(ollama.Source.default, currentModels(&rig.app).summary.source);
+}
+
+test "settings.saveModels saves a choice the next job uses, and it survives a relaunch" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    var output: [2048]u8 = undefined;
+    const context: *anyopaque = @ptrCast(&rig.app);
+
+    const saved = try handleSettingsSaveModels(context, modelInvocation("settings.saveModels", "{\"summaryModel\":\"gpt-oss:20b\",\"tidyModel\":\"lfm2.5:8b\",\"chatModel\":\"gpt-oss:20b\",\"chatThinking\":false,\"chatContextLength\":16384}"), &output);
+    try std.testing.expect(std.mem.indexOf(u8, saved, "\"summaryModel\":{\"name\":\"gpt-oss:20b\",\"source\":\"saved\"}") != null);
+    try std.testing.expect(std.mem.indexOf(u8, saved, "\"chat\":{\"model\":\"gpt-oss:20b\",\"thinking\":false,\"contextLength\":16384}") != null);
+    const models = currentModels(&rig.app);
+    try std.testing.expectEqualStrings("gpt-oss:20b", models.summary.text());
+    try std.testing.expectEqual(ollama.Match.exact, models.summary.match);
+    try std.testing.expectEqualStrings("lfm2.5:8b", models.tidy.text());
+
+    try rig.relaunch();
+    try std.testing.expectEqualStrings("gpt-oss:20b", currentModels(&rig.app).summary.text());
+
+    // Null goes back to the default.
+    _ = try handleSettingsSaveModels(context, modelInvocation("settings.saveModels", "{\"summaryModel\":null}"), &output);
+    try std.testing.expectEqualStrings(ollama.summary_model, currentModels(&rig.app).summary.text());
+    try std.testing.expectEqualStrings("lfm2.5:8b", currentModels(&rig.app).tidy.text());
+    try std.testing.expectError(error.InvalidRequest, handleSettingsSaveModels(context, modelInvocation("settings.saveModels", "{\"chatContextLength\":12}"), &output));
+}
+
+test "a SAGE_*_MODEL variable wins over a saved choice" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    try rig.env.put("SAGE_SUMMARY_MODEL", "qwen3:4b");
+    try rig.env.put("SAGE_EMBED_MODEL", "custom-embed");
+    rig.app.models = ollama.ModelPrefixes.fromEnv(&rig.env);
+    var output: [2048]u8 = undefined;
+    const context: *anyopaque = @ptrCast(&rig.app);
+
+    const saved = try handleSettingsSaveModels(context, modelInvocation("settings.saveModels", "{\"summaryModel\":\"gpt-oss:20b\"}"), &output);
+    try std.testing.expect(std.mem.indexOf(u8, saved, "\"summaryModel\":{\"name\":\"qwen3:4b\",\"source\":\"env\"}") != null);
+    try std.testing.expectEqualStrings("qwen3:4b", currentModels(&rig.app).summary.text());
+    try std.testing.expectError(error.EmbedModelFromEnv, handleDreamSwitchEmbedModel(context, modelInvocation("dream.switchEmbedModel", "{\"family\":\"nomic-embed-text\"}"), &output));
+}
+
+test "dream.switchEmbedModel takes only a listed model, and clears the old vectors" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    var output: [2048]u8 = undefined;
+    const context: *anyopaque = @ptrCast(&rig.app);
+    try std.testing.expect(rig.app.store.db.exec(&.{
+        .{ .sql = "INSERT INTO entry_embedding (entry_id, chunk_index, chunk_text, embedding, model) VALUES (1, 0, 'entry chunk', x'0000803f', 'nomic-embed-text:latest');", .params = &.{} },
+    }) == .ok);
+
+    try std.testing.expectError(error.InvalidRequest, handleDreamSwitchEmbedModel(context, modelInvocation("dream.switchEmbedModel", "{\"family\":\"all-minilm\"}"), &output));
+    try std.testing.expectError(error.InvalidRequest, handleDreamSwitchEmbedModel(context, modelInvocation("dream.switchEmbedModel", "{}"), &output));
+    try std.testing.expectEqual(@as(i64, 1), try rig.app.store.countDataRows("SELECT count(*) AS n FROM entry_embedding;"));
+
+    const answer = try handleDreamSwitchEmbedModel(context, modelInvocation("dream.switchEmbedModel", "{\"family\":\"nomic-embed-text\"}"), &output);
+    try std.testing.expect(std.mem.indexOf(u8, answer, "\"embedModel\":{\"name\":\"nomic-embed-text\",\"source\":\"default\"}") != null);
+    try std.testing.expectEqual(@as(i64, 0), try rig.app.store.countDataRows("SELECT count(*) AS n FROM entry_embedding;"));
+    try std.testing.expectEqual(ollama.default_cutoffs.summary, rig.app.store.embed_cutoffs.summary);
+}
+
+test "dream.stop says when no Dream was going" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    var output: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("{\"stopped\":false}", try handleDreamStop(@ptrCast(&rig.app), modelInvocation("dream.stop", "{}"), &output));
+}
+
 test "journal.tidy refuses while locked" {
     var rig: EmbedTestRig = undefined;
     try rig.init();
@@ -7425,7 +7775,7 @@ test "journal.tidy explains each way the model can fail" {
     defer rig.deinit();
     const cases = [_]struct { err: anyerror, message: []const u8 }{
         .{ .err = error.OllamaNotRunning, .message = "Local AI is not running." },
-        .{ .err = error.SummaryModelNotPulled, .message = "The summary model is not downloaded. Download qwen3.5:9b in Settings › Models." },
+        .{ .err = error.TidyModelNotPulled, .message = "The Tidy model is not downloaded. Download qwen3.5:9b in Settings › Models." },
         .{ .err = error.TidyChangedWords, .message = "Tidy would have changed your words, so Sage left them as they were." },
         .{ .err = error.OllamaTimeout, .message = "Local AI did not answer in time." },
         .{ .err = error.OllamaRequestFailed, .message = "Could not tidy the text." },
