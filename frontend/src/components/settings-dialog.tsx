@@ -4,27 +4,45 @@ import {
   DatabaseIcon,
   LockIcon,
   type LucideIcon,
+  MicIcon,
+  MoonStarIcon,
 } from "lucide-react";
 import { type ReactNode, useCallback } from "react";
 
 import { AgentSettings } from "@/components/settings-agent";
 import { useSettings } from "@/components/settings-context";
 import { DataSettings } from "@/components/settings-data";
+import { DictationSettings } from "@/components/settings-dictation";
+import { DreamSettings } from "@/components/settings-dream";
 import { ModelsSettings } from "@/components/settings-models";
 import { SecuritySettings } from "@/components/settings-security";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { SidebarGroupLabel } from "@/components/ui/sidebar";
 import type { SettingsTab } from "@/lib/route";
 import { cn } from "@/lib/utils";
 
-const items = [
-  { icon: BotIcon, id: "agent", label: "Agent" },
-  { icon: CpuIcon, id: "models", label: "Models" },
-  { icon: LockIcon, id: "security", label: "Security" },
-  { icon: DatabaseIcon, id: "data", label: "Data" },
+// The sections in `settingsTabs` order, under headings drawn like the
+// sidebar's date headings.
+const groups = [
+  {
+    items: [
+      { icon: BotIcon, id: "agent", label: "Agent" },
+      { icon: MoonStarIcon, id: "dream", label: "Dream" },
+      { icon: MicIcon, id: "dictation", label: "Dictation" },
+      { icon: CpuIcon, id: "models", label: "Models" },
+    ],
+    label: "Local AI",
+  },
+  {
+    items: [
+      { icon: LockIcon, id: "security", label: "Security" },
+      { icon: DatabaseIcon, id: "data", label: "Data" },
+    ],
+    label: "Privacy",
+  },
 ] as const satisfies readonly {
-  icon: LucideIcon;
-  id: SettingsTab;
+  items: readonly { icon: LucideIcon; id: SettingsTab; label: string }[];
   label: string;
 }[];
 
@@ -64,20 +82,46 @@ function SettingsNav() {
   return (
     <nav
       aria-label="Settings sections"
-      className="flex w-48 shrink-0 flex-col gap-px border-r p-2"
+      className="flex w-48 shrink-0 flex-col border-r p-2"
     >
-      {items.map(({ icon: Icon, id, label }) => (
-        <SettingsNavItem
-          active={tab === id}
-          id={id}
-          key={id}
-          label={label}
-          onSelect={setTab}
+      {groups.map((group, index) => (
+        <SettingsNavGroup
+          first={index === 0}
+          key={group.label}
+          label={group.label}
         >
-          <Icon />
-        </SettingsNavItem>
+          {group.items.map(({ icon: Icon, id, label }) => (
+            <SettingsNavItem
+              active={tab === id}
+              id={id}
+              key={id}
+              label={label}
+              onSelect={setTab}
+            >
+              <Icon />
+            </SettingsNavItem>
+          ))}
+        </SettingsNavGroup>
       ))}
     </nav>
+  );
+}
+
+/** A heading and its sections, spaced like the sidebar's date groups. */
+function SettingsNavGroup({
+  children,
+  first,
+  label,
+}: {
+  children: ReactNode;
+  first: boolean;
+  label: string;
+}) {
+  return (
+    <div className={cn("flex flex-col gap-px", !first && "pt-2")}>
+      <SidebarGroupLabel>{label}</SidebarGroupLabel>
+      {children}
+    </div>
   );
 }
 
@@ -144,6 +188,12 @@ function SettingsPane({ tab }: { tab: Exclude<SettingsTab, "agent"> }) {
   }
   if (tab === "models") {
     return <ModelsSettings />;
+  }
+  if (tab === "dream") {
+    return <DreamSettings />;
+  }
+  if (tab === "dictation") {
+    return <DictationSettings />;
   }
   return <DataSettings />;
 }

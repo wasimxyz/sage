@@ -112,7 +112,6 @@ import {
   loadConversation,
 } from "@/lib/chat/load-conversation";
 import {
-  loadChatModelPrefs,
   normalizeChatModelId,
   prefsFromConversation,
 } from "@/lib/chat/model-prefs";
@@ -303,7 +302,13 @@ function ChatTurn({
 }) {
   const {
     actions: { applyConversationPrefs, recordCreated, refreshList, showError },
-    state: { agent: agentLoad, contextLength, selectedModel, thinkingEnabled },
+    state: {
+      agent: agentLoad,
+      contextLength,
+      defaultPrefs,
+      selectedModel,
+      thinkingEnabled,
+    },
   } = useChat();
   const { setText } = useChatDraftActions();
   const idRef = useRef<number | null>(conversation?.id ?? null);
@@ -326,7 +331,7 @@ function ChatTurn({
   const pendingResendRef = useRef<string | null>(null);
   const [recoveryCount, setRecoveryCount] = useState(0);
   const initialPrefs = conversation
-    ? prefsFromConversation(conversation, loadChatModelPrefs())
+    ? prefsFromConversation(conversation, defaultPrefs)
     : {
         contextLength,
         model: selectedModel,

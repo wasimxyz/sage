@@ -12,7 +12,6 @@ import {
 import { toast } from "sonner";
 
 import {
-  type DictationStatus,
   deleteOllamaModel,
   getOllamaStatus,
   getSystemHardware,
@@ -21,9 +20,9 @@ import {
   type SystemHardware,
 } from "@/bridge";
 import { useChat } from "@/components/chat-provider";
-import { useSpeechModel } from "@/components/dictation-provider";
 import { Hint } from "@/components/hint";
 import { useModelDownloads } from "@/components/model-downloads-provider";
+import { useModelSettings } from "@/components/model-settings-provider";
 import { OllamaStartNotice } from "@/components/ollama-notice";
 import { SettingsSection } from "@/components/settings-section";
 import { Button } from "@/components/ui/button";
@@ -46,8 +45,8 @@ import {
   TableCell,
   TableRow,
 } from "@/components/ui/table";
-import { speechModelPercent } from "@/lib/dictation-session";
 import { modelDisplayName } from "@/lib/model-names";
+import { joinUses, type ModelSettings, modelUses } from "@/lib/model-settings";
 import {
   compareScoresDescending,
   findCanirunModelId,
@@ -63,12 +62,12 @@ const canirunLinkClassName =
   "underline underline-offset-2 hover:text-foreground";
 // A tag with no spaces, like an `hf.co/…` path, wraps instead of widening the
 // table past its card.
-const nameCellClassName =
+export const nameCellClassName =
   "wrap-anywhere whitespace-normal py-3 pl-4 font-medium";
-const actionCellClassName = "w-px py-3 pr-4 text-right";
-const metricCellClassName =
+export const actionCellClassName = "w-px py-3 pr-4 text-right";
+export const metricCellClassName =
   "w-px py-3 text-right text-muted-foreground tabular-nums";
-const sectionHeadingClassName =
+export const sectionHeadingClassName =
   "mt-6 font-medium text-muted-foreground text-sm";
 const skeletonRows = [0, 1, 2, 3, 4, 5, 6, 7];
 
@@ -284,7 +283,6 @@ function ModelsSettingsBody({
           />
         </div>
       )}
-      <SpeechModelSection />
       {installedRows.length > 0 ? (
         <>
           <h2 className={sectionHeadingClassName}>Installed</h2>
@@ -334,113 +332,7 @@ function ModelsSettingsBody({
   );
 }
 
-/**
- * The speech model dictation uses. macOS keeps it, and Sage asks for it. It is
- * not an Ollama model, so it has its own section and its own download.
- */
-function SpeechModelSection() {
-  const {
-    actions: { downloadModel, refreshStatus },
-    status,
-  } = useSpeechModel();
-
-  // Read it when the page opens, so a download that ran meanwhile shows.
-  useEffect(() => {
-    refreshStatus().catch(() => undefined);
-  }, [refreshStatus]);
-
-  const handleDownload = useCallback(() => {
-    downloadModel({ announce: false }).catch(() => undefined);
-  }, [downloadModel]);
-
-  if (status === null) {
-    return null;
-  }
-  const unavailable = speechUnavailableMessage(status);
-  return (
-    <>
-      <h2 className={sectionHeadingClassName}>Speech</h2>
-      <p className="text-muted-foreground mt-0.5 text-xs">
-        {unavailable ?? "Dictation turns your voice into text on this Mac."}
-      </p>
-      {unavailable === null ? (
-        <ModelsTable caption="Speech model">
-          <TableRow
-            aria-busy={
-              status.model.state === "downloading" ||
-              status.model.state === "checking"
-            }
-            className="hover:bg-transparent"
-          >
-            <TableCell className={nameCellClassName}>Speech model</TableCell>
-            <TableCell className={metricCellClassName}>
-              <SpeechModelState model={status.model} />
-            </TableCell>
-            <TableCell className={actionCellClassName}>
-              {status.model.state === "missing" ||
-              status.model.state === "failed" ? (
-                <Button onClick={handleDownload} size="sm" variant="secondary">
-                  {status.model.state === "failed" ? "Try again" : "Download"}
-                </Button>
-              ) : null}
-            </TableCell>
-          </TableRow>
-        </ModelsTable>
-      ) : null}
-      {status.available && status.model.state === "failed" ? (
-        <p className="text-destructive mt-2 text-xs">
-          {status.model.message ?? "Could not download the speech model."}
-        </p>
-      ) : null}
-    </>
-  );
-}
-
-function speechUnavailableMessage(status: DictationStatus): string | null {
-  if (status.available) {
-    return null;
-  }
-  switch (status.reason) {
-    case "unsupported_os":
-      return "Dictation needs macOS 26 or later.";
-    case "no_english":
-      return "Dictation isn't available in English on this Mac.";
-    default:
-      return "Sage's dictation files are missing. Reinstall Sage.";
-  }
-}
-
-function SpeechModelState({ model }: { model: DictationStatus["model"] }) {
-  if (model.state === "checking") {
-    return (
-      <span
-        aria-live="polite"
-        className="inline-flex items-center gap-1.5 whitespace-nowrap"
-      >
-        <Spinner aria-hidden />
-        Checking
-      </span>
-    );
-  }
-  if (model.state === "downloading") {
-    const percent = speechModelPercent(model.fraction);
-    return (
-      <span
-        aria-live="polite"
-        className="inline-flex items-center gap-1.5 whitespace-nowrap"
-      >
-        <Spinner aria-hidden />
-        {percent === null ? "Downloading" : `Downloading (${percent})`}
-      </span>
-    );
-  }
-  if (model.state === "failed") {
-    return <span className="text-destructive">Download failed</span>;
-  }
-  return <>{model.state === "installed" ? "Installed" : "Not downloaded"}</>;
-}
-
-function ModelsTable({
+export function ModelsTable({
   caption,
   children,
 }: {
@@ -611,10 +503,10 @@ function DeleteModelDialog({
   onConfirm: () => void;
   onOpenChange: (open: boolean) => void;
 }) {
-  const sageHint =
-    name && isSageModel(name)
-      ? " Sage uses this model for summaries or embeddings."
-      : "";
+  const {
+    state: { settings },
+  } = useModelSettings();
+  const sageHint = deleteHint(name, settings);
   return (
     <Dialog onOpenChange={onOpenChange} open={name !== null}>
       <DialogContent>
@@ -636,6 +528,25 @@ function DeleteModelDialog({
       </DialogContent>
     </Dialog>
   );
+}
+
+/** The sentence the Delete dialog adds when Sage uses the model. */
+function deleteHint(
+  name: string | null,
+  settings: ModelSettings | null
+): string {
+  if (name === null) {
+    return "";
+  }
+  if (settings === null) {
+    return isSageModel(name)
+      ? " Sage uses this model for summaries or embeddings."
+      : "";
+  }
+  const uses = modelUses(name, settings);
+  return uses.length === 0
+    ? ""
+    : ` Sage uses this model for ${joinUses(uses)}. Pick another in Settings first, or download it again later.`;
 }
 
 function toRecommendedRow(

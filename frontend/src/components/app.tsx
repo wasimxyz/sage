@@ -13,6 +13,7 @@ import { LockProvider } from "@/components/lock-provider";
 import { MemoriesProvider } from "@/components/memories-provider";
 import { MemoryFeatureProvider } from "@/components/memory-feature-provider";
 import { ModelDownloadsProvider } from "@/components/model-downloads-provider";
+import { ModelSettingsProvider } from "@/components/model-settings-provider";
 import { OllamaProvider } from "@/components/ollama-provider";
 import {
   OnboardingProvider,
@@ -54,24 +55,26 @@ export default function App() {
                 <ModelDownloadsProvider>
                   <MemoryFeatureProvider>
                     <OllamaProvider>
-                      <DreamProvider>
-                        <SettingsProvider>
-                          <DictationProvider>
-                            <JournalProvider>
-                              <FileMenuProvider>
-                                <ChatProvider>
-                                  <MemoriesProvider>
-                                    <OnboardingProvider>
-                                      <OnboardingGate />
-                                      <AppToaster />
-                                    </OnboardingProvider>
-                                  </MemoriesProvider>
-                                </ChatProvider>
-                              </FileMenuProvider>
-                            </JournalProvider>
-                          </DictationProvider>
-                        </SettingsProvider>
-                      </DreamProvider>
+                      <ModelSettingsProvider>
+                        <DreamProvider>
+                          <SettingsProvider>
+                            <DictationProvider>
+                              <JournalProvider>
+                                <FileMenuProvider>
+                                  <ChatProvider>
+                                    <MemoriesProvider>
+                                      <OnboardingProvider>
+                                        <OnboardingGate />
+                                        <AppToaster />
+                                      </OnboardingProvider>
+                                    </MemoriesProvider>
+                                  </ChatProvider>
+                                </FileMenuProvider>
+                              </JournalProvider>
+                            </DictationProvider>
+                          </SettingsProvider>
+                        </DreamProvider>
+                      </ModelSettingsProvider>
                     </OllamaProvider>
                   </MemoryFeatureProvider>
                 </ModelDownloadsProvider>

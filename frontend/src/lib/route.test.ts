@@ -275,8 +275,15 @@ test("routeFromState is Settings while its dialog is open over a screen", () => 
   );
 });
 
-test("isSettingsTab accepts only the four settings tabs", () => {
-  for (const tab of ["agent", "models", "security", "data"]) {
+test("isSettingsTab accepts only the six settings tabs", () => {
+  for (const tab of [
+    "agent",
+    "dream",
+    "dictation",
+    "models",
+    "security",
+    "data",
+  ]) {
     assert.equal(isSettingsTab(tab), true);
   }
   assert.equal(isSettingsTab("memories"), false);

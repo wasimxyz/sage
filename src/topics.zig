@@ -443,50 +443,42 @@ fn nameIsGrounded(allocator: std.mem.Allocator, window: []const u8, name: []cons
 }
 
 /// Stops Dream's model calls. A worker thread asks before each call, so a lock
-/// or a wipe ends a source's later calls instead of letting them load a model:
-/// Sage locked, or the run's epoch moved on.
-pub const Cancel = struct {
-    /// The run's live epoch, which the loop thread moves when it stops the run.
-    epoch: ?*const std.atomic.Value(u64) = null,
-    /// The epoch this work started in.
-    expected: u64 = 0,
-
-    pub fn stopped(self: Cancel) bool {
-        if (ollama.unload_after_request.load(.acquire)) return true;
-        const live = self.epoch orelse return false;
-        return live.load(.acquire) != self.expected;
-    }
-};
+/// or a wipe ends a source's later calls instead of letting them load a model,
+/// and a watch ends the call in flight, which has no time limit: Sage locked,
+/// or the run's epoch moved on.
+pub const Cancel = ollama.Stop;
 
 /// Every name that `text` holds, found by the summary model one window at a
 /// time. A window that fails fails the whole call, so a source is never marked
-/// read after half its text. `timeout_ms` is the limit for each window's call.
-/// `cancel` is asked before each window, and a stop ends the call with
+/// read after half its text. A call has no time limit. `cancel` is asked before
+/// each window and ends the call in flight, and a stop ends the whole call with
 /// `error.DreamStopped`. Caller owns the result.
 pub fn findNames(
     io: std.Io,
     allocator: std.mem.Allocator,
     text: []const u8,
     model_name: []const u8,
-    timeout_ms: i64,
+    think: ollama.Think,
     cancel: Cancel,
 ) !Names {
-    const caller = NamesCaller{ .io = io, .allocator = allocator, .model_name = model_name, .timeout_ms = timeout_ms };
+    const caller = NamesCaller{ .io = io, .allocator = allocator, .model_name = model_name, .think = think, .cancel = cancel };
     return findNamesWith(allocator, text, cancel, caller);
 }
 
-/// One window's reply from the summary model, under its own time limit.
+/// One window's reply from the summary model. A stop ends it.
 const NamesCaller = struct {
     io: std.Io,
     allocator: std.mem.Allocator,
     model_name: []const u8,
-    timeout_ms: i64,
+    think: ollama.Think,
+    cancel: Cancel,
 
     fn call(self: NamesCaller, window: []const u8) ![]u8 {
         var abort: ollama.Abort = .{ .io = self.io };
-        const watchdog = ollama.startWatchdog(&abort, self.timeout_ms);
-        const reply = ollama.listNames(self.io, self.allocator, window, self.model_name, &abort);
-        ollama.finishWatchdog(&abort, watchdog);
+        const watch = ollama.startStopWatch(&abort, self.cancel);
+        const reply = ollama.listNames(self.io, self.allocator, window, self.model_name, self.think, &abort);
+        ollama.finishWatchdog(&abort, watch);
+        if (self.cancel.stopped()) return error.DreamStopped;
         return reply;
     }
 };
@@ -1432,8 +1424,8 @@ fn sameWord(left: []const u8, right: []const u8) bool {
 // --- Finding lines with the model ---
 
 /// What one topic's lines call reads: the topic's excerpt of one source. The
-/// call is one model request under `timeout_ms`, and `cancel` is asked first.
-/// Caller owns the result through `arena`.
+/// call is one model request with no time limit. `cancel` is asked first, and
+/// it ends the call in flight. Caller owns the result through `arena`.
 pub fn findTopicLines(
     io: std.Io,
     arena: std.mem.Allocator,
@@ -1442,15 +1434,16 @@ pub fn findTopicLines(
     names: []const []const u8,
     source_date: []const u8,
     model_name: []const u8,
-    timeout_ms: i64,
+    think: ollama.Think,
     cancel: Cancel,
 ) ![]FoundLine {
     if (std.mem.trim(u8, input.text, " \t\r\n").len == 0) return &.{};
     if (cancel.stopped()) return error.DreamStopped;
     var abort: ollama.Abort = .{ .io = io };
-    const watchdog = ollama.startWatchdog(&abort, timeout_ms);
-    const reply = ollama.listTopicLines(io, arena, label, source_date, input.text, model_name, &abort);
-    ollama.finishWatchdog(&abort, watchdog);
+    const watch = ollama.startStopWatch(&abort, cancel);
+    const reply = ollama.listTopicLines(io, arena, label, source_date, input.text, model_name, think, &abort);
+    ollama.finishWatchdog(&abort, watch);
+    if (cancel.stopped()) return error.DreamStopped;
     return parseQuotes(arena, try reply, input, .{ .topic = names });
 }
 
@@ -1465,10 +1458,10 @@ pub fn findAboutLines(
     days: Days,
     source_date: []const u8,
     model_name: []const u8,
-    timeout_ms: i64,
+    think: ollama.Think,
     cancel: Cancel,
 ) ![]FoundLine {
-    const caller = AboutCaller{ .io = io, .arena = arena, .source_date = source_date, .model_name = model_name, .timeout_ms = timeout_ms };
+    const caller = AboutCaller{ .io = io, .arena = arena, .source_date = source_date, .model_name = model_name, .think = think, .cancel = cancel };
     return findAboutLinesWith(arena, text, days, cancel, caller);
 }
 
@@ -1477,13 +1470,15 @@ const AboutCaller = struct {
     arena: std.mem.Allocator,
     source_date: []const u8,
     model_name: []const u8,
-    timeout_ms: i64,
+    think: ollama.Think,
+    cancel: Cancel,
 
     fn call(self: AboutCaller, window: []const u8) ![]u8 {
         var abort: ollama.Abort = .{ .io = self.io };
-        const watchdog = ollama.startWatchdog(&abort, self.timeout_ms);
-        const reply = ollama.listAboutLines(self.io, self.arena, self.source_date, window, self.model_name, &abort);
-        ollama.finishWatchdog(&abort, watchdog);
+        const watch = ollama.startStopWatch(&abort, self.cancel);
+        const reply = ollama.listAboutLines(self.io, self.arena, self.source_date, window, self.model_name, self.think, &abort);
+        ollama.finishWatchdog(&abort, watch);
+        if (self.cancel.stopped()) return error.DreamStopped;
         return reply;
     }
 };

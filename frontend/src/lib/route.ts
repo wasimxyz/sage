@@ -4,7 +4,14 @@ export function isMemoriesTab(value: unknown): value is MemoriesTab {
   return value === "about" || value === "topics";
 }
 
-export const settingsTabs = ["agent", "models", "security", "data"] as const;
+export const settingsTabs = [
+  "agent",
+  "dream",
+  "dictation",
+  "models",
+  "security",
+  "data",
+] as const;
 export type SettingsTab = (typeof settingsTabs)[number];
 
 export function isSettingsTab(value: unknown): value is SettingsTab {

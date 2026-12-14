@@ -104,7 +104,7 @@ Sage uses Apple’s on-device speech engine: SpeechAnalyzer with SpeechTranscrib
 
 The Native SDK captures 16 kHz mono sound. SpeechAnalyzer asked for exactly that on the Macs tested, so the sound needs no conversion, and the library converts it if another Mac asks for a different format.
 
-The engine needs an English speech model. macOS downloads it, keeps it up to date, and stores it outside Sage, so it is not in the Ollama models folder. Sage cannot delete it. Settings > Models shows a **Speech** section with a **Speech model** row:
+The engine needs an English speech model. macOS downloads it, keeps it up to date, and stores it outside Sage, so it is not in the Ollama models folder. Sage cannot delete it. Settings > Dictation shows a **Speech** section with a **Speech model** row:
 
 - **Checking** until macOS has said what is installed. This lasts a moment after Sage starts. The core asks on a background thread, so the loop thread never waits for the speech service.
 - **Installed**, or **Not downloaded** with a **Download** button
@@ -115,7 +115,7 @@ If you press the mic without the model, Sage starts the download and shows its p
 
 If macOS has not answered yet, the toast says “Sage is still checking the speech model. Try again in a moment.” Dictation is English only.
 
-A Mac with no English speech model cannot dictate. The mic is hidden, and Settings > Models says “Dictation isn’t available in English on this Mac.”
+A Mac with no English speech model cannot dictate. The mic is hidden, and Settings > Dictation says “Dictation isn’t available in English on this Mac.”
 
 ### Why this engine
 
@@ -125,7 +125,9 @@ Parakeet was over Sage’s limits for speed and memory, and would have added a d
 
 ## Tidy
 
-Tidy cleans up spoken text with the summary model, the one Dream uses. It fixes run-on sentences, adds paragraph breaks, and removes fillers, repeats, and false starts. It keeps your words, your first person, and your meaning.
+Tidy cleans up spoken text with the Tidy model, which you pick in Settings > Dictation. The default is `qwen3.5:9b`, the same as Dream’s. It fixes run-on sentences, adds paragraph breaks, and removes fillers, repeats, and false starts. It keeps your words, your first person, and your meaning.
+
+Tidy never thinks. It sends `"think": false` to a model that can turn thinking off, and Settings > Dictation lists only those models. `SAGE_SUMMARY_MODEL` does not change Tidy’s model.
 
 Nothing leaves this Mac, because the model runs in the local Ollama server.
 
@@ -142,10 +144,10 @@ These limits apply:
 
 - **Plain paragraphs only**: Tidy swaps the text for new paragraphs, which would lose a heading, list, or mark.
 - **16 KiB**: a longer request answers “Select less text to tidy.”
-- **It waits behind Dream**: Ollama answers requests for one model in turn, so Tidy waits while Dream uses the summary model. The wait counts toward a limit of 3 minutes, after which Tidy answers “Local AI did not answer in time.”
+- **It waits behind Dream**: Ollama answers requests for one model in turn, so Tidy waits while Dream uses the same model. The wait counts toward a limit of 3 minutes, after which Tidy answers “Local AI did not answer in time.”
 - **It refuses output that changes your words**: Sage compares the reply with the original. It must keep between 50% and 110% of the words, and at most 5% of its words can be new. Otherwise Tidy answers “Tidy would have changed your words, so Sage left them as they were.”
 
-`journal.tidy` also answers “Local AI is not running.” and the summary-model-not-downloaded message. In the first case, the toast offers **Start local AI**.
+`journal.tidy` also answers “Local AI is not running.” and a message when the Tidy model is not downloaded: “The Tidy model is not downloaded. Download qwen3.5:9b in Settings › Models.”, or for a model picked in Settings, “The Tidy model lfm2.5:8b is not downloaded. Pick another in Settings › Dictation.” In the first case, the toast offers **Start local AI**.
 
 A Tidy that finishes after Sage locks answers “Sage is locked.” and the text is dropped. The code is `tidy` in `src/ollama.zig` and `handleJournalTidy` in `src/main.zig`.
 

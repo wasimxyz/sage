@@ -93,7 +93,12 @@
             { "name": "dictation.stop", "origins": ["zero://app"] },
             { "name": "dictation.openSettings", "origins": ["zero://app"] },
             { "name": "dictation.downloadModel", "origins": ["zero://app"] },
-            { "name": "journal.tidy", "origins": ["zero://app"] }
+            { "name": "journal.tidy", "origins": ["zero://app"] },
+            { "name": "settings.models", "origins": ["zero://app"] },
+            { "name": "settings.saveModels", "origins": ["zero://app"] },
+            { "name": "dream.stop", "origins": ["zero://app"] },
+            { "name": "dream.switchEmbedModel", "origins": ["zero://app"] },
+            { "name": "ollama.modelInfo", "origins": ["zero://app"] }
         ]
     },
     "security": {
