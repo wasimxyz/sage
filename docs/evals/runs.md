@@ -8,10 +8,10 @@ The runner works in stages and prints a heading for each one:
 
 1. **Plan.** It reads the sweep file and every person, and checks the data, such as an entry dated after 2026-11-15 or a reference that matches no entry. It picks the people the sweep covers and counts the Sage starts, Chat server starts, and model loads. A sweep that runs conversations also checks [the simulated user](chat.md#the-simulated-user).
 2. **Chat prompts and grade target.** It builds one app root for each Chat prompt and a stub grade target, and checks each with `eve info --json`.
-3. **Models and estimate.** It starts a temporary Ollama on `127.0.0.1:11436` and asks it about each model. It stops on a chat model that cannot call tools, or a summary or embedding model that cannot do its job. A chat model that cannot think runs with Thinking off. Then it prints [the estimate](running.md#the-estimate-and-the-spending-cap). `--dry-run` ends here.
+3. **Models and estimate.** It starts a temporary Ollama on `127.0.0.1:11436` and asks it about each model. When the sweep names a [cloud model](running.md#cloud-models), it starts the cloud stand-in in front of that Ollama and asks the stand-in instead. It stops on a chat model that cannot call tools, or a summary or embedding model that cannot do its job. A chat model that cannot think runs with Thinking off. Then it prints [the estimate](running.md#the-estimate-and-the-spending-cap). `--dry-run` ends here.
 4. **Sign-in and question.** On the Claude plan, the run stops with exit code 2 when Claude Code isn’t signed in to a plan. On AI Gateway, it stops without a gateway key. Then it asks “Continue? [y/N]”, unless you passed `--yes`.
 5. **Judge check.** It runs [the judge check](judge.md#the-judge-check). A failure stops the sweep before anything is pulled, built, or seeded.
-6. **Pull.** It pulls each missing model, then stops the temporary server so Sage can use the port.
+6. **Pull.** It pulls each missing model, then stops the temporary server so Sage can use the port. With a cloud model, the server and the stand-in keep running until the sweep ends, and Sage uses the stand-in.
 7. **Build.** It builds Sage with automation once for each memory value, under `zig-out/eval-mem0` and `zig-out/eval-mem1`. `zig-out/bin/Sage` stays the `make build` binary, and the runner deletes both builds on exit.
 8. **Run.** It runs one unit for each person, as the next list explains. On the Claude plan, it waits out the plan’s usage limit, as [The estimate and the spending cap](running.md#the-estimate-and-the-spending-cap) explains.
 9. **Reports.** It writes the reports, prints the ranking and the real hours and cost, and asks about an upload.
@@ -19,17 +19,21 @@ The runner works in stages and prints a heading for each one:
 A unit is one person under one Dream snapshot. For each unit, the runner:
 
 1. Makes a throwaway data directory and copies in the Dream snapshot when the cache has one.
-2. Starts Sage there. Sage starts its own Ollama on `127.0.0.1:11436`, because it is not in an app bundle.
+2. Starts Sage there. Sage starts its own Ollama on `127.0.0.1:11436`, because it is not in an app bundle. With a cloud model, Sage gets the stand-in’s port in `SAGE_EVAL_OLLAMA_PORT` and starts no Ollama.
 3. On a cache miss, seeds the person’s entries through the bridge with `agent/scripts/seed-dataset.ts`, waits for Dream, and saves the snapshot.
 4. Runs the person pass: summaries, retrieval, and Dream accuracy and the memory test when the sweep names them.
 5. Starts a Chat server for each Chat prompt. For each setup, it loads the chat model, runs the chat pass, and hands the grade pass to a background pool. With `about: all` setups, it adds About you first, as [Adding About you](#adding-about-you) explains.
-6. Stops Sage, copies its log and manifest to `agent/evals/reports/`, and waits for its Ollama to exit.
+6. Stops Sage, copies its log and manifest to `agent/evals/reports/`, and waits for its Ollama to exit, unless it started none.
 
 The `new-user` unit also sends everyone’s `alsoEmpty` openers and conversations, because its journal is the empty one.
+
+Each Sage starts with no window on screen and no Dock icon, so a run doesn’t take your focus. The runner drives Sage through the bridge, so the window would only show a blank page. The runner sets `SAGE_EVAL_HIDE_WINDOW` for this, and only an automation build reads it.
 
 Each person gets a new Sage and a new Ollama, so a model loads again for each person. Person and chat evals run one at a time, because local models cannot share the GPU well. Grade evals run four at a time, so grading one setup overlaps with generating the next.
 
 A unit that fails does not stop the sweep. The runner lists the problems at the end and exits with code 1, as it does when an eval fails. Press Ctrl-C once to stop the processes the runner started, and again to quit at once.
+
+With a cloud model on the Claude plan, the plan’s usage limit can stop Dream or a chat partway. A unit whose Dream was stopped saves no snapshot and ends. Both run again once the limit resets, and neither counts as a failure.
 
 ## The eval server and its token
 
@@ -106,6 +110,8 @@ The key is a hash of these inputs:
 - The Dream prompt text, or a marker for the built-in prompts
 - The memory value
 - The Dream and seeding source files that `dreamSourceFiles` and `seedSourceFiles` list in `agent/evals/lib/cache.ts`
+
+A cloud model’s digest is a hash of `cloud`, its AI Gateway id, and the stand-in’s source, with `agent/evals/lib/claude-cli.ts` on the Claude plan. So an edit to the stand-in runs Dream again only for the cloud models, not for every local one.
 
 Chat settings, the judge, and `case.yaml` are not in the key, so editing a check does not run Dream again. To skip the cache for one run, use `SAGE_EVAL_CACHE=0 make eval`. To delete it, run `rm -rf agent/evals/.cache`.
 

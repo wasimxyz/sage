@@ -21,6 +21,38 @@ pub fn portForMode(bundled: bool, local: bool) u16 {
     return if (local) local_port else packaged_port;
 }
 
+/// The variable that points an eval-built Sage at the eval runner's cloud
+/// stand-in. Only a build compiled with `-Dautomation=true` reads it; see
+/// `evalPort`.
+pub const eval_port_env = "SAGE_EVAL_OLLAMA_PORT";
+
+/// The port named by `SAGE_EVAL_OLLAMA_PORT`, or null to keep the port
+/// `portForMode` picked.
+///
+/// `automation` is the build's `-Dautomation` option. It is `comptime` for the
+/// same reason as in `resolveDreamPrompts`: when it is false, nothing after
+/// the first line is compiled, so a dev or packaged build never reads the
+/// variable. The eval runner sets it only when a sweep runs a cloud model, so
+/// that this Sage talks to the runner's stand-in, and a `make dev` Sage never
+/// does.
+pub fn evalPort(comptime automation: bool, environ_map: *std.process.Environ.Map) ?u16 {
+    if (comptime !automation) return null;
+    return evalPortFrom(environ_map.get(eval_port_env));
+}
+
+/// The port an Ollama the user runs themselves listens on. Sage never uses it.
+const user_ollama_port: u16 = 11434;
+
+/// Parse an eval port. A value that is missing, not a port number, the
+/// packaged app's or Sage Local's port, or the user's own Ollama's port gives
+/// null.
+pub fn evalPortFrom(value: ?[]const u8) ?u16 {
+    const text = value orelse return null;
+    const parsed = std.fmt.parseInt(u16, text, 10) catch return null;
+    if (parsed == 0 or parsed == packaged_port or parsed == local_port or parsed == user_ollama_port) return null;
+    return parsed;
+}
+
 /// Any pulled tag of the embedding model counts (e.g. `nomic-embed-text:latest`);
 /// the status check reports the exact name it found. Override with `SAGE_EMBED_MODEL`.
 pub const model_prefix = "nomic-embed-text";
@@ -3260,6 +3292,28 @@ test "a prompt file that cannot be used keeps its built-in and leaves the others
         lines_prompt_prefix,
         about_prompt_prefix,
     );
+}
+
+test "evalPort ignores SAGE_EVAL_OLLAMA_PORT when the build has no automation" {
+    var env = std.process.Environ.Map.init(std.testing.allocator);
+    defer env.deinit();
+    try env.put(eval_port_env, "11438");
+
+    try std.testing.expectEqual(@as(?u16, null), evalPort(false, &env));
+    // The same value does move the port when the build has automation.
+    try std.testing.expectEqual(@as(?u16, 11438), evalPort(true, &env));
+}
+
+test "evalPort keeps the mode's port when the variable is unset, bad, or reserved" {
+    var env = std.process.Environ.Map.init(std.testing.allocator);
+    defer env.deinit();
+    try std.testing.expectEqual(@as(?u16, null), evalPort(true, &env));
+
+    for ([_][]const u8{ "", "abc", "0", "-1", "70000", " 11438", "11438 ", "11434", "11435", "11437" }) |value| {
+        try std.testing.expectEqual(@as(?u16, null), evalPortFrom(value));
+    }
+    try std.testing.expectEqual(@as(?u16, 11436), evalPortFrom("11436"));
+    try std.testing.expectEqual(@as(?u16, 52000), evalPortFrom("52000"));
 }
 
 test "portForMode picks 11435 for a bundled app, 11437 for a bundled Sage Local, and 11436 for any other launch" {

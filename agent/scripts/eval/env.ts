@@ -124,10 +124,27 @@ export function withoutSecrets(env: Env = process.env): Record<string, string> {
 }
 
 /**
+ * The port of the cloud stand-in (`cloud-standin.ts`), for a sweep that names a
+ * cloud model. Only a Sage built with automation reads it (`src/ollama.zig`).
+ */
+export const EVAL_OLLAMA_PORT_ENV = "SAGE_EVAL_OLLAMA_PORT";
+
+/**
+ * Starts each eval Sage with no window on screen and no Dock icon. The runner
+ * drives Sage through its automation folder, so the window would only show a
+ * blank page. Only a Sage built with automation reads it (`src/window.zig`).
+ */
+export const EVAL_HIDE_WINDOW_ENV = "SAGE_EVAL_HIDE_WINDOW";
+
+/**
  * Variables that only Sage reads. Every other process the runner starts goes
  * without them, even when the shell that started the runner set one.
  */
-export const SAGE_ONLY_ENV = ["SAGE_EVAL_DREAM_PROMPTS"] as const;
+export const SAGE_ONLY_ENV = [
+  "SAGE_EVAL_DREAM_PROMPTS",
+  EVAL_OLLAMA_PORT_ENV,
+  EVAL_HIDE_WINDOW_ENV,
+] as const;
 
 /** `withoutSecrets`, and without the variables only Sage reads. */
 export function withoutSageOnly(

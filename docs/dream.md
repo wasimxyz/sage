@@ -196,6 +196,12 @@ Other builds compile this code out, so they never look at the variable. `src/mai
 
 The eval suite sets the variable for you. A sweep lists folders from `agent/evals/content/dream-prompts/` in `dreamPrompts`, and the runner points the Sage it starts at each one. [Grading Dream](evals/dream.md#comparing-dream-prompts) explains how to compare prompts.
 
+## A cloud summary model in eval builds
+
+An eval sweep can name a cloud model, such as `claude-haiku-5-5`, as the summary model, as [Cloud models](evals/running.md#cloud-models) explains. The runner then sets `SAGE_EVAL_OLLAMA_PORT` to the port of its stand-in, which answers like Ollama. Sage finds the port taken, starts no Ollama of its own, and sends every call there.
+
+Only a build compiled with `-Dautomation=true` reads the variable, and the same flag gates it as `SAGE_EVAL_DREAM_PROMPTS`. Sage ignores a value that is not a port number, or that names port 11434, 11435, or 11437.
+
 ## The sidebar dot
 
 While Dream is idle, a blue dot sits at the right edge of the Dream item when there is work to do. `dream.status` counts that work with the same query `dream.start` uses, so the dot matches what a run would do.

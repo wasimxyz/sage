@@ -97,11 +97,11 @@ Every key is optional. An unknown key or a value of the wrong type stops the run
 
 | Key | Default | What it sets |
 | --- | --- | --- |
-| `summaryModels` | `[qwen3.5:9b]` | Dream’s summary model |
+| `summaryModels` | `[qwen3.5:9b]` | Dream’s summary model. `claude-haiku-5-5` runs where the judge does, as [Cloud models](#cloud-models) explains. |
 | `embedModels` | `[nomic-embed-text]` | Embedding models |
 | `dreamPrompts` | `[baseline]` | Dream prompts. `baseline` is the built-in prompts, and any other value is a folder in `agent/evals/content/dream-prompts/`. |
 | `prompts` | `[baseline]` | Chat prompts, as [Chat prompts](runs.md#chat-prompts) explains |
-| `chatModels` | `[qwen3.5:9b]` | Chat models |
+| `chatModels` | `[qwen3.5:9b]` | Chat models. `claude-haiku-5-5` runs where the judge does, as [Cloud models](#cloud-models) explains. |
 | `thinking` | `[on]` | `off` or `on`. A new chat in Sage starts with Thinking on. A chat model that cannot think runs with `off`. The runner refuses levels such as `high`. |
 | `contextLengths` | `[32768]` | Context lengths in tokens |
 | `memory` | `[off]` | `off` or `on`, as [Memory off and on](runs.md#memory-off-and-on) explains |
@@ -113,7 +113,7 @@ Every key is optional. An unknown key or a value of the wrong type stops the run
 | `tags` | `[]` | The people, openers, and conversations to cover. An item runs when its own tags or its person’s match, and no tags covers everything. |
 | `excludeTags` | `[]` | People to leave out, with their `alsoEmpty` items. The estimate leaves them out too. |
 | `onlyOpenersWithNeeds` | `false` | When `true`, `openers` sends only the openers that list `needs`, whose answer is in the journal |
-| `cloud` | `claude` | Where the judge and the simulated user run: `claude` (your Claude plan) or `gateway` (AI Gateway). `CLOUD` and `--cloud` win over it. |
+| `cloud` | `claude` | Where the judge, the simulated user, and any cloud model run: `claude` (your Claude plan) or `gateway` (AI Gateway). `CLOUD` and `--cloud` win over it. |
 | `judge` | below | `{ claude: { model, effort }, gateway: { model } }`. `cloud` picks the block. |
 | `simulatedUser` | below | `{ claude: { model, effort }, gateway: { model, providers, maxOutputPricePerM } }`, as [The simulated user](chat.md#the-simulated-user) explains |
 | `speedLimitSeconds` | `20` | The limit for the median first-word wait |
@@ -151,7 +151,7 @@ A setup has a stable 10-character id that does not depend on key order. `about: 
 | Variable | Default | Role |
 | --- | --- | --- |
 | `SAGE_SUMMARY_MODELS`, `SAGE_EMBED_MODELS`, `SAGE_CHAT_MODELS` | the sweep file’s lists | Comma-separated lists that replace `summaryModels`, `embedModels`, and `chatModels` for one run. A leading `ollama/` is dropped. |
-| `AI_GATEWAY_API_KEY` | none | AI Gateway key for the judge and the simulated user, on `cloud: gateway` |
+| `AI_GATEWAY_API_KEY` | none | AI Gateway key for the judge, the simulated user, and any cloud model, on `cloud: gateway` |
 | `VERCEL_OIDC_TOKEN` | none | Short-lived AI Gateway credential from `vercel env pull` |
 | `SAGE_EVAL_CONTENT` | `agent/evals/content/` | The eval content folder |
 | `SAGE_EVAL_CACHE` | on (`0` skips) | Reuse a Dream snapshot when the inputs match |
@@ -165,6 +165,46 @@ Sage gets only the values the runner sets for it. Any other `SAGE_` or `NATIVE_S
 
 On the Claude plan, a `claude` process gets only `HOME`, `PATH`, `USER`, `LOGNAME`, `SHELL`, the locale, the temp folder, and the proxy and certificate variables.
 
+## Cloud models
+
+A sweep can name `claude-haiku-5-5` as a chat model, a summary model, or both, next to local models. It shows how far a larger model gets with the same prompts, tools, and checks. Sage itself never runs a cloud model.
+
+```sh
+SAGE_SUMMARY_MODELS=claude-haiku-5-5 SAGE_CHAT_MODELS=claude-haiku-5-5 make eval SWEEP=quick
+```
+
+The model runs where the judge does. On the Claude plan, the default, each call is one `claude -p` run. With `CLOUD=gateway`, each call goes to AI Gateway.
+
+How a run reaches it:
+
+1. The runner sees a cloud model and starts a stand-in inside its own process, on a free port on 127.0.0.1.
+2. The stand-in answers like Ollama. It sends a call for a cloud model where `cloud` says, and passes every other call to the pinned Ollama on 11436.
+3. The runner starts Sage with `SAGE_EVAL_OLLAMA_PORT` set to the stand-in’s port, and Chat with the stand-in’s address in `OLLAMA_BASE_URL`.
+4. Sage finds the port taken, so it starts no Ollama of its own. Only a build made with `-Dautomation=true` reads the variable, and the runner drops it from your shell.
+
+On the Claude plan:
+
+- `claude -p` runs with its tools off, so Chat’s tool calls are written as JSON. Chat’s instructions and its tools go in the system prompt, and the conversation goes in as one transcript. The model answers with a reply, the tools to call, or both.
+- So Chat’s scores can differ from AI Gateway’s, where the model calls the tools itself.
+- Thinking can’t be turned off, so Thinking off runs at low effort. Thinking counts toward the output cap, so Chat’s and Dream’s caps are dropped.
+- A call takes a `claude` slot ahead of the judge’s calls, because Sage and Chat wait on it with time limits of their own.
+- When the plan’s usage limit stops a call, its chat or its person’s Dream runs again once the limit resets. Dream saves no snapshot from a run the limit cut short.
+
+On AI Gateway:
+
+- Chat gets real tool calls, and the model’s thinking goes back to it inside a tool loop.
+- The run needs an AI Gateway credential in `agent/.env.local`, as the judge does.
+- Each call counts toward `spendingCapUsd`. Past the cap, the call fails as an Ollama error would.
+
+On both:
+
+- Dream’s calls drop `temperature` and `seed`. Haiku 5.5 refuses them, and `claude -p` has no such setting. Dream’s names and lines can change from run to run, and the Dream cache keeps the first snapshot.
+- First-word waits measure the network, so a cloud chat model skips the speed and swap limits, and has no model size.
+- Haiku 5.5 hides its thinking, so a turn’s reasoning in the transcript is blank.
+- `cloud-standin.log` in the run folder lists each call’s model, tokens, cost, and time, and no prompt or reply text.
+
+Only the made-up eval cases reach the model, as with the judge.
+
 ## The estimate and the spending cap
 
 Before it asks, the runner prints an estimate with these lines:
@@ -175,12 +215,15 @@ Before it asks, the runner prints an estimate with these lines:
 - **Setup**: builds, Sage starts, Chat server starts, and model loads
 - **Cloud**: the dollars for the judge and the simulated user, from AI Gateway’s public price list. A model with no listed price gets a default price, and the line says so. On the Claude plan, the line counts the calls and their tokens, and prices them at Anthropic’s API prices from the same list, “not billed unless usage credits are on”.
 - **Judge check**: the time and dollars of the check that starts the sweep, with its memory items when the sweep tests `memory`
+- **Cloud models**: only when the sweep names one. It counts two calls per Chat reply, and per entry for each Dream run the cache cannot answer, one call with memory off and four with it on. Their dollars count as the judge’s do.
 
 The estimate ignores filters in `ARGS`, so a filtered run costs less than it shows. When the estimate is over `spendingCapUsd`, the runner warns you before it asks. On the Claude plan it warns instead that a long run may reach your plan’s usage limit, and that usage credits, when they are on, bill the calls past it.
 
 On AI Gateway, every cloud call reserves its estimated cost in `ledger.jsonl` in the run folder before it runs, and writes the real cost after. Past the cap, the call does not run, and the item is “not graded: spending cap”. At the end, the runner prints the real hours and dollars next to the estimate.
 
 On the Claude plan, a call reserves nothing and writes Claude Code’s API-price estimate after it runs. At the end, the runner prints the API-price total as “not billed unless usage credits are on”.
+
+When the sweep names a cloud model, the last line also gives the cloud models’ share.
 
 When a call reaches the plan’s usage limit, the runner waits for it to reset:
 

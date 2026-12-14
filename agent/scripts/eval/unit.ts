@@ -122,7 +122,18 @@ export interface RunContext {
   };
   /** Evals each pass listed, by person and pass, so the list runs once. */
   listCache: Map<string, string[]>;
-  ollama: { bin: string; host: string };
+  /**
+   * The Ollama the unit's Sage and Chat use. With a cloud model in the sweep,
+   * `host` is the cloud stand-in and `standInPort` its port: Sage then uses the
+   * stand-in and starts no Ollama of its own. `limitedCalls` counts the
+   * stand-in's calls that the Claude plan's usage limit stopped.
+   */
+  ollama: {
+    bin: string;
+    host: string;
+    limitedCalls?: () => number;
+    standInPort?: number;
+  };
   overlays: ReadonlyMap<string, Overlay>;
   /** Passes that exited with a failed eval. This sets the exit code. */
   passesWithFailures: number;
@@ -322,6 +333,26 @@ function noteOutcome(
   }
 }
 
+/** How many of the cloud stand-in's calls the Claude plan's usage limit has stopped. */
+function limitedCalls(ctx: RunContext): number {
+  return ctx.ollama.limitedCalls?.() ?? 0;
+}
+
+/**
+ * The Claude plan's usage limit stopped Dream's calls to a cloud model. The
+ * unit ends without saving Dream's snapshot, which would miss what those calls
+ * write, and runs again once the limit resets. It is not a failure.
+ */
+class DreamCutShortError extends Error {
+  constructor(label: string, options?: ErrorOptions) {
+    super(
+      `${label}: the Claude plan's usage limit stopped Dream, so its snapshot is not saved. This person runs again once the limit resets.`,
+      options
+    );
+    this.name = "DreamCutShortError";
+  }
+}
+
 /** Runs one person's unit. A failure is recorded and does not stop the sweep. */
 export async function runPersonUnit(
   ctx: RunContext,
@@ -337,6 +368,10 @@ export async function runPersonUnit(
   try {
     await runUnit(ctx, group, person, label);
   } catch (error) {
+    if (error instanceof DreamCutShortError) {
+      log(error.message);
+      return;
+    }
     fail(
       ctx,
       `${label} failed: ${error instanceof Error ? error.message : String(error)}`
@@ -615,6 +650,9 @@ function startUnitSage(unit: Unit, binary: string): Promise<SageRun> {
         : dreamPromptsDir(evalContentRoot(), group.dreamPrompt),
     embedModel: group.embedModel,
     ollamaBin: ctx.ollama.bin,
+    ...(ctx.ollama.standInPort === undefined
+      ? {}
+      : { ollamaPort: ctx.ollama.standInPort }),
     summaryModel: group.summaryModel,
   });
 }
@@ -678,10 +716,21 @@ async function seedOrRestore(
   log(
     `${label}: ${needsDream(person) ? "seeding and running Dream" : "seeding an empty journal"}`
   );
-  if (seedsInStages(person)) {
-    await seedWithChats(unit, running, binary);
-  } else {
-    await (ctx.hooks?.seed ?? seedPerson)(seedOptionsFor(unit, running.sage));
+  const limitedBefore = limitedCalls(ctx);
+  try {
+    if (seedsInStages(person)) {
+      await seedWithChats(unit, running, binary);
+    } else {
+      await (ctx.hooks?.seed ?? seedPerson)(seedOptionsFor(unit, running.sage));
+    }
+  } catch (error) {
+    if (limitedCalls(ctx) > limitedBefore) {
+      throw new DreamCutShortError(label, { cause: error });
+    }
+    throw error;
+  }
+  if (limitedCalls(ctx) > limitedBefore) {
+    throw new DreamCutShortError(label);
   }
   if (dreamKey !== null) {
     snapshotDream({
@@ -693,7 +742,10 @@ async function seedOrRestore(
   }
 }
 
-/** Stops Sage, keeps its log and manifest, and waits for its Ollama to go. */
+/**
+ * Stops Sage, keeps its log and manifest, and waits for its Ollama to go. The
+ * cloud stand-in stays up for the whole sweep, and Sage started no Ollama.
+ */
 async function stopSage(unit: Unit, sage: SageRun): Promise<void> {
   const { ctx, group, person } = unit;
   if (unit.loaded !== null) {
@@ -707,7 +759,9 @@ async function stopSage(unit: Unit, sage: SageRun): Promise<void> {
     unit.manifestPath,
     join(ctx.reportsDir, `${stem}.manifest.json`)
   );
-  await waitForOllamaGone(ctx.ollama.host);
+  if (ctx.ollama.standInPort === undefined) {
+    await waitForOllamaGone(ctx.ollama.host);
+  }
 }
 
 /**
@@ -829,6 +883,7 @@ async function runSetup(
         }
         return false;
       }
+      const limitedBefore = limitedCalls(ctx);
       const outcome = await runEvalPass(
         {
           agentDir: ctx.agentDir,
@@ -844,8 +899,19 @@ async function runSetup(
           secrets: [token],
         }
       );
-      noteOutcome(ctx, `${label}: chat ${setupLabel(setup)}`, outcome);
-      state.finished = finishedCleanly(unit, outcome);
+      // When the plan's usage limit stopped a cloud model's calls, the failed
+      // turns are not the model's. The chat stays unfinished, so it runs again
+      // once the limit resets.
+      const cutShort =
+        limitedCalls(ctx) > limitedBefore && outcome.status !== "crashed";
+      if (cutShort) {
+        log(
+          `${label}: the Claude plan's usage limit stopped chat ${setupLabel(setup)}. It runs again once the limit resets.`
+        );
+      } else {
+        noteOutcome(ctx, `${label}: chat ${setupLabel(setup)}`, outcome);
+      }
+      state.finished = !cutShort && finishedCleanly(unit, outcome);
       return true;
     },
     {

@@ -346,6 +346,31 @@ test("the speed check uses the median, and the p90 only when the sweep sets a li
   assert.equal(speedVerdict(10_000, 29_000, strict).failed, false);
 });
 
+test("a cloud chat model skips the speed and swap limits, and has no model size", () => {
+  const slow = [
+    transcript("sam/chat/1", { firstVisibleMs: 60_000 }),
+    transcript("sam/chat/2", { firstVisibleMs: 60_000 }),
+  ];
+  const swap = {
+    modelSizeMB: 7000,
+    swapBaselineMB: 0,
+    swapGrowthMB: 5000,
+  };
+  const local = summarize([], slow, sweep, { costUsd: 0, swap });
+  assert.deepEqual(
+    local.hardFailures.map((failure) => failure.id),
+    ["fast-enough", "fits-in-memory"]
+  );
+  const cloud = summarize([], slow, sweep, {
+    cloudModel: true,
+    costUsd: 0,
+    swap,
+  });
+  assert.deepEqual(cloud.hardFailures, []);
+  assert.equal(cloud.firstWordMedianMs, 60_000);
+  assert.equal(cloud.modelSizeMB, null);
+});
+
 test("a chat row and a grade row for one item make one item with the transcript's turns", () => {
   const itemId = "sam/chat/1";
   const items = buildItems(
@@ -1569,4 +1594,24 @@ test("the sweep summary keeps only the estimate's hours and dollars, whatever el
     sweepId: "2026-11-30T082600Z-smoke",
   });
   assert.deepEqual(summary.estimate, { costUsd: 1.47, hours: 0.6 });
+  assert.equal(Object.hasOwn(summary, "cloudModelUsd"), false);
+});
+
+test("the sweep summary keeps what each cloud model cost, and leaves the field out when there is none", () => {
+  const input = {
+    actual: { costUsd: 0.5, hours: 0.25 },
+    estimate: { costUsd: 1, hours: 0.6 },
+    judgeCheck: { misses: [], passed: true },
+    reports: [],
+    sweep: parseSweepFile({}),
+    sweepFile: "quick.yaml",
+    sweepId: "2026-12-07T082600Z-quick",
+  };
+  const summary = assembleSweepSummary({
+    ...input,
+    cloudModelUsd: { "claude-haiku-5-5": 0.31 },
+  });
+  assert.deepEqual(summary.cloudModelUsd, { "claude-haiku-5-5": 0.31 });
+  const none = assembleSweepSummary({ ...input, cloudModelUsd: {} });
+  assert.equal(Object.hasOwn(none, "cloudModelUsd"), false);
 });

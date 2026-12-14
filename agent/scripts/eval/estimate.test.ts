@@ -562,7 +562,7 @@ test("a plan run counts its calls and tokens, and prices them at API prices", ()
 
 test("formatEstimate on the plan warns of the usage limit and of usage credits, not the cap", () => {
   const lines = formatEstimate(
-    { costUsd: 75, dreamMissCount: 0, hours: 2, lines: [] },
+    { cloudModelUsd: 0, costUsd: 75, dreamMissCount: 0, hours: 2, lines: [] },
     { capUsd: 50, cloud: "claude", defaultedPrices: [] }
   );
   assert.equal(
@@ -576,6 +576,7 @@ test("formatEstimate on the plan warns of the usage limit and of usage credits, 
 
 test("formatEstimate shows the totals, default prices, and a spending-cap warning", () => {
   const estimate = {
+    cloudModelUsd: 0,
     costUsd: 75,
     dreamMissCount: 2,
     hours: 8.04,
@@ -595,6 +596,101 @@ test("formatEstimate shows the totals, default prices, and a spending-cap warnin
   );
   assert.ok(!calm.some((line) => line.includes("spending cap")));
   assert.ok(calm.some((line) => line.includes("Filters passed in ARGS")));
+});
+
+test("a cloud chat model and a cloud summary model add their own calls", () => {
+  const people = [
+    makePerson("sam", {
+      chat: [{ question: "q", reference: "r" }],
+      entries: 5,
+    }),
+  ];
+  const local = estimateRun(inputFor({ tests: ["facts"] }, people));
+  assert.equal(local.cloudModelUsd, 0);
+  assert.ok(!local.lines.some((line) => line.startsWith("Cloud models:")));
+
+  const input = inputFor(
+    {
+      chatModels: ["claude-haiku-5-5"],
+      memory: ["on"],
+      summaryModels: ["claude-haiku-5-5"],
+      tests: ["facts"],
+    },
+    people
+  );
+  const haiku = { inputPerM: 1, outputPerM: 5 };
+  const priced = {
+    ...input,
+    prices: { ...prices, cloudModels: { "claude-haiku-5-5": haiku } },
+  };
+  const noMiss = estimateRun(priced);
+  const chatCalls = ESTIMATE_DEFAULTS.cloudChatCallsPerReply;
+  const chatUsd = chatCalls * costUsd(haiku, ESTIMATE_TOKENS.cloudChatCall);
+  assert.ok(Math.abs(noMiss.cloudModelUsd - chatUsd) < 1e-9);
+  assert.ok(
+    noMiss.lines.includes(
+      `Cloud models: about ${chatCalls} calls for Chat and Dream on your Claude plan, about $${chatUsd.toFixed(2)} at API prices`
+    )
+  );
+  const onGateway = estimateRun({
+    ...priced,
+    sweep: { ...priced.sweep, cloud: "gateway" },
+  });
+  assert.ok(
+    onGateway.lines.includes(
+      `Cloud models: about ${chatCalls} calls for Chat and Dream, about $${chatUsd.toFixed(2)}`
+    )
+  );
+
+  const misses = new Set([
+    dreamMissKey(input.plan.groups[0]?.dreamKeyId ?? "", "sam"),
+  ]);
+  const withMiss = estimateRun({ ...priced, dreamMisses: misses });
+  const dreamUsd =
+    5 *
+    ESTIMATE_DEFAULTS.cloudDreamCallsPerEntry.on *
+    costUsd(haiku, ESTIMATE_TOKENS.cloudDreamCall);
+  assert.ok(Math.abs(withMiss.cloudModelUsd - chatUsd - dreamUsd) < 1e-9);
+  assert.ok(
+    Math.abs(withMiss.costUsd - noMiss.costUsd - dreamUsd) < 1e-9,
+    "costUsd includes the cloud models"
+  );
+
+  const unpriced = estimateRun({ ...input, dreamMisses: misses });
+  assert.ok(
+    unpriced.cloudModelUsd > 0,
+    "a cloud model without a price gets the default"
+  );
+});
+
+test("formatEstimate counts the cloud models with the rest, and has no cap on the plan", () => {
+  const estimate = {
+    cloudModelUsd: 60,
+    costUsd: 75,
+    dreamMissCount: 0,
+    hours: 2,
+    lines: [],
+  };
+  const lines = formatEstimate(estimate, {
+    capUsd: 50,
+    cloud: "claude",
+    defaultedPrices: [],
+  });
+  assert.equal(
+    lines[0],
+    "Estimate: about 2.0 hours on your Claude plan, about $75.00 at API prices, not billed unless usage credits are on"
+  );
+  assert.ok(!lines.some((line) => line.includes("spending cap")));
+  const gateway = formatEstimate(estimate, {
+    capUsd: 50,
+    defaultedPrices: [],
+  });
+  assert.equal(gateway[0], "Estimate: about 2.0 hours and $75.00");
+  assert.ok(
+    gateway.some((line) =>
+      line.includes("the cloud models' Chat and Dream calls fail")
+    )
+  );
 });
 
 function timedReport(chatModel: string, totalMs: number[]) {

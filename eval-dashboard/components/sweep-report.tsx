@@ -30,6 +30,7 @@ import type {
   SweepSummary,
 } from "@/lib/reports/sweep-types.ts";
 import {
+  cloudModelsCostTip,
   costNoun,
   costTip,
   type EffectMetric,
@@ -179,7 +180,13 @@ function SweepBody({
                   : costNoun(summary.cloud)
               }
               tip={{
-                content: `${costTip(summary.cloud)} The runner estimated ${formatUsd(estimate.costUsd)} before it started.`,
+                content: [
+                  costTip(summary.cloud),
+                  cloudModelsCostTip(summary.cloudModelUsd),
+                  `The runner estimated ${formatUsd(estimate.costUsd)} before it started.`,
+                ]
+                  .filter((part) => part.length > 0)
+                  .join(" "),
                 label: "About cost",
               }}
             >

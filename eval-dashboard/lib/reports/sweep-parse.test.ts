@@ -524,6 +524,21 @@ test("a sweep summary is read with its ranking", () => {
   assert.deepEqual(summary.ranking[2]?.hardFailed, ["fast-enough"]);
   assert.equal(summary.ranking[2]?.incomplete, true);
   assert.equal(summary.ranking[1]?.spread, null);
+  assert.deepEqual(summary.cloudModelUsd, {});
+});
+
+test("a sweep summary keeps what each cloud model cost, and names a bad one", () => {
+  const summary = readSweep(
+    sampleSweepSummary({ cloudModelUsd: { "claude-haiku-5-5": 0.31 } })
+  );
+  assert.deepEqual(summary.cloudModelUsd, { "claude-haiku-5-5": 0.31 });
+  const bad = parseSweepSummary(
+    JSON.stringify(
+      sampleSweepSummary({ cloudModelUsd: { "claude-haiku-5-5": "cheap" } })
+    )
+  );
+  assert.equal(bad.kind, "invalid");
+  assertMessage(bad, "cloudModelUsd.claude-haiku-5-5: expected a number");
 });
 
 test("a sweep summary keeps the judge check misses", () => {

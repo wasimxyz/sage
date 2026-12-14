@@ -49,6 +49,8 @@ Dream’s six prompts are constants in `src/ollama.zig`. A sweep can replace the
 
 The runner points the Sage it starts at the folder through `SAGE_EVAL_DREAM_PROMPTS`, and gives that variable to no other process. [Dream](../dream.md#swapping-the-prompts-in-eval-builds) explains how Sage reads it.
 
+A sweep can also run Dream with a [cloud model](running.md#cloud-models). The runner then points Sage at its stand-in through `SAGE_EVAL_OLLAMA_PORT`, as [Dream](../dream.md#a-cloud-summary-model-in-eval-builds) explains. The prompts were written for local models, so part of any difference comes from the prompts, not the model.
+
 Before anything runs, the plan stops with exit code 2 when a named folder is missing, holds none of the six files, or holds a file Sage would skip: a misnamed file, an empty one, one that is not a regular file, or one of 64 KiB or more. Sage itself would only log these and keep the built-in prompt, so a broken variant would run for hours as the baseline.
 
 The prompt text is part of the Dream cache key, so each variant needs its own Dream run for every person, which takes hours the first time. `dream.yaml` runs only the person pass, with memory off and on, and starts no Chat server. The ranking tells the variants apart by their Dream accuracy checks.

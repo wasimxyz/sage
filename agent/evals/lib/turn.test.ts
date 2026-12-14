@@ -618,6 +618,27 @@ test("checkTurnWorks fails when a step ran a different model", () => {
   ]);
 });
 
+test("checkTurnWorks takes a Claude model's gateway id as the same model", () => {
+  assert.equal(
+    works({
+      chatModel: "claude-haiku-5-5",
+      stepModelIds: ["ollama/claude-haiku-5.5"],
+    }).pass,
+    true
+  );
+  assert.deepEqual(
+    works({
+      chatModel: "claude-haiku-5-5",
+      stepModelIds: ["ollama/claude-sonnet-5.5"],
+    }).problems,
+    ["the setup asked for claude-haiku-5-5 but a step ran claude-sonnet-5.5"]
+  );
+  assert.equal(
+    works({ chatModel: "qwen3:8b", stepModelIds: ["qwen3.8b"] }).pass,
+    false
+  );
+});
+
 test("checkTurnWorks ignores an ollama/ prefix on either side", () => {
   assert.equal(
     works({ chatModel: "ollama/qwen3:8b", stepModelIds: ["qwen3:8b"] }).pass,

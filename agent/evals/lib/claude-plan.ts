@@ -316,6 +316,12 @@ export async function waitUntil(
 }
 
 export interface SlotOptions {
+  /**
+   * Goes ahead of every call without it. The cloud stand-in's calls use it:
+   * Sage's Dream and Chat wait on them with time limits of their own, and the
+   * grade pool can queue dozens of judge calls.
+   */
+  priority?: boolean;
   /** How many slots there are. Tests lower it. */
   slots?: number;
 }
@@ -335,7 +341,9 @@ export async function withClaudeSlot<T>(
   const queue = join(runDir, CLAUDE_QUEUE_DIR);
   mkdirSync(dir, { recursive: true });
   mkdirSync(queue, { recursive: true });
-  const ticket = `${String(Date.now()).padStart(TIME_DIGITS, "0")}-${process.pid}-${randomUUID()}`;
+  // A priority ticket is named for time 0, so it sorts before every other.
+  const asked = options.priority === true ? 0 : Date.now();
+  const ticket = `${String(asked).padStart(TIME_DIGITS, "0")}-${process.pid}-${randomUUID()}`;
   writeFileSync(join(queue, ticket), "", { flag: "wx" });
   let slot: { path: string; token: string } | undefined;
   try {

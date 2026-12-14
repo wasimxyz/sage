@@ -41,6 +41,10 @@ pub const RunOptions = struct {
     /// its journal, so the runner opens its own stores in that same directory
     /// instead of resolving the platform path a second time.
     data_dir: ?[]const u8 = null,
+    /// Start with no window on screen and no Dock icon. `main` sets it only
+    /// for an eval run of an automation build (`evalHidesWindow` in
+    /// `src/window.zig`).
+    hidden: bool = false,
     icon_path: []const u8 = "assets/AppIcon.icns",
     bridge: ?native_sdk.BridgeDispatcher = null,
     builtin_bridge: native_sdk.BridgePolicy = .{},
@@ -109,6 +113,11 @@ pub const RunOptions = struct {
             // Close handling is host window state like the titlebar:
             // the manifest's declaration rides the host create.
             info.main_window.close_policy = manifestShellStartupClosePolicy();
+        }
+        if (self.hidden) {
+            startHidden(&info.main_window);
+            if (windows.len > 0) startHidden(&buffers.restored_windows[0]);
+            info.dock_visible = false;
         }
         return info;
     }
@@ -191,6 +200,35 @@ test "only Debug builds are inspectable unless -Dwebview-inspect says otherwise"
     try std.testing.expect(!webviewInspection(null, .ReleaseFast));
     try std.testing.expect(webviewInspection(true, .ReleaseSafe));
     try std.testing.expect(!webviewInspection(false, .Debug));
+}
+
+/// The startup window of a hidden launch. The window still exists, ordered
+/// out, so the runtime, its web view, and automation work as usual. The host
+/// never orders a hidden startup window front, and never activates Sage for
+/// it, so Sage takes no focus either.
+fn startHidden(window: *native_sdk.WindowOptions) void {
+    window.show = .hidden;
+    window.activate_on_show = false;
+}
+
+test "a hidden launch keeps the window off screen, takes no focus, and has no Dock icon" {
+    var buffers: StateBuffers = .{};
+    const info = (RunOptions{ .app_name = "hidden-test", .bundle_id = "com.wasimxyz.sage-hidden-test", .hidden = true }).appInfo(&buffers);
+    try std.testing.expectEqual(native_sdk.WindowShowMode.hidden, info.main_window.show);
+    try std.testing.expect(!info.main_window.activate_on_show);
+    try std.testing.expect(!info.dock_visible);
+    for (info.windows[0..@min(info.windows.len, 1)]) |window| {
+        try std.testing.expectEqual(native_sdk.WindowShowMode.hidden, window.show);
+        try std.testing.expect(!window.activate_on_show);
+    }
+}
+
+test "a normal launch shows the window, takes focus, and keeps the Dock icon" {
+    var buffers: StateBuffers = .{};
+    const info = (RunOptions{ .app_name = "shown-test", .bundle_id = "com.wasimxyz.sage-shown-test" }).appInfo(&buffers);
+    try std.testing.expectEqual(native_sdk.WindowShowMode.immediate, info.main_window.show);
+    try std.testing.expect(info.main_window.activate_on_show);
+    try std.testing.expect(info.dock_visible);
 }
 
 test "the host never checks for updates at launch" {

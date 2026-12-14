@@ -32,7 +32,7 @@ A unit is one person under one Dream snapshot. `unit.ts`:
 
 1. Lists the evals each pass would run (`eve eval <ids> --list --json`), and skips the unit when none match.
 2. Makes a data directory with `prepareDataDir`, and restores the Dream snapshot when `dream.ts` finds one.
-3. Starts Sage with `sageEnv`. It keeps `HOME` and `PATH`, drops every `SAGE_`, `NATIVE_SDK_`, and credential variable, and sets only what Sage needs. `withoutSageOnly` in `env.ts` keeps `SAGE_EVAL_DREAM_PROMPTS` away from every other process.
+3. Starts Sage with `sageEnv`. It keeps `HOME` and `PATH`, drops every `SAGE_`, `NATIVE_SDK_`, and credential variable, and sets only what Sage needs. It sets `SAGE_EVAL_HIDE_WINDOW`, so Sage starts with no window on screen and no Dock icon. `withoutSageOnly` in `env.ts` keeps `SAGE_EVAL_DREAM_PROMPTS`, `SAGE_EVAL_OLLAMA_PORT`, and `SAGE_EVAL_HIDE_WINDOW` away from every other process.
 4. On a cache miss, runs `agent/scripts/seed-dataset.ts`, then saves the snapshot. A person with past chats (`seedsInStages`) is seeded in two stages, with `rewriteChatTimes` from `chat-times.ts` run on `app.db` between them.
 5. Runs the person pass, with `SAGE_EVAL_DREAM_KEY` for the grade caches of Dream accuracy and the memory test.
 6. Starts a Chat server for each round of `chatRounds` with `startEveServer`. For each setup, it warms the chat model and runs the chat pass inside `measureMemory`, then submits the grade pass to the pool in `passes.ts`. With memory on, it starts the recall proxy first and gives the chat pass its log as `SAGE_EVAL_RECALL_LOG`.
@@ -65,6 +65,8 @@ A unit is one person under one Dream snapshot. `unit.ts`:
 - `proc.ts`: starts child processes in their own process groups, so an interrupt can stop them, and writes their logs with secrets replaced
 - `dream.ts`: the Dream cache key, the snapshots, the Dream prompt folder checks, and the seed script’s environment
 - `memory-pressure.ts`: the swap and loaded-model samples behind `fits-in-memory`. The probes are passed in, so tests answer for them.
+- `cloud-standin.ts`: the stand-in that answers like Ollama for a [cloud model](../../docs/evals/running.md#cloud-models). It runs inside the runner, listens on 127.0.0.1, sends a cloud model’s calls where `cloud` says through the ledger, and passes every other call to the pinned Ollama. Each call goes in `cloud-standin.log`, with no prompt or reply text.
+- `cloud-standin-plan.ts`: how the stand-in turns a Chat or Dream call into one `claude -p` call on the Claude plan, with Chat’s tool calls written as JSON
 - `test-fixtures.ts`: made-up people, temporary folders, and a fake `eve` command for the tests
 
 ## The eval files
@@ -121,6 +123,7 @@ Eval files never call `send` themselves. `sendTurn` in `lib/turn.ts` passes the 
 - `judge-check.ts`, `judge-check-conversations.ts`, and `judge-check-memory.ts`: grading the labeled items and naming each miss
 - `calibration.ts`, `head-to-head.ts`, and `sweep-source.ts`: the agreement math, the pairwise comparison, and reading a finished sweep back
 - `ledger.ts` and `prices.ts`: the spending ledger, and prices from AI Gateway’s public catalog
+- `cloud-models.ts`: the cloud models a sweep may name for Chat and Dream, and the AI Gateway ids that price them
 
 **Memory**
 
