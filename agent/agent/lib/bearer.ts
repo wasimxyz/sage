@@ -10,7 +10,10 @@ export type FetchLike = (
 
 export type ReadToken = () => Promise<string | null>;
 
-const loopbackHosts = new Set(["127.0.0.1", "[::1]", "localhost"]);
+// The one address the Chat server listens on. `localhost` and `[::1]` are left
+// out on purpose: Node looks up `localhost` as `::1` first, and Chat does not
+// listen there.
+const chatHost = "127.0.0.1";
 
 export function bearerMatches(expected: string, presented: string): boolean {
   const expectedDigest = createHash("sha256").update(expected).digest();
@@ -18,8 +21,8 @@ export function bearerMatches(expected: string, presented: string): boolean {
   return timingSafeEqual(expectedDigest, presentedDigest);
 }
 
-// The URL when it is http(s) on a loopback host, otherwise null.
-export function parseLoopbackUrl(rawUrl: string): URL | null {
+// The URL when it is http(s) on 127.0.0.1, otherwise null.
+export function parseChatHostUrl(rawUrl: string): URL | null {
   let url: URL;
   try {
     url = new URL(rawUrl);
@@ -29,7 +32,7 @@ export function parseLoopbackUrl(rawUrl: string): URL | null {
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     return null;
   }
-  return loopbackHosts.has(url.hostname) ? url : null;
+  return url.hostname === chatHost ? url : null;
 }
 
 function requestUrl(input: RequestInfo | URL): string {
@@ -61,7 +64,7 @@ function withBearer(
   return [input, { ...init, headers }];
 }
 
-// Wraps a fetch so loopback calls that `shouldSign` accepts carry Sage's token.
+// Wraps a fetch so 127.0.0.1 calls that `shouldSign` accepts carry Sage's token.
 // With no token yet the call goes out unchanged and the server answers 401.
 export function createBearerFetch(
   inner: FetchLike,
@@ -69,7 +72,7 @@ export function createBearerFetch(
   readToken: ReadToken
 ): FetchLike {
   return async (input, init) => {
-    const url = parseLoopbackUrl(requestUrl(input));
+    const url = parseChatHostUrl(requestUrl(input));
     if (url === null || !shouldSign(url)) {
       return await inner(input, init);
     }

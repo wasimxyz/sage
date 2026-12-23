@@ -24,6 +24,7 @@ pub const origin = std.fmt.comptimePrint("http://{s}:{d}", .{ host, port });
 pub const retry_interval_ms: i64 = 10_000;
 
 const port_text = std.fmt.comptimePrint("{d}", .{port});
+const runner_base_url_env = "WORKFLOW_LOCAL_BASE_URL";
 const port_busy_message = std.fmt.comptimePrint("Port {d} is already in use, so Chat cannot start.", .{port});
 const macos_dir_name = "MacOS";
 const node_major_required: u32 = 24;
@@ -360,6 +361,9 @@ fn fillChatChildEnv(
     try child_env.put("NITRO_HOST", host);
     try child_env.put("NITRO_PORT", port_text);
     try child_env.put("PORT", port_text);
+    // With only PORT set, eve's job runner posts to `localhost`, which Node
+    // looks up as `::1` first. Chat listens on 127.0.0.1 only.
+    try child_env.put(runner_base_url_env, origin);
     var ollama_base_buf: [64]u8 = undefined;
     const ollama_base = try std.fmt.bufPrint(&ollama_base_buf, "http://{s}:{d}/api", .{ ollama.host, ollama.port });
     try child_env.put("OLLAMA_BASE_URL", ollama_base);
@@ -1449,6 +1453,7 @@ test "fillChatChildEnv pins Ollama and drops secrets" {
     try parent.put("NODE_OPTIONS", "--inspect");
     try parent.put("DYLD_INSERT_LIBRARIES", "/tmp/libevil.dylib");
     try parent.put(world_key_env, "ab" ** 32);
+    try parent.put(runner_base_url_env, "http://localhost:9999");
 
     var child_env = std.process.Environ.Map.init(std.testing.allocator);
     defer child_env.deinit();
@@ -1466,6 +1471,8 @@ test "fillChatChildEnv pins Ollama and drops secrets" {
     try std.testing.expectEqualStrings(host, child_env.get("NITRO_HOST").?);
     try std.testing.expectEqualStrings(port_text, child_env.get("NITRO_PORT").?);
     try std.testing.expectEqualStrings(port_text, child_env.get("PORT").?);
+    try std.testing.expectEqualStrings(origin, child_env.get(runner_base_url_env).?);
+    try std.testing.expect(std.mem.startsWith(u8, origin, "http://127.0.0.1:"));
     try std.testing.expect(child_env.get("OLLAMA_API_KEY") == null);
     try std.testing.expect(child_env.get("OLLAMA_MODEL") == null);
     try std.testing.expect(child_env.get("OLLAMA_CONTEXT_WINDOW") == null);

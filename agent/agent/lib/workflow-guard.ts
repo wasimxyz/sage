@@ -7,11 +7,13 @@
 // check lives here, in front of Nitro. `workflow-guard-preload.ts` installs it
 // with `--import`, before the server starts listening.
 //
-// The runner posts each job back to its own flow route over loopback HTTP, so
-// the same module adds the bearer to those calls. It does so only for the port
-// the runner posts to, so no other loopback fetch carries the token. The token
-// comes from expectedChatToken(): the spawn pipe in a packaged app,
-// agent-server.json in dev and eval.
+// eve hands most jobs to a handler in the same process. The rest go over HTTP
+// to the server's own flow route: every job in `eve dev`, and in a packaged app
+// the ones the runner picks up again at launch, before eve adds the handler. So
+// the same module adds the bearer to those calls. It does so only on 127.0.0.1
+// and only for the port the runner posts to, so no other loopback fetch carries
+// the token. The token comes from expectedChatToken(): the spawn pipe in a
+// packaged app, agent-server.json in dev and eval.
 
 import http from "node:http";
 import type { Duplex } from "node:stream";
@@ -20,7 +22,7 @@ import {
   bearerMatches,
   createBearerFetch,
   type FetchLike,
-  parseLoopbackUrl,
+  parseChatHostUrl,
   type ReadToken,
 } from "./bearer.ts";
 import { expectedChatToken } from "./sage.ts";
@@ -91,9 +93,10 @@ function effectivePort(url: URL): number {
 }
 
 // The port the runner posts to. @workflow/world-local reads
-// WORKFLOW_LOCAL_BASE_URL first and PORT second. A packaged Sage sets PORT, and
-// `eve dev` sets both before it starts the runner. With neither set, the runner
-// probes for its port and no call is signed.
+// WORKFLOW_LOCAL_BASE_URL first and PORT second. A packaged Sage and `eve dev`
+// both set the two before the runner starts. With only PORT set, the runner
+// posts to `localhost` and no call is signed. With neither set, it probes for
+// its port and no call is signed.
 function runnerPort(env: Env): number | null {
   const base = env.WORKFLOW_LOCAL_BASE_URL?.trim();
   if (base !== undefined && base !== "") {
@@ -107,7 +110,7 @@ function runnerPort(env: Env): number | null {
   return Number.isInteger(port) && port > 0 ? port : null;
 }
 
-// Loopback URLs on the runner's own port that point at a workflow route.
+// Chat-host URLs on the runner's own port that point at a workflow route.
 function isRunnerUrl(url: URL, env: Env): boolean {
   if (!isWorkflowPath(url.pathname)) {
     return false;
@@ -117,7 +120,7 @@ function isRunnerUrl(url: URL, env: Env): boolean {
 }
 
 export function isWorkflowUrl(rawUrl: string, env: Env = process.env): boolean {
-  const url = parseLoopbackUrl(rawUrl);
+  const url = parseChatHostUrl(rawUrl);
   return url !== null && isRunnerUrl(url, env);
 }
 

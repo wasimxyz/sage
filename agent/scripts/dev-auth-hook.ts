@@ -10,7 +10,7 @@
 import {
   createBearerFetch,
   type FetchLike,
-  parseLoopbackUrl,
+  parseChatHostUrl,
   type ReadToken,
 } from "../agent/lib/bearer.ts";
 import { expectedChatToken } from "../agent/lib/sage.ts";
@@ -24,7 +24,7 @@ function isChatPath(pathname: string): boolean {
 
 // Ollama runs on loopback too, at 127.0.0.1:11436/api/…, so the path decides.
 export function isSageChatUrl(rawUrl: string): boolean {
-  const url = parseLoopbackUrl(rawUrl);
+  const url = parseChatHostUrl(rawUrl);
   return url !== null && isChatPath(url.pathname);
 }
 
