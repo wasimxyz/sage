@@ -45,6 +45,37 @@ export function isEndedSessionError(error: unknown): boolean {
   );
 }
 
+/** The last message you sent from an open chat. */
+export interface SentMessage {
+  /** eve's name for the message. Null until the server takes it. */
+  deliveryId: string | null;
+  text: string;
+}
+
+/**
+ * The text of `sent` while Sage has not answered it, or null. `events` are the
+ * live session's.
+ *
+ * eve keeps a chat's stream open between messages, so an error can come long
+ * after a reply. Only a message that is still waiting is sent again or put back
+ * in the box. eve settles a message on the same line as its turn, when the
+ * reply finishes or you stop it.
+ */
+export function unansweredText(
+  sent: SentMessage | null,
+  events: readonly SessionStreamEvent[]
+): string | null {
+  if (sent === null) {
+    return null;
+  }
+  const settled = events.some(
+    (event) =>
+      event.type === "delivery.settled" &&
+      event.data.deliveryId === sent.deliveryId
+  );
+  return settled ? null : sent.text;
+}
+
 /**
  * What you and Sage said in the saved sessions, as Markdown turns, newest
  * kept when it runs past the limit. eve's transcript leaves out reasoning,

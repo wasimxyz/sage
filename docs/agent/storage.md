@@ -102,7 +102,13 @@ The model, Thinking, and context length columns set the picker. [The model picke
 
 ## Recovering a session that ended
 
-An eve session can end for good, for example after a model call error or an eve upgrade that cannot replay it. eve then refuses the session, either when a reopened conversation resumes it or when you send a message:
+An eve session can end for good, for example after a model call error or an eve upgrade that cannot replay it. Turning encryption on or off ends every session, because it deletes [eve’s session files](#eves-session-files). eve then refuses the session at one of these points:
+
+- A reopened conversation resumes it.
+- You send a message.
+- An open conversation that is doing nothing reconnects. eve keeps its stream open between messages.
+
+The refusal is one of these:
 
 - `409 session_not_active`: the session ended.
 - `409 session_stranded`: an older eve version built it.
@@ -112,10 +118,12 @@ An eve session can end for good, for example after a model call error or an eve 
 Chat recovers once per open conversation:
 
 1. Chat clears the stored session id.
-2. It remounts without resuming. If you were sending a message, it sends it again.
+2. It remounts without resuming. If your last message has no answer yet, it sends it again.
 3. Each message in the new session includes the saved transcript as eve `clientContext`, so the model can read the earlier conversation.
 
 An eve upgrade that changes the session format ends every saved session at once, so it comes with a migration that clears every stored session id, as `0018` and `0024` did. Reopened conversations then start fresh without the 38-second wait.
+
+A message has its answer once eve settles it with a `delivery.settled` event, when the reply finishes or you stop it. Other errors follow the same rule: only a message with no answer goes back in the message box.
 
 The saved log then holds two sessions, each from its `session.started`. Chat draws the earlier one as history above the new one, as [Resuming a conversation](#resuming-a-conversation) explains.
 
