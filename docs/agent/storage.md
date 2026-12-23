@@ -245,11 +245,13 @@ The web view keeps local storage per app id, but `SAGE_DATA_DIR` can open any jo
 - `lock.status` sends the page `journalId`, a hash of that random id and the journal’s folder. A copy of a journal has the same random id, so the folder tells the two apart.
 - The page runs only the deletes whose id matches the open journal. The others stay in the list until their own journal opens again.
 
-Forgetting a waiting delete only brings its row back, so Sage forgets one when it can’t tell where it came from:
+A delete that never runs only leaves its row in the journal, so Sage doesn’t run one when it can’t tell where it came from:
 
 - Versions up to 0.6.7 kept the list under `sage-pending-deletes:v1` with no journal id. Sage removes that list without running it.
-- If you move a journal to another folder, its waiting deletes no longer match.
+- If you move a journal to another folder, its waiting deletes no longer match, so they don’t run.
 - If Sage can’t read or save the random id, `journalId` is empty. Undo still works, but no delete is saved for the next launch.
+
+Delete all data clears local storage, so it also forgets the deletes waiting for other journals. The other actions in Settings > Data forget only the open journal’s.
 
 ## Deleting data
 
