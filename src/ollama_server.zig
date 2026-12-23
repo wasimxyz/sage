@@ -46,11 +46,31 @@ extern "c" fn proc_pidfdinfo(pid: c_int, fd: c_int, flavor: c_int, buffer: ?*any
 
 // From <sys/proc_info.h>.
 const proc_pid_list_fds: c_int = 1;
+const proc_pid_bsd_info: c_int = 3;
 const proc_pid_fd_socket_info: c_int = 3;
 const fd_type_socket: u32 = 2;
 const socket_kind_tcp: c_int = 2;
 const socket_ipv4: u8 = 1;
 const tcp_state_listen: c_int = 1;
+
+/// `launchd`, which takes over a process when its parent exits.
+const launchd_pid = 1;
+
+/// The parts of libproc's `proc_bsdinfo` that say who a process is.
+const ProcBsdInfo = extern struct {
+    before_parent: [16]u8,
+    parent: u32,
+    before_name: [44]u8,
+    /// Ends at the first zero byte.
+    name: [32]u8,
+    rest: [40]u8,
+
+    comptime {
+        std.debug.assert(@offsetOf(ProcBsdInfo, "parent") == 16);
+        std.debug.assert(@offsetOf(ProcBsdInfo, "name") == 64);
+        std.debug.assert(@sizeOf(ProcBsdInfo) == 136);
+    }
+};
 
 /// libproc's `proc_fdinfo`.
 const ProcFd = extern struct { fd: i32, kind: u32 };
@@ -133,8 +153,8 @@ pub fn fillServeEnv(
     if (parent.get("OLLAMA_MODELS")) |value| try child_env.put("OLLAMA_MODELS", value);
 }
 
-/// A leftover server is ours only when its executable is the binary Sage
-/// would start. A reused process id running something else must not match.
+/// Whether a process runs the binary Sage would start. A reused process id
+/// running something else must not match.
 pub fn pidPathMatches(process_path: []const u8, binary_path: []const u8) bool {
     if (process_path.len == 0 or binary_path.len == 0) return false;
     return std.mem.eql(u8, process_path, binary_path);
@@ -336,23 +356,33 @@ pub const Server = struct {
         self.kind = .ready;
     }
 
-    /// Stop a server a previous Sage left running. It is killed only when its
-    /// pid file names a live process whose executable is our binary. Caller
-    /// holds the mutex.
+    /// Stop a server a previous Sage left running. It is killed only when the
+    /// pid file names it and `isLeftover` knows it. Caller holds the mutex.
     fn stopLeftover(self: *Server, io: std.Io) void {
         if (self.pid_path.len == 0) return;
         const pid = readPidFile(io, self.allocator, self.pid_path) orelse return;
         std.Io.Dir.deleteFileAbsolute(io, self.pid_path) catch {};
-        if (pid <= 0 or !processAlive(pid)) return;
-        var buf: [pid_path_max]u8 = undefined;
-        const path = processExecutablePath(pid, &buf) orelse return;
-        if (!pidPathMatches(path, self.binary)) return;
+        // A group signal to 1 would go to every process this user has.
+        if (pid <= launchd_pid or !processAlive(pid)) return;
+        if (!self.isLeftover(pid)) return;
         signalServer(pid, .TERM);
         var waited: i64 = 0;
         while (waited < leftover_wait_ms and processAlive(pid)) : (waited += poll_ms) {
             std.Io.sleep(io, .fromMilliseconds(poll_ms), .awake) catch break;
         }
         if (processAlive(pid)) signalServer(pid, .KILL);
+    }
+
+    /// Whether `pid`, which the pid file names, is a server whose Sage is gone.
+    /// It is when it runs the binary Sage would start. After an update or a
+    /// move, macOS gives another path for it, or none. Then it must have the
+    /// binary's name, have lost its parent, and hold Sage's port.
+    fn isLeftover(self: *const Server, pid: i32) bool {
+        var buf: [pid_path_max]u8 = undefined;
+        if (processExecutablePath(pid, &buf)) |path| {
+            if (pidPathMatches(path, self.binary)) return true;
+        }
+        return isOrphanNamed(pid, std.fs.path.basename(self.binary)) and listensOn(pid, self.port);
     }
 
     /// Reap the child if it exited. Returns true when there is no child left.
@@ -410,6 +440,15 @@ fn processExecutablePath(pid: i32, buf: []u8) ?[]const u8 {
     const len = proc_pidpath(pid, buf.ptr, @intCast(buf.len));
     if (len <= 0) return null;
     return buf[0..@intCast(len)];
+}
+
+/// Whether `pid` is called `name` and its parent has exited.
+fn isOrphanNamed(pid: i32, name: []const u8) bool {
+    if (builtin.os.tag != .macos) return false;
+    var info: ProcBsdInfo = undefined;
+    const size = proc_pidinfo(pid, proc_pid_bsd_info, 0, &info, @sizeOf(ProcBsdInfo));
+    if (size != @sizeOf(ProcBsdInfo)) return false;
+    return info.parent == launchd_pid and std.mem.eql(u8, std.mem.sliceTo(&info.name, 0), name);
 }
 
 /// Whether `pid` has a socket listening on `ollama.host` at `port`. False when
@@ -697,9 +736,10 @@ test "server starts a child, logs its output, and stops it" {
 /// Start `<binary> 30` in the background, detached from the test, and write
 /// its pid to `pid_file`. A server that a crashed Sage left behind has no
 /// parent either, so `launchd` reaps it once it exits.
-fn spawnOrphan(io: std.Io, binary: []const u8, pid_file: []const u8) !i32 {
+fn spawnOrphan(io: std.Io, binary: []const u8, pid_file: []const u8, env: ?*const std.process.Environ.Map) !i32 {
     var child = try std.process.spawn(io, .{
         .argv = &.{ "/bin/sh", "-c", "\"$0\" 30 </dev/null >/dev/null 2>&1 & echo $! >\"$1\"", binary, pid_file },
+        .environ_map = env,
         .stdin = .ignore,
         .stdout = .ignore,
         .stderr = .ignore,
@@ -801,7 +841,7 @@ test "start stops a leftover server when serve.pid names a process running our b
     try scratch.tmp.dir.createDirPath(io, state_dir_name);
     var pid_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const pid_file = try std.fmt.bufPrint(&pid_buf, "{s}/{s}/{s}", .{ dir, state_dir_name, pid_name });
-    const leftover = try spawnOrphan(io, bin, pid_file);
+    const leftover = try spawnOrphan(io, bin, pid_file, null);
     defer if (processAlive(leftover)) signalServer(leftover, .KILL);
 
     // The test means nothing unless the leftover is alive and runs the binary.
@@ -942,6 +982,44 @@ const ListenerRig = struct {
         }
         return error.TestUnexpectedResult;
     }
+
+    /// Run a copy of the listener as `old/<name>`, let it take the port, write
+    /// its pid to serve.pid, and delete it from disk, as an update does with the
+    /// old app. With `orphan` false, the test stays its parent.
+    fn startOld(self: *ListenerRig, io: std.Io, name: []const u8, orphan: bool) !i32 {
+        try self.scratch.tmp.dir.createDirPath(io, "old");
+        try self.scratch.tmp.dir.createDirPath(io, state_dir_name);
+        var name_buf: [64]u8 = undefined;
+        var bin_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const bin = try buildProgram(io, &self.scratch, try std.fmt.bufPrint(&name_buf, "old/{s}", .{name}), listener_source, &bin_buf);
+        var pid_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const pid_file = try std.fmt.bufPrint(&pid_buf, "{s}/{s}/{s}", .{ self.scratch.path(), state_dir_name, pid_name });
+
+        var env = std.process.Environ.Map.init(std.testing.allocator);
+        defer env.deinit();
+        try fillServeEnv(&env, &self.env, ollama.port);
+        const pid = if (orphan) try spawnOrphan(io, bin, pid_file, &env) else spawned: {
+            const child = try std.process.spawn(io, .{
+                .argv = &.{bin},
+                .environ_map = &env,
+                .stdin = .ignore,
+                .stdout = .ignore,
+                .stderr = .ignore,
+            });
+            try writePidFile(io, pid_file, child.id.?);
+            break :spawned child.id.?;
+        };
+        errdefer signalServer(pid, .KILL);
+        var tries: usize = 0;
+        while (!listensOn(pid, ollama.port)) : (tries += 1) {
+            if (tries == 100) return error.TestUnexpectedResult;
+            try std.Io.sleep(io, .fromMilliseconds(50), .awake);
+        }
+        try self.scratch.tmp.dir.deleteTree(io, "old");
+        var path_buf: [pid_path_max]u8 = undefined;
+        try std.testing.expect(processExecutablePath(pid, &path_buf) == null);
+        return pid;
+    }
 };
 
 /// Another program on this Mac that holds `ollama.port`. The option also lets
@@ -1011,6 +1089,43 @@ test "nothing is sent to a program that took the port before Sage started" {
     // when it cannot listen. A live child is not proof that it holds the port.
     try std.testing.expectEqual(Kind.ready, rig.server.currentKind(io));
     try expectNothingSent(io, &other);
+}
+
+test "start stops a leftover server whose app was replaced" {
+    const io = std.testing.io;
+    var rig: ListenerRig = undefined;
+    try rig.init(io);
+    defer rig.deinit(io);
+    const leftover = try rig.startOld(io, "fake-ollama", true);
+    defer if (processAlive(leftover)) signalServer(leftover, .KILL);
+
+    rig.start(io);
+    try std.testing.expect(try waitForExit(leftover, io));
+    try std.testing.expect(try rig.waitForListener(io) != leftover);
+}
+
+test "start leaves alone a server on the port that is not a leftover" {
+    const io = std.testing.io;
+    // One still has its parent, as when another copy of Sage runs it. The other
+    // is not called what Sage's binary is called.
+    for ([_]struct { name: []const u8, orphan: bool }{
+        .{ .name = "fake-ollama", .orphan = false },
+        .{ .name = "other", .orphan = true },
+    }) |case| {
+        var rig: ListenerRig = undefined;
+        try rig.init(io);
+        defer rig.deinit(io);
+        const other = try rig.startOld(io, case.name, case.orphan);
+        defer {
+            signalServer(other, .KILL);
+            var status: c_int = 0;
+            if (!case.orphan) _ = std.posix.system.waitpid(other, &status, 0);
+        }
+
+        rig.start(io);
+        try std.testing.expectEqual(Kind.port_busy, rig.server.currentKind(io));
+        try std.testing.expect(listensOn(other, ollama.port));
+    }
 }
 
 test "nothing is sent when no server is set" {

@@ -40,7 +40,10 @@ async function connectToSageOllama(
   const ignore = () => undefined;
   socket.on("error", ignore);
   try {
-    if ((await readServerPid()) !== before) {
+    const after = await readServerPid();
+    // A connection that closed during the check reports nothing more, so a
+    // request on it would never end.
+    if (after !== before || socket.destroyed) {
       throw new Error(notRunningMessage);
     }
   } catch (error) {
@@ -69,7 +72,10 @@ function responseFrom(res: http.IncomingMessage): Response {
  * Each request opens its own connection. A refused one fails like any other
  * network error.
  */
-export function createLocalAiFetch(readServerPid: ReadServerPid): typeof fetch {
+export function createLocalAiFetch(
+  readServerPid: ReadServerPid,
+  idleTimeoutMs = IDLE_TIMEOUT_MS
+): typeof fetch {
   return (input, init) =>
     new Promise((resolve, reject) => {
       const url = new URL(input instanceof Request ? input.url : input);
@@ -90,11 +96,12 @@ export function createLocalAiFetch(readServerPid: ReadServerPid): typeof fetch {
           headers: Object.fromEntries(new Headers(init?.headers)),
           method: init?.method ?? "GET",
           signal: init?.signal ?? undefined,
-          timeout: IDLE_TIMEOUT_MS,
         },
         (res) => resolve(responseFrom(res))
       );
-      req.on("timeout", () => {
+      // The `timeout` option does nothing here: it needs a socket that Node
+      // opened itself.
+      req.setTimeout(idleTimeoutMs, () => {
         req.destroy(new Error("Local AI did not answer in time."));
       });
       req.on("error", (error) => {
