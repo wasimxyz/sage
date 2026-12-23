@@ -63,6 +63,7 @@ Only Debug builds, such as `make dev`, are inspectable, so you can debug the fro
 - `src/eve_sidecar.zig`: starts the packaged Chat agent and, with encryption on, gives it a separate key for its session files
 - `agent/agent/lib/workflow-guard.ts`: puts the agent-server token on eve’s `/.well-known/workflow/` routes
 - `agent/agent/lib/local-ai.ts`: keeps packaged Chat’s prompts to the Ollama server that Sage started
+- `agent/agent/lib/parent-watch.ts`: stops packaged Chat when Sage is gone, so the token and world key don’t stay in its memory
 - `agent/agent/lib/bearer.ts`: the constant-time token compare and the `fetch` wrapper that adds the token
 - `src/main.zig`: the bridge commands that tie the parts together
 - `security-tests/`: tests for the token, origin, packaging, and microphone rules
