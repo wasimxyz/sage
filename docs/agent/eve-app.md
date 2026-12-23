@@ -17,7 +17,7 @@ An eve agent is a directory of files, and `agent/agent/` follows that layout:
 
 eve runs each `defineDynamic` file before every model call, so a turn with three tool calls runs it four times. The instruction files keep their answer with `ctx.memo`: `user.ts` and `memory.ts` ask Sage once per session, and `today.ts` reads the date once per turn.
 
-Shared code lives in `agent/agent/lib/`. `sage.ts` is the client every tool uses to reach Sage’s agent server, and `bearer.ts` and `workflow-guard.ts` check the token. `local-models.ts` refuses cloud and missing models, `local-ai.ts` keeps packaged Chat’s prompts to the Ollama that Sage started, `when.ts` reads time phrases, and `ids.ts` writes and reads the `entry-12` and `chat-12` ids. `memory-text.ts` and `recall.ts` build each turn’s recall request and turn the answer into records, as [How a turn recalls memory](#how-a-turn-recalls-memory) explains.
+Shared code lives in `agent/agent/lib/`. `sage.ts` is the client every tool uses to reach Sage’s agent server, and `bearer.ts` and `workflow-guard.ts` check the token. `local-models.ts` refuses cloud and missing models, `local-ai.ts` keeps packaged Chat’s prompts to the Ollama that Sage started, `parent-watch.ts` stops packaged Chat when Sage is gone, `when.ts` reads time phrases, and `ids.ts` writes and reads the `entry-12` and `chat-12` ids. `memory-text.ts` and `recall.ts` build each turn’s recall request and turn the answer into records, as [How a turn recalls memory](#how-a-turn-recalls-memory) explains.
 
 ## Choosing the model for each request
 
@@ -218,5 +218,7 @@ The working directory is `~/Library/Application Support/com.wasimxyz.sage/eve/`,
 That `node_modules` is a production install: `make package` and `make package-local` run `npm --prefix agent install --omit=dev`, so `typescript`, `@types`, Biome, and `@vercel/blob` never reach the bundle. Run `npm --prefix agent install` again before `make check`, which needs `typescript` and Biome.
 
 Chat calls `http://127.0.0.1:2001` (`2002` in Sage Local) through `useEveAgent({ host })`. If the bundled Node.js is missing, the port is in use, or the bundle has no built agent, Chat shows the reason from the `chat.agent` bridge command. Chat waits for both that command and the health check, so another program answering on port 2001 cannot make Chat ready.
+
+Sage stops Chat when it quits or locks. After a crash or a force quit it can’t, so packaged Chat checks once a second whether the Sage that started it is still running, and exits when it isn’t. That frees the Chat port for the next launch.
 
 While the app lock is on, the packaged agent does not start until you unlock Sage. With encryption on, Sage also passes a world key through the same pipe, so eve’s session files are encrypted on disk. [Encryption at rest](../security/encryption.md#chat-workflow-files) covers that key.
