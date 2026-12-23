@@ -197,6 +197,9 @@ export function ProtectFlow({
       // A retry after a failed key request finds the password already set.
       if (!lock?.passwordSet) {
         await setLockPassword({ current: null, next: password });
+        // Now, not only at the end: a later step can fail, and a retry or
+        // Back has to know the password is saved.
+        await refresh();
       }
       await applyIdleTimeout();
       await refresh();

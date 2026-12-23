@@ -652,59 +652,76 @@ function TurnOnTouchIdDialog({
     []
   );
 
-  const handleConfirm = useCallback(() => {
-    if (busy) {
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    setTouchIdEnabled(true, password)
-      .then(async () => {
-        toast.success("Touch ID turned on.");
-        onOpenChange(false);
-        await refresh();
-      })
-      .catch((turnOnError: unknown) => {
-        setError(lockErrorMessage(turnOnError, "Could not update Touch ID."));
-      })
-      .finally(() => setBusy(false));
-  }, [busy, onOpenChange, password, refresh]);
+  const handleSubmit = useCallback(
+    (event: FormEvent) => {
+      event.preventDefault();
+      if (busy) {
+        return;
+      }
+      setBusy(true);
+      setError(null);
+      setTouchIdEnabled(true, password)
+        .then(async () => {
+          toast.success("Touch ID turned on.");
+          onOpenChange(false);
+          await refresh();
+        })
+        .catch((turnOnError: unknown) => {
+          setError(lockErrorMessage(turnOnError, "Could not update Touch ID."));
+        })
+        .finally(() => setBusy(false));
+    },
+    [busy, onOpenChange, password, refresh]
+  );
+
+  const handleOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      // A password check that is already running answers before the dialog goes.
+      if (nextOpen || busy) {
+        return;
+      }
+      onOpenChange(false);
+    },
+    [busy, onOpenChange]
+  );
 
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
+    <Dialog onOpenChange={handleOpenChange} open={open}>
       <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Turn on Touch ID?</DialogTitle>
-          <DialogDescription>
-            Touch ID or your Mac login password will also unlock Sage.
-          </DialogDescription>
-        </DialogHeader>
-        <Field>
-          <FieldLabel htmlFor="settings-touch-id-on-password">
-            Current password
-          </FieldLabel>
-          <Input
-            autoComplete="current-password"
-            disabled={busy}
-            id="settings-touch-id-on-password"
-            onChange={handlePasswordChange}
-            type="password"
-            value={password}
-          />
-          <FieldError>{error}</FieldError>
-        </Field>
-        <DialogActions>
-          <DialogClose disabled={busy} render={<Button variant="secondary" />}>
-            Cancel
-          </DialogClose>
-          <Button
-            disabled={busy || password.length === 0}
-            onClick={handleConfirm}
-          >
-            {busy ? <Spinner data-icon="inline-start" /> : null}
-            Turn on Touch ID
-          </Button>
-        </DialogActions>
+        <form className="contents" onSubmit={handleSubmit}>
+          <DialogHeader>
+            <DialogTitle>Turn on Touch ID?</DialogTitle>
+            <DialogDescription>
+              Touch ID or your Mac login password will also unlock Sage.
+            </DialogDescription>
+          </DialogHeader>
+          <Field>
+            <FieldLabel htmlFor="settings-touch-id-on-password">
+              Current password
+            </FieldLabel>
+            <Input
+              autoComplete="current-password"
+              disabled={busy}
+              id="settings-touch-id-on-password"
+              onChange={handlePasswordChange}
+              type="password"
+              value={password}
+            />
+            <FieldError>{error}</FieldError>
+          </Field>
+          <DialogActions>
+            <DialogClose
+              disabled={busy}
+              render={<Button type="button" variant="secondary" />}
+            >
+              Cancel
+            </DialogClose>
+            <Button disabled={busy || password.length === 0} type="submit">
+              {busy ? <Spinner data-icon="inline-start" /> : null}
+              Turn on Touch ID
+            </Button>
+          </DialogActions>
+        </form>
       </DialogContent>
     </Dialog>
   );

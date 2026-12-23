@@ -67,9 +67,9 @@ pub const Lock = struct {
     password_hash: []u8 = &.{},
     /// True after an unlock with the recovery key. The owner just proved they
     /// hold the key that opens everything, and may have forgotten the
-    /// password, so changing or removing it, making a new recovery key, and
-    /// removing encryption ask for no further proof. Ends when the session
-    /// locks or the lock turns off.
+    /// password, so changing or removing it, turning Touch ID on, making a
+    /// new recovery key, and removing encryption ask for no further proof.
+    /// Ends when the session locks or the lock turns off.
     recovered: bool = false,
     /// Wrong guesses since the last successful unlock. Stored in
     /// `app_setting`, so quitting Sage does not hand back the free guesses.
