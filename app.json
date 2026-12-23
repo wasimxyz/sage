@@ -4,7 +4,7 @@
     "name": "Sage",
     "display_name": "Sage",
     "description": "A private AI for emotional wellbeing. It runs local AI, so your thoughts never leave your Mac.",
-    "version": "0.6.7",
+    "version": "0.6.8",
     "icons": ["assets/AppIcon.icns"],
     "platforms": ["macos"],
     "permissions": ["microphone"],
