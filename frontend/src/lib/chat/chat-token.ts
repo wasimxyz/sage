@@ -14,6 +14,8 @@ export interface ChatTokenWait {
   /** Reads `chat.agentToken`: null while Sage's Chat server is not listening. */
   read: () => Promise<string | null>;
   sleep?: (ms: number) => Promise<void>;
+  /** 0 to fail at once when the server is not listening. */
+  waitMs?: number;
 }
 
 /**
@@ -21,6 +23,9 @@ export interface ChatTokenWait {
  * none keeps it, because Sage gives it out only while its own server holds
  * Chat's port, and another program can take the port at any time. While the
  * server starts or restarts, this waits, so nothing goes out.
+ *
+ * A message passes `waitMs: 0`. Nothing on screen says that it waits, and
+ * neither Stop nor opening another chat could give its text back.
  */
 export async function chatTokenForRequest({
   now = Date.now,
@@ -29,8 +34,9 @@ export async function chatTokenForRequest({
     new Promise((resolve) => {
       setTimeout(resolve, ms);
     }),
+  waitMs = chatTokenWaitMs,
 }: ChatTokenWait): Promise<string> {
-  const deadline = now() + chatTokenWaitMs;
+  const deadline = now() + waitMs;
   for (;;) {
     // biome-ignore lint/performance/noAwaitInLoops: each read asks whether the server is up yet.
     const token = await read();

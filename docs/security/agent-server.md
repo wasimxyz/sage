@@ -10,7 +10,7 @@ The server listens on a Unix socket under `/tmp`, with no TCP port, so other mac
 
 ## The token
 
-At launch, Sage creates a random 32-byte token. Every request must send `Authorization: Bearer <token>`, and a missing or wrong token returns `401`. Sage hashes both tokens before comparing them, so a missing, short, or wrong token takes the same time and gets the same answer.
+At launch, Sage creates a random 32-byte token. A packaged Sage makes a new one each time it starts the Chat server, and the old one stops working. Every request must send `Authorization: Bearer <token>`, and a missing or wrong token returns `401`. Sage hashes both tokens before comparing them, so a missing, short, or wrong token takes the same time and gets the same answer.
 
 How the agent gets the token depends on how it started:
 
@@ -99,12 +99,12 @@ The Chat channel allows it for a caller with the token in `make dev` and `make e
 Another program can take the Chat port before Sage’s own server does, or after that server exits. So a packaged Sage sends the token only while macOS says that the server Sage started is listening on `127.0.0.1` at the port:
 
 - **`chat.agent`** reports `starting` until the server holds the port, and `ready` after that.
-- **`chat.agentToken`** returns an empty token at any other time. A Chat request then waits up to 30 seconds for the server and sends nothing until it is there.
-- **The health check** waits for `ready` too, so the web view opens no connection to another program.
+- **`chat.agentToken`** returns an empty token at any other time, so Chat sends nothing. A saved chat waits up to 30 seconds for the server before it resumes. A message doesn’t wait: its text goes back in the message box, with the reason above it.
+- **The health check** waits for `ready` too.
 - **Session controls** check before and after they connect, as [Checking who holds the port](../architecture.md#checking-who-holds-the-port) explains for Ollama.
 - **Packaged Chat’s own jobs** wait until its server listens, as the next section explains.
 
-The Chat screen’s requests are checked just before they go out. The web view can’t check again once it has connected, as Sage does for its own calls.
+The Chat screen’s requests are checked only before they go out, not after they connect. So each token is good for one Chat server, and never works on the next.
 
 In `make dev` and `make eval`, the agent runs apart from Sage, so Sage does not check.
 

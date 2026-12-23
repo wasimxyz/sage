@@ -222,7 +222,9 @@ While a packaged Chat server is starting, Chat checks every 250 ms and stays in 
 
 A packaged app asks `chat.agent` first on every check, and asks health only when that command reports `ready`. Health is public, so another program on port 2001 could answer it, but only `chat.agent` knows whether Sage’s own server holds the port. You can’t send a message until both are ready.
 
-A saved chat opens at once, and its session resumes when Sage’s server is there. A request that starts while the server is gone waits up to 30 seconds for it, as [Who gets the token](../security/agent-server.md#who-gets-the-token) explains.
+A saved chat opens at once, and its session resumes when Sage’s server is there. It waits up to 30 seconds for the server, as [Who gets the token](../security/agent-server.md#who-gets-the-token) explains.
+
+A message never waits. If the server is gone when you send, the text goes back in the message box and Chat shows why above it.
 
 A `port_busy` status keeps Chat down with “Port 2001 is already in use, so Chat cannot start.” Sage Local names port 2002.
 

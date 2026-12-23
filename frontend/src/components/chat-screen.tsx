@@ -98,7 +98,7 @@ import {
   historyMessages,
   splitChatLog,
 } from "@/lib/chat/chat-log";
-import { chatTokenForRequest } from "@/lib/chat/chat-token";
+import { chatTokenForRequest, chatTokenWaitMs } from "@/lib/chat/chat-token";
 import {
   legacyEventFormat,
   storedChatsPassDone,
@@ -558,12 +558,18 @@ function ChatTurnSession({
     ]
   );
 
+  // True until the server has taken a message, or the send has failed.
+  const sendingRef = useRef<boolean>(false);
+
   const agent = useEveAgent({
     baseUrl: eveHost(),
     // eve calls this for every request, each retry of the stream included, and
     // sends nothing until it answers.
     headers: async (): Promise<Record<string, string>> => {
-      const token = await chatTokenForRequest({ read: getChatAgentToken });
+      const token = await chatTokenForRequest({
+        read: getChatAgentToken,
+        waitMs: sendingRef.current ? 0 : chatTokenWaitMs,
+      });
       const headers: Record<string, string> = {
         "x-sage-context-length": String(contextLengthRef.current),
         "x-sage-think": thinkingEnabledRef.current ? "1" : "0",
@@ -623,7 +629,18 @@ function ChatTurnSession({
 
   const handleAgentErrorRef = useRef(handleAgentError);
   handleAgentErrorRef.current = handleAgentError;
-  const sendTurn = agent.send;
+  const { send: sendToAgent } = agent;
+  const sendTurn = useCallback(
+    async (text: string) => {
+      sendingRef.current = true;
+      try {
+        await sendToAgent(text);
+      } finally {
+        sendingRef.current = false;
+      }
+    },
+    [sendToAgent]
+  );
 
   // A turn that settled while no pane was open comes back when the chat
   // resumes, with no onFinish. Once the session is idle, save it.
@@ -732,19 +749,21 @@ function ChatTurnSession({
       leaveDictation("chat");
       setText("");
       const send = async () => {
+        // While Sage's Chat server is gone this fails, before a new chat is
+        // saved and before eve shows the message as part of the chat.
+        await chatTokenForRequest({ read: getChatAgentToken, waitMs: 0 });
         // A turn could read chats the launch pass is still renumbering.
         await storedChatsPassDone();
         if (idRef.current === null) {
           await persist({ events: [], title: clipTitle(next) });
         }
-        await agent.send(next);
+        await sendTurn(next);
       };
       send().catch((error: unknown) => {
         handleAgentError(error);
       });
     },
     [
-      agent,
       agentReady,
       busy,
       chatAgent,
@@ -760,6 +779,7 @@ function ChatTurnSession({
       persist,
       readOnly,
       resuming,
+      sendTurn,
       setText,
     ]
   );

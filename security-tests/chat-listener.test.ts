@@ -81,8 +81,40 @@ test("the page reads the token for each request and keeps no copy", () => {
   assert.deepEqual(users, ["bridge.ts", "components/chat-screen.tsx"]);
   assert.match(
     read("frontend/src/components/chat-screen.tsx"),
-    /headers: async \(\)[^{]*\{\s*const token = await chatTokenForRequest\(\{ read: getChatAgentToken \}\);/u
+    /headers: async \(\)[^{]*\{\s*const token = await chatTokenForRequest\(\{\s*read: getChatAgentToken,/u
   );
+});
+
+test("a message fails at once while Sage's Chat server is gone, so its text is never lost", () => {
+  const screen = read("frontend/src/components/chat-screen.tsx");
+  assert.match(
+    screen,
+    /const send = async \(\) => \{[^;]*await chatTokenForRequest\(\{ read: getChatAgentToken, waitMs: 0 \}\);/u
+  );
+  assert.match(screen, /waitMs: sendingRef\.current \? 0 : chatTokenWaitMs,/u);
+  assert.match(
+    screen,
+    /sendingRef\.current = true;\s*try \{\s*await sendToAgent\(text\);\s*\} finally \{\s*sendingRef\.current = false;/u
+  );
+  assert.equal(
+    count(screen, "agent.send") + count(screen, "sendToAgent("),
+    1,
+    "chat-screen.tsx sends a message outside sendTurn, so it can wait out of sight."
+  );
+});
+
+test("each Chat server gets a token of its own", () => {
+  const sidecar = read("src/eve_sidecar.zig");
+  const attempt = sidecar.slice(
+    sidecar.indexOf("fn attempt("),
+    sidecar.indexOf("pub fn stop(")
+  );
+  const renew = attempt.indexOf("agent_server.renewToken(agent) catch {");
+  const spawn = attempt.indexOf("std.process.spawn(io,");
+  const secrets = attempt.indexOf(
+    "self.writeSpawnSecrets(&child, &agent.token_hex)"
+  );
+  assert.ok(renew > 0 && renew < spawn && spawn < secrets);
 });
 
 test("the page asks health only once chat.agent says Sage's own server is there", () => {

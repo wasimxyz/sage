@@ -49,6 +49,32 @@ test("a request gives up without a token when the server never listens", async (
   assert.equal(clock.now(), chatTokenWaitMs);
 });
 
+test("a message does not wait for the server", async () => {
+  const clock = fakeClock();
+  let reads = 0;
+  await assert.rejects(
+    chatTokenForRequest({
+      ...clock,
+      read: () => {
+        reads += 1;
+        return Promise.resolve(null);
+      },
+      waitMs: 0,
+    }),
+    ChatNotListeningError
+  );
+  assert.equal(reads, 1);
+  assert.equal(clock.now(), 0);
+  assert.equal(
+    await chatTokenForRequest({
+      ...clock,
+      read: () => Promise.resolve("token"),
+      waitMs: 0,
+    }),
+    "token"
+  );
+});
+
 test("a locked Sage ends the request at once", async () => {
   const clock = fakeClock();
   await assert.rejects(

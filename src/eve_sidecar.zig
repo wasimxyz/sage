@@ -77,8 +77,9 @@ pub const Sidecar = struct {
     child: ?std.process.Child = null,
     group_id: i32 = 0,
     world_key_hex: ?[world_key_hex_len]u8 = null,
-    agent_token_hex: ?*const [agent_server.token_hex_len]u8 = null,
-    expected_pid: ?*std.atomic.Value(i32) = null,
+    /// The server that Chat's tools call. It holds the token, and the process
+    /// id of the one child it answers.
+    agent: ?*agent_server.Server = null,
 
     pub fn start(
         self: *Sidecar,
@@ -247,6 +248,17 @@ pub const Sidecar = struct {
             return;
         };
 
+        // Each child gets a token of its own, so one that got out never works on
+        // the next child.
+        const agent = self.agent orelse {
+            self.fail(.down, "The Chat agent failed to start.");
+            return;
+        };
+        agent_server.renewToken(agent) catch {
+            self.fail(.down, "The Chat agent failed to start.");
+            return;
+        };
+
         // eve start launches this same file with stdin ignored. Sage starts it
         // directly so the token pipe and the process-id check apply to the
         // process that answers Chat.
@@ -268,12 +280,12 @@ pub const Sidecar = struct {
             self.fail(.down, "The Chat agent failed to start.");
             return;
         };
-        if (!self.writeSpawnSecrets(&child)) {
+        if (!self.writeSpawnSecrets(&child, &agent.token_hex)) {
             child.kill(io);
             self.fail(.down, "The Chat agent failed to start.");
             return;
         }
-        self.storeExpectedPid(&child);
+        agent.expected_pid.store(if (child.id) |id| @intCast(id) else 0, .release);
         self.group_id = processGroupId(&child);
         self.child = child;
         self.setKind(.starting, "");
@@ -317,17 +329,10 @@ pub const Sidecar = struct {
     }
 
     fn clearExpectedPid(self: *Sidecar) void {
-        if (self.expected_pid) |slot| slot.store(0, .release);
+        if (self.agent) |agent| agent.expected_pid.store(0, .release);
     }
 
-    fn storeExpectedPid(self: *Sidecar, child: *const std.process.Child) void {
-        const slot = self.expected_pid orelse return;
-        const pid: i32 = if (child.id) |id| @intCast(id) else 0;
-        slot.store(pid, .release);
-    }
-
-    fn writeSpawnSecrets(self: *Sidecar, child: *std.process.Child) bool {
-        const token = self.agent_token_hex orelse return false;
+    fn writeSpawnSecrets(self: *Sidecar, child: *std.process.Child, token: *const [agent_server.token_hex_len]u8) bool {
         const stdin = child.stdin orelse return false;
         var payload_buf: [agent_server.token_hex_len + world_key_hex_len + 4]u8 = undefined;
         const world_key: ?[]const u8 = if (self.world_key_hex) |*hex| hex[0..] else null;

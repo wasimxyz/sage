@@ -23,7 +23,7 @@ test("cancelSession must send the agent-server token", () => {
   // token Sage handed the agent.
   assert.match(
     main,
-    /const token = self\.eve\.agent_token_hex orelse return;[\s\S]*\.token = token\.\*/,
+    /const agent = self\.eve\.agent orelse return;[\s\S]*\.token = agent\.token_hex/,
     "desired: chat delete passes the same token Sage handed the agent."
   );
   assert.match(

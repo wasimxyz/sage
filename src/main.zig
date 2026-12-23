@@ -555,8 +555,7 @@ const App = struct {
             std.log.err("agent server failed to start: {s}", .{@errorName(err)});
         };
         if (self.agent.started) {
-            self.eve.agent_token_hex = &self.agent.token_hex;
-            self.eve.expected_pid = &self.agent.expected_pid;
+            self.eve.agent = &self.agent;
             self.eve.start(
                 std.heap.page_allocator,
                 self.io,
@@ -1237,7 +1236,7 @@ fn endPendingSessions(self: *App, after_delete: bool) void {
     if (self.session_end_running) return;
     if (!self.eve.packaged) return;
     const pid = self.eve.listenerPid() orelse return;
-    const token = self.eve.agent_token_hex orelse return;
+    const agent = self.eve.agent orelse return;
     const services = self.services orelse return;
     const now = std.Io.Clock.awake.now(self.io).toMilliseconds();
     if (!after_delete) {
@@ -1264,7 +1263,7 @@ fn endPendingSessions(self: *App, after_delete: bool) void {
         allocator.free(ended);
         return;
     };
-    job.* = .{ .ended = ended, .ids = ids, .token = token.*, .pid = pid };
+    job.* = .{ .ended = ended, .ids = ids, .token = agent.token_hex, .pid = pid };
     const thread = std.Thread.spawn(.{}, runSessionEnds, .{ self.io, self.session_end_queue, services, job }) catch {
         job.destroy();
         return;
