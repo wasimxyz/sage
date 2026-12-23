@@ -32,6 +32,7 @@ import {
   type LaunchTouchIdPromptState,
 } from "@/lib/launch-touch-id";
 import { shouldKeepLockScreen } from "@/lib/lock-state";
+import { openJournal } from "@/lib/pending-deletes";
 import { normalizeRecoveryKey } from "@/lib/recovery-key";
 
 export interface LockState {
@@ -69,6 +70,7 @@ const unlockedFallback: LockStatus = {
   encrypted: false,
   fileVault: "unknown",
   idleTimeoutMs: 300_000,
+  journalId: "",
   passwordSet: false,
   recoveredSession: false,
   recoveryKeyRotate: false,
@@ -130,6 +132,8 @@ export function LockProvider({ children }: { children: ReactNode }) {
     }
     try {
       const nextStatus = await getLockStatus();
+      // Before the journal mounts, since its providers restore waiting deletes.
+      openJournal(nextStatus.journalId);
       setStatus(nextStatus);
       setStatusError(null);
       setTouchIdError(null);

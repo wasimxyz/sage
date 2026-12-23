@@ -181,8 +181,8 @@ if [ -n "$existing" ] || [ "$keychain" = true ]; then
     security delete-generic-password -s "$local_id" -a "$keychain_account" >/dev/null 2>&1 ||
       fail "Could not delete the Keychain item. Remove $keychain_account ($local_id) in Keychain Access, then run make seed-local again."
   fi
-  # Web storage matters too: a pending delete left in it names row ids that
-  # mean something else in the new journal.
+  # Web storage matters too: every copy of the dev journal has the same journal
+  # id, so a waiting delete made in an earlier copy would run in the new one.
   printf '%s\n' "$existing" | while IFS= read -r path; do
     [ -z "$path" ] || remove_local_path "$path"
   done

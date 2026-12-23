@@ -235,6 +235,22 @@ Deleting a chat also ends its eve session, found by its `eve_session_id`. Sage d
 
 On launch, Sage deletes run folders in `.eve/.workflow-data` that no saved chat points to and that are more than an hour old. Since eve 1.0, the only folders are the ones earlier releases left. `src/eve_sidecar.zig` lists every kind of file it removes.
 
+## Waiting deletes
+
+An entry or a chat you delete waits 5 seconds for Undo. The page keeps each waiting delete in local storage under `sage-pending-deletes:v2`, so one that could not run before Sage quit runs after the next unlock. `frontend/src/lib/pending-deletes.ts` holds the list.
+
+The web view keeps local storage per app id, but `SAGE_DATA_DIR` can open any journal with the same app, and every journal numbers its entries and chats from 1. So each waiting delete is saved with the id of its journal:
+
+- Each journal has a random id, in `app_setting` under `journal.id`. Sage makes it the first time it opens the journal, and Delete all data keeps it. A journal file that is replaced or made again has another one.
+- `lock.status` sends the page `journalId`, a hash of that random id and the journal’s folder. A copy of a journal has the same random id, so the folder tells the two apart.
+- The page runs only the deletes whose id matches the open journal. The others stay in the list until their own journal opens again.
+
+Forgetting a waiting delete only brings its row back, so Sage forgets one when it can’t tell where it came from:
+
+- Versions up to 0.6.7 kept the list under `sage-pending-deletes:v1` with no journal id. Sage removes that list without running it.
+- If you move a journal to another folder, its waiting deletes no longer match.
+- If Sage can’t read or save the random id, `journalId` is empty. Undo still works, but no delete is saved for the next launch.
+
 ## Deleting data
 
 Settings > Data counts journal entries, conversations, index rows, and visible memories. Topics that are not hidden, lines that are not hidden, and notes count as memories, and so does each old fact or event that is not hidden and has not moved yet. Each action stays off until the counts load, and a count of zero turns that action off. Every action asks you to type `delete` in lowercase.

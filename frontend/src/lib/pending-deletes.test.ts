@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test, { afterEach } from "node:test";
+import test, { afterEach, beforeEach } from "node:test";
 
 import {
   type CommitResult,
@@ -10,12 +10,16 @@ import {
   hide,
   isHidden,
   onCommitted,
+  openJournal,
   restore,
   subscribe,
   undo,
 } from "./pending-deletes.ts";
 
-const storageKey = "sage-pending-deletes:v1";
+const storageKey = "sage-pending-deletes:v2";
+const oldStorageKey = "sage-pending-deletes:v1";
+const journal = "journal-a";
+const otherJournal = "journal-b";
 
 // Node has no localStorage. This stands in for it, and a test can read it.
 const fakeStorage = new Map<string, string>();
@@ -46,6 +50,33 @@ function stored(): unknown {
   const raw = fakeStorage.get(storageKey);
   return raw === undefined ? null : JSON.parse(raw);
 }
+
+// Open a journal the way a launch does: nothing is in memory, and the page
+// learns which journal is open before any provider restores.
+function relaunch(id: string) {
+  const saved = fakeStorage.get(storageKey);
+  discardAll();
+  fakeStorage.clear();
+  if (saved !== undefined) {
+    fakeStorage.set(storageKey, saved);
+  }
+  openJournal(id);
+}
+
+// Restore and run one kind, the way a provider does as it mounts.
+async function restoreAndRun(kind: "chat" | "entry"): Promise<number[]> {
+  const ran: number[] = [];
+  restore(kind, (id) => {
+    ran.push(id);
+    return Promise.resolve("done");
+  });
+  await commitAll(kind);
+  return ran;
+}
+
+beforeEach(() => {
+  openJournal(journal);
+});
 
 afterEach(() => {
   discardAll();
@@ -190,11 +221,11 @@ test("waiting deletes are saved, and undo or a finished delete clears them", asy
   const keep = hide("entry", 1, runner("done").run);
   hide("chat", 2, runner("done").run);
   assert.deepEqual(stored(), [
-    { id: 1, kind: "entry" },
-    { id: 2, kind: "chat" },
+    { id: 1, journal, kind: "entry" },
+    { id: 2, journal, kind: "chat" },
   ]);
   undo(keep);
-  assert.deepEqual(stored(), [{ id: 2, kind: "chat" }]);
+  assert.deepEqual(stored(), [{ id: 2, journal, kind: "chat" }]);
   await commitAll();
   assert.equal(stored(), null);
 });
@@ -202,11 +233,11 @@ test("waiting deletes are saved, and undo or a finished delete clears them", asy
 test("a delete that must retry stays saved", async () => {
   hide("entry", 7, runner("retry").run);
   await commitAll();
-  assert.deepEqual(stored(), [{ id: 7, kind: "entry" }]);
+  assert.deepEqual(stored(), [{ id: 7, journal, kind: "entry" }]);
 });
 
 test("restore hides rows saved by an earlier launch and runs their delete", async () => {
-  seedStorage([{ id: 5, kind: "entry" }]);
+  seedStorage([{ id: 5, journal, kind: "entry" }]);
   const ran: number[] = [];
   restore("entry", (id) => {
     ran.push(id);
@@ -221,13 +252,13 @@ test("restore hides rows saved by an earlier launch and runs their delete", asyn
 
 test("restoring one kind keeps the other kind's saved deletes", () => {
   seedStorage([
-    { id: 5, kind: "entry" },
-    { id: 8, kind: "chat" },
+    { id: 5, journal, kind: "entry" },
+    { id: 8, journal, kind: "chat" },
   ]);
   restore("entry", () => Promise.resolve("done"));
   assert.deepEqual(stored(), [
-    { id: 5, kind: "entry" },
-    { id: 8, kind: "chat" },
+    { id: 8, journal, kind: "chat" },
+    { id: 5, journal, kind: "entry" },
   ]);
   restore("chat", () => Promise.resolve("done"));
   assert.equal(isHidden("chat", 8), true);
@@ -247,4 +278,59 @@ test("discardAll also forgets saved deletes", () => {
   hide("entry", 1, runner("done").run);
   discardAll();
   assert.equal(stored(), null);
+});
+
+test("a delete left waiting in one journal never runs in another", async () => {
+  hide("chat", 1, runner("retry").run);
+  hide("entry", 1, runner("retry").run);
+  relaunch(otherJournal);
+  assert.deepEqual(await restoreAndRun("chat"), []);
+  assert.deepEqual(await restoreAndRun("entry"), []);
+  assert.equal(isHidden("chat", 1), false);
+  assert.equal(isHidden("entry", 1), false);
+});
+
+test("a delete still runs in its own journal after another was opened", async () => {
+  hide("chat", 1, runner("retry").run);
+  relaunch(otherJournal);
+  await restoreAndRun("chat");
+  // The other journal saves and finishes a delete of its own meanwhile.
+  hide("chat", 1, runner("done").run);
+  await commitAll();
+  relaunch(journal);
+  assert.deepEqual(await restoreAndRun("chat"), [1]);
+  assert.equal(stored(), null);
+});
+
+test("a data wipe forgets only the open journal's deletes", () => {
+  seedStorage([
+    { id: 1, journal, kind: "entry" },
+    { id: 1, journal: otherJournal, kind: "entry" },
+  ]);
+  discardAll();
+  assert.deepEqual(stored(), [{ id: 1, journal: otherJournal, kind: "entry" }]);
+});
+
+test("a saved delete that names no journal is forgotten", async () => {
+  fakeStorage.set(oldStorageKey, JSON.stringify([{ id: 1, kind: "chat" }]));
+  seedStorage([
+    { id: 2, kind: "chat" },
+    { id: 3, journal: "", kind: "chat" },
+  ]);
+  openJournal(journal);
+  assert.deepEqual(await restoreAndRun("chat"), []);
+  assert.equal(fakeStorage.has(oldStorageKey), false);
+  assert.equal(stored(), null);
+});
+
+test("with no journal id, a delete works but is not saved or restored", async () => {
+  seedStorage([{ id: 5, journal, kind: "chat" }]);
+  openJournal("");
+  assert.deepEqual(await restoreAndRun("chat"), []);
+  const { calls, run } = runner("done");
+  const key = hide("chat", 6, run);
+  assert.equal(isHidden("chat", 6), true);
+  assert.deepEqual(stored(), [{ id: 5, journal, kind: "chat" }]);
+  await commit(key);
+  assert.equal(calls.count, 1);
 });

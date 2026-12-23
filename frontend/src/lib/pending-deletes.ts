@@ -5,6 +5,10 @@
 //
 // Waiting deletes are also kept in local storage. If Sage quits while it is
 // locked, the delete cannot run, so the next launch runs it after the unlock.
+//
+// The web view keeps local storage per app id, not per journal, and every
+// journal numbers its rows from 1. So each saved delete names its journal, and
+// runs only while that journal is open.
 
 export type DeleteKind = "chat" | "entry";
 
@@ -25,10 +29,14 @@ interface Pending {
 
 interface Stored {
   id: number;
+  journal: string;
   kind: DeleteKind;
 }
 
-const storageKey = "sage-pending-deletes:v1";
+const storageKey = "sage-pending-deletes:v2";
+// The old list did not say which journal a delete was from, so none of it can
+// run safely. Forgetting a delete only brings its row back.
+const oldStorageKey = "sage-pending-deletes:v1";
 const none: ReadonlySet<number> = new Set();
 const pending = new Map<string, Pending>();
 const listeners = new Set<() => void>();
@@ -39,8 +47,10 @@ let snapshots: Record<DeleteKind, ReadonlySet<number>> = {
 };
 let counter = 0;
 let watchingPageHide = false;
-// Deletes found in storage that no provider has taken back yet. Writing the
-// current ones must not drop these.
+// The open journal's id. Until it is known, no delete is saved or restored.
+let journal: string | null = null;
+// Deletes found in storage that no provider has taken back yet, and those of
+// other journals. Writing the current ones must not drop these.
 let carried: Stored[] | null = null;
 
 function storage(): Storage | null {
@@ -55,11 +65,13 @@ function isStored(value: unknown): value is Stored {
   if (typeof value !== "object" || value === null) {
     return false;
   }
-  const { id, kind } = value as { id?: unknown; kind?: unknown };
+  const item = value as { id?: unknown; journal?: unknown; kind?: unknown };
   return (
-    (kind === "chat" || kind === "entry") &&
-    typeof id === "number" &&
-    Number.isInteger(id)
+    (item.kind === "chat" || item.kind === "entry") &&
+    typeof item.id === "number" &&
+    Number.isInteger(item.id) &&
+    typeof item.journal === "string" &&
+    item.journal.length > 0
   );
 }
 
@@ -82,10 +94,12 @@ function loadCarried(): Stored[] {
 }
 
 function writeStored() {
-  const items: Stored[] = [
-    ...[...pending.values()].map(({ id, kind }) => ({ id, kind })),
-    ...loadCarried(),
-  ];
+  const items = [...loadCarried()];
+  if (journal !== null) {
+    for (const { id, kind } of pending.values()) {
+      items.push({ id, journal, kind });
+    }
+  }
   try {
     const store = storage();
     if (items.length === 0) {
@@ -131,6 +145,19 @@ function watchPageHide() {
   window.addEventListener("pagehide", () => {
     commitAll().catch(() => undefined);
   });
+}
+
+/**
+ * Say which journal is open, with the id from `lock.status`. Call it before any
+ * provider restores its deletes. An empty id means Sage could not tell.
+ */
+export function openJournal(id: string): void {
+  journal = id.length > 0 ? id : null;
+  try {
+    storage()?.removeItem(oldStorageKey);
+  } catch {
+    // A blocked store has no old list to forget.
+  }
 }
 
 /** Hide a row and return the key that undoes or commits it. */
@@ -191,28 +218,31 @@ export async function commitAll(kind?: DeleteKind): Promise<void> {
 }
 
 /**
- * Forget every waiting delete without running it, including those saved from
- * an earlier launch. After a data wipe their ids could belong to new rows.
+ * Forget the open journal's waiting deletes without running them, including
+ * those saved from an earlier launch. After a data wipe their ids could belong
+ * to new rows.
  */
 export function discardAll(): void {
   pending.clear();
-  carried = [];
+  carried = loadCarried().filter((item) => item.journal !== journal);
   emit();
   carried = null;
 }
 
 /**
- * Take back the deletes of one kind that were waiting when Sage last ran, and
- * hide those rows again. The caller supplies the real delete, because that
- * lives in a provider. Run `commitAll` for the kind afterward.
+ * Take back the deletes of one kind that were waiting when Sage last ran on
+ * this journal, and hide those rows again. The caller supplies the real delete,
+ * because that lives in a provider. Run `commitAll` for the kind afterward.
  */
 export function restore(
   kind: DeleteKind,
   run: (id: number) => Promise<CommitResult>
 ): void {
   const stored = loadCarried();
-  const mine = stored.filter((item) => item.kind === kind);
-  carried = stored.filter((item) => item.kind !== kind);
+  const isMine = (item: Stored) =>
+    item.kind === kind && item.journal === journal;
+  const mine = stored.filter(isMine);
+  carried = stored.filter((item) => !isMine(item));
   for (const { id } of mine) {
     if (!isHidden(kind, id)) {
       hide(kind, id, () => run(id));

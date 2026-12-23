@@ -494,6 +494,10 @@ const App = struct {
     models: ollama.ModelPrefixes = .{},
     /// The models picked in Settings, from `app_setting`.
     model_settings: model_settings.Settings = .{},
+    /// Which journal is open, from `journal.Store.pageId`. The page reads it in
+    /// `lock.status`. Null when Sage could not read or save it, and the page then
+    /// saves no waiting deletes and runs none from an earlier launch.
+    journal_id: ?[journal.page_id_len]u8 = null,
     /// Copies of the vault flags, set at launch and whenever a handler
     /// persists a change. Any pending flag means the journal is still securing.
     rewrite_pending: bool = false,
@@ -1136,6 +1140,14 @@ fn currentModels(self: *const App) ollama.ModelPrefixes {
 fn loadModelSettings(self: *App) !void {
     self.model_settings = try model_settings.Settings.load(self.store.allocator, &self.store.db);
     syncEmbedCutoffs(self);
+}
+
+/// A failure here must not keep the journal shut, so it only leaves the id out.
+fn loadJournalId(self: *App) void {
+    self.journal_id = self.store.pageId(self.data_dir) catch |err| blk: {
+        std.log.err("reading the journal id failed: {s}", .{@errorName(err)});
+        break :blk null;
+    };
 }
 
 fn syncEmbedCutoffs(self: *App) void {
@@ -1895,6 +1907,7 @@ fn handleLockStatus(context: *anyopaque, invocation: native_sdk.bridge.Invocatio
         .recovery_key_set = self.vault.enabled and self.vault.hasRecoverySlot(),
         .recovery_key_rotate = self.vault.enabled and self.vault.recovery_rotate,
         .file_vault = fileVaultState(self),
+        .journal_id = if (self.journal_id) |*id| id else "",
     };
     return self.lock.status(touchid.availability(), self.vault.enabled, securing, scrubbing, extra, output);
 }
@@ -4171,6 +4184,7 @@ pub fn main(init: std.process.Init) !void {
     app.lock = try lock_mod.Lock.init(std.heap.page_allocator, init.io, &app.store.db);
     app.onboarding = try onboarding_mod.Onboarding.init(std.heap.page_allocator, init.io, &app.store.db);
     try loadModelSettings(&app);
+    loadJournalId(&app);
     try app.store.setSecureDelete(true);
     syncPendingFlags(&app);
     dropUnusedTouchIdCopy(&app);
@@ -4394,6 +4408,7 @@ const EmbedTestRig = struct {
         self.app.lock = try lock_mod.Lock.init(std.testing.allocator, std.testing.io, &self.app.store.db);
         self.app.onboarding = try onboarding_mod.Onboarding.init(std.testing.allocator, std.testing.io, &self.app.store.db);
         try loadModelSettings(&self.app);
+        loadJournalId(&self.app);
         self.app.services = .{ .context = probe, .wake_fn = WakeProbe.wake };
         self.app.pull_abort = .{ .io = std.testing.io };
         syncPendingFlags(&self.app);
@@ -4415,6 +4430,7 @@ const EmbedTestRig = struct {
         self.app.onboarding.deinit();
         self.app.onboarding = try onboarding_mod.Onboarding.init(std.testing.allocator, std.testing.io, &self.app.store.db);
         try loadModelSettings(&self.app);
+        loadJournalId(&self.app);
         syncPendingFlags(&self.app);
         dropUnusedTouchIdCopy(&self.app);
     }
@@ -4874,6 +4890,32 @@ test "dream.status counts pending Dream work" {
     // Fixture entries have never been dreamed, so Dream has work to do.
     try std.testing.expect(std.mem.indexOf(u8, json, "\"pending\":0") == null);
     try std.testing.expect(std.mem.indexOf(u8, json, "\"pending\":") != null);
+}
+
+// The page asks before it restores the deletes an earlier launch left waiting,
+// and it runs only those made in this journal.
+test "lock.status names the open journal, locked or not" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    const status = native_sdk.bridge.Invocation{
+        .request = .{ .id = "t-status", .command = "lock.status", .payload = "{}" },
+        .source = .{},
+    };
+    var output: [8192]u8 = undefined;
+    const id = rig.app.journal_id orelse return error.TestUnexpectedResult;
+    const expected = "\"journalId\":\"" ++ id ++ "\"";
+    try std.testing.expect(std.mem.indexOf(u8, try handleLockStatus(@ptrCast(&rig.app), status, &output), expected) != null);
+
+    // The next launch of the same journal answers the same id, and it does so
+    // before the unlock.
+    _ = try rig.app.lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
+    try rig.relaunch();
+    try std.testing.expect(!rig.app.lock.unlocked);
+    try std.testing.expect(std.mem.indexOf(u8, try handleLockStatus(@ptrCast(&rig.app), status, &output), expected) != null);
+
+    rig.app.journal_id = null;
+    try std.testing.expect(std.mem.indexOf(u8, try handleLockStatus(@ptrCast(&rig.app), status, &output), "\"journalId\":\"\"") != null);
 }
 
 test "features.get reports build mode and memory bridge reads are gated" {

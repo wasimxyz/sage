@@ -31,6 +31,8 @@ pub const StatusExtra = struct {
     recovery_key_set: bool = false,
     recovery_key_rotate: bool = false,
     file_vault: FileVault = .unknown,
+    /// Which journal is open, from `journal.Store.pageId`.
+    journal_id: []const u8 = "",
 };
 
 /// What it takes to prove the owner is here before a change that weakens
@@ -143,6 +145,9 @@ pub const Lock = struct {
         try writer.writeAll(boolStr(self.recovered));
         try writer.writeAll(",\"fileVault\":\"");
         try writer.writeAll(extra.file_vault.name());
+        try writer.writeAll("\",\"journalId\":\"");
+        // Hex, so it needs no escaping.
+        try writer.writeAll(extra.journal_id);
         try writer.writeAll("\"");
         try writer.writeAll(",\"passwordSet\":");
         try writer.writeAll(boolStr(self.password_set));
@@ -695,7 +700,7 @@ test "lock starts unlocked and disabled with no rows" {
 
     var output: [512]u8 = undefined;
     const json = try lock.status(.{ .prompt = false, .biometrics = false }, false, false, false, .{}, &output);
-    try std.testing.expectEqualStrings("{\"enabled\":false,\"encrypted\":false,\"recoveryKeySet\":false,\"recoveryKeyRotate\":false,\"recoveredSession\":false,\"fileVault\":\"unknown\",\"passwordSet\":false,\"touchIdEnabled\":false,\"touchIdAvailable\":false,\"touchIdBiometrics\":false,\"touchIdHardware\":false,\"unlocked\":true,\"securing\":false,\"scrubbing\":false,\"idleTimeoutMs\":300000,\"waitRemainingMs\":0}", json);
+    try std.testing.expectEqualStrings("{\"enabled\":false,\"encrypted\":false,\"recoveryKeySet\":false,\"recoveryKeyRotate\":false,\"recoveredSession\":false,\"fileVault\":\"unknown\",\"journalId\":\"\",\"passwordSet\":false,\"touchIdEnabled\":false,\"touchIdAvailable\":false,\"touchIdBiometrics\":false,\"touchIdHardware\":false,\"unlocked\":true,\"securing\":false,\"scrubbing\":false,\"idleTimeoutMs\":300000,\"waitRemainingMs\":0}", json);
 }
 
 test "lockSession only changes an enabled unlocked session" {

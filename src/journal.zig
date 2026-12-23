@@ -143,6 +143,12 @@ const notes_move_done = "done";
 /// most 64 statements.
 const notes_per_move_exec: usize = 60;
 
+/// The `app_setting` key that holds the journal's random id. Sage writes it once,
+/// so a journal file that is replaced or made again has another one.
+const journal_id_key = "journal.id";
+/// The hex characters in the id `Store.pageId` returns.
+pub const page_id_len = 32;
+
 /// What `Store.moveMemoriesIntoNotes` did: the notes it wrote, the lines it added
 /// to them, and the old rows it deleted.
 pub const NotesMove = struct {
@@ -7153,6 +7159,32 @@ pub const Store = struct {
         }
     }
 
+    /// The id the page saves with a waiting delete, so the delete runs only in the
+    /// journal it was made in. The web view keeps those deletes per app id, and
+    /// every journal numbers its rows from 1, so a row id alone can name a row in
+    /// another journal.
+    ///
+    /// It is a hash of the journal's random id and the folder it is in. A copy of a
+    /// journal has the same random id, so the folder tells the two apart. The first
+    /// call on a journal makes the random id.
+    pub fn pageId(self: *Store, data_dir: []const u8) ![page_id_len]u8 {
+        if (self.db.exec(&.{.{
+            .sql = "INSERT INTO app_setting (key, value) VALUES (?1, lower(hex(randomblob(16)))) ON CONFLICT(key) DO NOTHING;",
+            .params = &.{.{ .text = journal_id_key }},
+        }}) != .ok) return error.SqliteWriteFailed;
+        var row = try self.queryGrid("SELECT value FROM app_setting WHERE key = ?1;", &.{.{ .text = journal_id_key }});
+        defer row.deinit();
+        if (row.len() == 0) return error.SqliteQueryFailed;
+
+        var digest: [std.crypto.hash.sha2.Sha256.digest_length]u8 = undefined;
+        var hash = std.crypto.hash.sha2.Sha256.init(.{});
+        hash.update(row.text(0, "value"));
+        hash.update("\x00");
+        hash.update(data_dir);
+        hash.final(&digest);
+        return std.fmt.bytesToHex(digest[0 .. page_id_len / 2], .lower);
+    }
+
     /// Zero the bytes of deleted or overwritten rows from now on. The setting
     /// is per-connection, so main re-applies it on every launch.
     pub fn setSecureDelete(self: *Store, on: bool) !void {
@@ -11231,6 +11263,24 @@ test "setRowsEncrypted rewrites entry summaries" {
     const decrypted = try rig.rawSummary(1);
     defer std.testing.allocator.free(decrypted);
     try std.testing.expectEqualStrings("A walk in the fog.", decrypted);
+}
+
+test "pageId names one journal in one folder" {
+    var store = try testStore();
+    defer store.deinit();
+    const id = try store.pageId("/tmp/sage-a");
+    // The same journal keeps its id, and a data wipe does not change it.
+    try std.testing.expectEqualStrings(&id, &(try store.pageId("/tmp/sage-a")));
+    var output: [256]u8 = undefined;
+    _ = try store.deleteAllData(&output);
+    try std.testing.expectEqualStrings(&id, &(try store.pageId("/tmp/sage-a")));
+    // A copy has the same rows, so only its folder tells it apart.
+    try std.testing.expect(!std.mem.eql(u8, &id, &(try store.pageId("/tmp/sage-b"))));
+
+    // A journal made again in the same folder is another journal.
+    var fresh = try testStore();
+    defer fresh.deinit();
+    try std.testing.expect(!std.mem.eql(u8, &id, &(try fresh.pageId("/tmp/sage-a"))));
 }
 
 test "setSecureDelete turns on for the write connection" {
