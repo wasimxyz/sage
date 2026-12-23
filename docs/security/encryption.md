@@ -122,7 +122,7 @@ After a right key, Sage:
 
 If you quit before you save a new key, Sage asks again on the next unlock.
 
-For the rest of that session, four changes need no proof, because you may have forgotten your password: setting a password, removing the password, making a new recovery key, and removing encryption. Turning Touch ID off and turning the lock off still need the password or a fresh prompt. Locking the session or turning the lock off ends this session-only exception.
+For the rest of that session, five changes need no proof, because you may have forgotten your password: setting a password, removing the password, turning Touch ID on, making a new recovery key, and removing encryption. Turning Touch ID off and turning the lock off still need the password or a fresh prompt. Locking the session or turning the lock off ends this session-only exception.
 
 ## Changing your password
 
