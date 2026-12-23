@@ -17,6 +17,8 @@ How the agent gets the token depends on how it started:
 - **Packaged app**: Sage starts the agent and writes the token into a pipe the agent reads once at start, with the world key when encryption is on. On each connection, the server asks macOS for the caller’s process id and closes the connection unless it is the agent Sage started.
 - **`make dev` and `make eval`**: the agent starts on its own, so Sage writes `{ "socket", "token" }` to `agent-server.json` with mode `0600`. The file is in `~/Library/Application Support/com.wasimxyz.sage-dev/` for dev builds, and in the throwaway `SAGE_DATA_DIR` for evals.
 
+The build decides which way applies, not the environment alone. A Sage in an app bundle, and every release build, checks the caller and writes no file, whatever variables it starts with. [The launch environment](../architecture.md#the-launch-environment) has the rule.
+
 `agent-server.json` is how Sage and a separately started agent find each other, and a packaged app never writes it. Any process running as you can read it and call the server, but other user accounts cannot. Sage deletes the file on quit, and a missing file tells the agent tools that Sage is not running.
 
 With memory on, `make eval` puts its recall proxy between the agent and Sage, as [What memory added](../evals/runs.md#what-memory-added) explains. The proxy listens on a socket of its own and writes a copy, `agent-server.recall.json`, that names that socket and keeps the token. Both have mode `0600`, and the proxy deletes both when it stops.

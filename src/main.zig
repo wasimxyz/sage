@@ -26,12 +26,14 @@ const dictation_mod = @import("dictation.zig");
 const display_awake = @import("display_awake.zig");
 const speech_apple = @import("speech_apple.zig");
 const memory_feature = @import("memory_feature.zig");
+const launch = @import("launch.zig");
 
 pub const panic = std.debug.FullPanic(native_sdk.debug.capturePanic);
 
 // Keep command names, the packaged origins, and external-link prefixes in
 // sync with app.json (`bridge.commands` and `security.navigation`).
-// `make dev` sets NATIVE_SDK_MODE=dev and adds the Vite origin then.
+// `make dev` sets NATIVE_SDK_MODE=dev, and a development build adds the Vite
+// origin then. A build Sage ships never does (`src/launch.zig`).
 // `zero://inline` is the automation server's origin for bridge round-trips;
 // only builds compiled with -Dautomation=true carry it, so smoke tests can
 // drive the bridge without widening the packaged app's policy.
@@ -150,6 +152,30 @@ fn commandPolicy(dev_mode: bool, out: []native_sdk.BridgeCommandPolicy) []const 
         slot.* = .{ .name = name, .origins = origins };
     }
     return out;
+}
+
+/// Whether this build follows NATIVE_SDK_MODE and the rest of what
+/// `src/launch.zig` lists.
+const development_build = launch.isDevelopmentBuild(builtin.mode, build_options.automation);
+
+/// The page the window loads. Only dev mode takes the address from
+/// NATIVE_SDK_FRONTEND_URL, which `native dev` sets to the Vite server.
+fn frontendSource(dev_mode: bool, env_map: *std.process.Environ.Map) native_sdk.WebViewSource {
+    const config: native_sdk.frontend.Config = .{ .dist = "frontend/dist", .entry = "index.html" };
+    if (dev_mode) return native_sdk.frontend.sourceFromEnv(env_map, config);
+    return native_sdk.frontend.productionSource(config);
+}
+
+test "only dev mode takes the page address from the environment" {
+    var env = std.process.Environ.Map.init(std.testing.allocator);
+    defer env.deinit();
+    try env.put("NATIVE_SDK_FRONTEND_URL", vite_origin ++ "/");
+    const dev = frontendSource(true, &env);
+    try std.testing.expectEqual(.url, dev.kind);
+    try std.testing.expectEqualStrings(vite_origin ++ "/", dev.bytes);
+    const shipped = frontendSource(false, &env);
+    try std.testing.expectEqual(.assets, shipped.kind);
+    try std.testing.expectEqualStrings(app_origin, shipped.asset_options.?.origin);
 }
 
 fn originListed(origins: []const []const u8, origin: []const u8) bool {
@@ -401,6 +427,9 @@ test "Home's bridge commands are gone" {
 
 const App = struct {
     env_map: *std.process.Environ.Map,
+    /// What the launch environment turned on. Always the default in a build
+    /// Sage ships.
+    launch_mode: launch.Mode = .{},
     io: std.Io,
     app_id: [:0]const u8,
     /// Set for a journal in `SAGE_DATA_DIR`; see `dataDirKeychainService`.
@@ -492,10 +521,7 @@ const App = struct {
 
     fn source(context: *anyopaque) anyerror!native_sdk.WebViewSource {
         const self: *@This() = @ptrCast(@alignCast(context));
-        return native_sdk.frontend.sourceFromEnv(self.env_map, .{
-            .dist = "frontend/dist",
-            .entry = "index.html",
-        });
+        return frontendSource(self.launch_mode.dev, self.env_map);
     }
 
     fn start(context: *anyopaque, runtime: *native_sdk.Runtime) anyerror!void {
@@ -518,17 +544,10 @@ const App = struct {
         });
         speech_apple.configure(self.io, self.env_map.get(speech_apple.dev_library_env));
         self.dictation.setBackend(speech_apple.backend());
-        const packaged = if (self.env_map.get("NATIVE_SDK_MODE")) |mode|
-            !std.mem.eql(u8, mode, "dev")
-        else
-            true;
+        const packaged = !self.launch_mode.dev;
         // The local AI server starts now, even while locked, so it is ready at
         // unlock. It stops on quit, not on lock.
         self.ollama_server.start(std.heap.page_allocator, self.io, self.data_dir, self.env_map, self.ollama_bundled);
-        const has_data_dir_override = if (self.env_map.get("SAGE_DATA_DIR")) |override|
-            override.len > 0
-        else
-            false;
         const launch_chat = packagedChatStartsAtLaunch(packaged, self.lock.unlocked, isSecuring(self));
         var memory_mode_ready = false;
         if (self.lock.unlocked and !isSecuring(self)) {
@@ -546,8 +565,8 @@ const App = struct {
             self.agent_queue,
             .{ .context = self, .wake_fn = wakeAgentQueue },
             .{
-                .write_discovery = !packaged or has_data_dir_override,
-                .peer_check = packaged and !has_data_dir_override,
+                .write_discovery = self.launch_mode.separate_agent,
+                .peer_check = !self.launch_mode.separate_agent,
                 .memory_enabled = build_options.memory_enabled,
                 .available = memory_mode_ready,
             },
@@ -1696,12 +1715,10 @@ fn syncMemoryFeatureMode(self: *App) !void {
 }
 
 fn wipeMemoryWorkflowData(self: *App) !void {
-    if (self.env_map.get("NATIVE_SDK_MODE")) |mode| {
-        if (std.mem.eql(u8, mode, "dev")) {
-            const workflow_dir = self.env_map.get("SAGE_DEV_EVE_WORKFLOW_DIR") orelse
-                return error.DevWorkflowDirectoryUnavailable;
-            return eve_sidecar.wipeWorkflowDirectoryStrict(self.io, workflow_dir);
-        }
+    if (self.launch_mode.dev) {
+        const workflow_dir = self.env_map.get("SAGE_DEV_EVE_WORKFLOW_DIR") orelse
+            return error.DevWorkflowDirectoryUnavailable;
+        return eve_sidecar.wipeWorkflowDirectoryStrict(self.io, workflow_dir);
     }
     try eve_sidecar.wipeWorkflowDataStrict(self.io, self.data_dir);
 }
@@ -4048,15 +4065,13 @@ test "displayName says Sage Local only for Sage Local" {
 }
 
 pub fn main(init: std.process.Init) !void {
-    const dev_mode = if (init.environ_map.get("NATIVE_SDK_MODE")) |mode|
-        std.mem.eql(u8, mode, "dev")
-    else
-        false;
     // Set before any thread starts. The mode follows where the executable sits,
     // as it does for Chat and Node: a bundled app runs its own Ollama on 11435
     // (11437 in Sage Local), and every other launch uses `SAGE_OLLAMA_PATH`
     // on 11436.
     const ollama_bundled = ollama_server.runsFromBundle(init.io);
+    const launch_mode = try launch.mode(development_build, ollama_bundled, init.environ_map);
+    const dev_mode = launch_mode.dev;
     ollama.port = ollama.portForMode(ollama_bundled, build_options.local);
     // An eval run with a cloud model points Sage at the runner's stand-in.
     // Only a build compiled with -Dautomation=true reads
@@ -4110,6 +4125,7 @@ pub fn main(init: std.process.Init) !void {
 
     var app = App{
         .env_map = init.environ_map,
+        .launch_mode = launch_mode,
         .io = init.io,
         .app_id = app_id,
         .keychain_service = keychain_service,
@@ -4202,6 +4218,7 @@ pub fn main(init: std.process.Init) !void {
 test {
     _ = journal;
     _ = keychain;
+    _ = launch;
     _ = lock_mod;
     _ = onboarding_mod;
     _ = model_settings;

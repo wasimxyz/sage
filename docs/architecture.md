@@ -23,6 +23,17 @@ Three builds can run side by side, because each has its own app id, data folder,
 
 `make eval` and `make seed-dev` run like the dev build, on Ollama port 11436. A sweep that names a [cloud model](evals/running.md#cloud-models) points Sage at the runner’s stand-in on another port instead, through `SAGE_EVAL_OLLAMA_PORT`, which only an automation build reads. Sage never uses port 11434, where an Ollama you run yourself listens.
 
+### The launch environment
+
+`make dev` and `make eval` start Sage with variables that change what it trusts. `src/launch.zig` decides which builds follow them:
+
+- **`NATIVE_SDK_MODE=dev`**: Sage uses the dev app id, loads the page `NATIVE_SDK_FRONTEND_URL` names, and lets the Vite origin call the bridge. It starts no Chat agent.
+- **`SAGE_DATA_DIR`**: any build opens the journal in that folder. A development build also expects a Chat agent it did not start, as [Local agent server](security/agent-server.md#the-token) explains.
+
+A development build is a Debug or automation build that runs outside an app bundle. An app bundle ignores `NATIVE_SDK_MODE` and `NATIVE_SDK_FRONTEND_URL`, and always checks who calls the agent server.
+
+A release build outside a bundle, such as the one `make build` makes, stops at launch when `NATIVE_SDK_MODE` is `dev`. It would otherwise open your real journal.
+
 ## The bridge
 
 The frontend reaches the Zig core through bridge commands. The frontend calls `window.zero.invoke(command, payload)`, and `src/main.zig` passes each call to its handler. Every command is declared twice: `app.json` lists the command and the origins that may call it, and `src/main.zig` registers the handler.
