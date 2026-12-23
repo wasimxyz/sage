@@ -1,8 +1,10 @@
 import { extractReasoningMiddleware, wrapLanguageModel } from "ai";
 import { defineAgent, defineDynamic } from "eve";
 import { createOllama } from "ollama-ai-provider-v2";
+import { createLocalAiFetch } from "./lib/local-ai";
 import { assertLocalModel, localOllamaBaseURL } from "./lib/local-models";
 import { dropReplyDrafts } from "./lib/reply-drafts";
+import { packagedChat, sageOllamaPid } from "./lib/sage";
 
 const fallbackModel = process.env.OLLAMA_MODEL ?? "qwen3.5:9b";
 const contextWindow = Number(process.env.OLLAMA_CONTEXT_WINDOW ?? "32768");
@@ -15,7 +17,13 @@ const extractThinkTags = extractReasoningMiddleware({ tagName: "think" });
 // Chat only talks to Ollama on this Mac. A non-loopback URL stops the agent.
 const baseURL = localOllamaBaseURL(process.env.OLLAMA_BASE_URL);
 
-const ollama = createOllama({ baseURL });
+// Packaged Chat sends prompts only to the Ollama that Sage started. `eve dev`
+// may use another one, so it keeps the built-in fetch.
+const localAiFetch = packagedChat()
+  ? createLocalAiFetch(sageOllamaPid)
+  : undefined;
+
+const ollama = createOllama({ baseURL, fetch: localAiFetch });
 
 interface SessionAuthCtx {
   session: {
@@ -84,7 +92,7 @@ export default defineAgent({
     const modelId = modelIdFromContext(ctx);
     // The header is the untrusted side: refuse a cloud or unpulled model
     // before any prompt leaves the agent.
-    await assertLocalModel(baseURL, modelId);
+    await assertLocalModel(baseURL, modelId, localAiFetch);
     return {
       model: ollamaChatModel(modelId),
       modelContextWindowTokens: tokens,

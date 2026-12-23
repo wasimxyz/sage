@@ -8,6 +8,8 @@ Sage skips models Ollama marks as cloud-hosted, and the Chat agent refuses one e
 
 Any program on this Mac can reach it, and the server does not check the lock. [The app lock](lock.md#local-ai-and-the-lock) covers the details.
 
+Sage and packaged Chat send text only to the Ollama server that Sage started. If another program holds the port, they send it nothing, and Sage says local AI is not running. [Checking who holds the port](../architecture.md#checking-who-holds-the-port) explains how.
+
 Two protections guard `app.db`:
 
 - **The lock**: when it is on, Sage asks for your password or Touch ID at launch and after sleep or idle time. See [The app lock](lock.md).
@@ -52,7 +54,7 @@ Only Debug builds, such as `make dev`, are inspectable, so you can debug the fro
 - `src/touchid.zig`: the Touch ID prompt, through Apple’s LocalAuthentication framework
 - `src/vault.zig`: the data key, its password and recovery key slots, and field encryption
 - `src/keychain.zig`: the Keychain copy of the data key for Touch ID
-- `src/ollama_server.zig`: starts, restarts, and stops the bundled Ollama server, and sets its environment
+- `src/ollama_server.zig`: starts, restarts, and stops the bundled Ollama server, sets its environment, and checks that it holds the port
 - `src/dictation.zig`: the dictation sessions, the audio ring that is zeroed after use, and the window events that carry text
 - `src/microphone.zig`: the microphone permission, through `AVCaptureDevice`
 - `src/speech_apple.zig` and `src/speech/SageSpeech.swift`: load and run Apple’s on-device speech engine
@@ -60,6 +62,7 @@ Only Debug builds, such as `make dev`, are inspectable, so you can debug the fro
 - `src/agent_server.zig`: the Unix socket server that lets the Chat agent search and read the journal
 - `src/eve_sidecar.zig`: starts the packaged Chat agent and, with encryption on, gives it a separate key for its session files
 - `agent/agent/lib/workflow-guard.ts`: puts the agent-server token on eve’s `/.well-known/workflow/` routes
+- `agent/agent/lib/local-ai.ts`: keeps packaged Chat’s prompts to the Ollama server that Sage started
 - `agent/agent/lib/bearer.ts`: the constant-time token compare and the `fetch` wrapper that adds the token
 - `src/main.zig`: the bridge commands that tie the parts together
 - `security-tests/`: tests for the token, origin, packaging, and microphone rules

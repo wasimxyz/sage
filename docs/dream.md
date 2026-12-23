@@ -233,7 +233,7 @@ The eval suite sets the variable for you. A sweep lists folders from `agent/eval
 
 ## A cloud summary model in eval builds
 
-An eval sweep can name a cloud model, such as `claude-haiku-5-5`, as the summary model, as [Cloud models](evals/running.md#cloud-models) explains. The runner then sets `SAGE_EVAL_OLLAMA_PORT` to the port of its stand-in, which answers like Ollama. Sage finds the port taken, starts no Ollama of its own, and sends every call there.
+An eval sweep can name a cloud model, such as `claude-haiku-5-5`, as the summary model, as [Cloud models](evals/running.md#cloud-models) explains. The runner then sets `SAGE_EVAL_OLLAMA_PORT` to the port of its stand-in, which answers like Ollama. Sage finds the port taken, starts no Ollama of its own, and sends every call there. Without the variable, Sage sends nothing to a server it did not start.
 
 Only a build compiled with `-Dautomation=true` reads the variable, and the same flag gates it as `SAGE_EVAL_DREAM_PROMPTS`. Sage ignores a value that is not a port number, or that names port 11434, 11435, or 11437.
 

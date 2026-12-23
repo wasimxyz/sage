@@ -13,6 +13,7 @@ The eve 1.5 app behind Chat. Read `docs/agent/README.md`, then `docs/agent/eve-a
 - A tool's name is its file name in `agent/agent/tools/`. A rename also changes `agent/evals/lib/tool-names.ts`, `frontend/src/lib/chat/tool-part.ts`, the tool cards in `frontend/src/components/chat/`, `agent/agent/instructions.md`, and the docs.
 - eve runs each `defineDynamic` before every model call. Keep its work in `ctx.memo`.
 - `OLLAMA_BASE_URL` must be a loopback address with the `/api` prefix. The dev default is `http://127.0.0.1:11436/api`, read from `agent/.env.local`. Packaged Chat ignores `.env.local` and gets its address from `src/eve_sidecar.zig`.
+- Every call to Ollama in `agent/agent/` uses `localAiFetch`, so packaged Chat sends nothing to a program that took Ollama’s port.
 - Every route needs the agent token except `/eve/v1/health`, and that includes `/.well-known/workflow/`.
 - `scripts/copy-agent-into-app.sh` greps `agent/agent/channels/eve.ts` for `origin: "zero://app"` and `allowHeaders: "*"`. Keep both literals, or `make package` and `make package-local` refuse the build.
 - Every session's title stays "Sage chat". Never put journal or chat text in an eve field that survives retention.

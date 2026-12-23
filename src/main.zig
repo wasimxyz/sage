@@ -4063,6 +4063,7 @@ pub fn main(init: std.process.Init) !void {
     // SAGE_EVAL_OLLAMA_PORT, as with SAGE_EVAL_DREAM_PROMPTS below.
     if (ollama.evalPort(build_options.automation, init.environ_map)) |eval_port| {
         ollama.port = eval_port;
+        ollama.listener = .eval_runner;
     }
     // Also set before any thread starts. Only a build compiled with
     // -Dautomation=true reads SAGE_EVAL_DREAM_PROMPTS, the same flag that adds
@@ -4127,6 +4128,8 @@ pub fn main(init: std.process.Init) !void {
         .pull_abort = .{ .io = init.io },
         .update_check_pending = runner.checksForUpdatesAtLaunch(),
     };
+    // Local AI calls go only to the Ollama this app starts.
+    if (ollama.listener == .none) ollama.listener = .{ .child = &app.ollama_server };
     // The vault and the lock read their rows from the same database; both
     // borrow the store's connection, so the app must not move after this
     // point.

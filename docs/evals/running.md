@@ -180,7 +180,7 @@ How a run reaches it:
 1. The runner sees a cloud model and starts a stand-in inside its own process, on a free port on 127.0.0.1.
 2. The stand-in answers like Ollama. It sends a call for a cloud model where `cloud` says, and passes every other call to the pinned Ollama on 11436.
 3. The runner starts Sage with `SAGE_EVAL_OLLAMA_PORT` set to the stand-in’s port, and Chat with the stand-in’s address in `OLLAMA_BASE_URL`.
-4. Sage finds the port taken, so it starts no Ollama of its own. Only a build made with `-Dautomation=true` reads the variable, and the runner drops it from your shell.
+4. Sage finds the port taken, so it starts no Ollama of its own. The variable also tells Sage to send its calls to a server it did not start. Only a build made with `-Dautomation=true` reads the variable, and the runner drops it from your shell.
 
 On the Claude plan:
 

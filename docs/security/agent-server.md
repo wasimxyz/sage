@@ -27,6 +27,7 @@ In a build with memory off, the memory routes return `404`, including `GET /memo
 
 - `GET /health`: confirms the server is up. It still needs the token.
 - `GET /features`: reports whether this build has memory on
+- `GET /local-ai`: the process id of the Ollama that Sage started, as `{ "pid" }`, or null while it does not hold its port. Packaged Chat asks for it around each connection to Ollama, as [Checking who holds the port](../architecture.md#checking-who-holds-the-port) explains.
 - `POST /journal/search`: searches entries by meaning and by words. The body is `{ "query", "limit" }`, and an optional `embedding` array skips Ollama and ranks with that vector, which must be made as a search query, with the model’s query prefix. A `query` that isn’t text, or is too long, is a 400.
   - Three rankings feed one list: the summary vectors, the best chunk vector of each entry, and BM25 over each entry’s title and body. Reciprocal Rank Fusion merges them, and the results come in that order. [The eve app](../agent/eve-app.md#how-a-search-ranks) explains the words.
   - An entry is kept when its summary or a chunk reaches its own cutoff, or when it is among the top 25 by BM25, which needs a word of the query that is not a stop word. A result’s `score` is its best cosine, or 0 when only words found it. Its `snippet` is the summary or the chunk that scored best, or the text around the first match for an entry only words found.

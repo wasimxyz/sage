@@ -249,6 +249,21 @@ export async function sageChatReady(): Promise<boolean> {
   }
 }
 
+/** The process id of Sage's own Ollama while it holds the port, or null. */
+export async function sageOllamaPid(): Promise<number | null> {
+  const response = await sageFetch("/local-ai", {
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!response.ok) {
+    return null;
+  }
+  const answer = (await response.json()) as { pid?: unknown } | null;
+  const pid = answer?.pid;
+  return typeof pid === "number" && Number.isInteger(pid) && pid > 0
+    ? pid
+    : null;
+}
+
 export async function readSageJson(
   response: Response,
   notFound = "No journal entry has that id."

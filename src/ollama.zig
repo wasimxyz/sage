@@ -13,6 +13,51 @@ pub const local_port: u16 = 11437;
 /// The port every call uses. `main` sets it once, before any thread starts.
 pub var port: u16 = packaged_port;
 
+/// Who Sage lets answer on `port`. Entries, chats, and searches go there, so an
+/// answer to `/api/tags` is not enough: another program can hold the port.
+pub const Listener = union(enum) {
+    /// Nobody, so every call fails as if local AI were not running.
+    none,
+    /// Only the Ollama this Sage started, while it holds the port.
+    child: *ollama_server.Server,
+    /// Whatever answers. An eval run with a cloud model listens there itself.
+    eval_runner,
+};
+/// `main` sets it with `port`, before any thread starts.
+pub var listener: Listener = .none;
+
+/// Connect to local AI. Every call goes through here. It fails unless the
+/// program on the other end is the one `listener` allows.
+///
+/// The child is checked on both sides of the connect. When one child holds the
+/// port before and after, nothing else could have taken the connection between.
+fn connectLocal(io: std.Io) error{OllamaNotRunning}!std.Io.net.Stream {
+    const expected: ?i32 = switch (listener) {
+        .none => return error.OllamaNotRunning,
+        .child => |server| server.listenerPid(io) orelse return error.OllamaNotRunning,
+        .eval_runner => null,
+    };
+    const address = std.Io.net.IpAddress.resolve(io, host, port) catch return error.OllamaNotRunning;
+    const stream = std.Io.net.IpAddress.connect(&address, io, .{ .mode = .stream, .protocol = .tcp }) catch
+        return error.OllamaNotRunning;
+    if (expected) |pid| {
+        if (listener.child.listenerPid(io) != pid) {
+            stream.close(io);
+            return error.OllamaNotRunning;
+        }
+    }
+    return stream;
+}
+
+/// The process id of Sage's own Ollama while it holds the port, or null. Chat
+/// connects by itself, so it asks for this around each connection.
+pub fn ownServerPid(io: std.Io) ?i32 {
+    return switch (listener) {
+        .child => |server| server.listenerPid(io),
+        .none, .eval_runner => null,
+    };
+}
+
 /// `bundled` is true when the executable sits inside an app bundle that has
 /// its own Ollama (see `ollama_server.runsFromBundle`). `local` is true in a
 /// Sage Local build, which only changes the port of a bundled app.
@@ -1008,8 +1053,7 @@ pub fn showModel(io: std.Io, allocator: std.mem.Allocator, name: []const u8, abo
     var request_body = std.ArrayList(u8).empty;
     try appendModelObject(&request_body, a, name, "}");
 
-    const address = std.Io.net.IpAddress.resolve(io, host, port) catch return error.OllamaNotRunning;
-    const stream = std.Io.net.IpAddress.connect(&address, io, .{ .mode = .stream, .protocol = .tcp }) catch return error.OllamaNotRunning;
+    const stream = try connectLocal(io);
     defer stream.close(io);
     if (abort) |handle| handle.arm(stream);
     defer if (abort) |handle| handle.disarm();
@@ -1266,8 +1310,7 @@ fn httpExchange(
     body: []const u8,
     abort: *Abort,
 ) ![]u8 {
-    const address = try std.Io.net.IpAddress.resolve(io, host, port);
-    const stream = try std.Io.net.IpAddress.connect(&address, io, .{ .mode = .stream, .protocol = .tcp });
+    const stream = try connectLocal(io);
     defer stream.close(io);
     abort.arm(stream);
     defer abort.disarm();
@@ -1296,7 +1339,7 @@ fn httpExchange(
     return response.items;
 }
 
-/// True when Ollama answers `/api/tags`.
+/// True when Sage's own Ollama answers `/api/tags`.
 fn isRunning(io: std.Io, allocator: std.mem.Allocator) bool {
     var abort: Abort = .{ .io = io };
     const watchdog = startWatchdog(&abort, status_timeout_ms);
@@ -1341,8 +1384,7 @@ pub fn pullModel(
     var request_body = std.ArrayList(u8).empty;
     try appendModelObject(&request_body, a, name, ",\"stream\":true}");
 
-    const address = std.Io.net.IpAddress.resolve(io, host, port) catch return error.OllamaNotRunning;
-    const stream = std.Io.net.IpAddress.connect(&address, io, .{ .mode = .stream, .protocol = .tcp }) catch return error.OllamaNotRunning;
+    const stream = try connectLocal(io);
     defer stream.close(io);
     if (abort) |handle| handle.arm(stream);
     defer if (abort) |handle| handle.disarm();
@@ -1423,8 +1465,7 @@ pub fn deleteModel(io: std.Io, allocator: std.mem.Allocator, name: []const u8, a
     var request_body = std.ArrayList(u8).empty;
     try appendModelObject(&request_body, a, name, "}");
 
-    const address = std.Io.net.IpAddress.resolve(io, host, port) catch return error.OllamaNotRunning;
-    const stream = std.Io.net.IpAddress.connect(&address, io, .{ .mode = .stream, .protocol = .tcp }) catch return error.OllamaNotRunning;
+    const stream = try connectLocal(io);
     defer stream.close(io);
     if (abort) |handle| handle.arm(stream);
     defer if (abort) |handle| handle.disarm();
@@ -1517,8 +1558,7 @@ pub fn embed(
 
     const request_body = try buildEmbedRequestBody(a, model_name, chunks, task);
 
-    const address = try std.Io.net.IpAddress.resolve(io, host, port);
-    const stream = try std.Io.net.IpAddress.connect(&address, io, .{ .mode = .stream, .protocol = .tcp });
+    const stream = try connectLocal(io);
     defer stream.close(io);
     if (abort) |handle| handle.arm(stream);
     defer if (abort) |handle| handle.disarm();
@@ -2465,10 +2505,9 @@ fn isEmbedModelName(name: []const u8, current: *const ModelName) bool {
 }
 
 /// GET `/api/tags` and return pulled model names allocated in `a`.
-/// `null` means Ollama is not reachable.
+/// `null` means Sage's Ollama is not reachable.
 fn listPulledNames(io: std.Io, a: std.mem.Allocator, abort: ?*Abort) ?[]const []const u8 {
-    const address = std.Io.net.IpAddress.resolve(io, host, port) catch return null;
-    const stream = std.Io.net.IpAddress.connect(&address, io, .{ .mode = .stream, .protocol = .tcp }) catch return null;
+    const stream = connectLocal(io) catch return null;
     defer stream.close(io);
     if (abort) |handle| handle.arm(stream);
     defer if (abort) |handle| handle.disarm();
@@ -2654,8 +2693,7 @@ fn generateText(
     defer unloadIfRequested(io, a, model_name);
     const request_body = try buildGenerateRequestBody(a, model_name, prompt, options);
 
-    const address = try std.Io.net.IpAddress.resolve(io, host, port);
-    const stream = try std.Io.net.IpAddress.connect(&address, io, .{ .mode = .stream, .protocol = .tcp });
+    const stream = try connectLocal(io);
     defer stream.close(io);
     if (abort) |handle| handle.arm(stream);
     defer if (abort) |handle| handle.disarm();

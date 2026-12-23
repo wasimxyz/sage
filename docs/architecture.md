@@ -85,6 +85,7 @@ Ollama is the local model server that runs the models. Sage ships a pinned copy,
 Every Ollama call follows the same rules:
 
 - Chat and Dream call the native `/api` routes: `POST /api/chat`, `POST /api/generate`, and `POST /api/embed`.
+- Each call goes only to the Ollama that Sage started, as [Checking who holds the port](#checking-who-holds-the-port) explains.
 - Sage skips any model Ollama marks as cloud-hosted (`remote_host` or `remote_model` in `/api/tags`), so every model runs on this Mac.
 - Each call runs on a worker thread with a watchdog that closes the socket if the call runs past its timeout. Dream’s model calls have no time limit, so theirs closes the socket when Dream stops, as [Dream](dream.md#thinking-and-time-limits) explains.
 
@@ -96,9 +97,22 @@ Sage starts the server at launch, before you unlock, and stops it on quit. Locki
 
 - **Binary**: `Contents/Resources/ollama/ollama` in the app, with its libraries beside it. An app bundle ignores `SAGE_OLLAMA_PATH`. A Sage outside an app bundle runs the copy that variable names, which `make dev`, `make seed-dev`, and `make eval` set to the pinned build in `third_party/ollama/`. With no copy, Sage shows “Sage’s local AI files are missing. Reinstall Sage.”
 - **Restart**: when the server exits, the next status check (`embeddings.status`, or `ollama.setupStatus` during setup) or start brings it back, at most once every 10s. The status checks run only while Sage is unlocked.
-- **Leftover servers**: `ollama/serve.pid` names a server that a crashed Sage left running. Sage stops that server only when its executable is the same binary, then starts its own. If another app holds the port, Sage shows “Port 11435 is in use by another app.” Sage Local names port 11437.
+- **Leftover servers**: `ollama/serve.pid` names a server that a crashed Sage left running. Sage stops that server when it runs the same binary, then starts its own. After an update or a move the binary differs, so Sage stops it only when it is also called `ollama`, its Sage is gone, and it holds Sage’s port.
+- **Port in use**: if another app holds the port, Sage sends it nothing. Starting local AI then shows “Port 11435 is in use by another app.” Sage Local names port 11437.
 - **Environment**: the server starts with the same allowlist as Chat (`HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG`, `LC_ALL`, `LC_CTYPE`, and `TZ`), plus `PATH=/usr/bin:/bin`, `OLLAMA_HOST=127.0.0.1:<port>`, `OLLAMA_NO_CLOUD=1`, and `OLLAMA_NOPRUNE=1`. It gets `OLLAMA_MODELS` only when Sage’s own environment sets it. No other `OLLAMA_*` setting reaches it.
 - **Log**: `ollama/serve.log` in the data folder. Sage empties it at each start and cuts it back once it passes about 1 MB, so the cap is approximate. The last line appears in the “did not start in time” and “port in use” errors.
+
+### Checking who holds the port
+
+An answer on the port does not prove that Sage’s own server sent it. Another program can take the port before Sage starts, or after the server exits. So `connectLocal` in `src/ollama.zig` opens every connection in these steps:
+
+1. It asks macOS whether the server Sage started is listening on `127.0.0.1` at the port. If not, the call fails as if local AI were not running.
+2. It connects.
+3. It asks again. If the answer is not the same process, it closes the connection before it sends anything.
+
+Chat makes its own calls. Packaged Chat takes the same steps in `agent/agent/lib/local-ai.ts`, and asks Sage through [`GET /local-ai`](security/agent-server.md#routes). In `make dev` and `make eval`, Chat runs apart from Sage and does not check.
+
+Only an automation build with `SAGE_EVAL_OLLAMA_PORT` set skips the check, because the eval runner answers on that port itself.
 
 ### Models folder and `~/.ollama`
 

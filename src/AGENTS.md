@@ -44,7 +44,7 @@ A removed command gets a test that says it is gone.
 
 ## Ollama
 
-`src/ollama_server.zig` starts, restarts, and stops the pinned server, whose version and SHA-256 values live in `scripts/fetch-ollama.sh`. A Sage inside an app bundle never reads `SAGE_OLLAMA_PATH`. The server gets an allowlisted environment, and Sage skips models with `remote_host` or `remote_model`.
+`src/ollama_server.zig` starts, restarts, and stops the pinned server, whose version and SHA-256 values live in `scripts/fetch-ollama.sh`. A Sage inside an app bundle never reads `SAGE_OLLAMA_PATH`. Every call in `src/ollama.zig` connects through `connectLocal`, which refuses a port that Sage’s own server does not hold. The server gets an allowlisted environment, and Sage skips models with `remote_host` or `remote_model`.
 
 ## Running the app
 
