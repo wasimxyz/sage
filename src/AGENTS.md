@@ -35,16 +35,17 @@ A removed command gets a test that says it is gone.
 - A new slot wrap or password hash uses `vault.kdf_params`. It is OWASP's settings, except in a test build, where it is the cheapest settings so the tests stay fast. Opening a slot or checking a password uses the settings stored with it, never `kdf_params`. `security-tests/argon2-shipping-settings.test.ts` checks that only `vault.zig` names `owasp_2id` or the test settings, and it lists each Argon2 call outside the tests. A new call fails it until you add the call there.
 - Memory (topics and About you) is off in release builds. When you touch journal, Dream, chat, or memory code, also run `SAGE_MEMORY=true make test`.
 - Automation-only commands and env vars sit behind `build_options.automation`, with a test that a shipping build ignores them.
+- `NATIVE_SDK_MODE` is read only in `src/launch.zig`. Code that trusts more in `make dev` or `make eval` asks `launch_mode`, never the environment, because any program can set a variable for the installed Sage.
 - Background work stops when Sage locks. Every child process stops on quit, Ctrl-C, and crash, and frees its port.
 - Window code must not assume Sage is the active app. After an inactive launch, `keyWindow` is nil.
 - The frontend copies some Zig values. When you change one, also change `frontend/src/lib/lock-errors.ts`, `recovery-key.ts`, `idle-timeout.ts`, `onboarding.ts`, or `frontend/src/components/setup/use-setup-models.ts`.
 - `agent/agent/instructions.md` is compiled into the app, which shows it in Settings.
-- `security-tests/` greps `eve_sidecar.zig`, `main.zig`, `vault.zig`, `lock.zig`, the `ollama*.zig` files, `dictation.zig`, `export.zig`, and `display_awake.zig`, and the Argon2 check reads every Zig file in `src/` and `build.zig`. Run them after you edit any of those files.
+- `security-tests/` greps `eve_sidecar.zig`, `main.zig`, `vault.zig`, `lock.zig`, the `ollama*.zig` files, `dictation.zig`, `export.zig`, `display_awake.zig`, and `speech_apple.zig`. The launch environment check reads every Zig file in `src/` except `launch.zig`, and the Argon2 check reads every one plus `build.zig`. So run them after you edit any Zig file.
 - Before you change `speech_apple.zig`, read `src/speech/AGENTS.md`. Before you add a migration, read `src/schema/AGENTS.md`.
 
 ## Ollama
 
-`src/ollama_server.zig` starts, restarts, and stops the pinned server, whose version and SHA-256 values live in `scripts/fetch-ollama.sh`. A Sage inside an app bundle never reads `SAGE_OLLAMA_PATH`. Every call in `src/ollama.zig` connects through `connectLocal`, which refuses a port that Sage’s own server does not hold. The server gets an allowlisted environment, and Sage skips models with `remote_host` or `remote_model`.
+`src/ollama_server.zig` starts, restarts, and stops the pinned server, whose version and SHA-256 values live in `scripts/fetch-ollama.sh`. Only a development build, as `src/launch.zig` defines it, reads `SAGE_OLLAMA_PATH`. Every call in `src/ollama.zig` connects through `connectLocal`, which refuses a port that Sage’s own server does not hold. The server gets an allowlisted environment, and Sage skips models with `remote_host` or `remote_model`.
 
 ## Running the app
 

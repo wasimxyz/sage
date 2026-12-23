@@ -6,7 +6,8 @@ const eve_sidecar = @import("eve_sidecar.zig");
 /// The bundled server, relative to the app's `Contents` folder. Packaging
 /// copies the Ollama tree to `Resources/ollama/` and keeps this layout.
 pub const bundled_rel_path = "Resources/ollama/ollama";
-/// Dev builds take the binary path from this variable. `make dev` sets it.
+/// Development builds take the binary path from this variable. `make dev` sets
+/// it, and `src/launch.zig` says which builds follow it.
 pub const dev_binary_env = "SAGE_OLLAMA_PATH";
 /// Folder under the data directory that holds the log and the pid file.
 pub const state_dir_name = "ollama";
@@ -112,9 +113,9 @@ pub fn bundledOllamaPath(exe_path: []const u8, buf: []u8) ?[]u8 {
 
 /// Whether Sage runs from inside an app bundle (`Contents/MacOS/<exe>`). The
 /// mode follows where the executable sits, the way Chat and Node are found:
-/// a bundled app runs its own Ollama on the packaged port, and every other
-/// launch (`native dev`, `make eval`, `make seed-dev`, `zig build run`) runs
-/// the binary named by `SAGE_OLLAMA_PATH` on the dev port.
+/// a bundled app runs its own Ollama on the packaged port. Outside a bundle
+/// Sage uses the dev port, and only a development build (`native dev`,
+/// `make eval`, `make seed-dev`) has an Ollama to run there.
 pub fn runsFromBundle(io: std.Io) bool {
     var exe_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const exe_len = std.process.executablePath(io, &exe_buf) catch return false;
@@ -205,14 +206,16 @@ pub const Server = struct {
 
     /// Find the binary, clear any old server from a previous run, and start
     /// the child. Does not wait for the server to answer. Runs even while
-    /// Sage is locked, so the server is up before unlock.
+    /// Sage is locked, so the server is up before unlock. `dev_paths` comes from
+    /// `launch.Mode`: true takes the binary from `SAGE_OLLAMA_PATH`, and false
+    /// takes it only from Sage's own app bundle.
     pub fn start(
         self: *Server,
         allocator: std.mem.Allocator,
         io: std.Io,
         data_dir: []const u8,
         env_map: *const std.process.Environ.Map,
-        bundled: bool,
+        dev_paths: bool,
     ) void {
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
@@ -220,7 +223,7 @@ pub const Server = struct {
         self.env_map = env_map;
         self.port = ollama.port;
         self.stopped = false;
-        self.binary = resolveBinary(io, allocator, env_map, bundled) orelse &.{};
+        self.binary = resolveBinary(io, allocator, env_map, dev_paths) orelse &.{};
         if (data_dir.len > 0) {
             const state_dir = std.fmt.allocPrint(allocator, "{s}/{s}", .{ data_dir, state_dir_name }) catch "";
             if (state_dir.len > 0) {
@@ -409,10 +412,9 @@ fn resolveBinary(
     io: std.Io,
     allocator: std.mem.Allocator,
     env_map: *const std.process.Environ.Map,
-    bundled: bool,
+    dev_paths: bool,
 ) ?[]const u8 {
-    // A bundled app runs only its own copy and never reads `SAGE_OLLAMA_PATH`.
-    if (!bundled) {
+    if (dev_paths) {
         const dev_path = resolveDevBinary(env_map.get(dev_binary_env)) orelse return null;
         return allocator.dupe(u8, dev_path) catch null;
     }
@@ -627,7 +629,7 @@ test "a server with no binary reports missing and starts nothing" {
     var env = std.process.Environ.Map.init(std.testing.allocator);
     defer env.deinit();
     var server: Server = .{};
-    server.start(std.testing.allocator, std.testing.io, "", &env, false);
+    server.start(std.testing.allocator, std.testing.io, "", &env, true);
     try std.testing.expectEqual(Kind.missing, server.currentKind(std.testing.io));
     try std.testing.expect(!server.binaryPresent(std.testing.io));
     server.ensureRunning(std.testing.io);
@@ -710,7 +712,7 @@ test "server starts a child, logs its output, and stops it" {
     defer ollama.port = saved_port;
 
     var server: Server = .{};
-    server.start(std.heap.page_allocator, io, dir, &env, false);
+    server.start(std.heap.page_allocator, io, dir, &env, true);
     defer server.stop(io);
     try std.testing.expectEqual(Kind.ready, server.currentKind(io));
     try std.testing.expect(server.binaryPresent(io));
@@ -858,7 +860,7 @@ test "start stops a leftover server when serve.pid names a process running our b
     defer ollama.port = saved_port;
 
     var server: Server = .{};
-    server.start(std.heap.page_allocator, io, dir, &env, false);
+    server.start(std.heap.page_allocator, io, dir, &env, true);
     defer server.stop(io);
 
     try std.testing.expect(try waitForExit(leftover, io));
@@ -901,7 +903,7 @@ test "start leaves alone a process in serve.pid that does not run our binary" {
     defer ollama.port = saved_port;
 
     var server: Server = .{};
-    server.start(std.heap.page_allocator, io, dir, &env, false);
+    server.start(std.heap.page_allocator, io, dir, &env, true);
     defer server.stop(io);
 
     try std.testing.expectEqual(Kind.ready, server.currentKind(io));
@@ -912,7 +914,7 @@ test "start leaves alone a process in serve.pid that does not run our binary" {
     try std.testing.expect(current != other_pid);
 }
 
-test "start with bundled set never reads SAGE_OLLAMA_PATH" {
+test "start without dev_paths never reads SAGE_OLLAMA_PATH" {
     const io = std.testing.io;
     var scratch: ScratchDir = undefined;
     try scratch.init(io);
@@ -924,10 +926,11 @@ test "start with bundled set never reads SAGE_OLLAMA_PATH" {
     defer env.deinit();
     try env.put(dev_binary_env, bin);
 
-    // The test binary does not sit in `Contents/MacOS`, so a bundled start
-    // finds no Ollama of its own and must not fall back to the dev path.
+    // The test binary does not sit in `Contents/MacOS`, like a release build run
+    // outside its bundle. It finds no Ollama of its own and must not fall back
+    // to the variable. The scratch folder lets a fallback start the stand-in.
     var server: Server = .{};
-    server.start(std.heap.page_allocator, io, "", &env, true);
+    server.start(std.heap.page_allocator, io, scratch.path(), &env, false);
     defer server.stop(io);
     try std.testing.expectEqual(Kind.missing, server.currentKind(io));
     try std.testing.expect(!server.binaryPresent(io));
@@ -972,7 +975,7 @@ const ListenerRig = struct {
     }
 
     fn start(self: *ListenerRig, io: std.Io) void {
-        self.server.start(std.heap.page_allocator, io, self.scratch.path(), &self.env, false);
+        self.server.start(std.heap.page_allocator, io, self.scratch.path(), &self.env, true);
     }
 
     fn waitForListener(self: *ListenerRig, io: std.Io) !i32 {

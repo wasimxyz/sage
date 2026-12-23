@@ -23,6 +23,21 @@ Three builds can run side by side, because each has its own app id, data folder,
 
 `make eval` and `make seed-dev` run like the dev build, on Ollama port 11436. A sweep that names a [cloud model](evals/running.md#cloud-models) points Sage at the runner’s stand-in on another port instead, through `SAGE_EVAL_OLLAMA_PORT`, which only an automation build reads. Sage never uses port 11434, where an Ollama you run yourself listens.
 
+### The launch environment
+
+`make dev` and `make eval` start Sage with variables that change what it trusts. `src/launch.zig` decides which builds follow these:
+
+- **`NATIVE_SDK_MODE=dev`**: Sage uses the dev app id, loads the page `NATIVE_SDK_FRONTEND_URL` names, and lets the Vite origin call the bridge. It starts no Chat agent.
+- **`SAGE_DATA_DIR`**: any build opens the journal in that folder. A development build also expects a Chat agent it did not start, as [Local agent server](security/agent-server.md#the-token) explains.
+- **`SAGE_OLLAMA_PATH`** and **`SAGE_SPEECH_LIB_PATH`**: a development build runs the Ollama and loads the speech library they name. Every other build uses only the copies in its own app bundle.
+- **`SAGE_DEV_EVE_WORKFLOW_DIR`**: in dev mode, a build that turns memory off deletes the Chat sessions in this folder. Every other build deletes only the ones in its own data folder.
+
+A development build is a Debug or automation build that runs outside an app bundle. An app bundle follows none of these except `SAGE_DATA_DIR`, and always checks who calls the agent server.
+
+Any other build outside a bundle, such as the one `make build` makes, stops at launch when `NATIVE_SDK_MODE` is `dev`. It would otherwise open your real journal. It also has no Chat, local AI, or dictation, because those come from the app bundle.
+
+The `SAGE_EVAL_*` variables follow a rule of their own: only an automation build reads them, in a bundle or not.
+
 ## The bridge
 
 The frontend reaches the Zig core through bridge commands. The frontend calls `window.zero.invoke(command, payload)`, and `src/main.zig` passes each call to its handler. Every command is declared twice: `app.json` lists the command and the origins that may call it, and `src/main.zig` registers the handler.
@@ -95,7 +110,7 @@ The client is `src/ollama.zig`, the server process is `src/ollama_server.zig`, a
 
 Sage starts the server at launch, before you unlock, and stops it on quit. Locking does not stop it, but it unloads the models, as [The app lock](security/lock.md#local-ai-and-the-lock) explains. Its details are:
 
-- **Binary**: `Contents/Resources/ollama/ollama` in the app, with its libraries beside it. An app bundle ignores `SAGE_OLLAMA_PATH`. A Sage outside an app bundle runs the copy that variable names, which `make dev`, `make seed-dev`, and `make eval` set to the pinned build in `third_party/ollama/`. With no copy, Sage shows “Sage’s local AI files are missing. Reinstall Sage.”
+- **Binary**: `Contents/Resources/ollama/ollama` in the app, with its libraries beside it. Only a [development build](#the-launch-environment) runs the copy that `SAGE_OLLAMA_PATH` names, which `make dev`, `make seed-dev`, and `make eval` set to the pinned build in `third_party/ollama/`. With no copy, Sage shows “Sage’s local AI files are missing. Reinstall Sage.”
 - **Restart**: when the server exits, the next status check (`embeddings.status`, or `ollama.setupStatus` during setup) or start brings it back, at most once every 10s. The status checks run only while Sage is unlocked.
 - **Leftover servers**: `ollama/serve.pid` names a server that a crashed Sage left running. Sage stops that server when it runs the same binary, then starts its own. After an update or a move the binary differs, so Sage stops it only when it is also called `ollama`, its Sage is gone, and it holds Sage’s port.
 - **Port in use**: if another app holds the port, Sage sends it nothing. Starting local AI then shows “Port 11435 is in use by another app.” Sage Local names port 11437.

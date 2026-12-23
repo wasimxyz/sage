@@ -35,6 +35,7 @@ The Zig tests cover:
 - **Session locks and idle time**: clearing the journal key and world key, and the idle timeout values
 - **The bundled Ollama**: finding the binary, its environment, the leftover-server check, each build’s ports, the start errors, and unloading models on lock
 - **Dictation**: a fake engine and microphone drive the audio ring, the window events, the stop reasons, the idle and display holds, the model state, the speech library lookup, and Tidy’s checks on the model’s reply
+- **The launch environment**: an app bundle and a release build ignore the variables `make dev` and `make eval` set, or refuse to start in dev mode
 - **Export and data folders**: export writing only to the picked folder, and a `SAGE_DATA_DIR` journal keeping its own Keychain service
 
 The test names in `src/` give the full list.
@@ -64,6 +65,7 @@ If one search of entries takes more than about 150 ms on the loop thread, the ne
 - **Context length**: a request cannot raise the context length above the picker maximum (`context-length-uncapped.test.ts`).
 - **Argon2 settings**: only a test build picks the cheap Argon2id settings. Sage wraps every new slot and hashes every new password with OWASP’s, and opens a slot or checks a password with the settings stored with it. Any other Argon2 call outside the tests fails the check (`argon2-shipping-settings.test.ts`).
 - **Web view**: the page allows no inline script and reaches Chat at both the packaged address and Sage Local’s, and export writes only to the folder you picked (`csp.test.ts`, `export-dest.test.ts`).
+- **Launch environment**: `src/launch.zig` alone reads `NATIVE_SDK_MODE`, and only a Debug or automation build outside an app bundle follows it. The Vite origin, the page address, the token file, and the agent server’s caller check all depend on its answer. So do `SAGE_OLLAMA_PATH`, `SAGE_SPEECH_LIB_PATH`, and `SAGE_DEV_EVE_WORKFLOW_DIR` (`launch-environment.test.ts`).
 - **Packaging**: the copy targets `Sage.app`, and the bundle ships no dev modules, whether `make package` or `make package-local` built it (`copy-agent-target.test.ts`, `agent-dev-modules.sh`).
 - **Sage Local**: `make package-local` builds under `zig-out/local`, sets the bundle id and names before it signs, and never writes to `zig-out/bin` or `zig-out/package`. Its steps match `make package`. `make package` refuses `SAGE_MEMORY=true` and sets `VITE_SAGE_CHAT_ORIGIN` empty, so a `frontend/.env` file can’t set it either. Every use of Chat’s port in `src/eve_sidecar.zig` follows one constant, so Sage Local never sends its token to 2001. `seed-local.sh` names only Sage Local’s data, reads the dev journal only through a read-only backup, and deletes only paths named for Sage Local (`package-local-isolated.sh`). `scripts/seed-local.test.sh` runs that script against a fake `HOME` with stubs for `lsof`, `ps`, `security`, and `getconf`.
 - **Signing**: the app’s entitlements allow only the microphone, and Node’s allow only its JIT. Developer ID signing gives programs the hardened runtime and every file a secure timestamp, never signs with `--deep`, and signs the app last. The update ZIP is made from the notarized app (`signing.test.ts`), and `scripts/sign-app.test.sh` checks that every build, ad hoc too, stops on a program `sign-app.sh` does not know.
@@ -118,7 +120,7 @@ Automation builds also take `app.route:<route>`, which opens a screen such as `a
 
 ## The automation origin
 
-Bridge calls from automation arrive from the origin `zero://inline`. Sage allows that origin only in automation builds, because `src/main.zig` checks the same build flag. A packaged build allows bridge calls only from `zero://app`, the policy `app.json` lists, and `make dev` also allows the Vite server at `http://127.0.0.1:5173`.
+Bridge calls from automation arrive from the origin `zero://inline`. Sage allows that origin only in automation builds, because `src/main.zig` checks the same build flag. A packaged build allows bridge calls only from `zero://app`, the policy `app.json` lists, and `make dev` also allows the Vite server at `http://127.0.0.1:5173`. An app bundle never allows the Vite server, even one built with automation.
 
 Two things follow:
 
