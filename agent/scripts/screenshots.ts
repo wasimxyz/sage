@@ -295,9 +295,13 @@ function main(): void {
     capture(ctx, shot.name);
   }
 
-  setPassword(ctx, randomBytes(18).toString("base64url"));
+  const password = randomBytes(18).toString("base64url");
+  setPassword(ctx, password);
   // A Mac with no Touch ID refuses, so a failure here only warns.
-  const touchId = sendBridge(ctx, "lock.setTouchId", { enabled: true });
+  const touchId = sendBridge(ctx, "lock.setTouchId", {
+    enabled: true,
+    password,
+  });
   if (touchId.ok === false) {
     console.warn(
       "Touch ID could not turn on, so the lock screen has no Touch ID button."

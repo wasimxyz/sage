@@ -2092,7 +2092,7 @@ fn handleLockRemovePassword(context: *anyopaque, invocation: native_sdk.bridge.I
 // are async: with a password set they verify it and answer at once, and
 // without one they owe a fresh system prompt. `startLockPrompt` shows that
 // sheet and `drainLockJobs` applies the change on this thread when it
-// succeeds.
+// succeeds. Turning Touch ID on shares the command and shows no sheet.
 
 fn handleLockDisable(context: *anyopaque, invocation: native_sdk.bridge.Invocation, responder: native_sdk.bridge.AsyncResponder) anyerror!void {
     const self: *App = @ptrCast(@alignCast(context));
@@ -2121,22 +2121,14 @@ fn handleLockSetTouchId(context: *anyopaque, invocation: native_sdk.bridge.Invoc
         respondFail(responder, invocation.request.id, "InvalidRequest");
         return;
     };
-    if (enabled and !touchid.availability().prompt) {
-        respondFail(responder, invocation.request.id, "TouchIdUnavailable");
-        return;
-    }
-    // With encryption on, Touch ID needs the data key in the Keychain before
-    // the flag flips, or the next biometric unlock could not unwrap.
-    if (enabled and self.vault.enabled) {
-        var key = self.vault.dataKey() orelse {
-            respondFail(responder, invocation.request.id, "Locked");
+    if (enabled) {
+        turnTouchIdOn(self, invocation.request.payload) catch |err| {
+            respondLockFail(responder, invocation.request.id, err);
             return;
         };
-        defer std.crypto.secureZero(u8, &key);
-        if (keychain.storeKey(self.keychainService(), &key) == null) {
-            respondFail(responder, invocation.request.id, "KeychainFailed");
-            return;
-        }
+        self.syncLockMenu();
+        responder.success(invocation.request.id, "{\"ok\":true}") catch {};
+        return;
     }
     var output: [64]u8 = undefined;
     const result = self.lock.setTouchId(invocation.request.payload, self.vault.enabled, &output) catch |err| switch (err) {
@@ -2152,9 +2144,24 @@ fn handleLockSetTouchId(context: *anyopaque, invocation: native_sdk.bridge.Invoc
             return;
         },
     };
-    if (!enabled) _ = keychain.deleteKey(self.keychainService());
+    _ = keychain.deleteKey(self.keychainService());
     self.syncLockMenu();
     responder.success(invocation.request.id, result) catch {};
+}
+
+/// Turn Touch ID on. With a password set this adds a second way in, so it
+/// costs the password, checked before the Keychain or the flag is written.
+fn turnTouchIdOn(self: *App, payload: []const u8) !void {
+    try self.lock.checkTouchIdOn(payload);
+    if (!touchid.availability().prompt) return error.TouchIdUnavailable;
+    // With encryption on, Touch ID needs the data key in the Keychain before
+    // the flag flips, or the next biometric unlock could not unwrap.
+    if (self.vault.enabled) {
+        var key = self.vault.dataKey() orelse return error.Locked;
+        defer std.crypto.secureZero(u8, &key);
+        if (keychain.storeKey(self.keychainService(), &key) == null) return error.KeychainFailed;
+    }
+    try self.lock.commitTouchIdOn();
 }
 
 // --- encryption ---
@@ -6762,7 +6769,7 @@ test "removing the password leaves Touch ID and the recovery key, and a recovere
 
     var output: [8192]u8 = undefined;
     _ = try rig.app.lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
-    _ = try rig.app.lock.setTouchId("{\"enabled\":true}", false, &output);
+    _ = try rig.app.lock.setTouchId("{\"enabled\":true,\"password\":\"correct horse\"}", false, &output);
     _ = try handleEncryptionEnable(@ptrCast(&rig.app), testInvocation("t-enc", "encryption.enable", "{\"password\":\"correct horse\"}"), &output);
 
     // An encrypted journal needs a recovery key before the password can go.
@@ -6874,7 +6881,7 @@ test "a refused password removal leaves the Keychain alone" {
 
     var output: [8192]u8 = undefined;
     _ = try rig.app.lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
-    _ = try rig.app.lock.setTouchId("{\"enabled\":true}", false, &output);
+    _ = try rig.app.lock.setTouchId("{\"enabled\":true,\"password\":\"correct horse\"}", false, &output);
     _ = try handleEncryptionEnable(@ptrCast(&rig.app), testInvocation("t-enc", "encryption.enable", "{\"password\":\"correct horse\"}"), &output);
 
     // `storeKey` resets this to the OS status, so a sentinel that survives
@@ -6893,6 +6900,36 @@ test "a refused password removal leaves the Keychain alone" {
     try std.testing.expectError(error.RecoveryKeyRequired, handleLockRemovePassword(@ptrCast(&rig.app), unissued, &output));
     try std.testing.expectEqual(sentinel, keychain.last_os_status);
     try std.testing.expect(rig.app.lock.password_set and rig.app.vault.hasPasswordSlot());
+}
+
+test "turning Touch ID on without the password leaves the Keychain alone" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    defer rig.app.eve.clearWorldKey();
+    defer _ = keychain.deleteKey(rig.app.app_id);
+
+    var output: [8192]u8 = undefined;
+    _ = try rig.app.lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
+    _ = try handleEncryptionEnable(@ptrCast(&rig.app), testInvocation("t-enc", "encryption.enable", "{\"password\":\"correct horse\"}"), &output);
+
+    // `storeKey` resets this to the OS status, so a sentinel that survives
+    // means the Keychain was never written.
+    const sentinel: i32 = 12345;
+    keychain.last_os_status = sentinel;
+    const missing = testInvocation("t-missing", "lock.setTouchId", "{\"enabled\":true,\"password\":null}");
+    try expectFailedResponse(try rig.callNow(handleLockSetTouchId, missing), "CurrentPasswordRequired");
+    const wrong = testInvocation("t-wrong", "lock.setTouchId", "{\"enabled\":true,\"password\":\"wrong pass\"}");
+    try expectFailedResponse(try rig.callNow(handleLockSetTouchId, wrong), "WrongPassword");
+    try std.testing.expectEqual(sentinel, keychain.last_os_status);
+    try std.testing.expect(!rig.app.lock.touch_id_enabled);
+
+    // A Mac that cannot show the system prompt refuses the right password too.
+    if (!touchid.availability().prompt) return;
+    const right = testInvocation("t-right", "lock.setTouchId", "{\"enabled\":true,\"password\":\"correct horse\"}");
+    try expectOkResponse(try rig.callNow(handleLockSetTouchId, right));
+    try std.testing.expect(rig.app.lock.touch_id_enabled);
+    try std.testing.expectEqual(keychain.Presence.present, keychain.hasKey(rig.app.app_id));
 }
 
 test "turning the lock off ends a recovered session" {
@@ -7090,7 +7127,7 @@ test "the real Keychain stores, finds, reads, and deletes the Touch ID key" {
 fn encryptWithPasswordAndTouchId(rig: *EmbedTestRig) ![vault_mod.data_key_len]u8 {
     var output: [8192]u8 = undefined;
     _ = try rig.app.lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
-    _ = try rig.app.lock.setTouchId("{\"enabled\":true}", false, &output);
+    _ = try rig.app.lock.setTouchId("{\"enabled\":true,\"password\":\"correct horse\"}", false, &output);
     _ = try handleEncryptionEnable(@ptrCast(&rig.app), testInvocation("t-enc", "encryption.enable", "{\"password\":\"correct horse\"}"), &output);
     return rig.app.vault.dataKey().?;
 }
@@ -7127,7 +7164,7 @@ test "a locked launch checks for updates after the first unlock, once" {
 
     var output: [8192]u8 = undefined;
     _ = try rig.app.lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
-    _ = try rig.app.lock.setTouchId("{\"enabled\":true}", false, &output);
+    _ = try rig.app.lock.setTouchId("{\"enabled\":true,\"password\":\"correct horse\"}", false, &output);
     try rig.relaunch();
     UpdateCheckProbe.use(&rig);
 

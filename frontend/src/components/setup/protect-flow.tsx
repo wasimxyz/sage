@@ -133,11 +133,14 @@ export function ProtectFlow({
     go({ encrypt, kind: shownMethod });
   }, [encrypt, go, onChoose, shownMethod]);
 
+  // Once a password is saved the choice is made, even when a later step
+  // failed. Turning Touch ID on would then need that password, so Back goes to
+  // the encryption screen, which asks for it.
   const handleBackToChoice = useCallback(() => {
     setPassword("");
     setConfirm("");
-    go({ kind: "choose" });
-  }, [go]);
+    go({ kind: lock?.passwordSet ? "encrypt" : "choose" });
+  }, [go, lock?.passwordSet]);
 
   /** Run one change, show its failure on the current screen, and always stop. */
   const run = useCallback(

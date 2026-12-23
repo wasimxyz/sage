@@ -1152,9 +1152,10 @@ export async function removeLockPassword(input: {
   });
 }
 
-/// Turn Touch ID on, or turn it off. Turning it off needs a current password
-/// when one is set; without one the native side shows a system prompt and the
-/// promise settles when the sheet does.
+/// Turn Touch ID on or off. Both need the current password when one is set,
+/// except that turning it on needs none after an unlock with the recovery key.
+/// Turning it off with no password shows a system prompt, and the promise
+/// settles when the sheet does.
 export async function setTouchIdEnabled(
   enabled: boolean,
   password: string | null = null

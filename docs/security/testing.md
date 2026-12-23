@@ -27,7 +27,7 @@ The Zig tests cover:
 
 - **The vault**: wrapping the data key, both key slots, recovery key input, tampered or moved ciphertext, and the password length rule
 - **Wrong guesses**: five free, then a five-second wait that survives a relaunch and never grows
-- **Changing the lock**: changing or removing the password, a first password, and each Touch ID prompt that gates a change, with the file rebuild after each
+- **Changing the lock**: changing or removing the password, a first password, turning Touch ID on with a password set, and each Touch ID prompt that gates a change, with the file rebuild after each
 - **Recovery**: unlocking with the recovery key, the rotate flag across relaunches, and replacing the key
 - **The Keychain copy**: a fake keychain drives each path in `src/keychain.zig`, including both keychains, the read order, a wrong login copy beside a good stronger one, and each failed step of a move. The app tests cover the key check, a stale check from an older Sage, a missing or wrong copy at Touch ID unlock, a password unlock that stores a missing copy, and a launch that deletes a copy Touch ID being off rules out.
 - **Crashes and retries**: an enable or disable cut off mid-rewrite, and a file rebuild that fails, then succeeds
