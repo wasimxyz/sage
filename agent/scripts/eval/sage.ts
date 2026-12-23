@@ -3,8 +3,8 @@
 // The runner builds Sage once per memory value, under its own install prefix,
 // so `zig-out/bin/Sage` stays the `make build` binary. Each person then gets a
 // fresh data directory (a stub frontend and a link to `app.json`) and a Sage
-// started from that directory. The eval Sage is a bare binary, not an app
-// bundle, so it runs the Ollama named by `SAGE_OLLAMA_PATH` on the dev port
+// started from that directory. The eval Sage is an automation build outside an
+// app bundle, so it runs the Ollama named by `SAGE_OLLAMA_PATH` on the dev port
 // (11436) and starts it at launch. It never touches the real journal: it opens
 // only the folder `SAGE_DATA_DIR` names.
 
@@ -137,8 +137,8 @@ export interface SageEnvOptions {
  * with credentials removed, drops the variables that change how Sage picks its
  * mode or folder, and sets only what the eval needs. There is no
  * NATIVE_SDK_MODE: Sage picks the dev port and `SAGE_OLLAMA_PATH` because this
- * binary does not sit in an app bundle. Sage starts with no window on screen
- * and no Dock icon.
+ * is an automation build that does not sit in an app bundle. Sage starts with
+ * no window on screen and no Dock icon.
  */
 export function sageEnv(options: SageEnvOptions): Record<string, string> {
   const env: Record<string, string> = {};

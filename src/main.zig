@@ -154,8 +154,7 @@ fn commandPolicy(dev_mode: bool, out: []native_sdk.BridgeCommandPolicy) []const 
     return out;
 }
 
-/// Whether this build follows NATIVE_SDK_MODE and the rest of what
-/// `src/launch.zig` lists.
+/// Whether this build may follow the variables `src/launch.zig` lists.
 const development_build = launch.isDevelopmentBuild(builtin.mode, build_options.automation);
 
 /// The page the window loads. Only dev mode takes the address from
@@ -347,6 +346,20 @@ test "packaged policy does not trust the vite origin" {
     }
 }
 
+test "the bridge takes calls from the Vite server only in dev mode" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+
+    const shipped = rig.app.bridge(false).policy;
+    for (command_names) |name| {
+        try std.testing.expect(!shipped.allows(name, vite_origin));
+        try std.testing.expect(shipped.allows(name, app_origin));
+    }
+    const dev = rig.app.bridge(true).policy;
+    for (command_names) |name| try std.testing.expect(dev.allows(name, vite_origin));
+}
+
 test "app.json lists the packaged origin only" {
     const raw = try std.Io.Dir.cwd().readFileAlloc(
         std.testing.io,
@@ -474,10 +487,6 @@ const App = struct {
     /// refusing is tried at most every `session_end_retry_ms`.
     session_end_last_ms: ?i64 = null,
     ollama_server: ollama_server.Server = .{},
-    /// Whether this executable sits in an app bundle with its own Ollama.
-    /// `main` sets it with `ollama.port`. It is false for `native dev`, eval,
-    /// seed, and `zig build run`.
-    ollama_bundled: bool = false,
     data_dir: []const u8 = &.{},
     memory_mode_ready: bool = false,
     /// The models the `SAGE_*_MODEL` variables name, or the built-in ones.
@@ -542,12 +551,15 @@ const App = struct {
             .idle_timeout_ms = idleTimeoutForSession,
             .idle_held = idleHeldForSession,
         });
-        speech_apple.configure(self.io, self.env_map.get(speech_apple.dev_library_env));
+        speech_apple.configure(
+            self.io,
+            if (self.launch_mode.dev_paths) self.env_map.get(speech_apple.dev_library_env) else null,
+        );
         self.dictation.setBackend(speech_apple.backend());
         const packaged = !self.launch_mode.dev;
         // The local AI server starts now, even while locked, so it is ready at
         // unlock. It stops on quit, not on lock.
-        self.ollama_server.start(std.heap.page_allocator, self.io, self.data_dir, self.env_map, self.ollama_bundled);
+        self.ollama_server.start(std.heap.page_allocator, self.io, self.data_dir, self.env_map, self.launch_mode.dev_paths);
         const launch_chat = packagedChatStartsAtLaunch(packaged, self.lock.unlocked, isSecuring(self));
         var memory_mode_ready = false;
         if (self.lock.unlocked and !isSecuring(self)) {
@@ -4067,8 +4079,8 @@ test "displayName says Sage Local only for Sage Local" {
 pub fn main(init: std.process.Init) !void {
     // Set before any thread starts. The mode follows where the executable sits,
     // as it does for Chat and Node: a bundled app runs its own Ollama on 11435
-    // (11437 in Sage Local), and every other launch uses `SAGE_OLLAMA_PATH`
-    // on 11436.
+    // (11437 in Sage Local), and a development build runs the one that
+    // `SAGE_OLLAMA_PATH` names on 11436.
     const ollama_bundled = ollama_server.runsFromBundle(init.io);
     const launch_mode = try launch.mode(development_build, ollama_bundled, init.environ_map);
     const dev_mode = launch_mode.dev;
@@ -4139,7 +4151,6 @@ pub fn main(init: std.process.Init) !void {
         .agent_queue = agent_queue,
         .session_end_queue = session_end_queue,
         .data_dir = data_dir,
-        .ollama_bundled = ollama_bundled,
         .models = ollama.ModelPrefixes.fromEnv(init.environ_map),
         .pull_abort = .{ .io = init.io },
         .update_check_pending = runner.checksForUpdatesAtLaunch(),
@@ -5000,6 +5011,38 @@ test "memory mode startup transition is destructive only when disabling" {
     try syncMemoryFeatureMode(&rig.app);
     const after_second_sync = try rig.app.store.chatList(&chats_out);
     try std.testing.expect(std.mem.indexOf(u8, after_second_sync, "New chat") != null);
+}
+
+test "only dev mode deletes the folder SAGE_DEV_EVE_WORKFLOW_DIR names" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const own = "data/eve/.eve/.workflow-data";
+    const named = "agent/.workflow-data";
+    try tmp.dir.createDirPath(io, own);
+    try tmp.dir.createDirPath(io, named);
+    try tmp.dir.writeFile(io, .{ .sub_path = own ++ "/run", .data = "own" });
+    try tmp.dir.writeFile(io, .{ .sub_path = named ++ "/run", .data = "named" });
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const named_len = try tmp.dir.realPathFile(io, named, &path_buf);
+    const named_path = path_buf[0..named_len];
+    var data_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const data_len = try tmp.dir.realPathFile(io, "data", &data_buf);
+
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    rig.app.data_dir = data_buf[0..data_len];
+    try rig.env.put("SAGE_DEV_EVE_WORKFLOW_DIR", named_path);
+
+    // A build Sage ships, started with the variable set.
+    try wipeMemoryWorkflowData(&rig.app);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, own, .{}));
+    try tmp.dir.access(io, named ++ "/run", .{});
+
+    rig.app.launch_mode = .{ .dev = true };
+    try wipeMemoryWorkflowData(&rig.app);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, named, .{}));
 }
 
 test "failed memory disable scrub stays pending and retries before Chat is ready" {

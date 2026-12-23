@@ -40,12 +40,12 @@ A removed command gets a test that says it is gone.
 - Window code must not assume Sage is the active app. After an inactive launch, `keyWindow` is nil.
 - The frontend copies some Zig values. When you change one, also change `frontend/src/lib/lock-errors.ts`, `recovery-key.ts`, `idle-timeout.ts`, `onboarding.ts`, or `frontend/src/components/setup/use-setup-models.ts`.
 - `agent/agent/instructions.md` is compiled into the app, which shows it in Settings.
-- `security-tests/` greps `eve_sidecar.zig`, `main.zig`, `launch.zig`, `vault.zig`, `lock.zig`, the `ollama*.zig` files, `dictation.zig`, `export.zig`, and `display_awake.zig`, and the Argon2 check reads every Zig file in `src/` and `build.zig`. Run them after you edit any of those files.
+- `security-tests/` greps `eve_sidecar.zig`, `main.zig`, `vault.zig`, `lock.zig`, the `ollama*.zig` files, `dictation.zig`, `export.zig`, `display_awake.zig`, and `speech_apple.zig`. The launch environment check reads every Zig file in `src/` except `launch.zig`, and the Argon2 check reads every one plus `build.zig`. So run them after you edit any Zig file.
 - Before you change `speech_apple.zig`, read `src/speech/AGENTS.md`. Before you add a migration, read `src/schema/AGENTS.md`.
 
 ## Ollama
 
-`src/ollama_server.zig` starts, restarts, and stops the pinned server, whose version and SHA-256 values live in `scripts/fetch-ollama.sh`. A Sage inside an app bundle never reads `SAGE_OLLAMA_PATH`. Every call in `src/ollama.zig` connects through `connectLocal`, which refuses a port that Sage’s own server does not hold. The server gets an allowlisted environment, and Sage skips models with `remote_host` or `remote_model`.
+`src/ollama_server.zig` starts, restarts, and stops the pinned server, whose version and SHA-256 values live in `scripts/fetch-ollama.sh`. Only a development build, as `src/launch.zig` defines it, reads `SAGE_OLLAMA_PATH`. Every call in `src/ollama.zig` connects through `connectLocal`, which refuses a port that Sage’s own server does not hold. The server gets an allowlisted environment, and Sage skips models with `remote_host` or `remote_model`.
 
 ## Running the app
 

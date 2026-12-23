@@ -226,7 +226,8 @@ The Sage executable never links it. `src/speech_apple.zig` opens it at run time 
 The library has a small C interface: `sage_speech_status`, `_install`, `_begin`, `_feed`, `_finish`, `_cancel`, and `_free`, plus an ABI version that Sage checks. Where Sage finds the library follows where its executable sits, as with the bundled Ollama:
 
 - **A packaged app** loads `Contents/Frameworks/libSageSpeech.dylib` and ignores the environment variable below.
-- **Any other launch** loads the absolute path in `SAGE_SPEECH_LIB_PATH`. `make dev` sets it to `zig-out/lib/libSageSpeech.dylib`, where the build installs the library.
+- **A [development build](architecture.md#the-launch-environment)** loads the absolute path in `SAGE_SPEECH_LIB_PATH`. `make dev` sets it to `zig-out/lib/libSageSpeech.dylib`, where the build installs the library.
+- **Any other build**, such as the one `make build` makes, has no library.
 
 If the file is missing, `dictation.status` answers `engine_missing`, and Settings says “Sage’s dictation files are missing. Reinstall Sage.”
 

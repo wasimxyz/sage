@@ -1,8 +1,9 @@
 //! What the launch environment may turn on.
 //!
 //! `make dev` and `make eval` start Sage with variables that loosen it: the
-//! page can come from the Vite server, and the agent server lets in a Chat
-//! agent that Sage did not start. Any program running as you can set the same
+//! page can come from the Vite server, the agent server lets in a Chat agent
+//! that Sage did not start, and the local AI program and the speech library
+//! can come from any folder. Any program running as you can set the same
 //! variables for the Sage you installed, so only a development build outside
 //! an app bundle follows them.
 
@@ -20,6 +21,10 @@ pub const Mode = struct {
     /// The agent server then writes `agent-server.json` and takes any caller
     /// with the token. Otherwise only the agent Sage started may connect.
     separate_agent: bool = false,
+    /// Sage runs the Ollama that `SAGE_OLLAMA_PATH` names and loads the speech
+    /// library that `SAGE_SPEECH_LIB_PATH` names. Otherwise it uses only the
+    /// copies in its own app bundle, and has neither outside one.
+    dev_paths: bool = false,
 };
 
 pub const Error = error{DevModeNeedsDebugBuild};
@@ -45,7 +50,7 @@ pub fn mode(
     const dev = if (environ_map.get(mode_env)) |value| std.mem.eql(u8, value, "dev") else false;
     if (!development_build) return if (dev) error.DevModeNeedsDebugBuild else .{};
     const has_data_dir = if (environ_map.get(data_dir_env)) |value| value.len > 0 else false;
-    return .{ .dev = dev, .separate_agent = dev or has_data_dir };
+    return .{ .dev = dev, .separate_agent = dev or has_data_dir, .dev_paths = true };
 }
 
 test "only Debug and automation builds count as development builds" {
@@ -81,16 +86,16 @@ test "a shipping build outside a bundle keeps the caller check and refuses dev m
 test "a development build follows make dev and make eval" {
     var env = std.process.Environ.Map.init(std.testing.allocator);
     defer env.deinit();
-    try std.testing.expectEqual(Mode{}, try mode(true, false, &env));
+    try std.testing.expectEqual(Mode{ .dev_paths = true }, try mode(true, false, &env));
     try env.put(data_dir_env, "");
-    try std.testing.expectEqual(Mode{}, try mode(true, false, &env));
+    try std.testing.expectEqual(Mode{ .dev_paths = true }, try mode(true, false, &env));
     // `make eval`
     try env.put(data_dir_env, "/tmp/sage-launch-test");
-    try std.testing.expectEqual(Mode{ .separate_agent = true }, try mode(true, false, &env));
+    try std.testing.expectEqual(Mode{ .separate_agent = true, .dev_paths = true }, try mode(true, false, &env));
     // `make dev` on a scratch journal
     try env.put(mode_env, "dev");
-    try std.testing.expectEqual(Mode{ .dev = true, .separate_agent = true }, try mode(true, false, &env));
+    try std.testing.expectEqual(Mode{ .dev = true, .separate_agent = true, .dev_paths = true }, try mode(true, false, &env));
     // `make dev`
     try env.put(data_dir_env, "");
-    try std.testing.expectEqual(Mode{ .dev = true, .separate_agent = true }, try mode(true, false, &env));
+    try std.testing.expectEqual(Mode{ .dev = true, .separate_agent = true, .dev_paths = true }, try mode(true, false, &env));
 }

@@ -6,12 +6,13 @@
 //! never linked, because Sage itself runs on macOS 11 and later. On an older
 //! Mac the loader refuses the library and dictation is unavailable.
 //!
-//! Where the library lives follows where the executable sits, the same rule the
-//! bundled Ollama uses (`ollama_server.zig`):
+//! Where the library lives follows the same rule as the bundled Ollama
+//! (`ollama_server.zig`):
 //! - A Sage inside an app bundle loads `Contents/Frameworks/libSageSpeech.dylib`
 //!   and never reads `SAGE_SPEECH_LIB_PATH`.
-//! - Every other launch (`make dev`) loads the absolute path in
-//!   `SAGE_SPEECH_LIB_PATH`.
+//! - A development build outside a bundle (`make dev`) loads the absolute path
+//!   in `SAGE_SPEECH_LIB_PATH`. `launch.zig` says which builds those are.
+//! - Any other build has no library.
 const std = @import("std");
 const builtin = @import("builtin");
 const dictation = @import("dictation.zig");
@@ -33,8 +34,8 @@ pub fn bundledLibraryPath(exe_path: []const u8, buffer: []u8) ?[]u8 {
     return std.fmt.bufPrint(buffer, "{s}/{s}", .{ contents_dir, bundled_rel_path }) catch null;
 }
 
-/// The library to load. A bundled app ignores the environment variable. Any
-/// other launch takes an absolute path from it, or has no library.
+/// The library to load. A bundled app ignores `dev_env_value`. Any other launch
+/// takes an absolute path from it, or has no library.
 pub fn libraryPath(exe_path: []const u8, dev_env_value: ?[]const u8, buffer: []u8) ?[]const u8 {
     if (bundledLibraryPath(exe_path, buffer)) |path| return path;
     const value = dev_env_value orelse return null;
@@ -78,7 +79,8 @@ var load_lock: std.atomic.Mutex = .unlocked;
 var load_state: LoadState = .unloaded;
 
 /// Say where to look for the library. Call once before anything else, on the
-/// loop thread. `dev_path` is `SAGE_SPEECH_LIB_PATH`.
+/// loop thread. `dev_path` is `SAGE_SPEECH_LIB_PATH`, or null in a build that
+/// must not follow it.
 pub fn configure(io: std.Io, dev_path: ?[]const u8) void {
     configured_io = io;
     dev_path_len = 0;
@@ -349,7 +351,7 @@ test "a bundled app loads its own library and ignores the environment" {
     try std.testing.expectEqualStrings("/Applications/Sage.app/Contents/Frameworks/libSageSpeech.dylib", path);
 }
 
-test "any other launch takes the path from the environment" {
+test "outside a bundle the library is the path given, if any" {
     var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const path = libraryPath("/Users/me/sage/zig-out/bin/Sage", "/Users/me/sage/zig-out/lib/libSageSpeech.dylib", &buffer).?;
     try std.testing.expectEqualStrings("/Users/me/sage/zig-out/lib/libSageSpeech.dylib", path);
