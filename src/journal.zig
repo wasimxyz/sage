@@ -144,7 +144,8 @@ const notes_move_done = "done";
 const notes_per_move_exec: usize = 60;
 
 /// The `app_setting` key that holds the journal's random id. Sage writes it once,
-/// so a journal file that is replaced or made again has another one.
+/// so a journal that is made again has another one, and a copy or a restored
+/// backup keeps the one it had.
 const journal_id_key = "journal.id";
 /// The hex characters in the id `Store.pageId` returns.
 pub const page_id_len = 32;
@@ -7164,10 +7165,10 @@ pub const Store = struct {
     /// every journal numbers its rows from 1, so a row id alone can name a row in
     /// another journal.
     ///
-    /// It is a hash of the journal's random id and the folder it is in. A copy of a
-    /// journal has the same random id, so the folder tells the two apart. The first
-    /// call on a journal makes the random id.
-    pub fn pageId(self: *Store, data_dir: []const u8) ![page_id_len]u8 {
+    /// It is a hash of the journal's random id and `folder`, the real path of the
+    /// folder it is in. A copy of a journal has the same random id, so the folder
+    /// tells the two apart. The first call on a journal makes the random id.
+    pub fn pageId(self: *Store, folder: []const u8) ![page_id_len]u8 {
         if (self.db.exec(&.{.{
             .sql = "INSERT INTO app_setting (key, value) VALUES (?1, lower(hex(randomblob(16)))) ON CONFLICT(key) DO NOTHING;",
             .params = &.{.{ .text = journal_id_key }},
@@ -7180,7 +7181,7 @@ pub const Store = struct {
         var hash = std.crypto.hash.sha2.Sha256.init(.{});
         hash.update(row.text(0, "value"));
         hash.update("\x00");
-        hash.update(data_dir);
+        hash.update(folder);
         hash.final(&digest);
         return std.fmt.bytesToHex(digest[0 .. page_id_len / 2], .lower);
     }

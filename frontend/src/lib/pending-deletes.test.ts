@@ -16,10 +16,11 @@ import {
   undo,
 } from "./pending-deletes.ts";
 
-const storageKey = "sage-pending-deletes:v2";
 const oldStorageKey = "sage-pending-deletes:v1";
 const journal = "journal-a";
 const otherJournal = "journal-b";
+const storageKey = `sage-pending-deletes:v2:${journal}`;
+const otherStorageKey = `sage-pending-deletes:v2:${otherJournal}`;
 
 // Node has no localStorage. This stands in for it, and a test can read it.
 const fakeStorage = new Map<string, string>();
@@ -46,19 +47,19 @@ function seedStorage(items: unknown) {
   );
 }
 
-function stored(): unknown {
-  const raw = fakeStorage.get(storageKey);
+function stored(key = storageKey): unknown {
+  const raw = fakeStorage.get(key);
   return raw === undefined ? null : JSON.parse(raw);
 }
 
 // Open a journal the way a launch does: nothing is in memory, and the page
 // learns which journal is open before any provider restores.
 function relaunch(id: string) {
-  const saved = fakeStorage.get(storageKey);
+  const saved = [...fakeStorage];
   discardAll();
   fakeStorage.clear();
-  if (saved !== undefined) {
-    fakeStorage.set(storageKey, saved);
+  for (const [key, value] of saved) {
+    fakeStorage.set(key, value);
   }
   openJournal(id);
 }
@@ -221,11 +222,11 @@ test("waiting deletes are saved, and undo or a finished delete clears them", asy
   const keep = hide("entry", 1, runner("done").run);
   hide("chat", 2, runner("done").run);
   assert.deepEqual(stored(), [
-    { id: 1, journal, kind: "entry" },
-    { id: 2, journal, kind: "chat" },
+    { id: 1, kind: "entry" },
+    { id: 2, kind: "chat" },
   ]);
   undo(keep);
-  assert.deepEqual(stored(), [{ id: 2, journal, kind: "chat" }]);
+  assert.deepEqual(stored(), [{ id: 2, kind: "chat" }]);
   await commitAll();
   assert.equal(stored(), null);
 });
@@ -233,11 +234,11 @@ test("waiting deletes are saved, and undo or a finished delete clears them", asy
 test("a delete that must retry stays saved", async () => {
   hide("entry", 7, runner("retry").run);
   await commitAll();
-  assert.deepEqual(stored(), [{ id: 7, journal, kind: "entry" }]);
+  assert.deepEqual(stored(), [{ id: 7, kind: "entry" }]);
 });
 
 test("restore hides rows saved by an earlier launch and runs their delete", async () => {
-  seedStorage([{ id: 5, journal, kind: "entry" }]);
+  seedStorage([{ id: 5, kind: "entry" }]);
   const ran: number[] = [];
   restore("entry", (id) => {
     ran.push(id);
@@ -252,13 +253,13 @@ test("restore hides rows saved by an earlier launch and runs their delete", asyn
 
 test("restoring one kind keeps the other kind's saved deletes", () => {
   seedStorage([
-    { id: 5, journal, kind: "entry" },
-    { id: 8, journal, kind: "chat" },
+    { id: 5, kind: "entry" },
+    { id: 8, kind: "chat" },
   ]);
   restore("entry", () => Promise.resolve("done"));
   assert.deepEqual(stored(), [
-    { id: 8, journal, kind: "chat" },
-    { id: 5, journal, kind: "entry" },
+    { id: 5, kind: "entry" },
+    { id: 8, kind: "chat" },
   ]);
   restore("chat", () => Promise.resolve("done"));
   assert.equal(isHidden("chat", 8), true);
@@ -302,35 +303,46 @@ test("a delete still runs in its own journal after another was opened", async ()
   assert.equal(stored(), null);
 });
 
-test("a data wipe forgets only the open journal's deletes", () => {
-  seedStorage([
-    { id: 1, journal, kind: "entry" },
-    { id: 1, journal: otherJournal, kind: "entry" },
-  ]);
-  discardAll();
-  assert.deepEqual(stored(), [{ id: 1, journal: otherJournal, kind: "entry" }]);
+test("two open Sages keep each other's deletes and Undo", async () => {
+  const undone = hide("entry", 5, runner("done").run);
+  // A second copy of the module is a second Sage on the same local storage.
+  const copy = "./pending-deletes.ts?second-sage";
+  const second = (await import(copy)) as typeof import("./pending-deletes.ts");
+  second.openJournal(otherJournal);
+  second.restore("entry", () => Promise.resolve("done"));
+  undo(undone);
+  hide("entry", 7, runner("retry").run);
+  second.hide("chat", 1, runner("retry").run);
+  assert.deepEqual(stored(), [{ id: 7, kind: "entry" }]);
+  assert.deepEqual(stored(otherStorageKey), [{ id: 1, kind: "chat" }]);
+  relaunch(journal);
+  assert.deepEqual(await restoreAndRun("entry"), [7]);
 });
 
-test("a saved delete that names no journal is forgotten", async () => {
+test("a data wipe forgets only the open journal's deletes", () => {
+  seedStorage([{ id: 1, kind: "entry" }]);
+  fakeStorage.set(otherStorageKey, JSON.stringify([{ id: 1, kind: "entry" }]));
+  discardAll();
+  assert.equal(stored(), null);
+  assert.deepEqual(stored(otherStorageKey), [{ id: 1, kind: "entry" }]);
+});
+
+test("the old list, which names no journal, is forgotten", async () => {
   fakeStorage.set(oldStorageKey, JSON.stringify([{ id: 1, kind: "chat" }]));
-  seedStorage([
-    { id: 2, kind: "chat" },
-    { id: 3, journal: "", kind: "chat" },
-  ]);
   openJournal(journal);
   assert.deepEqual(await restoreAndRun("chat"), []);
-  assert.equal(fakeStorage.has(oldStorageKey), false);
-  assert.equal(stored(), null);
+  assert.equal(fakeStorage.size, 0);
 });
 
 test("with no journal id, a delete works but is not saved or restored", async () => {
-  seedStorage([{ id: 5, journal, kind: "chat" }]);
+  seedStorage([{ id: 5, kind: "chat" }]);
   openJournal("");
   assert.deepEqual(await restoreAndRun("chat"), []);
   const { calls, run } = runner("done");
   const key = hide("chat", 6, run);
   assert.equal(isHidden("chat", 6), true);
-  assert.deepEqual(stored(), [{ id: 5, journal, kind: "chat" }]);
+  assert.equal(fakeStorage.size, 1);
+  assert.deepEqual(stored(), [{ id: 5, kind: "chat" }]);
   await commit(key);
   assert.equal(calls.count, 1);
 });

@@ -1144,10 +1144,20 @@ fn loadModelSettings(self: *App) !void {
 
 /// A failure here must not keep the journal shut, so it only leaves the id out.
 fn loadJournalId(self: *App) void {
-    self.journal_id = self.store.pageId(self.data_dir) catch |err| blk: {
+    self.journal_id = readJournalId(self) catch |err| blk: {
         std.log.err("reading the journal id failed: {s}", .{@errorName(err)});
         break :blk null;
     };
+}
+
+/// `SAGE_DATA_DIR` can name one folder in several ways, such as with a slash at
+/// the end or through a symlink, so the id is made from the folder's real path.
+fn readJournalId(self: *App) ![journal.page_id_len]u8 {
+    // A test's journal is in memory and has no folder.
+    if (self.data_dir.len == 0) return self.store.pageId("");
+    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const len = try std.Io.Dir.cwd().realPathFile(self.io, self.data_dir, &buffer);
+    return self.store.pageId(buffer[0..len]);
 }
 
 fn syncEmbedCutoffs(self: *App) void {
@@ -4923,6 +4933,34 @@ test "lock.status names the open journal, locked or not" {
 
     rig.app.journal_id = null;
     try std.testing.expect(std.mem.indexOf(u8, try handleLockStatus(@ptrCast(&rig.app), status, &output), "\"journalId\":\"\"") != null);
+}
+
+test "every way to name a journal's folder gives the same journal id" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    try tmp.dir.createDirPath(io, "journal");
+    try tmp.dir.createDirPath(io, "copy");
+    try tmp.dir.symLink(io, "journal", "link", .{ .is_directory = true });
+    var root_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    rig.app.data_dir = try std.fmt.bufPrint(&path_buf, "{s}/journal", .{root});
+    loadJournalId(&rig.app);
+    const id = rig.app.journal_id orelse return error.TestUnexpectedResult;
+
+    for ([_][]const u8{ "journal/", "./journal", "copy/../journal", "link" }) |name| {
+        rig.app.data_dir = try std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ root, name });
+        loadJournalId(&rig.app);
+        try std.testing.expectEqualStrings(&id, &(rig.app.journal_id orelse return error.TestUnexpectedResult));
+    }
+    rig.app.data_dir = try std.fmt.bufPrint(&path_buf, "{s}/copy", .{root});
+    loadJournalId(&rig.app);
+    try std.testing.expect(!std.mem.eql(u8, &id, &(rig.app.journal_id orelse return error.TestUnexpectedResult)));
 }
 
 test "features.get reports build mode and memory bridge reads are gated" {

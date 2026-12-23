@@ -237,21 +237,23 @@ On launch, Sage deletes run folders in `.eve/.workflow-data` that no saved chat 
 
 ## Waiting deletes
 
-An entry or a chat you delete waits 5 seconds for Undo. The page keeps each waiting delete in local storage under `sage-pending-deletes:v2`, so one that could not run before Sage quit runs after the next unlock. `frontend/src/lib/pending-deletes.ts` holds the list.
+An entry or a chat you delete waits 5 seconds for Undo. The page keeps each waiting delete in local storage, so one that could not run before Sage quit runs after the next unlock. `frontend/src/lib/pending-deletes.ts` does this.
 
-The web view keeps local storage per app id, but `SAGE_DATA_DIR` can open any journal with the same app, and every journal numbers its entries and chats from 1. So each waiting delete is saved with the id of its journal:
+The web view keeps local storage per app id, but `SAGE_DATA_DIR` can open any journal with the same app, and every journal numbers its entries and chats from 1. So each journal has a list of its own, under `sage-pending-deletes:v2:` and the journal’s id:
 
-- Each journal has a random id, in `app_setting` under `journal.id`. Sage makes it the first time it opens the journal, and Delete all data keeps it. A journal file that is replaced or made again has another one.
-- `lock.status` sends the page `journalId`, a hash of that random id and the journal’s folder. A copy of a journal has the same random id, so the folder tells the two apart.
-- The page runs only the deletes whose id matches the open journal. The others stay in the list until their own journal opens again.
+- Each journal has a random id, in `app_setting` under `journal.id`. Sage makes it the first time it opens the journal, and Delete all data keeps it. A journal that is made again has another one, and a copy or a restored backup keeps the one it had.
+- `lock.status` sends the page `journalId`, a hash of that random id and the real path of the journal’s folder. The folder tells a copy from the journal it was made from.
+- The page reads only the open journal’s list. The other lists stay until their own journals open again, however long that takes.
 
-A delete that never runs only leaves its row in the journal, so Sage doesn’t run one when it can’t tell where it came from:
+Sage doesn’t run a delete when it can’t tell which journal it came from. The row then stays in the journal:
 
 - Versions up to 0.6.7 kept the list under `sage-pending-deletes:v1` with no journal id. Sage removes that list without running it.
-- If you move a journal to another folder, its waiting deletes no longer match, so they don’t run.
-- If Sage can’t read or save the random id, `journalId` is empty. Undo still works, but no delete is saved for the next launch.
+- If you move a journal to another folder, it gets a new `journalId` and an empty list. Move it back, and the old list matches again.
+- If Sage can’t read or save the random id, `journalId` is empty. Undo still works, but no delete is saved or run at launch until Sage can read the id again.
 
-Delete all data clears local storage, so it also forgets the deletes waiting for other journals. The other actions in Settings > Data forget only the open journal’s.
+So a delete that was skipped can still run later, at an unlock and with no Undo. Entry and chat ids are never reused, so it only ever deletes the row you once deleted.
+
+Deleting all journal entries forgets the open journal’s waiting deletes. Delete all data clears local storage, so it forgets the lists of every journal. The other actions in Settings > Data forget none.
 
 ## Deleting data
 

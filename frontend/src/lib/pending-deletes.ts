@@ -7,8 +7,9 @@
 // locked, the delete cannot run, so the next launch runs it after the unlock.
 //
 // The web view keeps local storage per app id, not per journal, and every
-// journal numbers its rows from 1. So each saved delete names its journal, and
-// runs only while that journal is open.
+// journal numbers its rows from 1. So each journal has a list of its own, and
+// its deletes run only while it is open. With one list for all of them, two
+// open Sages would also write over each other's deletes.
 
 export type DeleteKind = "chat" | "entry";
 
@@ -29,11 +30,11 @@ interface Pending {
 
 interface Stored {
   id: number;
-  journal: string;
   kind: DeleteKind;
 }
 
-const storageKey = "sage-pending-deletes:v2";
+// The open journal's id follows this.
+const storageKeyPrefix = "sage-pending-deletes:v2:";
 // The old list did not say which journal a delete was from, so none of it can
 // run safely. Forgetting a delete only brings its row back.
 const oldStorageKey = "sage-pending-deletes:v1";
@@ -47,10 +48,11 @@ let snapshots: Record<DeleteKind, ReadonlySet<number>> = {
 };
 let counter = 0;
 let watchingPageHide = false;
-// The open journal's id. Until it is known, no delete is saved or restored.
-let journal: string | null = null;
-// Deletes found in storage that no provider has taken back yet, and those of
-// other journals. Writing the current ones must not drop these.
+// Where the open journal's list is. Until Sage says which journal is open, no
+// delete is saved or restored.
+let storageKey: string | null = null;
+// Deletes found in storage that no provider has taken back yet. Writing the
+// current ones must not drop these.
 let carried: Stored[] | null = null;
 
 function storage(): Storage | null {
@@ -65,17 +67,18 @@ function isStored(value: unknown): value is Stored {
   if (typeof value !== "object" || value === null) {
     return false;
   }
-  const item = value as { id?: unknown; journal?: unknown; kind?: unknown };
+  const { id, kind } = value as { id?: unknown; kind?: unknown };
   return (
-    (item.kind === "chat" || item.kind === "entry") &&
-    typeof item.id === "number" &&
-    Number.isInteger(item.id) &&
-    typeof item.journal === "string" &&
-    item.journal.length > 0
+    (kind === "chat" || kind === "entry") &&
+    typeof id === "number" &&
+    Number.isInteger(id)
   );
 }
 
 function readStored(): Stored[] {
+  if (storageKey === null) {
+    return [];
+  }
   try {
     const raw = storage()?.getItem(storageKey);
     if (!raw) {
@@ -94,12 +97,13 @@ function loadCarried(): Stored[] {
 }
 
 function writeStored() {
-  const items = [...loadCarried()];
-  if (journal !== null) {
-    for (const { id, kind } of pending.values()) {
-      items.push({ id, journal, kind });
-    }
+  if (storageKey === null) {
+    return;
   }
+  const items: Stored[] = [
+    ...[...pending.values()].map(({ id, kind }) => ({ id, kind })),
+    ...loadCarried(),
+  ];
   try {
     const store = storage();
     if (items.length === 0) {
@@ -152,7 +156,11 @@ function watchPageHide() {
  * provider restores its deletes. An empty id means Sage could not tell.
  */
 export function openJournal(id: string): void {
-  journal = id.length > 0 ? id : null;
+  const key = id.length > 0 ? `${storageKeyPrefix}${id}` : null;
+  if (key !== storageKey) {
+    storageKey = key;
+    carried = null;
+  }
   try {
     storage()?.removeItem(oldStorageKey);
   } catch {
@@ -224,7 +232,7 @@ export async function commitAll(kind?: DeleteKind): Promise<void> {
  */
 export function discardAll(): void {
   pending.clear();
-  carried = loadCarried().filter((item) => item.journal !== journal);
+  carried = [];
   emit();
   carried = null;
 }
@@ -239,10 +247,8 @@ export function restore(
   run: (id: number) => Promise<CommitResult>
 ): void {
   const stored = loadCarried();
-  const isMine = (item: Stored) =>
-    item.kind === kind && item.journal === journal;
-  const mine = stored.filter(isMine);
-  carried = stored.filter((item) => !isMine(item));
+  const mine = stored.filter((item) => item.kind === kind);
+  carried = stored.filter((item) => item.kind !== kind);
   for (const { id } of mine) {
     if (!isHidden(kind, id)) {
       hide(kind, id, () => run(id));
