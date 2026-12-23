@@ -217,7 +217,7 @@ The working directory is `~/Library/Application Support/com.wasimxyz.sage/eve/`,
 
 That `node_modules` is a production install: `make package` and `make package-local` run `npm --prefix agent install --omit=dev`, so `typescript`, `@types`, Biome, and `@vercel/blob` never reach the bundle. Run `npm --prefix agent install` again before `make check`, which needs `typescript` and Biome.
 
-Chat calls `http://127.0.0.1:2001` (`2002` in Sage Local) through `useEveAgent({ host })`. If the bundled Node.js is missing, the port is in use, or the bundle has no built agent, Chat shows the reason from the `chat.agent` bridge command. Chat waits for both that command and the health check, so another program answering on port 2001 cannot make Chat ready.
+Chat calls `http://127.0.0.1:2001` (`2002` in Sage Local) through `useEveAgent({ host })`. If the bundled Node.js is missing, the port is in use, or the bundle has no built agent, Chat shows the reason from the `chat.agent` bridge command. Chat waits for both that command and the health check, so another program answering on port 2001 cannot make Chat ready or get the token, as [Who gets the token](../security/agent-server.md#who-gets-the-token) explains.
 
 Sage stops Chat when it quits or locks. After a crash or a force quit it can’t, so packaged Chat checks once a second whether the Sage that started it is still running, and exits when it isn’t. That frees the Chat port for the next launch.
 

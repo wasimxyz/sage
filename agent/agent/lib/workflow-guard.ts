@@ -14,6 +14,9 @@
 // and only for the port the runner posts to, so no other loopback fetch carries
 // the token. The token comes from expectedChatToken(): the spawn pipe in a
 // packaged app, agent-server.json in dev and eval.
+//
+// In a packaged app these calls wait until this process listens on that port, so
+// they reach only this server.
 
 import http from "node:http";
 import type { Duplex } from "node:stream";
@@ -25,7 +28,7 @@ import {
   parseChatHostUrl,
   type ReadToken,
 } from "./bearer.ts";
-import { expectedChatToken } from "./sage.ts";
+import { expectedChatToken, packagedChat } from "./sage.ts";
 
 const queryOrFragmentPattern = /[?#]/u;
 
@@ -170,14 +173,24 @@ const socketEvents = new Set<string | symbol>(["upgrade", "connect"]);
 
 // Wraps the request events on every http.Server, so the check holds however
 // srvx creates the server and whether or not it is already listening. The
-// request waits unread until the token check finishes.
-function guardServers(readToken: ReadToken): void {
+// request waits unread until the token check finishes. `onListening` gets the
+// port of each server that starts to listen.
+function guardServers(
+  readToken: ReadToken,
+  onListening: (port: number) => void
+): void {
   const original = http.Server.prototype.emit as Emit;
   http.Server.prototype.emit = function emit(
     this: http.Server,
     event: string | symbol,
     ...args: unknown[]
   ): boolean {
+    if (event === "listening") {
+      const address = this.address();
+      if (address !== null && typeof address === "object") {
+        onListening(address.port);
+      }
+    }
     const onSocket = socketEvents.has(event);
     if (!(onSocket || responseEvents.has(event))) {
       return original.call(this, event, ...args);
@@ -225,6 +238,18 @@ export function installWorkflowGuard(
   }
   assertFetchTransport(process.env);
   marked[installedKey] = true;
-  guardServers(readToken);
-  globalThis.fetch = createWorkflowAuthFetch(globalThis.fetch, readToken);
+  const listening = new Promise<void>((resolve) => {
+    guardServers(readToken, (port) => {
+      if (port === runnerPort(process.env)) {
+        resolve();
+      }
+    });
+  });
+  globalThis.fetch = createWorkflowAuthFetch(globalThis.fetch, async () => {
+    // If the port is taken, packaged Chat exits and this never ends.
+    if (packagedChat()) {
+      await listening;
+    }
+    return await readToken();
+  });
 }

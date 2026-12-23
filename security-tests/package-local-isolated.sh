@@ -185,7 +185,8 @@ for use in \
   'pub const origin = std.fmt.comptimePrint("http://{s}:{d}", .{ host, port });' \
   'self.fail(.port_busy, port_busy_message);' \
   '.{ session_id, @tagName(control), host, port, token },' \
-  'parseIp4(host, port) catch return false;' \
+  'return self.listenerPidOn(port);' \
+  'connectToServer(io, pid, port) orelse return false;' \
   'if (!portIsFree(io, port)) {'
 do
   printf '%s\n' "$sidecar_code" | grep -Fq "$use" ||

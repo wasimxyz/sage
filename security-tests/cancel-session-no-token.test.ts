@@ -23,12 +23,12 @@ test("cancelSession must send the agent-server token", () => {
   // token Sage handed the agent.
   assert.match(
     main,
-    /const token = self\.eve\.agent_token_hex orelse return;[\s\S]*\.token = token\.\*/,
+    /const agent = self\.eve\.agent orelse return;[\s\S]*\.token = agent\.token_hex/,
     "desired: chat delete passes the same token Sage handed the agent."
   );
   assert.match(
     main,
-    /eve_sidecar\.cancelSession\(io, id, &job\.token\);\s*ended\.\* = eve_sidecar\.endSession\(io, id, &job\.token\);/,
+    /eve_sidecar\.cancelSession\(io, id, &job\.token, job\.pid\);\s*ended\.\* = eve_sidecar\.endSession\(io, id, &job\.token, job\.pid\);/,
     "desired: the session-end worker sends that token on cancel and end."
   );
 });

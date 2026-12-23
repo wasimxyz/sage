@@ -30,6 +30,7 @@ const switchingProtocolsStatusPattern = /^HTTP\/1\.1 101 /u;
 const okStatusPattern = /^HTTP\/1\.1 200 /u;
 const checkContinuePattern = /checkContinue/u;
 const resultPattern = /result \{"other":401,"own":200\}/u;
+const jobSignedPattern = /^job 200$/mu;
 const workflowNodeHttpPattern = /WORKFLOW_NODE_HTTP/u;
 
 const token = "sage-token";
@@ -462,6 +463,76 @@ test("the installed fetch signs the runner's port and no other", async () => {
       return Promise.resolve();
     }
   );
+});
+
+// Packaged Chat's jobs reach only its own server. This process holds the port
+// first, as another program could.
+const launchProbe = `
+import http from "node:http";
+const port = Number(process.env.PORT);
+const job = fetch("http://127.0.0.1:" + port + "${flow}", { method: "POST" });
+console.log("started");
+const server = http.createServer((req, res) => res.end("{}"));
+server.on("error", () => setTimeout(() => server.listen(port, "127.0.0.1"), 20));
+server.listen(port, "127.0.0.1");
+console.log("job " + (await job).status);
+process.exit();
+`;
+
+test("packaged Chat posts no job until its own server listens", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sage-launch-"));
+  const probe = join(dir, "probe.mjs");
+  writeFileSync(probe, launchProbe);
+  let connections = 0;
+  const other = net.createServer((socket) => {
+    connections += 1;
+    socket.destroy();
+  });
+  await new Promise<void>((resolve) => {
+    other.listen(0, "127.0.0.1", resolve);
+  });
+  const { port } = other.address() as net.AddressInfo;
+  const child = spawn(
+    process.execPath,
+    ["--experimental-strip-types", "--import", preload, probe],
+    {
+      env: {
+        PATH: process.env.PATH ?? "",
+        PORT: String(port),
+        SAGE_AGENT_SOCKET: join(dir, "unused.sock"),
+        WORKFLOW_LOCAL_BASE_URL: `http://127.0.0.1:${port}`,
+      },
+      stdio: ["pipe", "pipe", "ignore"],
+    }
+  );
+  try {
+    child.stdin.end(`${"a".repeat(64)}\n\n`);
+    let output = "";
+    const exited = new Promise<void>((resolve) => {
+      child.once("exit", () => resolve());
+    });
+    await new Promise<void>((resolve, reject) => {
+      child.once("exit", () => reject(new Error("the probe exited")));
+      child.stdout.on("data", (chunk: Buffer) => {
+        output += chunk.toString();
+        if (output.includes("started")) {
+          resolve();
+        }
+      });
+    });
+    await new Promise((resolve) => {
+      setTimeout(resolve, 300);
+    });
+    assert.equal(connections, 0, "the job went to another program");
+    other.close();
+    await exited;
+    assert.match(output, jobSignedPattern);
+    assert.equal(connections, 0);
+  } finally {
+    child.kill();
+    other.close();
+    rmSync(dir, { force: true, recursive: true });
+  }
 });
 
 test("the preload refuses to start with the node:http job transport on", () => {

@@ -1707,7 +1707,8 @@ export type ChatAgentStatusKind =
   | "missing_build"
   | "missing_node"
   | "port_busy"
-  | "ready";
+  | "ready"
+  | "starting";
 
 export interface ChatAgentStatus {
   host: string | null;
@@ -1724,6 +1725,7 @@ export async function getChatAgent(): Promise<ChatAgentStatus> {
   };
 }
 
+/** Null while Sage's own Chat server does not hold Chat's port. */
 export async function getChatAgentToken(): Promise<string | null> {
   const { token } = asRecord(await invoke("chat.agentToken", {}));
   if (typeof token !== "string" || token.length === 0) {
@@ -1757,7 +1759,8 @@ function asChatAgentStatusKind(
     value === "missing_build" ||
     value === "missing_node" ||
     value === "port_busy" ||
-    value === "ready"
+    value === "ready" ||
+    value === "starting"
   ) {
     return value;
   }

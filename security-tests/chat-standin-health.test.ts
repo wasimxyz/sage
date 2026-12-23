@@ -99,6 +99,19 @@ test("a healthy answer is not enough while Sage's sidecar is not ready", () => {
   }
 });
 
+test("a healthy answer does not make a server that is still starting ready", () => {
+  assert.deepEqual(
+    decide({
+      downMessage: portBusyMessage,
+      healthOk: true,
+      nowMs: 1000,
+      sidecar: "starting",
+      startedAtMs: 0,
+    }),
+    { kind: "checking" }
+  );
+});
+
 test("a busy port keeps its own message while a stand-in answers health", () => {
   const decision = decide({
     downMessage: portBusyMessage,

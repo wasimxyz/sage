@@ -10,7 +10,7 @@ The server listens on a Unix socket under `/tmp`, with no TCP port, so other mac
 
 ## The token
 
-At launch, Sage creates a random 32-byte token. Every request must send `Authorization: Bearer <token>`, and a missing or wrong token returns `401`. Sage hashes both tokens before comparing them, so a missing, short, or wrong token takes the same time and gets the same answer.
+At launch, Sage creates a random 32-byte token. A packaged Sage makes a new one each time it starts the Chat server, and the old one stops working. Every request must send `Authorization: Bearer <token>`, and a missing or wrong token returns `401`. Sage hashes both tokens before comparing them, so a missing, short, or wrong token takes the same time and gets the same answer.
 
 How the agent gets the token depends on how it started:
 
@@ -80,11 +80,12 @@ A search by words runs on the loop thread too. It decrypts the text it counts in
 
 The same token guards the Chat server on each build’s Chat port, as [Builds](../architecture.md#builds) lists. Session routes need `Authorization: Bearer <token>`, and a missing or wrong token returns 401. `GET /eve/v1/health` stays public and reports only that the agent is up.
 
-Because health is public, a healthy answer does not prove the process on the Chat port is Sage’s agent. Only the `chat.agent` bridge command knows whether Sage started that server, so Chat checks both.
+Because health is public, a healthy answer does not prove the process on the Chat port is Sage’s agent. Only the `chat.agent` bridge command knows whether Sage’s own server is there, so Chat checks both.
 
 Each Chat caller gets the token its own way:
 
-- **The Chat screen** reads it through `chat.agentToken`, which refuses while Sage is locked. Deleting a chat sends the same token when Sage cancels the turn and ends the session, from a worker thread that zeroes its copy when it is done.
+- **The Chat screen** reads it through `chat.agentToken`, which refuses while Sage is locked. It asks again for every request and keeps no copy.
+- **Sage itself** sends it when you delete a chat, to cancel the turn and end the session. A worker thread does this, and zeroes its copy when it is done.
 - **The agent in `make dev` and `make eval`** reads `token` from `agent-server.json` on each check, or from the recall proxy’s copy in a memory-on eval. Until that file exists, requests return 401.
 - **The `eve dev` terminal** gets it from `agent/scripts/dev-auth-hook.ts`, which the `dev` script loads ahead of eve. On each `/eve/v1/…` request to `127.0.0.1`, the hook reads the token from `agent-server.json` and replaces the bearer eve built. It leaves Ollama requests alone, because they use other paths.
 - **The `make eval` client** gets the token through `EVE_EVAL_AUTH_TOKEN`, in its Chat pass only, as [How a run works](../evals/runs.md#the-eval-server-and-its-token) explains. The person and grade passes send no Chat messages and carry no token. The AI Gateway keys for the cloud judge go to those client processes and never to this server or the agent, and on the Claude plan those processes start `claude` with no token of their own.
@@ -94,6 +95,20 @@ The hook reads the file on every request because Sage writes it after the `eve d
 `GET /eve/v1/info` returns the agent’s instructions and server paths, so eve serves it only to callers the channel allows. `make eval` reads it before any eval runs, and the `eve dev` terminal reads it too.
 
 The Chat channel allows it for a caller with the token in `make dev` and `make eval`. A packaged agent, which Sage starts with `SAGE_AGENT_SOCKET`, allows it to no caller, so it returns 403 even with the token. The Chat screen never reads it.
+
+### Who gets the token
+
+Another program can take the Chat port before Sage’s own server does, or after that server exits. So a packaged Sage sends the token only while macOS says that the server Sage started is listening on `127.0.0.1` at the port:
+
+- **`chat.agent`** reports `starting` until the server holds the port, and `ready` after that.
+- **`chat.agentToken`** returns an empty token at any other time, so Chat sends nothing. A saved chat waits up to 30 seconds for the server before it resumes. A message doesn’t wait: its text goes back in the message box, with the reason above it.
+- **The health check** waits for `ready` too.
+- **Session controls** check before and after they connect, as [Checking who holds the port](../architecture.md#checking-who-holds-the-port) explains for Ollama.
+- **Packaged Chat’s own jobs** wait until its server listens, as the next section explains.
+
+The Chat screen’s requests are checked only before they go out, not after they connect. So each token is good for one Chat server, and never works on the next.
+
+In `make dev` and `make eval`, the agent runs apart from Sage, so Sage does not check.
 
 ## The workflow routes
 
@@ -109,6 +124,7 @@ A packaged Chat runs most jobs in its own process. The runner posts the rest bac
 
 - It adds the token only on `127.0.0.1`, the one address Chat listens on. A call to `localhost` or `[::1]` goes out without it.
 - It adds the token only for the port the runner posts to, read from `WORKFLOW_LOCAL_BASE_URL` or `PORT`. A call to any other port goes out without it.
+- In a packaged app, it holds these calls until this process listens on that port, so they reach only Chat’s own server. If the port is taken, Chat exits and sends nothing.
 
 Sage sets `WORKFLOW_LOCAL_BASE_URL` to `http://127.0.0.1:<port>` for a packaged Chat, and `eve dev` sets it to its own address. With only `PORT` set, the runner would post to `localhost`. The guard cannot add the token to jobs that skip `fetch`, so it refuses to start while `WORKFLOW_NODE_HTTP` is on.
 

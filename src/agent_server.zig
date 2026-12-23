@@ -103,7 +103,10 @@ pub const Server = struct {
     io: std.Io = undefined,
     queue: *Queue = undefined,
     wake: Wake = undefined,
+    /// `renewToken` changes it on the loop thread. Another thread reads it
+    /// through `currentToken`.
     token_hex: [token_hex_len]u8 = undefined,
+    token_mutex: std.Io.Mutex = .init,
     discovery_path: []u8 = &.{},
     socket_path: []u8 = &.{},
     expected_pid: std.atomic.Value(i32) = .init(0),
@@ -154,9 +157,7 @@ pub fn start(
     self.io = threaded.io();
     queue.io = self.io;
 
-    var raw: [token_bytes]u8 = undefined;
-    try std.Io.randomSecure(self.io, &raw);
-    hexEncode(&self.token_hex, &raw);
+    try renewToken(self);
 
     const socket_path = try allocSocketPath(allocator, data_dir);
     errdefer allocator.free(socket_path);
@@ -188,6 +189,23 @@ pub fn start(
         return err;
     };
     self.started = true;
+}
+
+/// Make a new token. The old one stops working at once. Only the loop thread
+/// calls this once the server runs.
+pub fn renewToken(self: *Server) !void {
+    var raw: [token_bytes]u8 = undefined;
+    defer std.crypto.secureZero(u8, &raw);
+    try std.Io.randomSecure(self.io, &raw);
+    self.token_mutex.lockUncancelable(self.io);
+    defer self.token_mutex.unlock(self.io);
+    hexEncode(&self.token_hex, &raw);
+}
+
+fn currentToken(self: *Server) [token_hex_len]u8 {
+    self.token_mutex.lockUncancelable(self.io);
+    defer self.token_mutex.unlock(self.io);
+    return self.token_hex;
 }
 
 pub fn stop(self: *Server) void {
@@ -357,7 +375,8 @@ fn handleConnection(self: *Server, stream: std.Io.net.Stream) void {
         },
     };
 
-    if (!tokenMatches(&self.token_hex, parsed.token)) {
+    const token = currentToken(self);
+    if (!tokenMatches(&token, parsed.token)) {
         replyJson(self.io, stream, 401, "Unauthorized", "{\"error\":\"unauthorized\"}");
         stream.close(self.io);
         return;
@@ -1581,6 +1600,17 @@ test "peer check allows the expected pid" {
 /// Send one request to a started server and return the connection, ready to read
 /// the reply from.
 fn sendRoute(io: std.Io, server: *Server, method: []const u8, path: []const u8, body: []const u8) !std.Io.net.Stream {
+    return sendRouteWithToken(io, server, &server.token_hex, method, path, body);
+}
+
+fn sendRouteWithToken(
+    io: std.Io,
+    server: *Server,
+    token: *const [token_hex_len]u8,
+    method: []const u8,
+    path: []const u8,
+    body: []const u8,
+) !std.Io.net.Stream {
     const address = try std.Io.net.UnixAddress.init(server.socket_path);
     const stream = try address.connect(io);
     errdefer stream.close(io);
@@ -1588,13 +1618,45 @@ fn sendRoute(io: std.Io, server: *Server, method: []const u8, path: []const u8, 
     const request = try std.fmt.bufPrint(
         &request_buf,
         "{s} {s} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {s}\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}",
-        .{ method, path, &server.token_hex, body.len, body },
+        .{ method, path, token, body.len, body },
     );
     var write_buf: [512]u8 = undefined;
     var writer = stream.writer(io, &write_buf);
     try writer.interface.writeAll(request);
     try writer.interface.flush();
     return stream;
+}
+
+test "a renewed token replaces the old one at once" {
+    if (builtin.os.tag == .linux) return error.SkipZigTest;
+
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const dir_path = try testDataDir(io, &tmp, &path_buf);
+
+    var queue: Queue = .{};
+    var server: Server = .{};
+    try start(&server, std.testing.allocator, dir_path, &queue, .{
+        .context = undefined,
+        .wake_fn = ignoreWake,
+    }, .{ .write_discovery = false, .peer_check = false });
+    defer stop(&server);
+
+    const old = server.token_hex;
+    try renewToken(&server);
+    for ([_]struct { token: [token_hex_len]u8, status: []const u8 }{
+        .{ .token = old, .status = "HTTP/1.1 401" },
+        .{ .token = server.token_hex, .status = "HTTP/1.1 200" },
+    }) |case| {
+        const stream = try sendRouteWithToken(io, &server, &case.token, "GET", "/health", "");
+        defer stream.close(io);
+        var response: std.ArrayList(u8) = .empty;
+        defer response.deinit(std.testing.allocator);
+        try readResponse(io, stream, 2000, &response);
+        try std.testing.expect(std.mem.startsWith(u8, response.items, case.status));
+    }
 }
 
 const recall_body = "{\"texts\":[\"I saw Priya.\",\"What did she say?\"],\"latest\":\"What did she say?\",\"excludeChat\":4," ++
