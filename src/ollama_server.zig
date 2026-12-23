@@ -35,11 +35,51 @@ pub const Kind = enum {
     missing,
     /// Something else holds the port, and it is not an old Sage server.
     port_busy,
-    /// The child process is running.
+    /// The child process is running. It may not hold the port yet, or may be
+    /// about to exit because it could not get it: `listenerPid` says which.
     ready,
 };
 
 extern "c" fn proc_pidpath(pid: c_int, buffer: [*]u8, buffersize: u32) c_int;
+extern "c" fn proc_pidinfo(pid: c_int, flavor: c_int, arg: u64, buffer: ?*anyopaque, buffersize: c_int) c_int;
+extern "c" fn proc_pidfdinfo(pid: c_int, fd: c_int, flavor: c_int, buffer: ?*anyopaque, buffersize: c_int) c_int;
+
+// From <sys/proc_info.h>.
+const proc_pid_list_fds: c_int = 1;
+const proc_pid_fd_socket_info: c_int = 3;
+const fd_type_socket: u32 = 2;
+const socket_kind_tcp: c_int = 2;
+const socket_ipv4: u8 = 1;
+const tcp_state_listen: c_int = 1;
+
+/// libproc's `proc_fdinfo`.
+const ProcFd = extern struct { fd: i32, kind: u32 };
+
+/// The parts of libproc's `socket_fdinfo` that say where a TCP socket listens.
+/// The padding puts each one where <sys/proc_info.h> has it.
+const SocketFdInfo = extern struct {
+    before_kind: [256]u8,
+    kind: c_int,
+    before_local_port: [8]u8,
+    /// In network byte order, in the low 16 bits.
+    local_port: c_int,
+    before_ip_version: [16]u8,
+    ip_version: u8,
+    before_local_address: [35]u8,
+    local_address: [4]u8,
+    before_tcp_state: [16]u8,
+    tcp_state: c_int,
+    rest: [444]u8,
+
+    comptime {
+        std.debug.assert(@offsetOf(SocketFdInfo, "kind") == 256);
+        std.debug.assert(@offsetOf(SocketFdInfo, "local_port") == 268);
+        std.debug.assert(@offsetOf(SocketFdInfo, "ip_version") == 288);
+        std.debug.assert(@offsetOf(SocketFdInfo, "local_address") == 324);
+        std.debug.assert(@offsetOf(SocketFdInfo, "tcp_state") == 344);
+        std.debug.assert(@sizeOf(SocketFdInfo) == 792);
+    }
+};
 
 /// `<Contents>/Resources/ollama/ollama` for a binary inside an app bundle,
 /// the same way `bundledNodePath` finds Node. Unpackaged binaries get null.
@@ -222,6 +262,18 @@ pub const Server = struct {
         return self.kind;
     }
 
+    /// The child's process id while the child itself listens on the port, or
+    /// null. An answer on the port proves nothing: another program can take it
+    /// before the child does, or once the child is gone. A live child proves
+    /// nothing either, because one that lost the port takes a moment to exit.
+    pub fn listenerPid(self: *Server, io: std.Io) ?i32 {
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        if (self.childExited()) return null;
+        if (!listensOn(self.pid, self.port)) return null;
+        return self.pid;
+    }
+
     /// Whether the binary is on disk and can run. The binary path is fixed at
     /// start, so this does not take the lock.
     pub fn binaryPresent(self: *const Server, io: std.Io) bool {
@@ -358,6 +410,31 @@ fn processExecutablePath(pid: i32, buf: []u8) ?[]const u8 {
     const len = proc_pidpath(pid, buf.ptr, @intCast(buf.len));
     if (len <= 0) return null;
     return buf[0..@intCast(len)];
+}
+
+/// Whether `pid` has a socket listening on `ollama.host` at `port`. False when
+/// macOS will not say. An address of `*` does not count, because a program that
+/// listens on 127.0.0.1 itself would get the calls instead.
+fn listensOn(pid: i32, port: u16) bool {
+    if (builtin.os.tag != .macos) return false;
+    // The server opens this socket before any other, so it is near the front
+    // even if the list is longer than the buffer.
+    var fds: [1024]ProcFd = undefined;
+    const listed = proc_pidinfo(pid, proc_pid_list_fds, 0, &fds, @sizeOf(@TypeOf(fds)));
+    if (listed <= 0) return false;
+    const count = @as(usize, @intCast(listed)) / @sizeOf(ProcFd);
+    for (fds[0..@min(count, fds.len)]) |entry| {
+        if (entry.kind != fd_type_socket) continue;
+        var info: SocketFdInfo = undefined;
+        const size = proc_pidfdinfo(pid, entry.fd, proc_pid_fd_socket_info, &info, @sizeOf(SocketFdInfo));
+        if (size != @sizeOf(SocketFdInfo)) continue;
+        if (info.kind != socket_kind_tcp or info.tcp_state != tcp_state_listen) continue;
+        if (info.ip_version & socket_ipv4 == 0) continue;
+        if (!std.mem.eql(u8, &info.local_address, &.{ 127, 0, 0, 1 })) continue;
+        const network_port: u16 = @truncate(@as(c_uint, @bitCast(info.local_port)));
+        if (std.mem.bigToNative(u16, network_port) == port) return true;
+    }
+    return false;
 }
 
 fn readPidFile(io: std.Io, allocator: std.mem.Allocator, path: []const u8) ?i32 {
@@ -654,18 +731,49 @@ fn waitForExit(pid: i32, io: std.Io) !bool {
     return false;
 }
 
-/// Build a program that sleeps for 30 seconds, ignoring its arguments, at
-/// `<dir>/<name>`. A script will not do: `proc_pidpath` names the interpreter
-/// of a script, and a copy of a system binary such as `/bin/sleep` is killed at
-/// launch. The compiler comes with the command line tools that build Sage.
-fn buildSleeper(io: std.Io, dir: *ScratchDir, name: []const u8, out: []u8) ![]const u8 {
-    try dir.tmp.dir.writeFile(io, .{
-        .sub_path = "sleeper.c",
-        .data = "#include <unistd.h>\nint main(void) { sleep(30); return 0; }\n",
-    });
+/// Sleeps for 30 seconds, ignoring its arguments.
+const sleeper_source = "#include <unistd.h>\nint main(void) { sleep(30); return 0; }\n";
+
+/// Listens on the port in `OLLAMA_HOST` the way `ollama serve` does, answers
+/// every request with one pulled embedding model, and exits when the port is
+/// taken.
+const listener_source =
+    \\#include <arpa/inet.h>
+    \\#include <stdlib.h>
+    \\#include <string.h>
+    \\#include <sys/socket.h>
+    \\#include <unistd.h>
+    \\int main(void) {
+    \\  static const char reply[] = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n"
+    \\      "{\"models\":[{\"name\":\"nomic-embed-text:latest\"}]}";
+    \\  struct sockaddr_in at = {0};
+    \\  at.sin_family = AF_INET;
+    \\  at.sin_port = htons(atoi(strchr(getenv("OLLAMA_HOST"), ':') + 1));
+    \\  at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    \\  int on = 1, s = socket(AF_INET, SOCK_STREAM, 0);
+    \\  setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+    \\  if (bind(s, (struct sockaddr *)&at, sizeof at) || listen(s, 8)) return 1;
+    \\  alarm(30);
+    \\  for (;;) {
+    \\    char request[4096];
+    \\    int c = accept(s, 0, 0);
+    \\    read(c, request, sizeof request);
+    \\    write(c, reply, sizeof reply - 1);
+    \\    close(c);
+    \\  }
+    \\}
+    \\
+;
+
+/// Build the C program `source` at `<dir>/<name>`. A script will not do:
+/// `proc_pidpath` names the interpreter of a script, and a copy of a system
+/// binary such as `/bin/sleep` is killed at launch. The compiler comes with the
+/// command line tools that build Sage.
+fn buildProgram(io: std.Io, dir: *ScratchDir, name: []const u8, source: []const u8, out: []u8) ![]const u8 {
+    try dir.tmp.dir.writeFile(io, .{ .sub_path = "program.c", .data = source });
     const full = try std.fmt.bufPrint(out, "{s}/{s}", .{ dir.path(), name });
     var src_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const src = try std.fmt.bufPrint(&src_buf, "{s}/sleeper.c", .{dir.path()});
+    const src = try std.fmt.bufPrint(&src_buf, "{s}/program.c", .{dir.path()});
     var cc = std.process.spawn(io, .{
         .argv = &.{ "/usr/bin/cc", "-o", full, src },
         .stdin = .ignore,
@@ -688,7 +796,7 @@ test "start stops a leftover server when serve.pid names a process running our b
     const dir = scratch.path();
 
     var bin_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const bin = try buildSleeper(io, &scratch, "fake-ollama", &bin_buf);
+    const bin = try buildProgram(io, &scratch, "fake-ollama", sleeper_source, &bin_buf);
 
     try scratch.tmp.dir.createDirPath(io, state_dir_name);
     var pid_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
@@ -789,4 +897,129 @@ test "isBundleExecutable follows where the executable sits" {
     try std.testing.expect(!isBundleExecutable("/Users/sage/Projects/sage/zig-out/bin/Sage"));
     try std.testing.expect(!isBundleExecutable("/Users/sage/Projects/sage/zig-out/eval/bin/Sage"));
     try std.testing.expect(!isBundleExecutable("Sage"));
+}
+
+/// A server set up to run `listener_source` on a port of its own, with
+/// `ollama.listener` pointing at it. `start` is left to the test.
+const ListenerRig = struct {
+    scratch: ScratchDir,
+    env: std.process.Environ.Map,
+    server: Server,
+    saved_port: u16,
+
+    fn init(self: *ListenerRig, io: std.Io) !void {
+        if (builtin.os.tag != .macos) return error.SkipZigTest;
+        try self.scratch.init(io);
+        errdefer self.scratch.deinit();
+        var bin_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const bin = try buildProgram(io, &self.scratch, "fake-ollama", listener_source, &bin_buf);
+        self.env = std.process.Environ.Map.init(std.testing.allocator);
+        errdefer self.env.deinit();
+        try self.env.put(dev_binary_env, bin);
+        self.server = .{};
+        self.saved_port = ollama.port;
+        ollama.port = try freeTestPort(io);
+        ollama.listener = .{ .child = &self.server };
+    }
+
+    fn deinit(self: *ListenerRig, io: std.Io) void {
+        self.server.stop(io);
+        ollama.listener = .none;
+        ollama.port = self.saved_port;
+        self.env.deinit();
+        self.scratch.deinit();
+    }
+
+    fn start(self: *ListenerRig, io: std.Io) void {
+        self.server.start(std.heap.page_allocator, io, self.scratch.path(), &self.env, false);
+    }
+
+    fn waitForListener(self: *ListenerRig, io: std.Io) !i32 {
+        var tries: usize = 0;
+        while (tries < 100) : (tries += 1) {
+            if (self.server.listenerPid(io)) |pid| return pid;
+            try std.Io.sleep(io, .fromMilliseconds(50), .awake);
+        }
+        return error.TestUnexpectedResult;
+    }
+};
+
+/// Another program on this Mac that holds `ollama.port`. The option also lets
+/// others share the port, so it gets past the check before a start.
+fn takePort(io: std.Io) !std.Io.net.Server {
+    const bind = try std.Io.net.IpAddress.parseIp4(ollama.host, ollama.port);
+    return std.Io.net.IpAddress.listen(&bind, io, .{ .reuse_address = true });
+}
+
+/// Every call fails, and `other` never sees a connection. A call that did
+/// connect would wait for an answer, so the watchdog ends it.
+fn expectNothingSent(io: std.Io, other: *const std.Io.net.Server) !void {
+    const allocator = std.testing.allocator;
+    var abort: ollama.Abort = .{ .io = io };
+    const watchdog = ollama.startWatchdog(&abort, 5_000);
+    defer ollama.finishWatchdog(&abort, watchdog);
+
+    const text = [_][]const u8{"private text"};
+    const models: ollama.ModelPrefixes = .{};
+    try std.testing.expect(!ollama.checkStatus(io, allocator, &abort, models).running);
+    try std.testing.expect(!ollama.checkSummaryStatus(io, allocator, &abort, models).running);
+    try std.testing.expect(!ollama.checkModel(io, allocator, &abort, &models.tidy).running);
+    try std.testing.expect(!ollama.listChatModels(io, allocator, &abort, models).running);
+    try std.testing.expectError(error.OllamaNotRunning, ollama.showModel(io, allocator, "m", &abort));
+    try std.testing.expectError(error.OllamaNotRunning, ollama.embed(io, allocator, &text, "m", .query, &abort));
+    try std.testing.expectError(error.OllamaNotRunning, ollama.summarize(io, allocator, text[0], "m", .off, &abort));
+    try std.testing.expectError(error.OllamaNotRunning, ollama.tidy(io, allocator, text[0], "m", .off, &abort));
+
+    var waiting = [_]std.posix.pollfd{.{ .fd = other.socket.handle, .events = std.posix.POLL.IN, .revents = 0 }};
+    try std.testing.expectEqual(@as(c_int, 0), std.posix.system.poll(&waiting, 1, 100));
+}
+
+test "calls reach the child once it holds the port, and stop when it exits" {
+    const io = std.testing.io;
+    var rig: ListenerRig = undefined;
+    try rig.init(io);
+    defer rig.deinit(io);
+    rig.start(io);
+
+    const pid = try rig.waitForListener(io);
+    try std.testing.expectEqual(rig.server.pid, pid);
+    const status = ollama.checkStatus(io, std.testing.allocator, null, .{});
+    defer std.testing.allocator.free(status.model_name);
+    try std.testing.expect(status.running);
+    try std.testing.expectEqualStrings("nomic-embed-text:latest", status.model_name);
+
+    // The child dies and another program takes the port it leaves.
+    signalServer(pid, .KILL);
+    var tries: usize = 0;
+    while (rig.server.listenerPid(io) != null and tries < 100) : (tries += 1) {
+        try std.Io.sleep(io, .fromMilliseconds(20), .awake);
+    }
+    var other = try takePort(io);
+    defer other.deinit(io);
+    try expectNothingSent(io, &other);
+}
+
+test "nothing is sent to a program that took the port before Sage started" {
+    const io = std.testing.io;
+    var rig: ListenerRig = undefined;
+    try rig.init(io);
+    defer rig.deinit(io);
+    var other = try takePort(io);
+    defer other.deinit(io);
+    rig.start(io);
+    // The child starts, because the other program shares the port, and exits
+    // when it cannot listen. A live child is not proof that it holds the port.
+    try std.testing.expectEqual(Kind.ready, rig.server.currentKind(io));
+    try expectNothingSent(io, &other);
+}
+
+test "nothing is sent when no server is set" {
+    const io = std.testing.io;
+    const saved_port = ollama.port;
+    ollama.port = try freeTestPort(io);
+    defer ollama.port = saved_port;
+    var other = try takePort(io);
+    defer other.deinit(io);
+    try std.testing.expect(ollama.listener == .none);
+    try expectNothingSent(io, &other);
 }

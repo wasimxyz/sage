@@ -1,6 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const journal = @import("journal.zig");
+const ollama = @import("ollama.zig");
 const recall = @import("recall.zig");
 
 const max_request_bytes: usize = 256 * 1024;
@@ -380,6 +381,13 @@ fn handleConnection(self: *Server, stream: std.Io.net.Stream) void {
         return;
     }
 
+    if (std.mem.eql(u8, parsed.method, "GET") and std.mem.eql(u8, parsed.path, "/local-ai")) {
+        var body_buf: [32]u8 = undefined;
+        replyJson(self.io, stream, 200, "OK", localAiJson(&body_buf, ollama.ownServerPid(self.io)));
+        stream.close(self.io);
+        return;
+    }
+
     if (std.mem.eql(u8, parsed.method, "GET") and std.mem.startsWith(u8, parsed.path, "/journal/entry/")) {
         const id_text = parsed.path["/journal/entry/".len..];
         const id = std.fmt.parseInt(i64, id_text, 10) catch {
@@ -460,6 +468,12 @@ fn handleConnection(self: *Server, stream: std.Io.net.Stream) void {
 
     replyJson(self.io, stream, 404, "Not Found", "{\"error\":\"not_found\"}");
     stream.close(self.io);
+}
+
+/// The `GET /local-ai` answer: the process Chat may send a prompt to, or null.
+fn localAiJson(buf: []u8, pid: ?i32) []const u8 {
+    const none = "{\"pid\":null}";
+    return std.fmt.bufPrint(buf, "{{\"pid\":{d}}}", .{pid orelse return none}) catch none;
 }
 
 /// What a search request asks for.
@@ -980,6 +994,12 @@ test "parseRequest reads a JSON POST body" {
 }
 
 const march = "\"from\":\"2026-03-01\",\"to\":\"2026-03-31\"";
+
+test "localAiJson names the process, or null" {
+    var buf: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("{\"pid\":2147483647}", localAiJson(&buf, std.math.maxInt(i32)));
+    try std.testing.expectEqualStrings("{\"pid\":null}", localAiJson(&buf, null));
+}
 
 test "planSearch ranks a query, inside the dates when there are dates" {
     var buf: [8192]u8 = undefined;

@@ -17,7 +17,7 @@ An eve agent is a directory of files, and `agent/agent/` follows that layout:
 
 eve runs each `defineDynamic` file before every model call, so a turn with three tool calls runs it four times. The instruction files keep their answer with `ctx.memo`: `user.ts` and `memory.ts` ask Sage once per session, and `today.ts` reads the date once per turn.
 
-Shared code lives in `agent/agent/lib/`. `sage.ts` is the client every tool uses to reach Sage’s agent server, and `bearer.ts` and `workflow-guard.ts` check the token. `local-models.ts` refuses cloud and missing models, `when.ts` reads time phrases, and `ids.ts` writes and reads the `entry-12` and `chat-12` ids. `memory-text.ts` and `recall.ts` build each turn’s recall request and turn the answer into records, as [How a turn recalls memory](#how-a-turn-recalls-memory) explains.
+Shared code lives in `agent/agent/lib/`. `sage.ts` is the client every tool uses to reach Sage’s agent server, and `bearer.ts` and `workflow-guard.ts` check the token. `local-models.ts` refuses cloud and missing models, `local-ai.ts` keeps packaged Chat’s prompts to the Ollama that Sage started, `when.ts` reads time phrases, and `ids.ts` writes and reads the `entry-12` and `chat-12` ids. `memory-text.ts` and `recall.ts` build each turn’s recall request and turn the answer into records, as [How a turn recalls memory](#how-a-turn-recalls-memory) explains.
 
 ## Choosing the model for each request
 
@@ -199,7 +199,7 @@ Packaged Chat loads from `zero://app`, so the channel allows cross-origin reques
 - `OLLAMA_MODEL`: the fallback chat model
 - `OLLAMA_CONTEXT_WINDOW`: the fallback context length
 
-Packaged Chat does not read `agent/.env.local` or inherit Sage’s environment. It always calls Sage’s bundled Ollama on the port Sage sets, and it sends no Ollama API key. The model and context length come from the Chat request, then from the defaults in `agent.ts`.
+Packaged Chat does not read `agent/.env.local` or inherit Sage’s environment. It always calls Sage’s bundled Ollama on the port Sage sets, and it sends no Ollama API key. If another program holds that port, Chat sends it nothing and says “Local AI is not running.” The model and context length come from the Chat request, then from the defaults in `agent.ts`.
 
 Memory is a build option, not an agent setting, as [Memories](memories.md#turning-memory-on) explains.
 
