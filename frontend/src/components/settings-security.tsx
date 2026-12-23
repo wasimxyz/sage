@@ -625,9 +625,111 @@ function RemovePasswordControl({
   );
 }
 
+// Touch ID is a second way past the password, so turning it on costs the
+// password when one is set, except after an unlock with the recovery key.
+function TurnOnTouchIdDialog({
+  onOpenChange,
+  open,
+  refresh,
+}: {
+  onOpenChange: (open: boolean) => void;
+  open: boolean;
+  refresh: () => Promise<void>;
+}) {
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      setPassword("");
+      setError(null);
+    }
+  }, [open]);
+
+  const handlePasswordChange = useCallback(
+    (event: ChangeEvent<HTMLInputElement>) => setPassword(event.target.value),
+    []
+  );
+
+  const handleSubmit = useCallback(
+    (event: FormEvent) => {
+      event.preventDefault();
+      if (busy) {
+        return;
+      }
+      setBusy(true);
+      setError(null);
+      setTouchIdEnabled(true, password)
+        .then(async () => {
+          toast.success("Touch ID turned on.");
+          onOpenChange(false);
+          await refresh();
+        })
+        .catch((turnOnError: unknown) => {
+          setError(lockErrorMessage(turnOnError, "Could not update Touch ID."));
+        })
+        .finally(() => setBusy(false));
+    },
+    [busy, onOpenChange, password, refresh]
+  );
+
+  const handleOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      // A password check that is already running answers before the dialog goes.
+      if (nextOpen || busy) {
+        return;
+      }
+      onOpenChange(false);
+    },
+    [busy, onOpenChange]
+  );
+
+  return (
+    <Dialog onOpenChange={handleOpenChange} open={open}>
+      <DialogContent>
+        <form className="contents" onSubmit={handleSubmit}>
+          <DialogHeader>
+            <DialogTitle>Turn on Touch ID?</DialogTitle>
+            <DialogDescription>
+              Touch ID or your Mac login password will also unlock Sage.
+            </DialogDescription>
+          </DialogHeader>
+          <Field>
+            <FieldLabel htmlFor="settings-touch-id-on-password">
+              Current password
+            </FieldLabel>
+            <Input
+              autoComplete="current-password"
+              disabled={busy}
+              id="settings-touch-id-on-password"
+              onChange={handlePasswordChange}
+              type="password"
+              value={password}
+            />
+            <FieldError>{error}</FieldError>
+          </Field>
+          <DialogActions>
+            <DialogClose
+              disabled={busy}
+              render={<Button type="button" variant="secondary" />}
+            >
+              Cancel
+            </DialogClose>
+            <Button disabled={busy || password.length === 0} type="submit">
+              {busy ? <Spinner data-icon="inline-start" /> : null}
+              Turn on Touch ID
+            </Button>
+          </DialogActions>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 // Turning Touch ID off weakens the lock, so it costs proof: the Sage password
-// when one is set, otherwise a fresh system prompt. Turning it on needs
-// neither.
+// when one is set, otherwise a fresh system prompt. Turning it on opens
+// `TurnOnTouchIdDialog` when Sage needs the password.
 function TouchIdGroup({
   refresh,
   status,
@@ -637,9 +739,11 @@ function TouchIdGroup({
 }) {
   const [busy, setBusy] = useState(false);
   const [blocked, setBlocked] = useState(false);
+  const [turnOnOpen, setTurnOnOpen] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const turnOnNeedsPassword = status.passwordSet && !status.recoveredSession;
 
   useEffect(() => {
     if (status.passwordSet || !status.encrypted) {
@@ -672,6 +776,10 @@ function TouchIdGroup({
     if (busy) {
       return;
     }
+    if (turnOnNeedsPassword) {
+      setTurnOnOpen(true);
+      return;
+    }
     setBusy(true);
     setTouchIdEnabled(true)
       .then(async () => {
@@ -684,7 +792,7 @@ function TouchIdGroup({
         );
       })
       .finally(() => setBusy(false));
-  }, [busy, refresh]);
+  }, [busy, refresh, turnOnNeedsPassword]);
 
   const handleTurnOffClick = useCallback(() => {
     if (busy) {
@@ -752,6 +860,11 @@ function TouchIdGroup({
           {lastUnlockMethodMessage}
         </p>
       ) : null}
+      <TurnOnTouchIdDialog
+        onOpenChange={setTurnOnOpen}
+        open={turnOnOpen}
+        refresh={refresh}
+      />
       <Dialog onOpenChange={handleOpenChange} open={dialogOpen}>
         <DialogContent>
           <DialogHeader>

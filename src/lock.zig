@@ -67,9 +67,9 @@ pub const Lock = struct {
     password_hash: []u8 = &.{},
     /// True after an unlock with the recovery key. The owner just proved they
     /// hold the key that opens everything, and may have forgotten the
-    /// password, so changing or removing it, making a new recovery key, and
-    /// removing encryption ask for no further proof. Ends when the session
-    /// locks or the lock turns off.
+    /// password, so changing or removing it, turning Touch ID on, making a
+    /// new recovery key, and removing encryption ask for no further proof.
+    /// Ends when the session locks or the lock turns off.
     recovered: bool = false,
     /// Wrong guesses since the last successful unlock. Stored in
     /// `app_setting`, so quitting Sage does not hand back the free guesses.
@@ -314,18 +314,7 @@ pub const Lock = struct {
         has_new_recovery_key: bool,
     ) !void {
         try self.checkRemoveState();
-        if (self.proofRequired() != .none) {
-            var password_buf: [1024]u8 = undefined;
-            var used: usize = 0;
-            defer @memset(&password_buf, 0);
-            const password = journal.jsonString(payload, "password", &password_buf, &used) orelse return error.CurrentPasswordRequired;
-            // Already unlocked, so this uses raw `verify` and skips the guess
-            // wait. A locked caller has to go through `verifyPassword`.
-            self.verify(password) catch |err| switch (err) {
-                error.PasswordVerificationFailed => return error.WrongPassword,
-                else => return err,
-            };
-        }
+        if (self.proofRequired() != .none) try self.checkCurrentPassword(payload);
         if (vault.enabled and !has_new_recovery_key and !vault.hasRecoverySlot()) return error.RecoveryKeyRequired;
     }
 
@@ -404,16 +393,7 @@ pub const Lock = struct {
         // first, which decrypts the rows.
         if (encrypted) return error.EncryptionEnabled;
         if (self.password_set) {
-            var password_buf: [1024]u8 = undefined;
-            var used: usize = 0;
-            defer @memset(&password_buf, 0);
-            const password = journal.jsonString(payload, "password", &password_buf, &used) orelse return error.CurrentPasswordRequired;
-            // Already unlocked, so this uses raw `verify` and skips the guess
-            // wait. A locked caller has to go through `verifyPassword`.
-            self.verify(password) catch |err| switch (err) {
-                error.PasswordVerificationFailed => return error.WrongPassword,
-                else => return err,
-            };
+            try self.checkCurrentPassword(payload);
         } else if (self.touch_id_enabled) {
             // Touch ID is the only method, so turning the lock off costs proof
             // that the person at the keyboard is the owner.
@@ -449,30 +429,42 @@ pub const Lock = struct {
         if (!self.enabled()) self.recovered = false;
     }
 
-    /// Turn Touch ID on, or turn it off with proof: the Sage password when one
-    /// is set, otherwise a fresh system prompt the handler runs and finishes
-    /// through `clearTouchId`. The reply carries `TouchIdConfirmationRequired`
-    /// when the prompt is owed; nothing is written in that case.
+    /// Everything that has to hold before Touch ID turns on, with nothing
+    /// written. Touch ID adds a way in, so with a password set it costs that
+    /// password, except after an unlock with the recovery key. With no
+    /// password there is nothing to check: Touch ID starts the lock, or is
+    /// already its only method. The handler calls this before it touches the
+    /// Keychain, so a refused request has no side effects.
+    pub fn checkTouchIdOn(self: *const Lock, payload: []const u8) !void {
+        if (!self.unlocked) return error.Locked;
+        if (self.proofRequired() == .password) try self.checkCurrentPassword(payload);
+    }
+
+    /// The write of turning Touch ID on, for a caller that has already run
+    /// `checkTouchIdOn` and has more to do between the two, like storing the
+    /// Keychain copy.
+    pub fn commitTouchIdOn(self: *Lock) !void {
+        if (!self.unlocked) return error.Locked;
+        try self.upsert(touch_id_key, "true");
+        self.touch_id_enabled = true;
+    }
+
+    /// Turn Touch ID on or off with proof. Turning it off costs the Sage
+    /// password when one is set, otherwise a fresh system prompt the handler
+    /// runs and finishes through `clearTouchId`. The reply carries
+    /// `TouchIdConfirmationRequired` when the prompt is owed; nothing is
+    /// written in that case.
     pub fn setTouchId(self: *Lock, payload: []const u8, encrypted: bool, output: []u8) ![]const u8 {
         if (!self.unlocked) return error.Locked;
         const enable = journal.jsonBool(payload, "enabled") orelse return error.InvalidRequest;
         if (enable) {
-            try self.upsert(touch_id_key, "true");
-            self.touch_id_enabled = true;
+            try self.checkTouchIdOn(payload);
+            try self.commitTouchIdOn();
             return okJson(output);
         }
         if (encrypted and !self.password_set) return error.LastUnlockMethod;
         if (!self.password_set) return error.TouchIdConfirmationRequired;
-        var password_buf: [1024]u8 = undefined;
-        var used: usize = 0;
-        defer @memset(&password_buf, 0);
-        const password = journal.jsonString(payload, "password", &password_buf, &used) orelse return error.CurrentPasswordRequired;
-        // Already unlocked, so this uses raw `verify` and skips the guess
-        // wait. A locked caller has to go through `verifyPassword`.
-        self.verify(password) catch |err| switch (err) {
-            error.PasswordVerificationFailed => return error.WrongPassword,
-            else => return err,
-        };
+        try self.checkCurrentPassword(payload);
         try self.clearTouchId(encrypted);
         return okJson(output);
     }
@@ -536,6 +528,20 @@ pub const Lock = struct {
     fn wallMs(self: *const Lock) i64 {
         if (self.clock_ms) |fixed| return fixed;
         return std.Io.Clock.Timestamp.now(self.io, .real).raw.toMilliseconds();
+    }
+
+    /// Check the `password` a change to the lock carries. The session is
+    /// already unlocked, so this uses raw `verify` and skips the guess wait. A
+    /// locked caller has to go through `verifyPassword`.
+    fn checkCurrentPassword(self: *const Lock, payload: []const u8) !void {
+        var password_buf: [1024]u8 = undefined;
+        var used: usize = 0;
+        defer @memset(&password_buf, 0);
+        const password = journal.jsonString(payload, "password", &password_buf, &used) orelse return error.CurrentPasswordRequired;
+        self.verify(password) catch |err| switch (err) {
+            error.PasswordVerificationFailed => return error.WrongPassword,
+            else => return err,
+        };
     }
 
     fn verify(self: *const Lock, password: []const u8) !void {
@@ -709,7 +715,7 @@ test "lockSession only changes an enabled unlocked session" {
 
     var output: [256]u8 = undefined;
     _ = try lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
-    _ = try lock.setTouchId("{\"enabled\":true}", false, &output);
+    _ = try lock.setTouchId("{\"enabled\":true,\"password\":\"correct horse\"}", false, &output);
     try std.testing.expect(lock.lockSession());
     try std.testing.expect(!lock.unlocked);
     try std.testing.expect(!lock.lockSession());
@@ -1035,6 +1041,52 @@ test "turning off touch id is refused when it is the last method and encryption 
     try std.testing.expect(lock.touch_id_enabled);
 }
 
+test "turning on touch id with a password set requires that password" {
+    var db = try testDb();
+    defer db.deinit();
+    var output: [256]u8 = undefined;
+    var lock = try testLock(&db);
+    defer lock.deinit();
+    _ = try lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
+
+    for ([_]bool{ false, true }) |encrypted| {
+        try std.testing.expectError(error.CurrentPasswordRequired, lock.setTouchId("{\"enabled\":true}", encrypted, &output));
+        try std.testing.expectError(error.CurrentPasswordRequired, lock.setTouchId("{\"enabled\":true,\"password\":null}", encrypted, &output));
+        try std.testing.expectError(error.WrongPassword, lock.setTouchId("{\"enabled\":true,\"password\":\"wrong\"}", encrypted, &output));
+        try std.testing.expect(!lock.touch_id_enabled);
+    }
+    {
+        // A refused request writes nothing, so a fresh process reads it as off.
+        var reloaded = try testLock(&db);
+        defer reloaded.deinit();
+        try std.testing.expect(!reloaded.touch_id_enabled);
+    }
+
+    // The check the handler runs before it touches the Keychain writes nothing.
+    try lock.checkTouchIdOn("{\"enabled\":true,\"password\":\"correct horse\"}");
+    try std.testing.expect(!lock.touch_id_enabled);
+
+    _ = try lock.setTouchId("{\"enabled\":true,\"password\":\"correct horse\"}", false, &output);
+    try std.testing.expect(lock.touch_id_enabled and lock.password_set);
+
+    // A locked session cannot turn it on, even with the right password.
+    lock.unlocked = false;
+    try std.testing.expectError(error.Locked, lock.checkTouchIdOn("{\"enabled\":true,\"password\":\"correct horse\"}"));
+    try std.testing.expectError(error.Locked, lock.commitTouchIdOn());
+}
+
+test "turning on touch id after an unlock with the recovery key needs no password" {
+    var db = try testDb();
+    defer db.deinit();
+    var output: [256]u8 = undefined;
+    var lock = try testLock(&db);
+    defer lock.deinit();
+    _ = try lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
+    lock.unlockRecovered();
+    _ = try lock.setTouchId("{\"enabled\":true}", false, &output);
+    try std.testing.expect(lock.touch_id_enabled);
+}
+
 test "turning off touch id with a password set requires that password" {
     var db = try testDb();
     defer db.deinit();
@@ -1042,7 +1094,7 @@ test "turning off touch id with a password set requires that password" {
     var lock = try testLock(&db);
     defer lock.deinit();
     _ = try lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
-    _ = try lock.setTouchId("{\"enabled\":true}", false, &output);
+    _ = try lock.setTouchId("{\"enabled\":true,\"password\":\"correct horse\"}", false, &output);
 
     try std.testing.expectError(error.CurrentPasswordRequired, lock.setTouchId("{\"enabled\":false}", true, &output));
     try std.testing.expectError(error.WrongPassword, lock.setTouchId("{\"enabled\":false,\"password\":\"wrong\"}", true, &output));
@@ -1328,7 +1380,7 @@ test "removing the password needs it, Touch ID, and a way back in" {
 
     // Touch ID is what stands in for the password.
     try std.testing.expectError(error.LastUnlockMethod, lock.removePassword("{\"password\":\"correct horse\"}", &vault, null, &output));
-    _ = try lock.setTouchId("{\"enabled\":true}", true, &output);
+    _ = try lock.setTouchId("{\"enabled\":true,\"password\":\"correct horse\"}", true, &output);
 
     try std.testing.expectError(error.CurrentPasswordRequired, lock.removePassword("{}", &vault, null, &output));
     try std.testing.expectError(error.WrongPassword, lock.removePassword("{\"password\":\"wrong\"}", &vault, null, &output));
@@ -1369,7 +1421,7 @@ test "removing the password with a recovery slot already saved needs no new key"
     var vault = try vault_mod.Vault.init(std.testing.allocator, std.testing.io, &db);
     defer vault.deinit();
     _ = try lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
-    _ = try lock.setTouchId("{\"enabled\":true}", false, &output);
+    _ = try lock.setTouchId("{\"enabled\":true,\"password\":\"correct horse\"}", false, &output);
     try vault.enable("correct horse");
     const data_key = vault.dataKey().?;
     var bundle = try vault.wrapWithRecoveryKey(&test_recovery_key, &data_key);
@@ -1393,7 +1445,7 @@ test "removing the password with encryption off leaves Touch ID as the lock" {
         var vault = try vault_mod.Vault.init(std.testing.allocator, std.testing.io, &db);
         defer vault.deinit();
         _ = try lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
-        _ = try lock.setTouchId("{\"enabled\":true}", false, &output);
+        _ = try lock.setTouchId("{\"enabled\":true,\"password\":\"correct horse\"}", false, &output);
         _ = try lock.removePassword("{\"password\":\"correct horse\"}", &vault, null, &output);
         try std.testing.expect(!lock.password_set and lock.touch_id_enabled and lock.enabled());
     }
@@ -1435,7 +1487,7 @@ test "removing the password drops the old wrap from the file after the rebuild" 
 
     var output: [8192]u8 = undefined;
     _ = try rig.lock.setPassword("{\"next\":\"first pass\"}", null, &output);
-    _ = try rig.lock.setTouchId("{\"enabled\":true}", false, &output);
+    _ = try rig.lock.setTouchId("{\"enabled\":true,\"password\":\"first pass\"}", false, &output);
     try rig.vault.enable("first pass");
     try rig.store.setRowsEncrypted(true);
     try rig.vault.setRewritePending(false);
@@ -1468,7 +1520,7 @@ test "an unlock with the recovery key lasts until the session locks" {
     var lock = try testLock(&db);
     defer lock.deinit();
     _ = try lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
-    _ = try lock.setTouchId("{\"enabled\":true}", false, &output);
+    _ = try lock.setTouchId("{\"enabled\":true,\"password\":\"correct horse\"}", false, &output);
     try std.testing.expectEqual(Proof.password, lock.proofRequired());
 
     lock.unlockRecovered();
@@ -1532,7 +1584,7 @@ test "a refused password removal writes nothing" {
     var vault = try vault_mod.Vault.init(std.testing.allocator, std.testing.io, &db);
     defer vault.deinit();
     _ = try lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
-    _ = try lock.setTouchId("{\"enabled\":true}", false, &output);
+    _ = try lock.setTouchId("{\"enabled\":true,\"password\":\"correct horse\"}", false, &output);
     try vault.enable("correct horse");
 
     // The checks are what the handler runs before it touches the Keychain.

@@ -48,6 +48,10 @@ Touch ID uses Apple’s LocalAuthentication framework, the same system prompt ot
 
 The prompt falls back to the Mac login password in that case, so a Touch ID lock still opens. The `lock.touch_id` row in `app_setting` records whether you turned it on. With encryption on, Touch ID also needs the data key, which lives in the Keychain, as [The Touch ID Keychain mirror](keychain.md) explains.
 
+Turning Touch ID on adds a way to unlock Sage, so with a password set it needs that password. Sage checks it before it writes the Keychain copy or the row. With no password, turning Touch ID on needs no proof.
+
+Right after an unlock with the recovery key, turning Touch ID on does not ask for the password either, as [Encryption at rest](encryption.md#unlocking-with-the-recovery-key) explains.
+
 Turning Touch ID off weakens the lock, so it needs proof. With a password set, the proof is the password. With Touch ID as the only way in, it is a fresh system prompt that names the action, separate from the unlock you finished.
 
 A wrong password or a cancelled prompt changes nothing. The check runs in the Zig handlers in `src/main.zig`, so Settings is not the only gate. Setting a first password on an encrypted journal that has none also needs a fresh prompt, because it adds a way to open the file without the Keychain.
