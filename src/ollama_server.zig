@@ -453,11 +453,12 @@ fn isOrphanNamed(pid: i32, name: []const u8) bool {
 
 /// Whether `pid` has a socket listening on `ollama.host` at `port`. False when
 /// macOS will not say. An address of `*` does not count, because a program that
-/// listens on 127.0.0.1 itself would get the calls instead.
-fn listensOn(pid: i32, port: u16) bool {
+/// listens on 127.0.0.1 itself would get the calls instead. Chat's port is
+/// checked with it too.
+pub fn listensOn(pid: i32, port: u16) bool {
     if (builtin.os.tag != .macos) return false;
-    // The server opens this socket before any other, so it is near the front
-    // even if the list is longer than the buffer.
+    // A server opens this socket before it takes any connection, so it is near
+    // the front even if the list is longer than the buffer.
     var fds: [1024]ProcFd = undefined;
     const listed = proc_pidinfo(pid, proc_pid_list_fds, 0, &fds, @sizeOf(@TypeOf(fds)));
     if (listed <= 0) return false;

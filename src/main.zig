@@ -1192,6 +1192,8 @@ const SessionEndJob = struct {
     /// Written by the worker, read on the loop thread after the wake.
     ended: []bool,
     token: [agent_server.token_hex_len]u8,
+    /// The Chat server that may get the token.
+    pid: i32,
 
     fn destroy(self: *SessionEndJob) void {
         const allocator = std.heap.page_allocator;
@@ -1227,13 +1229,14 @@ const session_end_batch: usize = 16;
 const session_end_retry_ms: i64 = 10_000;
 
 /// Start a worker that ends the sessions waiting in `chat_session_end`, when
-/// packaged Chat's agent is running. Each request can wait up to a second,
+/// packaged Chat's agent holds its port. Each request can wait up to a second,
 /// so the loop thread never sends them. A session the Chat server did not
 /// end stays for the next try: after a delete, or on the next health poll
 /// once `session_end_retry_ms` has passed.
 fn endPendingSessions(self: *App, after_delete: bool) void {
     if (self.session_end_running) return;
-    if (!self.eve.packaged or self.eve.kind != .ready) return;
+    if (!self.eve.packaged) return;
+    const pid = self.eve.listenerPid() orelse return;
     const token = self.eve.agent_token_hex orelse return;
     const services = self.services orelse return;
     const now = std.Io.Clock.awake.now(self.io).toMilliseconds();
@@ -1261,7 +1264,7 @@ fn endPendingSessions(self: *App, after_delete: bool) void {
         allocator.free(ended);
         return;
     };
-    job.* = .{ .ended = ended, .ids = ids, .token = token.* };
+    job.* = .{ .ended = ended, .ids = ids, .token = token.*, .pid = pid };
     const thread = std.Thread.spawn(.{}, runSessionEnds, .{ self.io, self.session_end_queue, services, job }) catch {
         job.destroy();
         return;
@@ -1274,8 +1277,8 @@ fn endPendingSessions(self: *App, after_delete: bool) void {
 fn runSessionEnds(io: std.Io, queue: *SessionEndQueue, services: native_sdk.platform.PlatformServices, job: *SessionEndJob) void {
     for (job.ids, job.ended) |id, *ended| {
         // Stop a turn that is still running, then retire the session.
-        eve_sidecar.cancelSession(io, id, &job.token);
-        ended.* = eve_sidecar.endSession(io, id, &job.token);
+        eve_sidecar.cancelSession(io, id, &job.token, job.pid);
+        ended.* = eve_sidecar.endSession(io, id, &job.token, job.pid);
     }
     queue.push(io, job);
     services.wake() catch {};
@@ -1291,11 +1294,15 @@ fn drainSessionEnds(self: *App) void {
     }
 }
 
+/// The page sends what this returns to Chat's port, and any program can hold
+/// that port. So a packaged Sage gives the token out only while its own Chat
+/// server does. `make dev` starts the agent apart from Sage and cannot check.
 fn handleChatAgentToken(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
     _ = invocation;
     const self: *App = @ptrCast(@alignCast(context));
     try requireUnlocked(self);
-    if (!self.memory_mode_ready or !self.agent.started) {
+    const listening = !self.eve.packaged or self.eve.listenerPid() != null;
+    if (!self.memory_mode_ready or !self.agent.started or !listening) {
         return std.fmt.bufPrint(output, "{{\"token\":\"\"}}", .{});
     }
     return std.fmt.bufPrint(output, "{{\"token\":\"{s}\"}}", .{self.agent.token_hex[0..]});
@@ -5287,7 +5294,7 @@ test "a finished session-end worker forgets only the sessions the agent ended" {
     ended[0] = true;
     ended[1] = false;
     const job = try allocator.create(SessionEndJob);
-    job.* = .{ .ended = ended, .ids = ids, .token = @splat('a') };
+    job.* = .{ .ended = ended, .ids = ids, .token = @splat('a'), .pid = 0 };
     rig.app.session_end_running = true;
     rig.app.session_end_queue.push(std.testing.io, job);
 
@@ -6335,6 +6342,31 @@ test "chat.agentToken refuses while locked" {
         .source = .{},
     };
     try std.testing.expectError(error.Locked, handleChatAgentToken(@ptrCast(&rig.app), locked, &output));
+}
+
+test "chat.agentToken waits for Sage's own Chat server in a packaged app" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    rig.app.memory_mode_ready = true;
+    rig.app.agent.started = true;
+    defer rig.app.agent.started = false;
+    rig.app.agent.token_hex = @splat('a');
+
+    const token = native_sdk.bridge.Invocation{
+        .request = .{ .id = "t-token-packaged", .command = "chat.agentToken", .payload = "{}" },
+        .source = .{},
+    };
+    var output: [256]u8 = undefined;
+    // `make dev`: the agent runs apart from Sage.
+    try std.testing.expectEqualStrings("{\"token\":\"" ++ "a" ** agent_server.token_hex_len ++ "\"}", try handleChatAgentToken(@ptrCast(&rig.app), token, &output));
+
+    // Packaged, and no child holds the port, even if the last status was ready.
+    rig.app.eve.packaged = true;
+    for ([_]eve_sidecar.Kind{ .down, .port_busy, .starting, .ready }) |kind| {
+        rig.app.eve.kind = kind;
+        try std.testing.expectEqualStrings("{\"token\":\"\"}", try handleChatAgentToken(@ptrCast(&rig.app), token, &output));
+    }
 }
 
 test "chat.agent refuses while locked with encryption off" {

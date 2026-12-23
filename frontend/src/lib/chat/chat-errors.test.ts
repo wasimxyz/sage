@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { formatChatSaveError, formatChatSendError } from "./chat-errors.ts";
+import { ChatNotListeningError } from "./chat-token.ts";
 
 const downMessage = "The Chat agent isn't running.";
 
@@ -11,6 +12,13 @@ test("formatChatSendError maps a connection failure to the down copy", () => {
       new Error("connect ECONNREFUSED 127.0.0.1:2001"),
       downMessage
     ),
+    downMessage
+  );
+});
+
+test("formatChatSendError says why Chat is down when Sage held a request back", () => {
+  assert.equal(
+    formatChatSendError(new ChatNotListeningError(), downMessage),
     downMessage
   );
 });

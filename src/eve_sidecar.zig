@@ -3,6 +3,7 @@ const build_options = @import("build_options");
 const native_sdk = @import("native_sdk");
 const agent_server = @import("agent_server.zig");
 const ollama = @import("ollama.zig");
+const ollama_server = @import("ollama_server.zig");
 
 pub const host = "127.0.0.1";
 /// Chat's port: 2001 in a release build and 2002 in Sage Local
@@ -37,6 +38,11 @@ pub const Kind = enum {
     missing_build,
     missing_node,
     port_busy,
+    /// The child process is running. It does not hold the port yet, or is about
+    /// to exit because it could not get it.
+    starting,
+    /// The child held the port at the last check. `listenerPid` says whether it
+    /// still does.
     ready,
 };
 
@@ -95,7 +101,7 @@ pub const Sidecar = struct {
 
     pub fn startNow(self: *Sidecar) void {
         if (!self.packaged) return;
-        if (self.kind == .ready and !self.childExited()) return;
+        if (self.spawned() and !self.childExited()) return;
         self.attempt();
     }
 
@@ -119,8 +125,11 @@ pub const Sidecar = struct {
 
     pub fn ensureRunning(self: *Sidecar) void {
         if (!self.packaged) return;
-        if (self.kind == .ready) {
-            if (!self.childExited()) return;
+        if (self.spawned()) {
+            if (!self.childExited()) {
+                self.setKind(if (self.listenerPid() != null) .ready else .starting, "");
+                return;
+            }
             self.clearExpectedPid();
             self.setKind(.down, "The Chat agent stopped. Sage will try to start it again.");
             self.attempt();
@@ -128,6 +137,24 @@ pub const Sidecar = struct {
         }
         if (!canRetry(self.last_attempt_ms, nowMs(self.io))) return;
         self.attempt();
+    }
+
+    fn spawned(self: *const Sidecar) bool {
+        return self.kind == .starting or self.kind == .ready;
+    }
+
+    /// The child's process id while the child itself listens on Chat's port, or
+    /// null. The agent token goes to the port only while this has a value: any
+    /// program can take the port before the child does, or once it is gone.
+    pub fn listenerPid(self: *Sidecar) ?i32 {
+        return self.listenerPidOn(port);
+    }
+
+    fn listenerPidOn(self: *Sidecar, server_port: u16) ?i32 {
+        if (self.childExited()) return null;
+        const child = self.child orelse return null;
+        const pid: i32 = @intCast(child.id orelse return null);
+        return if (ollama_server.listensOn(pid, server_port)) pid else null;
     }
 
     fn attempt(self: *Sidecar) void {
@@ -249,7 +276,7 @@ pub const Sidecar = struct {
         self.storeExpectedPid(&child);
         self.group_id = processGroupId(&child);
         self.child = child;
-        self.setKind(.ready, "");
+        self.setKind(.starting, "");
     }
 
     pub fn stop(self: *Sidecar) void {
@@ -457,9 +484,9 @@ pub fn controlRequestHeader(buf: []u8, session_id: []const u8, token: []const u8
 }
 
 /// Best-effort cancel of an in-flight eve turn. Failures are ignored so chat
-/// deletion can still go on.
-pub fn cancelSession(io: std.Io, session_id: []const u8, token: []const u8) void {
-    _ = sendSessionControl(io, session_id, token, .cancel);
+/// deletion can still go on. `pid` is the Chat server from `listenerPid`.
+pub fn cancelSession(io: std.Io, session_id: []const u8, token: []const u8, pid: i32) void {
+    _ = sendSessionControl(io, session_id, token, pid, .cancel);
 }
 
 /// End an eve session, so the Workflow store deletes what the session's run
@@ -467,10 +494,10 @@ pub fn cancelSession(io: std.Io, session_id: []const u8, token: []const u8) void
 /// of its own to delete. True when the Chat server says the session has
 /// ended or is gone. Otherwise Sage tries again later; a session the Chat
 /// server never hears about ends after 30 idle days, with the same deletion.
-pub fn endSession(io: std.Io, session_id: []const u8, token: []const u8) bool {
+pub fn endSession(io: std.Io, session_id: []const u8, token: []const u8, pid: i32) bool {
     // An id Sage could never send ends nothing, so it is done with.
     if (!isValidSessionId(session_id)) return true;
-    return sendSessionControl(io, session_id, token, .end);
+    return sendSessionControl(io, session_id, token, pid, .end);
 }
 
 /// True when an answer to a session control says the session has ended or
@@ -485,17 +512,30 @@ pub fn controlEndedSession(response: []const u8) bool {
     return (status >= 200 and status < 300) or status == 404 or status == 409 or status == 410;
 }
 
-fn sendSessionControl(io: std.Io, session_id: []const u8, token: []const u8, control: SessionControl) bool {
+/// Connect to the Chat server with process id `pid`, or null when it does not
+/// hold the port. It is checked on both sides of the connect. When it holds the
+/// port before and after, nothing else could have taken the connection between.
+fn connectToServer(io: std.Io, pid: i32, server_port: u16) ?std.Io.net.Stream {
+    if (!ollama_server.listensOn(pid, server_port)) return null;
+    const address = std.Io.net.IpAddress.parseIp4(host, server_port) catch return null;
+    const stream = std.Io.net.IpAddress.connect(&address, io, .{
+        .mode = .stream,
+        .protocol = .tcp,
+    }) catch return null;
+    if (!ollama_server.listensOn(pid, server_port)) {
+        stream.close(io);
+        return null;
+    }
+    return stream;
+}
+
+fn sendSessionControl(io: std.Io, session_id: []const u8, token: []const u8, pid: i32, control: SessionControl) bool {
     if (!isValidSessionId(session_id)) return false;
 
     var header_buffer: [cancel_header_max]u8 = undefined;
     const header = controlRequestHeader(&header_buffer, session_id, token, control) orelse return false;
 
-    const address = std.Io.net.IpAddress.parseIp4(host, port) catch return false;
-    const stream = std.Io.net.IpAddress.connect(&address, io, .{
-        .mode = .stream,
-        .protocol = .tcp,
-    }) catch return false;
+    const stream = connectToServer(io, pid, port) orelse return false;
     defer stream.close(io);
 
     var abort = CancelAbort{ .io = io };
@@ -1533,11 +1573,72 @@ test "writeStatusJson includes host only when ready" {
         try std.fmt.bufPrint(&expected_ready, "{{\"status\":\"ready\",\"host\":\"{s}\",\"message\":\"\"}}", .{origin}),
         ready,
     );
+    try std.testing.expectEqualStrings(
+        "{\"status\":\"starting\",\"host\":null,\"message\":\"\"}",
+        try writeStatusJson(&buf, .starting, ""),
+    );
     const missing = try writeStatusJson(&buf, .missing_node, missing_node_message);
     try std.testing.expectEqualStrings(
         "{\"status\":\"missing_node\",\"host\":null,\"message\":\"This copy of Sage is incomplete.\"}",
         missing,
     );
+}
+
+/// `nc` listens with one process, as Chat does, and needs no Node.
+fn spawnListener(io: std.Io, listen_port: u16) !std.process.Child {
+    var port_buf: [8]u8 = undefined;
+    const port_arg = try std.fmt.bufPrint(&port_buf, "{d}", .{listen_port});
+    return std.process.spawn(io, .{
+        .argv = &.{ "/usr/bin/nc", "-l", host, port_arg },
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
+    });
+}
+
+test "listenerPid names the child only while the child holds the port" {
+    const io = std.testing.io;
+    const test_port = try ollama_server.freeTestPort(io);
+    var sidecar: Sidecar = .{ .io = io, .kind = .ready };
+    // No child, whatever the last status said.
+    try std.testing.expectEqual(@as(?i32, null), sidecar.listenerPidOn(test_port));
+
+    sidecar.child = try spawnListener(io, test_port);
+    const pid: i32 = @intCast(sidecar.child.?.id.?);
+    errdefer if (sidecar.child) |*child| child.kill(io);
+    var tries: usize = 0;
+    while (sidecar.listenerPidOn(test_port) == null and tries < 200) : (tries += 1) {
+        try std.Io.sleep(io, .fromMilliseconds(10), .awake);
+    }
+    try std.testing.expectEqual(@as(?i32, pid), sidecar.listenerPidOn(test_port));
+    // It runs, but holds another port.
+    try std.testing.expectEqual(@as(?i32, null), sidecar.listenerPidOn(try ollama_server.freeTestPort(io)));
+
+    try std.posix.kill(pid, .KILL);
+    tries = 0;
+    while (sidecar.listenerPidOn(test_port) != null and tries < 200) : (tries += 1) {
+        try std.Io.sleep(io, .fromMilliseconds(10), .awake);
+    }
+    try std.testing.expectEqual(@as(?i32, null), sidecar.listenerPidOn(test_port));
+}
+
+test "a session control connects only to the Chat server Sage started" {
+    const io = std.testing.io;
+    // This process stands in for whoever holds the port.
+    const bind = try std.Io.net.IpAddress.parseIp4(host, 0);
+    var listener = try std.Io.net.IpAddress.listen(&bind, io, .{});
+    defer listener.deinit(io);
+    const held_port = listener.socket.address.getPort();
+
+    // Another process id: the port belongs to a program Sage did not start.
+    const parent: i32 = @intCast(std.c.getppid());
+    try std.testing.expect(connectToServer(io, parent, held_port) == null);
+    var waiting = [_]std.posix.pollfd{.{ .fd = listener.socket.handle, .events = std.posix.POLL.IN, .revents = 0 }};
+    try std.testing.expectEqual(@as(c_int, 0), std.posix.system.poll(&waiting, 1, 100));
+
+    const own: i32 = @intCast(std.c.getpid());
+    const stream = connectToServer(io, own, held_port) orelse return error.TestUnexpectedResult;
+    stream.close(io);
 }
 
 test "deriveWorldKey is deterministic and not the data key" {

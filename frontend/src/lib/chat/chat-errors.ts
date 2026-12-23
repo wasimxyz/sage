@@ -1,4 +1,5 @@
 import { handlerErrorMessage } from "../handler-errors.ts";
+import { ChatNotListeningError } from "./chat-token.ts";
 
 const unlockMessage = "Unlock the app first.";
 const missingChatMessage = "This chat could not be found.";
@@ -32,6 +33,9 @@ function mapChatError(error: unknown, fallback: string): string {
 }
 
 function isAgentDownError(error: unknown): boolean {
+  if (error instanceof ChatNotListeningError) {
+    return true;
+  }
   if (typeof error === "object" && error !== null && "status" in error) {
     const { status } = error;
     if (status === 502 || status === 503 || status === 504) {

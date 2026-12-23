@@ -20,7 +20,6 @@ import {
   chatRename,
   chatSavePrefs,
   getChatAgent,
-  getChatAgentToken,
   isMissingRowError,
   onDreamFinished,
 } from "@/bridge";
@@ -33,10 +32,12 @@ import {
   agentDownMessage,
   agentHealthDecision,
   eveHealthPollMs,
+  eveHealthTimeoutMs,
   eveHealthUrl,
   eveStartupPollMs,
   isEveHealthOk,
   sameAgentHealth,
+  shouldAskHealth,
 } from "@/lib/chat/eve-host";
 import {
   type ChatLoadPromise,
@@ -89,7 +90,6 @@ export type ChatSelection =
 
 interface ChatState {
   agent: AgentHealth;
-  agentToken: string | null;
   contextLength: number;
   contextLengthLocked: boolean;
   conversations: ChatConversationMeta[];
@@ -186,7 +186,11 @@ async function packagedStartupState(): Promise<{
 
 async function fetchEveReady(): Promise<boolean> {
   try {
-    const response = await fetch(eveHealthUrl());
+    // The next check waits for this one, so an answer that never ends must not
+    // stop the checks.
+    const response = await fetch(eveHealthUrl(), {
+      signal: AbortSignal.timeout(eveHealthTimeoutMs),
+    });
     if (!response.ok) {
       return false;
     }
@@ -279,7 +283,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const newChatPickedRef = useRef(false);
   const [contextLengthLocked, setContextLengthLocked] = useState(false);
   const [agent, setAgent] = useState<AgentHealth>({ kind: "checking" });
-  const [agentToken, setAgentToken] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -352,17 +355,17 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     let delayMs = eveStartupPollMs;
 
     const check = async () => {
-      // A packaged build asks `chat.agent` on every poll, healthy or not:
-      // another program bound to 2001 can answer health, so only that status
-      // says whether Sage started the process answering Chat. In `make dev`
-      // the agent starts on its own and health alone decides. The two reads
-      // are independent, so they run together; both swallow their own errors.
-      const [healthOk, startup] = await Promise.all([
-        fetchEveReady(),
-        import.meta.env.DEV
-          ? { downMessage: agentDownMessage(), sidecar: null }
-          : packagedStartupState(),
-      ]);
+      // A packaged build asks `chat.agent` first, on every poll: another
+      // program can hold 2001 and answer health, so only that status says
+      // whether Sage's own server is there to ask. In `make dev` the agent
+      // starts on its own and health alone decides. Both reads swallow their
+      // own errors.
+      const startup = import.meta.env.DEV
+        ? { downMessage: agentDownMessage(), sidecar: null }
+        : await packagedStartupState();
+      const healthOk = shouldAskHealth(startup.sidecar)
+        ? await fetchEveReady()
+        : false;
       if (cancelled) {
         return;
       }
@@ -389,42 +392,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
       stop();
-    };
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    let timer: number | undefined;
-
-    const load = async () => {
-      try {
-        const token = await getChatAgentToken();
-        if (cancelled) {
-          return;
-        }
-        if (token === null) {
-          timer = window.setTimeout(() => {
-            load().catch(() => undefined);
-          }, eveStartupPollMs);
-          return;
-        }
-        setAgentToken(token);
-      } catch {
-        if (cancelled) {
-          return;
-        }
-        timer = window.setTimeout(() => {
-          load().catch(() => undefined);
-        }, eveStartupPollMs);
-      }
-    };
-
-    load().catch(() => undefined);
-    return () => {
-      cancelled = true;
-      if (timer !== undefined) {
-        window.clearTimeout(timer);
-      }
     };
   }, []);
 
@@ -671,7 +638,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       meta: emptyMeta,
       state: {
         agent,
-        agentToken,
         contextLength: prefs.contextLength,
         contextLengthLocked,
         conversations,
@@ -690,7 +656,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     [
       actions,
       agent,
-      agentToken,
       contextLengthLocked,
       conversations,
       defaultPrefs,

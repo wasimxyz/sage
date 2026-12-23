@@ -6,7 +6,7 @@ This page explains the React side of Chat: the Chat tab, the open chat, how the 
 
 These paths are under `frontend/src/components/`:
 
-- **ChatProvider** (`chat-provider.tsx`): the conversation list, the open chat, the agent health check, and the Chat token from `chat.agentToken`
+- **ChatProvider** (`chat-provider.tsx`): the conversation list, the open chat, and the agent health check
 - **OllamaProvider** (`ollama-provider.tsx`): whether Ollama is running, and its chat models. Chat, Dream, and Settings > Models share this one check.
 - **ModelSettingsProvider** (`model-settings-provider.tsx`): the models picked in Settings and the new-chat defaults, from `settings.models`. Chat and the Settings pages read them here, so a change shows in both at once.
 - **ChatDraftProvider** (`chat/chat-draft.tsx`): the text in the message box. It stays while you visit other screens, and New chat, opening a chat, or a lock clears it. Code that only sets it calls `useChatDraftActions()`, so a keystroke does not redraw the conversation.
@@ -124,7 +124,7 @@ Choosing a hit opens it:
 
 `useEveAgent` manages the session with the eve server. The screen passes it:
 
-- A `headers` callback that sends the agent-server token as `Authorization: Bearer`, plus the headers described in [The eve app](eve-app.md#choosing-the-model-for-each-request)
+- A `headers` callback that reads the agent-server token from `chat.agentToken` for each request and sends it as `Authorization: Bearer`, plus the headers described in [The eve app](eve-app.md#choosing-the-model-for-each-request)
 - The saved events and session of the conversation’s last eve session, when you reopen it
 - Lifecycle callbacks that save the turn
 - A `baseUrl`: empty during `make dev` so `/eve` goes through the Vite proxy, or `http://127.0.0.1:2001` in a packaged app. A build that sets `VITE_SAGE_CHAT_ORIGIN` to `http://127.0.0.1:<port>` uses that address instead, and `make package-local` sets it to `http://127.0.0.1:2002`. `make package` sets it empty, which also overrides a `frontend/.env` file.
@@ -218,9 +218,11 @@ If local AI is down, Chat shows the “Local AI isn’t running” notice above 
 
 Chat checks `/eve/v1/health` every 4 seconds while the window is visible and needs a JSON body of `{ "ok": true }`. A 200 HTML page from a missing server does not count. A hidden window skips the check and runs it once when it comes back.
 
-While a packaged Chat server is starting, Chat checks every 250 ms and stays in its checking state, so the first page load does not flash a warning. After 8 seconds with no healthy answer, Chat shows the warning. A `chat.agent` status other than `ready` shows it at once.
+While a packaged Chat server is starting, Chat checks every 250 ms and stays in its checking state, so the first page load does not flash a warning. After 8 seconds with no healthy answer, Chat shows the warning. A `chat.agent` status other than `starting` or `ready` shows it at once.
 
-A packaged app also asks `chat.agent` on every check, and Chat is ready only when that command reports `ready` and health answers. Health is public, so another program on port 2001 could answer it, but only `chat.agent` knows whether Sage started its own server.
+A packaged app asks `chat.agent` first on every check, and asks health only when that command reports `ready`. Health is public, so another program on port 2001 could answer it, but only `chat.agent` knows whether Sage’s own server holds the port. You can’t send a message until both are ready.
+
+A saved chat opens at once, and its session resumes when Sage’s server is there. A request that starts while the server is gone waits up to 30 seconds for it, as [Who gets the token](../security/agent-server.md#who-gets-the-token) explains.
 
 A `port_busy` status keeps Chat down with “Port 2001 is already in use, so Chat cannot start.” Sage Local names port 2002.
 

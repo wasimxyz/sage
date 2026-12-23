@@ -19,6 +19,8 @@ export function packagedHostFor(configured: unknown): string {
 export const eveHealthPollMs = 4000;
 export const eveStartupPollMs = 250;
 export const eveStartupGraceMs = 8000;
+/** How long one health check may take, its body included. */
+export const eveHealthTimeoutMs = 5000;
 
 const packagedDownMessage = "Sage could not start the Chat agent.";
 
@@ -43,21 +45,33 @@ export interface AgentHealthInput {
 }
 
 /**
+ * True when a health check goes to Sage's own server. In a packaged build,
+ * `chat.agent` reports `ready` only while the server Sage started holds the
+ * port. Asking only then means the web view opens no connection to another
+ * program, so keep this check ahead of the request. `sidecar` is null in
+ * `make dev`, where the agent starts on its own.
+ */
+export function shouldAskHealth(sidecar: SidecarStatus): boolean {
+  return sidecar === null || sidecar === "ready";
+}
+
+/**
  * A packaged build is ready only when `chat.agent` reports `ready` and health
  * answers `{ "ok": true }`. Health is public, so another program bound to 2001
- * can answer it; the status is what proves Sage started the process that
- * answers Chat. `sidecar` is null in `make dev`, where the agent starts on its
- * own and health decides.
+ * can answer it; the status is what proves Sage's own server holds the port.
+ * `sidecar` is null in `make dev`, where the agent starts on its own and
+ * health decides.
  */
 export function agentHealthDecision(input: AgentHealthInput): AgentHealth {
-  if (input.sidecar !== null && input.sidecar !== "ready") {
+  const { sidecar } = input;
+  if (sidecar !== null && sidecar !== "ready" && sidecar !== "starting") {
     return { kind: "down", message: input.downMessage };
   }
-  if (input.healthOk) {
+  if (input.healthOk && sidecar !== "starting") {
     return { kind: "ready" };
   }
   const graceMs = input.graceMs ?? eveStartupGraceMs;
-  if (input.sidecar === "ready" && input.nowMs - input.startedAtMs < graceMs) {
+  if (sidecar !== null && input.nowMs - input.startedAtMs < graceMs) {
     return { kind: "checking" };
   }
   return { kind: "down", message: input.downMessage };
@@ -84,11 +98,8 @@ export function eveHost(): string {
 
 export function withChatAuthorization(
   headers: Record<string, string>,
-  token: string | null
+  token: string
 ): Record<string, string> {
-  if (token === null || token.length === 0) {
-    return headers;
-  }
   return {
     ...headers,
     authorization: `Bearer ${token}`,

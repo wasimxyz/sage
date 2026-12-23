@@ -7,6 +7,7 @@ import {
   packagedEveHost,
   packagedHostFor,
   sameAgentHealth,
+  shouldAskHealth,
   withChatAuthorization,
 } from "./eve-host.ts";
 
@@ -52,7 +53,37 @@ test("agentHealthDecision stays down when the sidecar is busy, though health is 
   );
 });
 
-test("agentHealthDecision stays down for every status but ready", () => {
+test("health is asked only in dev or while Sage's own server holds the port", () => {
+  assert.equal(shouldAskHealth(null), true);
+  assert.equal(shouldAskHealth("ready"), true);
+  for (const sidecar of [
+    "down",
+    "missing_build",
+    "missing_node",
+    "port_busy",
+    "starting",
+  ] as const) {
+    assert.equal(shouldAskHealth(sidecar), false, sidecar);
+  }
+});
+
+test("agentHealthDecision never calls a starting server ready", () => {
+  const input = {
+    downMessage,
+    healthOk: true,
+    sidecar: "starting",
+    startedAtMs: 0,
+  } as const;
+  assert.deepEqual(agentHealthDecision({ ...input, nowMs: 1000 }), {
+    kind: "checking",
+  });
+  assert.deepEqual(
+    agentHealthDecision({ ...input, nowMs: eveStartupGraceMs }),
+    { kind: "down", message: downMessage }
+  );
+});
+
+test("agentHealthDecision stays down for a server that is not running", () => {
   for (const sidecar of ["down", "missing_build", "missing_node"] as const) {
     assert.deepEqual(
       agentHealthDecision({
@@ -113,8 +144,6 @@ test("agentHealthDecision shows down immediately when Sage owns no port", () => 
 
 test("withChatAuthorization adds the bearer token", () => {
   const headers = { "x-sage-think": "1" };
-  assert.deepEqual(withChatAuthorization(headers, null), headers);
-  assert.deepEqual(withChatAuthorization(headers, ""), headers);
   assert.deepEqual(withChatAuthorization(headers, "abc"), {
     authorization: "Bearer abc",
     "x-sage-think": "1",

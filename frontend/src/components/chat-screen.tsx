@@ -24,6 +24,7 @@ import {
   type ChatConversation,
   chatSave,
   generateChatEmbeddings,
+  getChatAgentToken,
   isMissingRowError,
 } from "@/bridge";
 import {
@@ -97,6 +98,7 @@ import {
   historyMessages,
   splitChatLog,
 } from "@/lib/chat/chat-log";
+import { chatTokenForRequest } from "@/lib/chat/chat-token";
 import {
   legacyEventFormat,
   storedChatsPassDone,
@@ -270,33 +272,17 @@ function ChatSession({
   focus: ChatFocus | undefined;
   load: ChatLoadPromise;
 }) {
-  const {
-    state: { agentToken },
-  } = useChat();
   const result = use(load);
   if (result.kind === "failed") {
     return <ChatLoadFailed message={result.message} />;
   }
-  // A restored session resumes its stream on mount. Wait for the token so
-  // that first request is not rejected.
-  if (result.conversation?.eveSessionId && agentToken === null) {
-    return <ChatSessionFallback />;
-  }
-  return (
-    <ChatTurn
-      agentToken={agentToken}
-      conversation={result.conversation}
-      focus={focus}
-    />
-  );
+  return <ChatTurn conversation={result.conversation} focus={focus} />;
 }
 
 function ChatTurn({
-  agentToken,
   conversation,
   focus,
 }: {
-  agentToken: string | null;
   conversation: ChatConversation | null;
   focus?: ChatFocus;
 }) {
@@ -454,7 +440,6 @@ function ChatTurn({
 
   return (
     <ChatTurnSession
-      agentToken={agentToken}
       downCopy={downCopy}
       focus={focus}
       initialEvents={eventsRef.current}
@@ -487,7 +472,6 @@ interface TurnRefs {
 }
 
 function ChatTurnSession({
-  agentToken,
   downCopy,
   focus,
   initialEvents,
@@ -499,7 +483,6 @@ function ChatTurnSession({
   refs,
   setText,
 }: {
-  agentToken: string | null;
   downCopy: string;
   focus?: ChatFocus;
   initialEvents: SessionStreamEvent[];
@@ -523,8 +506,6 @@ function ChatTurnSession({
     sessionRef,
     thinkingEnabledRef,
   } = refs;
-  const agentTokenRef = useRef(agentToken);
-  agentTokenRef.current = agentToken;
   const {
     actions: { clearError, lockContextLength, showError },
     state: { agent: chatAgent, models },
@@ -579,7 +560,10 @@ function ChatTurnSession({
 
   const agent = useEveAgent({
     baseUrl: eveHost(),
-    headers: (): Record<string, string> => {
+    // eve calls this for every request, each retry of the stream included, and
+    // sends nothing until it answers.
+    headers: async (): Promise<Record<string, string>> => {
+      const token = await chatTokenForRequest({ read: getChatAgentToken });
       const headers: Record<string, string> = {
         "x-sage-context-length": String(contextLengthRef.current),
         "x-sage-think": thinkingEnabledRef.current ? "1" : "0",
@@ -592,7 +576,7 @@ function ChatTurnSession({
       if (idRef.current !== null) {
         headers["x-sage-chat-id"] = String(idRef.current);
       }
-      return withChatAuthorization(headers, agentTokenRef.current);
+      return withChatAuthorization(headers, token);
     },
     initialEvents: log.live,
     initialSession,
@@ -719,6 +703,7 @@ function ChatTurnSession({
   // eve reports "resuming" while a reattached session catches up; submission
   // would fail against the open resume stream, so block it until ready.
   const resuming = agent.status === "resuming";
+  const agentReady = chatAgent.kind === "ready";
   let submitStatus: ChatStatus = "ready";
   if (resuming || pending) {
     submitStatus = "submitted";
@@ -731,7 +716,7 @@ function ChatTurnSession({
       const next = message.text.trim();
       if (
         next.length === 0 ||
-        agentTokenRef.current === null ||
+        !agentReady ||
         busy ||
         resuming ||
         readOnly ||
@@ -760,6 +745,7 @@ function ChatTurnSession({
     },
     [
       agent,
+      agentReady,
       busy,
       chatAgent,
       clearError,
@@ -840,7 +826,7 @@ function ChatTurnSession({
           dictation
           onStop={stopTurn}
           onSubmit={handleSubmit}
-          submitBlocked={agentToken === null || resuming || readOnly}
+          submitBlocked={!agentReady || resuming || readOnly}
           submitStatus={submitStatus}
         />
       </ChatComposerBar>
