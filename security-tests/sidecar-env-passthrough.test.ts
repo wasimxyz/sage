@@ -30,3 +30,25 @@ test("packaged Chat must pin Ollama to 127.0.0.1, not inherit OLLAMA_BASE_URL", 
     "desired: eve start always calls local Ollama. Today a parent OLLAMA_BASE_URL is inherited and Chat will send prompts there."
   );
 });
+
+test("packaged Chat must give the job runner Sage's own address", () => {
+  const sidecar = readFileSync(join(repoRoot, "src/eve_sidecar.zig"), "utf8");
+  const bearer = readFileSync(
+    join(repoRoot, "agent/agent/lib/bearer.ts"),
+    "utf8"
+  );
+  assert.match(
+    sidecar,
+    /const runner_base_url_env = "WORKFLOW_LOCAL_BASE_URL";/
+  );
+  assert.match(
+    sidecar,
+    /child_env\.put\(runner_base_url_env, origin\)/,
+    "desired: the runner posts to 127.0.0.1. With only PORT set it posts to localhost, which Node looks up as ::1 first."
+  );
+  assert.match(
+    bearer,
+    /const chatHost = "127\.0\.0\.1";/,
+    "desired: the agent token goes only to 127.0.0.1, the one address Chat listens on."
+  );
+});

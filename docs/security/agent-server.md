@@ -83,7 +83,7 @@ Each Chat caller gets the token its own way:
 
 - **The Chat screen** reads it through `chat.agentToken`, which refuses while Sage is locked. Deleting a chat sends the same token when Sage cancels the turn and ends the session, from a worker thread that zeroes its copy when it is done.
 - **The agent in `make dev` and `make eval`** reads `token` from `agent-server.json` on each check, or from the recall proxy’s copy in a memory-on eval. Until that file exists, requests return 401.
-- **The `eve dev` terminal** gets it from `agent/scripts/dev-auth-hook.ts`, which the `dev` script loads ahead of eve. On each loopback `/eve/v1/…` request, the hook reads the token from `agent-server.json` and replaces the bearer eve built. It leaves Ollama requests alone, because they use other paths.
+- **The `eve dev` terminal** gets it from `agent/scripts/dev-auth-hook.ts`, which the `dev` script loads ahead of eve. On each `/eve/v1/…` request to `127.0.0.1`, the hook reads the token from `agent-server.json` and replaces the bearer eve built. It leaves Ollama requests alone, because they use other paths.
 - **The `make eval` client** gets the token through `EVE_EVAL_AUTH_TOKEN`, in its Chat pass only, as [How a run works](../evals/runs.md#the-eval-server-and-its-token) explains. The person and grade passes send no Chat messages and carry no token. The AI Gateway keys for the cloud judge go to those client processes and never to this server or the agent, and on the Claude plan those processes start `claude` with no token of their own.
 
 The hook reads the file on every request because Sage writes it after the `eve dev` terminal is already up. The terminal’s first `/eve/v1/info` request fails with 401 and the prompt still opens, and later requests carry the token. Health stays public, so `make dev` can wait on it before Sage starts.
@@ -102,7 +102,12 @@ eve also serves its job runner and webhook routes under `/.well-known/workflow/`
 
 If the guard file is missing, a packaged Sage does not start Chat. Sage never runs `eve start`. If you run `eve start` by hand, it loads no guard, so its workflow routes answer without a token.
 
-The runner posts each job back to its own flow route, so the guard also adds the token to those calls. It adds it only for the port the runner posts to, read from `WORKFLOW_LOCAL_BASE_URL` or `PORT`, so a loopback call to any other port goes out without it. The guard cannot add the token to jobs that skip `fetch`, so it refuses to start while `WORKFLOW_NODE_HTTP` is on.
+A packaged Chat runs most jobs in its own process. The runner posts the rest back to its own flow route: the jobs it picks up again when Chat starts, and every job in `eve dev`. So the guard also adds the token to those calls:
+
+- It adds the token only on `127.0.0.1`, the one address Chat listens on. A call to `localhost` or `[::1]` goes out without it.
+- It adds the token only for the port the runner posts to, read from `WORKFLOW_LOCAL_BASE_URL` or `PORT`. A call to any other port goes out without it.
+
+Sage sets `WORKFLOW_LOCAL_BASE_URL` to `http://127.0.0.1:<port>` for a packaged Chat, and `eve dev` sets it to its own address. With only `PORT` set, the runner would post to `localhost`. The guard cannot add the token to jobs that skip `fetch`, so it refuses to start while `WORKFLOW_NODE_HTTP` is on.
 
 ## Session files
 

@@ -56,7 +56,7 @@ If one search of entries takes more than about 150 ms on the loop thread, the ne
 
 `security-tests/` holds small tests that read source files and scripts to check a security rule still holds. `make test` runs them all:
 
-- **Chat token**: Chat routes, the workflow routes, and cancelling a session all need the agent-server token, and health stays public (`eve-auth-admits-everyone.test.ts`, `cancel-session-no-token.test.ts`).
+- **Chat token**: Chat routes, the workflow routes, and cancelling a session all need the agent-server token, and health stays public (`eve-auth-admits-everyone.test.ts`, `cancel-session-no-token.test.ts`). Sage gives the job runner its `127.0.0.1` address, and the token goes to no other host (`sidecar-env-passthrough.test.ts`).
 - **Chat readiness**: a program on port 2001 that answers health cannot make Chat ready unless Sage started its own server (`chat-standin-health.test.ts`).
 - **Local models**: the Chat agent pins Ollama to `127.0.0.1` and to the port Sage sets, packaged Chat does not copy Sage’s environment, and the bundled Ollama server gets only its own `OLLAMA_*` settings (`ollama-env.test.ts`, `sidecar-env-passthrough.test.ts`).
 - **Context length**: a request cannot raise the context length above the picker maximum (`context-length-uncapped.test.ts`).

@@ -43,21 +43,22 @@ function headersOf(call: Call): Headers {
   return new Headers(call.init?.headers);
 }
 
-test("isSageChatUrl covers eve's Chat routes on loopback", () => {
+test("isSageChatUrl covers eve's Chat routes on 127.0.0.1", () => {
   assert.equal(isSageChatUrl("http://127.0.0.1:2000/eve/v1/info"), true);
   assert.equal(isSageChatUrl("http://127.0.0.1:2000/eve/v1/sessions"), true);
   assert.equal(
-    isSageChatUrl("http://[::1]:2000/eve/v1/sessions/abc/events"),
+    isSageChatUrl("http://127.0.0.1:2000/eve/v1/sessions/abc/events"),
     true
   );
-  assert.equal(isSageChatUrl("http://localhost:2000/eve/v1/info"), true);
 });
 
 test("isSageChatUrl leaves health, Ollama, and other hosts alone", () => {
   assert.equal(isSageChatUrl("http://127.0.0.1:2000/eve/v1/health"), false);
   assert.equal(isSageChatUrl("http://127.0.0.1:11434/api/chat"), false);
   assert.equal(isSageChatUrl("http://127.0.0.1:11434/api/tags"), false);
-  assert.equal(isSageChatUrl("http://localhost:2000/health"), false);
+  assert.equal(isSageChatUrl("http://127.0.0.1:2000/health"), false);
+  assert.equal(isSageChatUrl("http://localhost:2000/eve/v1/info"), false);
+  assert.equal(isSageChatUrl("http://[::1]:2000/eve/v1/info"), false);
   assert.equal(isSageChatUrl("https://example.com/eve/v1/info"), false);
   assert.equal(isSageChatUrl("http://192.168.1.10:2000/eve/v1/info"), false);
   assert.equal(isSageChatUrl("/eve/v1/info"), false);

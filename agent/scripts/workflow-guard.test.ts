@@ -88,13 +88,15 @@ test("workflowRouteAllowed does not touch other routes", () => {
 
 const runnerEnv = { PORT: "2001" };
 
-test("isWorkflowUrl covers the runner's loopback calls only", () => {
+test("isWorkflowUrl covers the runner's calls to 127.0.0.1 only", () => {
   assert.equal(isWorkflowUrl(`http://127.0.0.1:2001${flow}`, runnerEnv), true);
   assert.equal(
-    isWorkflowUrl(`http://localhost:2001${flow}?__health`, runnerEnv),
+    isWorkflowUrl(`http://127.0.0.1:2001${flow}?__health`, runnerEnv),
     true
   );
-  assert.equal(isWorkflowUrl(`http://[::1]:2001${flow}`, runnerEnv), true);
+  // Chat listens on 127.0.0.1 only, so the token goes to no other host.
+  assert.equal(isWorkflowUrl(`http://localhost:2001${flow}`, runnerEnv), false);
+  assert.equal(isWorkflowUrl(`http://[::1]:2001${flow}`, runnerEnv), false);
   assert.equal(isWorkflowUrl(`https://example.com${flow}`, runnerEnv), false);
   assert.equal(
     isWorkflowUrl("http://127.0.0.1:2001/eve/v1/info", runnerEnv),
@@ -113,12 +115,12 @@ test("isWorkflowUrl signs only the port the runner posts to", () => {
   // world-local reads WORKFLOW_LOCAL_BASE_URL before PORT.
   const both = {
     PORT: "2001",
-    WORKFLOW_LOCAL_BASE_URL: "http://localhost:3333",
+    WORKFLOW_LOCAL_BASE_URL: "http://127.0.0.1:3333",
   };
   assert.equal(isWorkflowUrl(`http://127.0.0.1:3333${flow}`, both), true);
   assert.equal(isWorkflowUrl(`http://127.0.0.1:2001${flow}`, both), false);
-  const bare = { WORKFLOW_LOCAL_BASE_URL: "http://localhost" };
-  assert.equal(isWorkflowUrl(`http://localhost${flow}`, bare), true);
+  const bare = { WORKFLOW_LOCAL_BASE_URL: "http://127.0.0.1" };
+  assert.equal(isWorkflowUrl(`http://127.0.0.1${flow}`, bare), true);
 });
 
 test("isWorkflowUrl signs nothing while the runner's port is unknown", () => {
@@ -155,6 +157,21 @@ test("the fetch wrapper adds the bearer to the runner's calls", async () => {
   });
   assert.equal(seen[0]?.get("authorization"), `Bearer ${token}`);
   assert.equal(seen[0]?.get("x-vqs-queue-name"), "q");
+});
+
+test("the fetch wrapper keeps the bearer off localhost and [::1]", async () => {
+  const seen: Array<string | null> = [];
+  const wrapped = createWorkflowAuthFetch(
+    async (_input, init) => {
+      seen.push(new Headers(init?.headers).get("authorization"));
+      return await new Response("{}");
+    },
+    async () => token,
+    runnerEnv
+  );
+  await wrapped(`http://localhost:2001${flow}`, { method: "POST" });
+  await wrapped(`http://[::1]:2001${flow}`, { method: "POST" });
+  assert.deepEqual(seen, [null, null]);
 });
 
 test("the fetch wrapper leaves other URLs and a missing token alone", async () => {
