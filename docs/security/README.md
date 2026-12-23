@@ -60,6 +60,7 @@ Only Debug builds, such as `make dev`, are inspectable, so you can debug the fro
 - `src/speech_apple.zig` and `src/speech/SageSpeech.swift`: load and run Apple’s on-device speech engine
 - `src/journal.zig`: encrypts on write and decrypts on read
 - `src/agent_server.zig`: the Unix socket server that lets the Chat agent search and read the journal
+- `src/launch.zig`: decides which builds follow the variables `make dev` and `make eval` set to make Sage trust more
 - `src/eve_sidecar.zig`: starts the packaged Chat agent and, with encryption on, gives it a separate key for its session files
 - `agent/agent/lib/workflow-guard.ts`: puts the agent-server token on eve’s `/.well-known/workflow/` routes
 - `agent/agent/lib/local-ai.ts`: keeps packaged Chat’s prompts to the Ollama server that Sage started

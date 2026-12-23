@@ -84,9 +84,9 @@ It also runs these tests, which skip on Linux:
 
 `zig build package` runs `update-archive-packaged-app.sh` itself when `app.json` has an `updates` block.
 
-`fetch-ollama.sh` with no argument fills the same cache and prints the path of the binary. `make dev` and `make seed-dev` pass that path to Sage as `SAGE_OLLAMA_PATH`, and the eval runner runs the script itself and does the same. A Sage outside an app bundle runs that copy on port 11436, and the runner also uses it for its pulls.
+`fetch-ollama.sh` with no argument fills the same cache and prints the path of the binary. `make dev` and `make seed-dev` pass that path to Sage as `SAGE_OLLAMA_PATH`, and the eval runner runs the script itself and does the same. Only a development build, as [The launch environment](../docs/architecture.md#the-launch-environment) defines it, runs that copy, on port 11436. The runner also uses it for its pulls.
 
-`make dev` also passes `SAGE_SPEECH_LIB_PATH`, the path of the speech library the build installed in `zig-out/lib/`. A packaged app ignores that variable and loads its own copy.
+`make dev` also passes `SAGE_SPEECH_LIB_PATH`, the path of the speech library the build installed in `zig-out/lib/`. Every build that isn’t a development build ignores that variable, and a packaged app loads its own copy.
 
 Building the speech library needs the macOS 26 SDK. The release workflow, `.github/workflows/release.yml`, runs on `macos-26` and stops early when the SDK is older.
 
