@@ -5,6 +5,11 @@
 //
 // Waiting deletes are also kept in local storage. If Sage quits while it is
 // locked, the delete cannot run, so the next launch runs it after the unlock.
+//
+// The web view keeps local storage per app id, not per journal, and every
+// journal numbers its rows from 1. So each journal has a list of its own, and
+// its deletes run only while it is open. With one list for all of them, two
+// open Sages would also write over each other's deletes.
 
 export type DeleteKind = "chat" | "entry";
 
@@ -28,7 +33,11 @@ interface Stored {
   kind: DeleteKind;
 }
 
-const storageKey = "sage-pending-deletes:v1";
+// The open journal's id follows this.
+const storageKeyPrefix = "sage-pending-deletes:v2:";
+// The old list did not say which journal a delete was from, so none of it can
+// run safely. Forgetting a delete only brings its row back.
+const oldStorageKey = "sage-pending-deletes:v1";
 const none: ReadonlySet<number> = new Set();
 const pending = new Map<string, Pending>();
 const listeners = new Set<() => void>();
@@ -39,6 +48,9 @@ let snapshots: Record<DeleteKind, ReadonlySet<number>> = {
 };
 let counter = 0;
 let watchingPageHide = false;
+// Where the open journal's list is. Until Sage says which journal is open, no
+// delete is saved or restored.
+let storageKey: string | null = null;
 // Deletes found in storage that no provider has taken back yet. Writing the
 // current ones must not drop these.
 let carried: Stored[] | null = null;
@@ -64,6 +76,9 @@ function isStored(value: unknown): value is Stored {
 }
 
 function readStored(): Stored[] {
+  if (storageKey === null) {
+    return [];
+  }
   try {
     const raw = storage()?.getItem(storageKey);
     if (!raw) {
@@ -82,6 +97,9 @@ function loadCarried(): Stored[] {
 }
 
 function writeStored() {
+  if (storageKey === null) {
+    return;
+  }
   const items: Stored[] = [
     ...[...pending.values()].map(({ id, kind }) => ({ id, kind })),
     ...loadCarried(),
@@ -131,6 +149,23 @@ function watchPageHide() {
   window.addEventListener("pagehide", () => {
     commitAll().catch(() => undefined);
   });
+}
+
+/**
+ * Say which journal is open, with the id from `lock.status`. Call it before any
+ * provider restores its deletes. An empty id means Sage could not tell.
+ */
+export function openJournal(id: string): void {
+  const key = id.length > 0 ? `${storageKeyPrefix}${id}` : null;
+  if (key !== storageKey) {
+    storageKey = key;
+    carried = null;
+  }
+  try {
+    storage()?.removeItem(oldStorageKey);
+  } catch {
+    // A blocked store has no old list to forget.
+  }
 }
 
 /** Hide a row and return the key that undoes or commits it. */
@@ -191,8 +226,9 @@ export async function commitAll(kind?: DeleteKind): Promise<void> {
 }
 
 /**
- * Forget every waiting delete without running it, including those saved from
- * an earlier launch. After a data wipe their ids could belong to new rows.
+ * Forget the open journal's waiting deletes without running them, including
+ * those saved from an earlier launch. After a data wipe their ids could belong
+ * to new rows.
  */
 export function discardAll(): void {
   pending.clear();
@@ -202,9 +238,9 @@ export function discardAll(): void {
 }
 
 /**
- * Take back the deletes of one kind that were waiting when Sage last ran, and
- * hide those rows again. The caller supplies the real delete, because that
- * lives in a provider. Run `commitAll` for the kind afterward.
+ * Take back the deletes of one kind that were waiting when Sage last ran on
+ * this journal, and hide those rows again. The caller supplies the real delete,
+ * because that lives in a provider. Run `commitAll` for the kind afterward.
  */
 export function restore(
   kind: DeleteKind,

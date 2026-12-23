@@ -191,6 +191,7 @@ These stay unencrypted on purpose, so the date-sorted sidebar, search by meaning
 - A line’s origin, pinned and hidden flags, and times, its vector, and which entry or chat supports it and the day that source wrote it (`topic_line_source.said_on`). Each line’s vector is made from its text.
 - Which topic has a note, and when it changed (`topic_note`)
 - Whether the old facts and events were moved into your notes (`app_setting`, key `memory.moved_to_notes`)
+- The journal’s random id (`app_setting`, key `journal.id`), which says nothing about what you wrote
 - The models picked in Settings and the new-chat defaults (`app_setting`, keys `chat.default_model`, `chat.default_thinking`, `chat.default_context_length`, `dream.summary_model`, `dream.embed_model`, and `tidy.model`). They name models, not anything you wrote.
 
 Someone holding the file can see when and how much you wrote and when you chatted, and can run searches against the vectors. They can also see how many topics you have, which entries and chats mention the same one, and on which days. They can see how many lines a topic has and which sources say each, and run searches against the line vectors. They cannot read the words, the topic names, the lines, the quotes, the notes, or the chat transcripts.

@@ -494,6 +494,10 @@ const App = struct {
     models: ollama.ModelPrefixes = .{},
     /// The models picked in Settings, from `app_setting`.
     model_settings: model_settings.Settings = .{},
+    /// Which journal is open, from `journal.Store.pageId`. The page reads it in
+    /// `lock.status`. Null when Sage could not read or save it, and the page then
+    /// saves no waiting deletes and runs none from an earlier launch.
+    journal_id: ?[journal.page_id_len]u8 = null,
     /// Copies of the vault flags, set at launch and whenever a handler
     /// persists a change. Any pending flag means the journal is still securing.
     rewrite_pending: bool = false,
@@ -1136,6 +1140,24 @@ fn currentModels(self: *const App) ollama.ModelPrefixes {
 fn loadModelSettings(self: *App) !void {
     self.model_settings = try model_settings.Settings.load(self.store.allocator, &self.store.db);
     syncEmbedCutoffs(self);
+}
+
+/// A failure here must not keep the journal shut, so it only leaves the id out.
+fn loadJournalId(self: *App) void {
+    self.journal_id = readJournalId(self) catch |err| blk: {
+        std.log.err("reading the journal id failed: {s}", .{@errorName(err)});
+        break :blk null;
+    };
+}
+
+/// `SAGE_DATA_DIR` can name one folder in several ways, such as with a slash at
+/// the end or through a symlink, so the id is made from the folder's real path.
+fn readJournalId(self: *App) ![journal.page_id_len]u8 {
+    // A test's journal is in memory and has no folder.
+    if (self.data_dir.len == 0) return self.store.pageId("");
+    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const len = try std.Io.Dir.cwd().realPathFile(self.io, self.data_dir, &buffer);
+    return self.store.pageId(buffer[0..len]);
 }
 
 fn syncEmbedCutoffs(self: *App) void {
@@ -1895,6 +1917,7 @@ fn handleLockStatus(context: *anyopaque, invocation: native_sdk.bridge.Invocatio
         .recovery_key_set = self.vault.enabled and self.vault.hasRecoverySlot(),
         .recovery_key_rotate = self.vault.enabled and self.vault.recovery_rotate,
         .file_vault = fileVaultState(self),
+        .journal_id = if (self.journal_id) |*id| id else "",
     };
     return self.lock.status(touchid.availability(), self.vault.enabled, securing, scrubbing, extra, output);
 }
@@ -4178,6 +4201,7 @@ pub fn main(init: std.process.Init) !void {
     app.lock = try lock_mod.Lock.init(std.heap.page_allocator, init.io, &app.store.db);
     app.onboarding = try onboarding_mod.Onboarding.init(std.heap.page_allocator, init.io, &app.store.db);
     try loadModelSettings(&app);
+    loadJournalId(&app);
     try app.store.setSecureDelete(true);
     syncPendingFlags(&app);
     dropUnusedTouchIdCopy(&app);
@@ -4401,6 +4425,7 @@ const EmbedTestRig = struct {
         self.app.lock = try lock_mod.Lock.init(std.testing.allocator, std.testing.io, &self.app.store.db);
         self.app.onboarding = try onboarding_mod.Onboarding.init(std.testing.allocator, std.testing.io, &self.app.store.db);
         try loadModelSettings(&self.app);
+        loadJournalId(&self.app);
         self.app.services = .{ .context = probe, .wake_fn = WakeProbe.wake };
         self.app.pull_abort = .{ .io = std.testing.io };
         syncPendingFlags(&self.app);
@@ -4422,6 +4447,7 @@ const EmbedTestRig = struct {
         self.app.onboarding.deinit();
         self.app.onboarding = try onboarding_mod.Onboarding.init(std.testing.allocator, std.testing.io, &self.app.store.db);
         try loadModelSettings(&self.app);
+        loadJournalId(&self.app);
         syncPendingFlags(&self.app);
         dropUnusedTouchIdCopy(&self.app);
     }
@@ -4881,6 +4907,60 @@ test "dream.status counts pending Dream work" {
     // Fixture entries have never been dreamed, so Dream has work to do.
     try std.testing.expect(std.mem.indexOf(u8, json, "\"pending\":0") == null);
     try std.testing.expect(std.mem.indexOf(u8, json, "\"pending\":") != null);
+}
+
+// The page asks before it restores the deletes an earlier launch left waiting,
+// and it runs only those made in this journal.
+test "lock.status names the open journal, locked or not" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    const status = native_sdk.bridge.Invocation{
+        .request = .{ .id = "t-status", .command = "lock.status", .payload = "{}" },
+        .source = .{},
+    };
+    var output: [8192]u8 = undefined;
+    const id = rig.app.journal_id orelse return error.TestUnexpectedResult;
+    const expected = "\"journalId\":\"" ++ id ++ "\"";
+    try std.testing.expect(std.mem.indexOf(u8, try handleLockStatus(@ptrCast(&rig.app), status, &output), expected) != null);
+
+    // The next launch of the same journal answers the same id, and it does so
+    // before the unlock.
+    _ = try rig.app.lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
+    try rig.relaunch();
+    try std.testing.expect(!rig.app.lock.unlocked);
+    try std.testing.expect(std.mem.indexOf(u8, try handleLockStatus(@ptrCast(&rig.app), status, &output), expected) != null);
+
+    rig.app.journal_id = null;
+    try std.testing.expect(std.mem.indexOf(u8, try handleLockStatus(@ptrCast(&rig.app), status, &output), "\"journalId\":\"\"") != null);
+}
+
+test "every way to name a journal's folder gives the same journal id" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    try tmp.dir.createDirPath(io, "journal");
+    try tmp.dir.createDirPath(io, "copy");
+    try tmp.dir.symLink(io, "journal", "link", .{ .is_directory = true });
+    var root_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    rig.app.data_dir = try std.fmt.bufPrint(&path_buf, "{s}/journal", .{root});
+    loadJournalId(&rig.app);
+    const id = rig.app.journal_id orelse return error.TestUnexpectedResult;
+
+    for ([_][]const u8{ "journal/", "./journal", "copy/../journal", "link" }) |name| {
+        rig.app.data_dir = try std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ root, name });
+        loadJournalId(&rig.app);
+        try std.testing.expectEqualStrings(&id, &(rig.app.journal_id orelse return error.TestUnexpectedResult));
+    }
+    rig.app.data_dir = try std.fmt.bufPrint(&path_buf, "{s}/copy", .{root});
+    loadJournalId(&rig.app);
+    try std.testing.expect(!std.mem.eql(u8, &id, &(rig.app.journal_id orelse return error.TestUnexpectedResult)));
 }
 
 test "features.get reports build mode and memory bridge reads are gated" {

@@ -1051,6 +1051,11 @@ export interface LockStatus {
   encrypted: boolean;
   fileVault: FileVaultState;
   idleTimeoutMs: number;
+  /**
+   * Which journal is open, for `openJournal` in `lib/pending-deletes.ts`. Empty
+   * when Sage could not read or save it.
+   */
+  journalId: string;
   passwordSet: boolean;
   /** This session was unlocked with the recovery key, so no current password is asked for. */
   recoveredSession: boolean;
@@ -1085,6 +1090,7 @@ export async function getLockStatus(): Promise<LockStatus> {
     encrypted: asBoolean(response.encrypted),
     fileVault: asFileVaultState(response.fileVault),
     idleTimeoutMs: asNumber(response.idleTimeoutMs),
+    journalId: asString(response.journalId),
     passwordSet: asBoolean(response.passwordSet),
     recoveredSession: asBoolean(response.recoveredSession),
     recoveryKeyRotate: asBoolean(response.recoveryKeyRotate),

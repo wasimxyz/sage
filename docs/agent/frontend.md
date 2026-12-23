@@ -40,7 +40,7 @@ New chat opens an empty conversation, and so does ⌘N in the Chat tab.
 Right-click a saved chat for Rename and Delete. With a chat focused, Return renames it and ⌘⌫ deletes it:
 
 - **Rename** opens a dialog and calls `chat.rename`. The row stays where it is, and later Dream runs keep that title.
-- **Delete** hides the chat and shows a toast with its title and Undo for 5 seconds. When the toast closes, Sage calls `chat.delete`. If Sage locks or quits first, it saves the delete and runs it after the next unlock. That removes the SQLite rows and the memories Dream took from the chat, and ends the chat’s eve session, so eve deletes what it stored for it, as [Chat storage](storage.md#eves-session-files) explains.
+- **Delete** hides the chat and shows a toast with its title and Undo for 5 seconds. When the toast closes, Sage calls `chat.delete`. If Sage locks or quits first, it saves the delete and runs it after the next unlock of the same journal, as [Waiting deletes](storage.md#waiting-deletes) explains. That removes the SQLite rows and the memories Dream took from the chat, and ends the chat’s eve session, so eve deletes what it stored for it, as [Chat storage](storage.md#eves-session-files) explains.
 
 Deleting the open chat shows a new chat at once. Undo brings the chat back and reopens it. Deleting chats from Settings clears the open chat the same way.
 
