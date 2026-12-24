@@ -123,7 +123,11 @@ Chat recovers once per open conversation:
 
 An eve upgrade that changes the session format ends every saved session at once, so it comes with a migration that clears every stored session id, as `0018` and `0024` did. Reopened conversations then start fresh without the 38-second wait.
 
-A message has its answer once eve settles it with a `delivery.settled` event, when the reply finishes or you stop it. Other errors follow the same rule: only a message with no answer goes back in the message box.
+If the new session ends too, Chat does not recover again. It shows “Could not send the message.” and refuses every message until you open another chat and come back.
+
+A message has its answer once eve settles it with a `delivery.settled` event, when the reply finishes or you stop it. eve settles a message whose reply failed too, but it reports the error first. So Chat still counts that message as unanswered.
+
+Other errors follow the same rule: only a message with no answer goes back in the message box. From then on it is a draft: a later error does not send it, or write it over what you typed since.
 
 The saved log then holds two sessions, each from its `session.started`. Chat draws the earlier one as history above the new one, as [Resuming a conversation](#resuming-a-conversation) explains.
 

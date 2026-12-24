@@ -14,6 +14,7 @@ import {
   buildHistoryTranscript,
   historyClientContext,
   isEndedSessionError,
+  returnToBox,
   type SentMessage,
   unansweredText,
 } from "./session-recovery.ts";
@@ -227,4 +228,21 @@ test("unansweredText keeps a message the server has not taken", () => {
     unansweredText({ deliveryId: null, text: "And today?" }, answeredTurn),
     "And today?"
   );
+});
+
+test("a message put back in the box is never sent again by Chat", () => {
+  // The Chat server was down, so eve never took the message.
+  const lastSent: { current: SentMessage | null } = {
+    current: { deliveryId: null, text: "And today?" },
+  };
+  let box = "";
+  const setText = (text: string) => {
+    box = text;
+  };
+  const refused = unansweredText(lastSent.current, answeredTurn);
+  assert.equal(refused, "And today?");
+  returnToBox("And today?", lastSent, setText);
+  assert.equal(box, "And today?");
+  // The open chat's stream gives up later, after you typed something else.
+  assert.equal(unansweredText(lastSent.current, answeredTurn), null);
 });

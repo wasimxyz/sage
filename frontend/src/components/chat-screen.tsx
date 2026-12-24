@@ -121,6 +121,7 @@ import { savedEvent, shownMessage } from "@/lib/chat/reply-drafts";
 import {
   historyClientContext,
   isEndedSessionError,
+  returnToBox,
   type SentMessage,
   unansweredText,
 } from "@/lib/chat/session-recovery";
@@ -424,7 +425,7 @@ function ChatTurn({
           recoveredRef.current.used = false;
           pendingResendRef.current = null;
           if (unanswered !== null) {
-            setText(unanswered);
+            returnToBox(unanswered, lastSentRef, setText);
           }
           if (isMissingRowError(error)) {
             return;
@@ -548,7 +549,7 @@ function ChatTurnSession({
         return;
       }
       if (unanswered !== null) {
-        setText(unanswered);
+        returnToBox(unanswered, lastSentRef, setText);
       }
       showError(formatChatSendError(error, downCopy));
     },
