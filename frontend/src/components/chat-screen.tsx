@@ -121,6 +121,9 @@ import { savedEvent, shownMessage } from "@/lib/chat/reply-drafts";
 import {
   historyClientContext,
   isEndedSessionError,
+  returnToBox,
+  type SentMessage,
+  unansweredText,
 } from "@/lib/chat/session-recovery";
 import {
   joinThoughtSeconds,
@@ -312,8 +315,7 @@ function ChatTurn({
   const aliveRef = useRef<boolean>(true);
   const recoveringRef = useRef<boolean>(false);
   const recoveredRef = useRef<{ used: boolean }>({ used: false });
-  const pendingActionRef = useRef<"send" | null>(null);
-  const lastSubmittedRef = useRef<string | null>(null);
+  const lastSentRef = useRef<SentMessage | null>(null);
   const pendingResendRef = useRef<string | null>(null);
   const [recoveryCount, setRecoveryCount] = useState(0);
   const initialPrefs = conversation
@@ -339,8 +341,7 @@ function ChatTurn({
     aliveRef,
     contextLengthRef,
     idRef,
-    lastSubmittedRef,
-    pendingActionRef,
+    lastSentRef,
     pendingResendRef,
     recoveringRef,
     selectedModelRef,
@@ -398,40 +399,43 @@ function ChatTurn({
     [persist, showError]
   );
 
-  const recoverDeadSession = useCallback((): boolean => {
-    // The ref starts false and is set true after the first 409 so a second
-    // failure in this conversation does not remount again.
-    if (recoveredRef.current.used || sessionRef.current === undefined) {
-      return false;
-    }
-    recoveredRef.current.used = true;
-    recoveringRef.current = true;
-    pendingResendRef.current = lastSubmittedRef.current;
-    persist({ eveSessionId: null, streamIndex: 0 })
-      .then(() => {
-        if (!isPaneAlive(aliveRef)) {
-          return;
-        }
-        setRecoveryCount((count) => count + 1);
-        toast.info(expiredSessionRestoredMessage);
-      })
-      .catch((error: unknown) => {
-        if (!isPaneAlive(aliveRef)) {
-          return;
-        }
-        recoveringRef.current = false;
-        recoveredRef.current.used = false;
-        pendingResendRef.current = null;
-        if (lastSubmittedRef.current !== null) {
-          setText(lastSubmittedRef.current);
-        }
-        if (isMissingRowError(error)) {
-          return;
-        }
-        showError(formatChatSaveError(error));
-      });
-    return true;
-  }, [persist, setText, showError]);
+  const recoverDeadSession = useCallback(
+    (unanswered: string | null): boolean => {
+      // The ref starts false and is set true after the first 409 so a second
+      // failure in this conversation does not remount again.
+      if (recoveredRef.current.used || sessionRef.current === undefined) {
+        return false;
+      }
+      recoveredRef.current.used = true;
+      recoveringRef.current = true;
+      pendingResendRef.current = unanswered;
+      persist({ eveSessionId: null, streamIndex: 0 })
+        .then(() => {
+          if (!isPaneAlive(aliveRef)) {
+            return;
+          }
+          setRecoveryCount((count) => count + 1);
+          toast.info(expiredSessionRestoredMessage);
+        })
+        .catch((error: unknown) => {
+          if (!isPaneAlive(aliveRef)) {
+            return;
+          }
+          recoveringRef.current = false;
+          recoveredRef.current.used = false;
+          pendingResendRef.current = null;
+          if (unanswered !== null) {
+            returnToBox(unanswered, lastSentRef, setText);
+          }
+          if (isMissingRowError(error)) {
+            return;
+          }
+          showError(formatChatSaveError(error));
+        });
+      return true;
+    },
+    [persist, setText, showError]
+  );
 
   const downCopy =
     agentLoad.kind === "down" ? agentLoad.message : agentDownMessage();
@@ -462,8 +466,7 @@ interface TurnRefs {
   aliveRef: RefObject<boolean>;
   contextLengthRef: RefObject<number>;
   idRef: RefObject<number | null>;
-  lastSubmittedRef: RefObject<string | null>;
-  pendingActionRef: RefObject<"send" | null>;
+  lastSentRef: RefObject<SentMessage | null>;
   pendingResendRef: RefObject<string | null>;
   recoveringRef: RefObject<boolean>;
   selectedModelRef: RefObject<string>;
@@ -490,7 +493,7 @@ function ChatTurnSession({
   persist: (next: PersistPatch) => Promise<void>;
   persistLater: (next: PersistPatch) => void;
   readOnly: boolean;
-  recoverDeadSession: () => boolean;
+  recoverDeadSession: (unanswered: string | null) => boolean;
   refs: TurnRefs;
   setText: (text: string) => void;
 }) {
@@ -498,8 +501,7 @@ function ChatTurnSession({
     aliveRef,
     contextLengthRef,
     idRef,
-    lastSubmittedRef,
-    pendingActionRef,
+    lastSentRef,
     pendingResendRef,
     recoveringRef,
     selectedModelRef,
@@ -529,33 +531,29 @@ function ChatTurnSession({
   // How many of the live session's events are saved. Null until the first
   // render, which holds the events the chat opened with.
   const savedLiveCountRef = useRef<number | null>(null);
+  const liveEventsRef = useRef<readonly SessionStreamEvent[]>(log.live);
 
   const handleAgentError = useCallback(
     (error: unknown) => {
       if (!isPaneAlive(aliveRef)) {
         return;
       }
-      const action = pendingActionRef.current;
-      // A send, or the resume of a reopened chat, can learn that the session
-      // no longer runs. eve reports a stranded session on resume, so recover
-      // there too instead of showing an error.
-      if (isEndedSessionError(error) && recoverDeadSession()) {
+      const unanswered = unansweredText(
+        lastSentRef.current,
+        liveEventsRef.current
+      );
+      // A send, the resume of a reopened chat, or the open stream of an idle
+      // one can learn that the session no longer runs. eve reports a stranded
+      // session on resume, so recover there too instead of showing an error.
+      if (isEndedSessionError(error) && recoverDeadSession(unanswered)) {
         return;
       }
-      if (action === "send" && lastSubmittedRef.current) {
-        setText(lastSubmittedRef.current);
+      if (unanswered !== null) {
+        returnToBox(unanswered, lastSentRef, setText);
       }
       showError(formatChatSendError(error, downCopy));
     },
-    [
-      aliveRef,
-      downCopy,
-      lastSubmittedRef,
-      pendingActionRef,
-      recoverDeadSession,
-      setText,
-      showError,
-    ]
+    [aliveRef, downCopy, lastSentRef, recoverDeadSession, setText, showError]
   );
 
   // True until the server has taken a message, or the send has failed.
@@ -627,19 +625,22 @@ function ChatTurnSession({
     resume: resumable,
   });
 
+  liveEventsRef.current = agent.events;
   const handleAgentErrorRef = useRef(handleAgentError);
   handleAgentErrorRef.current = handleAgentError;
   const { send: sendToAgent } = agent;
   const sendTurn = useCallback(
     async (text: string) => {
+      lastSentRef.current = { deliveryId: null, text };
       sendingRef.current = true;
       try {
-        await sendToAgent(text);
+        const { deliveryId } = await sendToAgent(text);
+        lastSentRef.current = { deliveryId, text };
       } finally {
         sendingRef.current = false;
       }
     },
-    [sendToAgent]
+    [lastSentRef, sendToAgent]
   );
 
   // A turn that settled while no pane was open comes back when the chat
@@ -683,8 +684,6 @@ function ChatTurnSession({
         return;
       }
       pendingResendRef.current = null;
-      pendingActionRef.current = "send";
-      lastSubmittedRef.current = next;
       const send = async () => {
         await sendTurn(next);
       };
@@ -695,13 +694,7 @@ function ChatTurnSession({
     return () => {
       window.clearTimeout(timer);
     };
-  }, [
-    lastSubmittedRef,
-    pendingActionRef,
-    pendingResendRef,
-    recoveringRef,
-    sendTurn,
-  ]);
+  }, [pendingResendRef, recoveringRef, sendTurn]);
 
   const busy = agent.status === "busy";
   // A reply shows only the text after a stray `</think>`, while it streams
@@ -743,8 +736,7 @@ function ChatTurnSession({
       }
       lockContextLength();
       clearError();
-      lastSubmittedRef.current = next;
-      pendingActionRef.current = "send";
+      lastSentRef.current = { deliveryId: null, text: next };
       // Sending ends dictation. Grey words that have not settled are not sent.
       leaveDictation("chat");
       setText("");
@@ -771,11 +763,10 @@ function ChatTurnSession({
       dreaming,
       handleAgentError,
       idRef,
-      lastSubmittedRef,
+      lastSentRef,
       leaveDictation,
       lockContextLength,
       models,
-      pendingActionRef,
       persist,
       readOnly,
       resuming,

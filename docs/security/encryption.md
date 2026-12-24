@@ -168,7 +168,7 @@ When encryption is on, Sage derives a separate 32-byte world key from the data k
 
 `eve dev`, including `make dev`, never receives the world key, so `world.db` under `agent/.eve/` stays plaintext even when journal encryption is on.
 
-Packaged Chat does not run while Sage is locked, with or without encryption. A session lock stops the packaged Chat server and clears the world key from the Node.js process. Turning encryption on or off deletes the session files, so plaintext and ciphertext never mix, but the SQLite chat transcripts stay.
+Packaged Chat does not run while Sage is locked, with or without encryption. A session lock stops the packaged Chat server and clears the world key from the Node.js process. Turning encryption on or off deletes the session files, so plaintext and ciphertext never mix, but the SQLite chat transcripts stay. An open chat then moves to a new session, but only once while it stays open, as [Chat storage](../agent/storage.md#recovering-a-session-that-ended) explains.
 
 eve also writes a `$eve.title` session attribute on each run. That title is not a Workflow payload, so it stays plaintext even when encryption is on, and it stays after the session ends. eve would take it from the start of the first message, so Sage’s Chat channel names every session “Sage chat” instead. The Chat screen reads the encrypted `chat_conversation.title` from SQLite.
 
