@@ -11,6 +11,7 @@ import {
 
 import { convertChatEvents } from "./legacy-events.ts";
 import {
+  agentErrorStep,
   buildHistoryTranscript,
   historyClientContext,
   isEndedSessionError,
@@ -226,5 +227,103 @@ test("unansweredText keeps a message the server has not taken", () => {
   assert.equal(
     unansweredText({ deliveryId: null, text: "And today?" }, answeredTurn),
     "And today?"
+  );
+});
+
+// eve tries a stream's 404 or 409 again for about 40 seconds, but not a 410.
+const sessionExpired = () =>
+  Response.json(
+    { code: "session_expired", error: "Gone.", ok: false },
+    { status: 410 }
+  );
+
+/** A request that waits until eve gives up on it. */
+function untilAborted(init: RequestInit | undefined): Promise<Response> {
+  return new Promise((_resolve, reject) => {
+    init?.signal?.addEventListener("abort", () => {
+      reject(init.signal?.reason);
+    });
+  });
+}
+
+/**
+ * Sends a message into a saved session through eve's own store, and lists what
+ * Chat does each time eve reports the failure. A recovery replaces the store a
+ * moment later, as the Chat screen does once it has saved the chat.
+ */
+async function stepsForFailedSend(
+  answer: (init: RequestInit | undefined) => Promise<Response>
+): Promise<string[]> {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (_input, init) => answer(init);
+  const store = new SessionStore({
+    baseUrl: "http://127.0.0.1:1",
+    initialSession: { sessionId: "sess_1", streamIndex: 0 },
+  });
+  const text = "And today?";
+  const steps: string[] = [];
+  let resending: string | null = null;
+  const report = (error: unknown) => {
+    const unanswered = unansweredText(
+      { deliveryId: null, text },
+      store.snapshot.events
+    );
+    const step = agentErrorStep(error, unanswered, resending);
+    steps.push(step);
+    if (step === "recover") {
+      resending = unanswered;
+      setTimeout(() => store.newSession(), 0);
+    }
+  };
+  store.setCallbacks({ onError: report });
+  try {
+    await store.send({ message: text }).catch(report);
+    return steps;
+  } finally {
+    store.newSession();
+    globalThis.fetch = realFetch;
+  }
+}
+
+test("a send into a dead session is only sent again", async () => {
+  assert.deepEqual(
+    await stepsForFailedSend((init) =>
+      init?.method === "POST"
+        ? Promise.resolve(sessionExpired())
+        : untilAborted(init)
+    ),
+    ["recover", "ignore"]
+  );
+});
+
+test("a send still on its way when its session is given up is only sent again", async () => {
+  assert.deepEqual(
+    await stepsForFailedSend((init) =>
+      init?.method === "POST"
+        ? untilAborted(init)
+        : Promise.resolve(sessionExpired())
+    ),
+    ["recover", "ignore"]
+  );
+});
+
+test("a send that fails for another reason is shown", async () => {
+  assert.deepEqual(
+    await stepsForFailedSend((init) =>
+      init?.method === "POST"
+        ? Promise.resolve(
+            Response.json({ error: "Down.", ok: false }, { status: 500 })
+          )
+        : untilAborted(init)
+    ),
+    // eve reports it twice, with the same error and so the same words.
+    ["show", "show"]
+  );
+});
+
+test("agentErrorStep recovers an idle chat with nothing to send again", () => {
+  assert.equal(
+    agentErrorStep(new SessionNotActiveError(), null, null),
+    "recover"
   );
 });
