@@ -48,6 +48,11 @@ case "$target" in
     # any app, even a tiny signed one, and a Mac does not. That is the check
     # failing, not a finding, and the notary service runs its own malware
     # scan, so it does not stop here either.
+    #
+    # macOS 27.2.1 gives a Fatal "Gatekeeper rejected this file" for any app
+    # that is not notarized yet, which is every app sent here. Some signing
+    # problems give only that line too, so ask Gatekeeper for its reason, and
+    # stop unless the reason is the missing notarization.
     precheck="$work/precheck.json"
     if ! syspolicy_check notary-submission "$target" --json >"$precheck" 2>"$work/precheck.err"; then
       count="$(plutil -extract output raw "$precheck" 2>/dev/null || true)"
@@ -58,28 +63,48 @@ case "$target" in
       : >"$warnings"
       blocking=false
       xprotect=false
+      gatekeeper=false
       i=0
       while [ "$i" -lt "$count" ]; do
         level="$(plutil -extract "output.$i.SyspolicyCheckErrorLevel" raw "$precheck" 2>/dev/null || true)"
         short="$(plutil -extract "output.$i.SyspolicyCheckShortError" raw "$precheck" 2>/dev/null || true)"
+        long="$(plutil -extract "output.$i.SyspolicyCheckLongError" raw "$precheck" 2>/dev/null || true)"
         if [ "$short" = "Internal Xprotect Error" ]; then
           xprotect=true
         elif [ "$level" = Warning ]; then
-          plutil -extract "output.$i.SyspolicyCheckLongError" raw "$precheck" >>"$warnings" 2>/dev/null || true
+          printf '%s\n' "$long" >>"$warnings"
         else
-          blocking=true
+          case "$long" in
+            "Gatekeeper rejected this file."*) gatekeeper=true ;;
+            *) blocking=true ;;
+          esac
         fi
         i=$((i + 1))
       done
+      if [ "$gatekeeper" = true ]; then
+        assessment="$(spctl --assess -vv --type exec "$target" 2>&1 || true)"
+        case "$assessment" in
+          *"source=Unnotarized Developer ID"*) ;;
+          *)
+            blocking=true
+            printf '%s\n' "$assessment" >&2
+            ;;
+        esac
+      fi
       if [ "$count" -eq 0 ] || [ "$blocking" = true ]; then
         cat "$precheck" "$work/precheck.err" >&2
         echo "notarize: syspolicy_check found a problem the notary service would reject" >&2
         exit 1
       fi
-      echo "syspolicy_check gave only warnings:"
-      sort "$warnings" | uniq -c
+      if [ -s "$warnings" ]; then
+        echo "syspolicy_check gave these warnings:"
+        sort "$warnings" | uniq -c
+      fi
       if [ "$xprotect" = true ]; then
-        echo "It also gave an Internal Xprotect Error, which GitHub's macOS runners give for any app. The notary service runs its own malware scan."
+        echo "syspolicy_check gave an Internal Xprotect Error, which GitHub's macOS runners give for any app. The notary service runs its own malware scan."
+      fi
+      if [ "$gatekeeper" = true ]; then
+        echo "Gatekeeper rejects $target only because it is not notarized yet. The notary service checks how it is signed."
       fi
     fi
     # Apple cannot staple a ZIP, so send a ZIP and staple the app itself.

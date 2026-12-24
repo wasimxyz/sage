@@ -65,7 +65,11 @@ The script stops on any other program, even in an ad hoc build, so `make package
 
 Apple can’t staple a ZIP, so for an app, `notarize.sh` uploads a ZIP and staples the app itself. It runs `syspolicy_check notary-submission` first, which runs the notary service’s checks before the long upload. That check warns about each file of code in `Contents/Resources`, so `notarize.sh` stops only on a finding worse than a warning.
 
-On GitHub’s macOS runners, that check also gives an “Internal Xprotect Error” for any app, even a small signed one, and a Mac doesn’t. That means the check itself failed, so `notarize.sh` doesn’t stop on it, and the notary service still runs its own malware scan. It stops on every other finding worse than a warning.
+On GitHub’s macOS runners, that check also gives an “Internal Xprotect Error” for any app, even a small signed one, and a Mac doesn’t. That means the check itself failed, so `notarize.sh` doesn’t stop on it, and the notary service still runs its own malware scan.
+
+On macOS 27.2.1, the check also says “Gatekeeper rejected this file” for any app that isn’t notarized yet, which is every app `notarize.sh` sends. So `notarize.sh` asks Gatekeeper for its reason with `spctl`, and goes on only when it is “Unnotarized Developer ID”. On that macOS, an app signed without the hardened runtime or a secure timestamp gives the same answer, so only the notary service finds those, after the upload.
+
+`notarize.sh` stops on every other finding worse than a warning.
 
 `check-signed-app.sh` checks that Gatekeeper accepts the app and the DMG as notarized, and that the app in the update ZIP carries its ticket. It also runs the signature check the updater runs on a download, with the app’s own team. Last, it runs `check-profile.sh` on the app and on the app in the ZIP, with the checkout’s profile.
 
@@ -80,7 +84,7 @@ It also runs these tests, which skip on Linux:
 - `sign-app.test.sh` runs `sign-app.sh` on a fake app with a stub `codesign`, with and without a fixture profile, and with an identity from another team or with a certificate the profile doesn’t list.
 - `check-profile.test.sh` gives `check-profile.sh` fixture profiles and apps that would stop Sage from opening. It also checks the committed Sage Local profile, and a copy with one byte changed, with the real `security` command.
 - `unpack-app.test.sh` gives `unpack-app.sh` tars that try to reach outside the app.
-- `notarize.test.sh` runs `notarize.sh` with a stub `syspolicy_check` that prints a runner’s output, and stub notary tools.
+- `notarize.test.sh` runs `notarize.sh` with a stub `syspolicy_check` that prints what a runner and a Mac gave, and stub Gatekeeper and notary tools.
 
 `zig build package` runs `update-archive-packaged-app.sh` itself when `app.json` has an `updates` block.
 
