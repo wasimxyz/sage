@@ -1,8 +1,10 @@
-// The agent token goes to Chat's port, and another program can hold that port.
-// Packaged Sage must send it only while the Chat server that Sage started does.
-// The behavior is tested in src/eve_sidecar.zig, src/main.zig,
-// frontend/src/lib/chat/, and agent/scripts/workflow-guard.test.ts. These checks
-// keep a new call from skipping it.
+// Chat's port gets messages and the agent token, and another program can hold
+// that port. Packaged Sage must send them only to the Chat server that it
+// started, and never from the web view, which sends a waiting request again to
+// whatever holds the port next. The behavior is tested in src/chat_relay.zig,
+// src/eve_sidecar.zig, src/main.zig, frontend/src/lib/chat/, and
+// agent/scripts/workflow-guard.test.ts. These checks keep a new call from
+// skipping it.
 
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
@@ -28,13 +30,60 @@ function zigFunction(source: string, name: string): string {
   return source.slice(start, end);
 }
 
-test("the page gets the token only while Sage's own Chat server listens", () => {
+test("a packaged page never gets the token", () => {
   const body = zigFunction(read("src/main.zig"), "handleChatAgentToken");
-  assert.match(
-    body,
-    /const listening = !self\.eve\.packaged or self\.eve\.listenerPid\(\) != null;/u
+  const packaged = body.slice(
+    body.indexOf("if (self.eve.packaged) {"),
+    body.indexOf("if (!ready)")
   );
-  assert.match(body, /or !listening\) \{\s*return [^\n]*\\"token\\":\\"\\"/u);
+  assert.match(packaged, /return [^\n]*\\"token\\":\\"\\"/u);
+  assert.doesNotMatch(packaged, /token_hex/u);
+});
+
+test("Chat requests go out through connectToServer, once, with the token added there", () => {
+  const relay = read("src/chat_relay.zig").split('\ntest "')[0] ?? "";
+  const shipped = relay.slice(0, relay.indexOf("const test_token"));
+  assert.ok(shipped.length > 0, "could not slice src/chat_relay.zig");
+  assert.equal(count(shipped, "IpAddress.connect("), 0);
+  assert.equal(count(shipped, "eve_sidecar.connectToServer("), 1);
+  assert.equal(
+    count(shipped, "writeAll(request.bytes)"),
+    1,
+    "src/chat_relay.zig sends a request in more than one place."
+  );
+  assert.match(
+    zigFunction(read("src/main.zig"), "handleChatRequest"),
+    /try requireUnlocked\(self\);[^}]*const pid = self\.eve\.listenerPid\(\) orelse return error\.ChatNotListening;/u
+  );
+});
+
+test("the web view has no way to reach Chat's port", () => {
+  const policy = /connect-src ([^;"]*)/u.exec(read("frontend/index.html"))?.[1];
+  assert.equal(
+    policy,
+    "'self' ws://127.0.0.1:5173 http://127.0.0.1:5173",
+    "connect-src names another address, so WebKit can send a message there."
+  );
+  assert.match(
+    read("frontend/src/lib/chat/eve-host.ts"),
+    /return import\.meta\.env\.DEV \? "" : chatRelayOrigin;/u
+  );
+  assert.match(
+    read("frontend/src/lib/chat/chat-relay.ts"),
+    /export const chatRelayOrigin = "http:\/\/[a-z.]+\.invalid";/u
+  );
+  assert.match(
+    read("frontend/src/main.tsx"),
+    /if \(!import\.meta\.env\.DEV\) \{\s*installChatRelay\(chatRelayBridge\);/u
+  );
+});
+
+test("locking and quitting stop the replies that are still coming in", () => {
+  const main = read("src/main.zig");
+  const lock = zigFunction(main, "sessionLock");
+  const cancel = lock.indexOf("self.chat_relay.cancelAll();");
+  assert.ok(cancel > 0 && cancel < lock.indexOf("self.eve.stop();"));
+  assert.equal(count(main, "self.chat_relay.stop();\n"), 2);
 });
 
 test("session controls connect in connectToServer, which checks the listener on both sides", () => {

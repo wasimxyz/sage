@@ -19,6 +19,7 @@ const touchid = @import("touchid.zig");
 const vault_mod = @import("vault.zig");
 const window_chrome = @import("window.zig");
 const agent_server = @import("agent_server.zig");
+const chat_relay = @import("chat_relay.zig");
 const eve_sidecar = @import("eve_sidecar.zig");
 const ollama_server = @import("ollama_server.zig");
 const dream = @import("dream.zig");
@@ -105,6 +106,8 @@ const command_names = [_][]const u8{
     "chat.delete",
     "chat.agent",
     "chat.agentToken",
+    "chat.request",
+    "chat.requestCancel",
     "agent.instructions.get",
     "agent.instructions.save",
     "ollama.models",
@@ -479,6 +482,8 @@ const App = struct {
     agent_queue: *agent_server.Queue,
     agent: agent_server.Server = .{},
     eve: eve_sidecar.Sidecar = .{},
+    /// The Chat screen's requests to packaged Chat.
+    chat_relay: chat_relay.Relay = .{},
     /// Ends the eve sessions of deleted chats, from a worker.
     session_end_queue: *SessionEndQueue,
     /// A worker is ending sessions, so no second one starts.
@@ -541,6 +546,7 @@ const App = struct {
         const self: *App = @ptrCast(@alignCast(context));
         self.services = runtime.options.platform.services;
         self.runtime = runtime;
+        self.chat_relay.wake = .{ .context = self, .wake_fn = wakeAgentQueue };
         menu.install(self, .{
             .on_export = onExport,
             .on_import = onImport,
@@ -609,6 +615,7 @@ const App = struct {
         _ = runtime;
         const self: *App = @ptrCast(@alignCast(context));
         self.dictation.cancelAll(dictationHost(self), .quit);
+        self.chat_relay.stop();
         self.eve.stop();
         self.ollama_server.stop(self.io);
     }
@@ -668,6 +675,7 @@ const App = struct {
                 drainLockJobs(self);
                 drainAgentJobs(self);
                 drainSessionEnds(self);
+                self.chat_relay.drain(.{ .context = self, .emit_fn = emitChatEvent });
                 self.dictation.drain(dictationHost(self));
             },
             // Menu item IMPs emit window events directly; these command
@@ -694,6 +702,7 @@ const App = struct {
             .lifecycle => |phase| {
                 if (phase == .stop) {
                     self.dictation.cancelAll(dictationHost(self), .quit);
+                    self.chat_relay.stop();
                     self.eve.stop();
                     self.ollama_server.stop(self.io);
                 }
@@ -748,6 +757,8 @@ const App = struct {
             .{ .name = "chat.delete", .context = self, .invoke_fn = handleChatDelete },
             .{ .name = "chat.agent", .context = self, .invoke_fn = handleChatAgent },
             .{ .name = "chat.agentToken", .context = self, .invoke_fn = handleChatAgentToken },
+            .{ .name = "chat.request", .context = self, .invoke_fn = handleChatRequest },
+            .{ .name = "chat.requestCancel", .context = self, .invoke_fn = handleChatRequestCancel },
             .{ .name = "agent.instructions.get", .context = self, .invoke_fn = handleAgentInstructionsGet },
             .{ .name = "agent.instructions.save", .context = self, .invoke_fn = handleAgentInstructionsSave },
             .{ .name = "system.hardware", .context = self, .invoke_fn = handleSystemHardware },
@@ -859,6 +870,9 @@ fn sessionLock(self: *App) void {
     self.store.clearTopicNames();
     wipeRecoveryCandidate(self);
     if (self.agent.started) agent_server.setAvailable(&self.agent, false);
+    // A reply that is still coming in stops here. Text the page has not read
+    // is dropped.
+    self.chat_relay.cancelAll();
     self.eve.stop();
     self.eve.clearWorldKey();
     // A running Dream stops here, so it does not load a model for each item
@@ -1346,18 +1360,48 @@ fn drainSessionEnds(self: *App) void {
     }
 }
 
-/// The page sends what this returns to Chat's port, and any program can hold
-/// that port. So a packaged Sage gives the token out only while its own Chat
-/// server does. `make dev` starts the agent apart from Sage and cannot check.
+/// Whether the Chat screen can send now, and the token in `make dev`, where the
+/// page calls the agent itself. A packaged page gets no token. It sends through
+/// `chat.request`, and Sage adds the token there.
 fn handleChatAgentToken(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
     _ = invocation;
     const self: *App = @ptrCast(@alignCast(context));
     try requireUnlocked(self);
-    const listening = !self.eve.packaged or self.eve.listenerPid() != null;
-    if (!self.memory_mode_ready or !self.agent.started or !listening) {
-        return std.fmt.bufPrint(output, "{{\"token\":\"\"}}", .{});
+    const ready = self.memory_mode_ready and self.agent.started;
+    if (self.eve.packaged) {
+        const listening = ready and self.eve.listenerPid() != null;
+        return std.fmt.bufPrint(output, "{{\"token\":\"\",\"listening\":{}}}", .{listening});
     }
-    return std.fmt.bufPrint(output, "{{\"token\":\"{s}\"}}", .{self.agent.token_hex[0..]});
+    if (!ready) return std.fmt.bufPrint(output, "{{\"token\":\"\",\"listening\":false}}", .{});
+    return std.fmt.bufPrint(output, "{{\"token\":\"{s}\",\"listening\":true}}", .{self.agent.token_hex[0..]});
+}
+
+/// Send one of the Chat screen's requests to packaged Chat. The answer comes
+/// back as window events. See `chat_relay.zig`.
+fn handleChatRequest(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
+    const self: *App = @ptrCast(@alignCast(context));
+    try requireUnlocked(self);
+    if (!self.eve.packaged or !self.memory_mode_ready or !self.agent.started) return error.ChatNotListening;
+    const pid = self.eve.listenerPid() orelse return error.ChatNotListening;
+    try self.chat_relay.start(invocation.request.payload, &self.agent.token_hex, pid, eve_sidecar.port);
+    return std.fmt.bufPrint(output, "{{\"ok\":true}}", .{});
+}
+
+/// Answers while Sage is locked: it only stops a request, and locking has
+/// stopped them all by then.
+fn handleChatRequestCancel(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
+    const self: *App = @ptrCast(@alignCast(context));
+    var id_buf: [64]u8 = undefined;
+    var used: usize = 0;
+    const id = journal.jsonString(invocation.request.payload, "id", &id_buf, &used) orelse return error.InvalidRequest;
+    self.chat_relay.cancel(id);
+    return std.fmt.bufPrint(output, "{{\"ok\":true}}", .{});
+}
+
+fn emitChatEvent(context: *anyopaque, name: []const u8, payload: []const u8) void {
+    const self: *App = @ptrCast(@alignCast(context));
+    const runtime = self.runtime orelse return;
+    runtime.emitWindowEvent(1, name, payload) catch {};
 }
 
 fn handleChatAgent(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
@@ -4189,6 +4233,7 @@ pub fn main(init: std.process.Init) !void {
         .data_dir = data_dir,
         .models = ollama.ModelPrefixes.fromEnv(init.environ_map),
         .pull_abort = .{ .io = init.io },
+        .chat_relay = .{ .io = init.io },
         .update_check_pending = runner.checksForUpdatesAtLaunch(),
     };
     // Local AI calls go only to the Ollama this app starts.
@@ -4226,6 +4271,7 @@ pub fn main(init: std.process.Init) !void {
     // cannot touch a closed database.
     defer agent_server.stop(&app.agent);
     defer app.eve.stop();
+    defer app.chat_relay.stop();
     defer app.ollama_server.stop(init.io);
 
     var builtin_bridge_commands = [_]native_sdk.BridgeCommandPolicy{
@@ -4281,6 +4327,7 @@ test {
     _ = @import("ollama.zig");
     _ = @import("agent_server.zig");
     _ = @import("eve_sidecar.zig");
+    _ = @import("chat_relay.zig");
     _ = @import("dream.zig");
     _ = @import("search.zig");
     _ = @import("topics.zig");
@@ -4428,6 +4475,7 @@ const EmbedTestRig = struct {
         loadJournalId(&self.app);
         self.app.services = .{ .context = probe, .wake_fn = WakeProbe.wake };
         self.app.pull_abort = .{ .io = std.testing.io };
+        self.app.chat_relay = .{ .io = std.testing.io };
         syncPendingFlags(&self.app);
         dropUnusedTouchIdCopy(&self.app);
     }
@@ -4453,6 +4501,7 @@ const EmbedTestRig = struct {
     }
 
     fn deinit(self: *EmbedTestRig) void {
+        self.app.chat_relay.stop();
         dream.abort(dreamHost(&self.app), "test ended.");
         self.queue.jobs.deinit(std.heap.page_allocator);
         self.dream_queue.jobs.deinit(std.heap.page_allocator);
@@ -5720,7 +5769,7 @@ test "session lock clears the key and gates journal and Chat until unlock" {
     try std.testing.expect(!ollama.unload_after_request.load(.acquire));
     try std.testing.expect(rig.app.eve.world_key_hex != null);
     try std.testing.expect(std.mem.indexOf(u8, try handleList(@ptrCast(&rig.app), list, &output), "Morning walk") != null);
-    try std.testing.expectEqualStrings("{\"token\":\"\"}", try handleChatAgentToken(@ptrCast(&rig.app), token, &output));
+    try std.testing.expectEqualStrings("{\"token\":\"\",\"listening\":false}", try handleChatAgentToken(@ptrCast(&rig.app), token, &output));
 }
 
 test "session lock stops a running Dream" {
@@ -6490,7 +6539,7 @@ test "chat.agentToken refuses while locked" {
     try std.testing.expectError(error.Locked, handleChatAgentToken(@ptrCast(&rig.app), locked, &output));
 }
 
-test "chat.agentToken waits for Sage's own Chat server in a packaged app" {
+test "chat.agentToken gives the token to the page only in dev" {
     var rig: EmbedTestRig = undefined;
     try rig.init();
     defer rig.deinit();
@@ -6505,14 +6554,42 @@ test "chat.agentToken waits for Sage's own Chat server in a packaged app" {
     };
     var output: [256]u8 = undefined;
     // `make dev`: the agent runs apart from Sage.
-    try std.testing.expectEqualStrings("{\"token\":\"" ++ "a" ** agent_server.token_hex_len ++ "\"}", try handleChatAgentToken(@ptrCast(&rig.app), token, &output));
+    try std.testing.expectEqualStrings("{\"token\":\"" ++ "a" ** agent_server.token_hex_len ++ "\",\"listening\":true}", try handleChatAgentToken(@ptrCast(&rig.app), token, &output));
 
     // Packaged, and no child holds the port, even if the last status was ready.
     rig.app.eve.packaged = true;
     for ([_]eve_sidecar.Kind{ .down, .port_busy, .starting, .ready }) |kind| {
         rig.app.eve.kind = kind;
-        try std.testing.expectEqualStrings("{\"token\":\"\"}", try handleChatAgentToken(@ptrCast(&rig.app), token, &output));
+        try std.testing.expectEqualStrings("{\"token\":\"\",\"listening\":false}", try handleChatAgentToken(@ptrCast(&rig.app), token, &output));
     }
+}
+
+test "chat.request sends nothing while locked, in dev, or without Sage's own Chat server" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    rig.app.memory_mode_ready = true;
+    rig.app.agent.started = true;
+    defer rig.app.agent.started = false;
+
+    const request = native_sdk.bridge.Invocation{
+        .request = .{ .id = "t-chat-request", .command = "chat.request", .payload = "{\"id\":\"r-1\",\"method\":\"GET\",\"path\":\"/eve/v1/health\"}" },
+        .source = .{},
+    };
+    const cancel = native_sdk.bridge.Invocation{
+        .request = .{ .id = "t-chat-cancel", .command = "chat.requestCancel", .payload = "{\"id\":\"r-1\"}" },
+        .source = .{},
+    };
+    var output: [256]u8 = undefined;
+    try std.testing.expectError(error.ChatNotListening, handleChatRequest(@ptrCast(&rig.app), request, &output));
+    rig.app.eve.packaged = true;
+    rig.app.eve.kind = .ready;
+    try std.testing.expectError(error.ChatNotListening, handleChatRequest(@ptrCast(&rig.app), request, &output));
+
+    rig.app.lock.unlocked = false;
+    try std.testing.expectError(error.Locked, handleChatRequest(@ptrCast(&rig.app), request, &output));
+    try std.testing.expectEqualStrings("{\"ok\":true}", try handleChatRequestCancel(@ptrCast(&rig.app), cancel, &output));
+    try std.testing.expectEqual(@as(usize, 0), rig.app.chat_relay.requests.items.len);
 }
 
 test "chat.agent refuses while locked with encryption off" {
