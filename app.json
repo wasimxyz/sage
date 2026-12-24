@@ -128,8 +128,8 @@
         {
             "label": "main",
             "title": "Sage",
-            "width": 1440,
-            "height": 900,
+            "width": 1200,
+            "height": 700,
             "restore_state": true,
             "titlebar": "hidden_inset"
         }
