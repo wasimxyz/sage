@@ -38,15 +38,15 @@ local_block=$(recipe package-local)
 [ -n "$package_block" ] || fail "Makefile has no package target."
 [ -n "$local_block" ] || fail "Makefile has no package-local target."
 
-# Sage Local is built with its own flag, into its own folder, with the Chat
-# address its Chat listens on. Every path with the space in it is quoted.
+# Sage Local is built with its own flag, into its own folder. Every path with
+# the space in it is quoted.
 need() {
   printf '%s\n' "$local_block" | grep -Fq -- "$1" ||
     fail "The package-local target does not have: $1"
 }
 need '-Dlocal=true'
 need '-Dinstall-prefix="$(CURDIR)/zig-out/local"'
-need 'VITE_SAGE_CHAT_ORIGIN=http://127.0.0.1:2002 npm --prefix frontend run build'
+need 'npm --prefix frontend run build'
 need 'native package --target macos --binary zig-out/local/bin/Sage --output "zig-out/local/Sage Local.app"'
 need 'sh scripts/copy-agent-into-app.sh "zig-out/local/Sage Local.app" zig-out/local/lib/libSageSpeech.dylib'
 need '/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.wasimxyz.sage-local" "zig-out/local/Sage Local.app/Contents/Info.plist"'
@@ -76,26 +76,18 @@ if grep -Eq "^[^#$tab].*Sage Local\.app" "$makefile"; then
   fail "The Makefile names Sage Local.app outside a recipe, where the space splits it."
 fi
 
-# make package is the real app. It never reads a Chat address meant for Sage
-# Local, and it says that its app opens your journal. It sets the variable
-# empty instead of unsetting it: Vite fills an unset one from frontend/.env
-# files, but an empty one in the environment wins over them.
-printf '%s\n' "$package_block" |
-  grep -Fxq "${tab}VITE_SAGE_CHAT_ORIGIN= npm --prefix frontend run build" ||
-  fail "The package target does not set VITE_SAGE_CHAT_ORIGIN empty before it builds the frontend."
+# make package is the real app. It says that its app opens your journal.
 printf '%s\n' "$package_block" | grep -Fq 'opens your real journal' ||
   fail "The package target does not warn that its app opens your real journal."
 
 # The two recipes are the same steps. Take out what differs on purpose (the
-# Memory guard and warning, the Chat address, and the plist edits), turn the
+# Memory guard and warning, and the plist edits), turn the
 # rest of Sage Local's lines back into the real app's, and the two must match.
 # A step added to one and not the other fails here.
 same_steps_package=$(printf '%s\n' "$package_block" | sed '1d' |
   grep -Fv 'filter-out false,$(SAGE_MEMORY)' |
-  grep -Fv 'npm --prefix frontend run build' |
   grep -Fv '@echo ')
 same_steps_local=$(printf '%s\n' "$local_block" | sed '1d' |
-  grep -Fv 'npm --prefix frontend run build' |
   grep -Fv '/usr/libexec/PlistBuddy' |
   sed \
     -e 's| -Dlocal=true -Dinstall-prefix="$(CURDIR)/zig-out/local"||' \
@@ -161,12 +153,15 @@ grep -Fq 'pub const local_port: u16 = 11437;' "$ollama_zig" ||
   fail "src/ollama.zig does not give Sage Local Ollama port 11437."
 grep -Fq 'ollama.port = ollama.portForMode(ollama_bundled, build_options.local);' "$main_zig" ||
   fail "src/main.zig does not pick the Ollama port from build_options.local."
-grep -Fq 'http://127.0.0.1:2002' "$index_html" ||
-  fail "frontend/index.html does not let the page reach Sage Local's Chat."
+grep -Fq 'try self.chat_relay.start(invocation.request.payload, &self.agent.token_hex, pid, eve_sidecar.port);' "$main_zig" ||
+  fail "src/main.zig does not send the Chat screen's requests to this build's Chat port."
+if grep -Eq '127\.0\.0\.1:200[12]' "$index_html"; then
+  fail "frontend/index.html lets the page reach a Chat port itself."
+fi
 
 # Outside its two constants and the tests, eve_sidecar.zig never writes a Chat
-# port, so every use (the child's PORT, the session controls, the address the
-# page reads, the busy message) follows the one constant. A control sent to
+# port, so every use (the child's PORT, the session controls, the busy
+# message) follows the one constant. A control sent to
 # 2001 from Sage Local would hand its agent token to the installed Sage.
 sidecar_code=$(awk '
   /^test "/ { in_test = 1 }

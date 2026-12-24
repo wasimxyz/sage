@@ -60,6 +60,11 @@ export interface SentMessage {
  * after a reply. Only a message that is still waiting is sent again or put back
  * in the box. eve settles a message on the same line as its turn, when the
  * reply finishes or you stop it.
+ *
+ * eve settles a message whose reply failed too, but calls `onError` before it
+ * publishes that event. So call this with the events Chat last rendered, as
+ * `handleAgentError` does. With newer ones, a failed message would count as
+ * answered and be lost.
  */
 export function unansweredText(
   sent: SentMessage | null,
@@ -74,6 +79,20 @@ export function unansweredText(
       event.data.deliveryId === sent.deliveryId
   );
   return settled ? null : sent.text;
+}
+
+/**
+ * Puts a message back in the box and forgets that it was sent. From then on it
+ * is yours to change or send, so a later error must not send it again or write
+ * over what you typed since.
+ */
+export function returnToBox(
+  text: string,
+  lastSent: { current: SentMessage | null },
+  setText: (text: string) => void
+): void {
+  lastSent.current = null;
+  setText(text);
 }
 
 /**

@@ -11,7 +11,10 @@ export class ChatNotListeningError extends Error {
 
 export interface ChatTokenWait {
   now?: () => number;
-  /** Reads `chat.agentToken`: null while Sage's Chat server is not listening. */
+  /**
+   * Reads `chat.agentToken`: null while Sage's Chat server is not listening,
+   * and empty in a packaged app, where Sage adds the token itself.
+   */
   read: () => Promise<string | null>;
   sleep?: (ms: number) => Promise<void>;
   /** 0 to fail at once when the server is not listening. */
@@ -19,10 +22,9 @@ export interface ChatTokenWait {
 }
 
 /**
- * The agent token for one request to Chat. Every request asks for it again and
- * none keeps it, because Sage gives it out only while its own server holds
- * Chat's port, and another program can take the port at any time. While the
- * server starts or restarts, this waits, so nothing goes out.
+ * Waits until Chat can take one request, and gives the token to send with it.
+ * Every request asks again, because the server can stop at any time. While it
+ * starts or restarts, this waits, so nothing goes out.
  *
  * A message passes `waitMs: 0`. Nothing on screen says that it waits, and
  * neither Stop nor opening another chat could give its text back.

@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
+import { chatRelayOrigin } from "./chat/chat-relay.ts";
+
 const html = readFileSync(new URL("../../index.html", import.meta.url), "utf8");
 
 const cspContent = /content="([^"]+)"\s+http-equiv="Content-Security-Policy"/u;
@@ -42,10 +44,15 @@ test("connect-src reaches only this app and the local servers", () => {
   }
 });
 
-test("connect-src reaches Chat in the release app and in Sage Local", () => {
-  const connect = sources("connect-src");
-  assert.ok(connect.includes("http://127.0.0.1:2001"), "the release Chat");
-  assert.ok(connect.includes("http://127.0.0.1:2002"), "Sage Local's Chat");
+// WebKit sends a waiting request again when its connection dies, to whatever
+// holds the port by then. So the page reaches packaged Chat only through Sage.
+test("connect-src leaves out Chat's address", () => {
+  assert.deepEqual(sources("connect-src"), [
+    "'self'",
+    "ws://127.0.0.1:5173",
+    "http://127.0.0.1:5173",
+  ]);
+  assert.ok(!sources("connect-src").includes(chatRelayOrigin));
 });
 
 test("the policy keeps the rest of the page local", () => {

@@ -355,9 +355,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     let delayMs = eveStartupPollMs;
 
     const check = async () => {
-      // A packaged build asks `chat.agent` first, on every poll: another
-      // program can hold 2001 and answer health, so only that status says
-      // whether Sage's own server is there to ask. In `make dev` the agent
+      // A packaged build asks `chat.agent` first, on every poll: only that
+      // status says whether Sage's own server is there to ask. In `make dev` the agent
       // starts on its own and health alone decides. Both reads swallow their
       // own errors.
       const startup = import.meta.env.DEV

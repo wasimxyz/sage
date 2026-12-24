@@ -180,12 +180,10 @@ screenshots:
 	@OUT="$(OUT)" NATIVE_OPTIMIZE="$(NATIVE_OPTIMIZE)" sh scripts/screenshots.sh
 
 # The real app, which opens your journal and its Keychain item. Try a change
-# with `make package-local` instead. The empty VITE_SAGE_CHAT_ORIGIN keeps
-# Chat on 2001: Vite prefers the environment, so it also beats a value in a
-# frontend/.env file.
+# with `make package-local` instead.
 package:
 	$(if $(filter-out false,$(SAGE_MEMORY)),$(error $(package_memory_error)))
-	VITE_SAGE_CHAT_ORIGIN= npm --prefix frontend run build
+	npm --prefix frontend run build
 	npm --prefix agent install --omit=dev
 	npm --prefix agent run build
 	native build $(NATIVE_SDK_FLAG) $(MEMORY_FLAG) -Doptimize=$(NATIVE_OPTIMIZE)
@@ -199,7 +197,7 @@ package:
 # zig-out/bin and zig-out/package stay as they are. The Info.plist edits come
 # before copy-agent-into-app.sh, which signs the app.
 package-local:
-	VITE_SAGE_CHAT_ORIGIN=http://127.0.0.1:2002 npm --prefix frontend run build
+	npm --prefix frontend run build
 	npm --prefix agent install --omit=dev
 	npm --prefix agent run build
 	native build $(NATIVE_SDK_FLAG) $(MEMORY_FLAG) -Dlocal=true -Dinstall-prefix="$(CURDIR)/zig-out/local" -Doptimize=$(NATIVE_OPTIMIZE)

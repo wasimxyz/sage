@@ -64,7 +64,7 @@ While locked, these commands answer “Sage is locked.” and return nothing:
 - Every dictation command except `dictation.stop`, which always answers
 - Every Ollama command, the hardware info, and the Chat agent status
 - The model settings, `settings.models` and `settings.saveModels`
-- The Chat token command, `chat.agentToken`
+- The Chat commands `chat.agentToken` and `chat.request`. `chat.requestCancel` always answers, because it only stops a request.
 - Changing the password, turning the lock off, turning Touch ID on or off, and turning encryption on or off
 
 While encryption is on, you cannot turn the lock off or remove the last way to unlock. Encryption needs a password or Touch ID to open the data key, so clearing both would strand your entries. Settings explains this when you click Turn off, and the backend refuses with `EncryptionEnabled` or `LastUnlockMethod`.
@@ -87,7 +87,7 @@ Sage restarts a crashed server from its status checks, and those checks run only
 
 A packaged Sage does not start its Chat server while the lock is on, with or without encryption. The lock screen never loads Chat, and unlocking with the password or Touch ID starts the server. With encryption on, unlocking is also when the world key reaches the server, as [The eve app](../agent/eve-app.md#how-chat-starts-in-a-packaged-app) explains.
 
-A session lock stops packaged Chat and clears the world key from the Node.js process, and unlocking starts Chat again. In `make dev`, Sage cannot stop the separate `eve dev` process, but Sage’s agent server refuses its requests while locked.
+A session lock stops the replies that are still coming in, stops packaged Chat, and clears the world key from the Node.js process. Unlocking starts Chat again. In `make dev`, Sage cannot stop the separate `eve dev` process, but Sage’s agent server refuses its requests while locked.
 
 ## Updates and the lock
 
