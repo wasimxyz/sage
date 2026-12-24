@@ -122,11 +122,13 @@ So the page hands each request to Sage, and `src/chat_relay.zig` sends it:
 2. Sage checks that it is unlocked and that its own Chat server holds the port.
 3. A worker thread connects, and checks the port again after it connects. A connection that is open can’t move to another program.
 4. The worker adds the token and sends the request once. If the server goes away, the request fails, and Sage never sends it again.
-5. The answer goes to the page as window events: `chat:response` with the status and headers, `chat:data` for each part of the body, and `chat:end`.
+5. The answer goes to the page as window events: `chat:response` with the status and headers, `chat:data` for each part of the body, and `chat:end`. Each `chat:data` event stays under 8 KiB, the size the Native SDK sets for an event.
 
-`chat.requestCancel` stops a request by its id. Locking or quitting Sage stops them all, and text the page has not read is dropped.
+`chat.requestCancel` stops a request by its id. Locking or quitting Sage stops them all, and text the page has not read is dropped. A page also stops them all when it loads, because a reload leaves the old page’s streams open.
 
 Sage takes only `GET` and `POST`, only paths under `/eve/v1/`, and only the headers Chat uses. The page can’t set the token, name another route, or add a line to the request. At most 16 requests are open at once.
+
+One bridge call holds at most 1 MiB. The Native SDK answers a larger call without saying which call it was, so the page would wait forever. The page measures each request first and never sends one that is too large. [Streaming a turn](../agent/frontend.md#streaming-a-turn) explains what you see then.
 
 eve’s client can only call `fetch`, so `frontend/src/lib/chat/chat-relay.ts` wraps it for one made-up address, `http://chat.sage.invalid`. The page’s `connect-src` names neither that address nor the Chat port, so a call that misses the wrapper goes nowhere.
 

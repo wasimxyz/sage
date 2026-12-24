@@ -91,6 +91,7 @@ import { shouldShowAssistantPending } from "@/lib/chat/assistant-pending";
 import {
   formatChatSaveError,
   formatChatSendError,
+  messageTooLongMessage,
 } from "@/lib/chat/chat-errors";
 import {
   eventsToSaveAfterResume,
@@ -98,6 +99,7 @@ import {
   historyMessages,
   splitChatLog,
 } from "@/lib/chat/chat-log";
+import { chatMessageTooLong } from "@/lib/chat/chat-relay";
 import { chatTokenForRequest, chatTokenWaitMs } from "@/lib/chat/chat-token";
 import {
   legacyEventFormat,
@@ -734,6 +736,11 @@ function ChatTurnSession({
       ) {
         return;
       }
+      // The text stays in the box.
+      if (chatMessageTooLong(next)) {
+        showError(messageTooLongMessage);
+        return;
+      }
       lockContextLength();
       clearError();
       lastSentRef.current = { deliveryId: null, text: next };
@@ -772,6 +779,7 @@ function ChatTurnSession({
       resuming,
       sendTurn,
       setText,
+      showError,
     ]
   );
 

@@ -38,9 +38,10 @@ A removed command gets a test that says it is gone.
 - `NATIVE_SDK_MODE` is read only in `src/launch.zig`. Code that trusts more in `make dev` or `make eval` asks `launch_mode`, never the environment, because any program can set a variable for the installed Sage.
 - Background work stops when Sage locks. Every child process stops on quit, Ctrl-C, and crash, and frees its port.
 - Window code must not assume Sage is the active app. After an inactive launch, `keyWindow` is nil.
+- `frontend/src/lib/chat/chat-relay.ts` copies the Native SDK's `max_message_bytes`. A test in `src/chat_relay.zig` fails when an SDK bump changes it.
 - The frontend copies some Zig values. When you change one, also change `frontend/src/lib/lock-errors.ts`, `recovery-key.ts`, `idle-timeout.ts`, `onboarding.ts`, or `frontend/src/components/setup/use-setup-models.ts`.
 - `agent/agent/instructions.md` is compiled into the app, which shows it in Settings.
-- `security-tests/` greps `eve_sidecar.zig`, `main.zig`, `vault.zig`, `lock.zig`, the `ollama*.zig` files, `dictation.zig`, `export.zig`, `display_awake.zig`, and `speech_apple.zig`. The launch environment check reads every Zig file in `src/` except `launch.zig`, and the Argon2 check reads every one plus `build.zig`. So run them after you edit any Zig file.
+- `security-tests/` greps `eve_sidecar.zig`, `chat_relay.zig`, `main.zig`, `vault.zig`, `lock.zig`, the `ollama*.zig` files, `dictation.zig`, `export.zig`, `display_awake.zig`, and `speech_apple.zig`. The launch environment check reads every Zig file in `src/` except `launch.zig`, and the Argon2 check reads every one plus `build.zig`. So run them after you edit any Zig file.
 - Before you change `speech_apple.zig`, read `src/speech/AGENTS.md`. Before you add a migration, read `src/schema/AGENTS.md`.
 
 ## Ollama

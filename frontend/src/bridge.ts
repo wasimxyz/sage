@@ -1763,6 +1763,9 @@ export const chatRelayBridge: ChatRelayBridge = {
   cancel: async (id: string) => {
     await invoke("chat.requestCancel", { id });
   },
+  cancelAll: async () => {
+    await invoke("chat.requestCancel", { all: true });
+  },
   onData: (callback) => {
     onWindowEvent("chat:data", (detail) => {
       const { data, id } = asRecord(detail);

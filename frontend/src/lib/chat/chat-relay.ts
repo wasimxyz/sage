@@ -16,6 +16,40 @@
 /** A name that can never resolve: `.invalid` is reserved for that. */
 export const chatRelayOrigin = "http://chat.sage.invalid";
 
+/** The most one bridge call can hold, `max_message_bytes` in the Native SDK. */
+const bridgeCallBytes = 1024 * 1024;
+/** What the SDK puts around the request: the call's own id and command. */
+const bridgeWrapperBytes = 256;
+/**
+ * Kept free next to the text of a message, for the rest of its request. The
+ * largest part is the history of a restored chat, which is up to 12 KB before
+ * it is escaped.
+ */
+const messageReserveBytes = 64 * 1024;
+const encoder = new TextEncoder();
+
+function jsonBytes(value: unknown): number {
+  return encoder.encode(JSON.stringify(value)).byteLength;
+}
+
+/**
+ * True when a message cannot go to Sage in one bridge call. The text is JSON
+ * inside JSON there, so quotes and line breaks take more room than letters.
+ */
+export function chatMessageTooLong(text: string): boolean {
+  return (
+    jsonBytes(JSON.stringify(text)) > bridgeCallBytes - messageReserveBytes
+  );
+}
+
+/** Nothing was sent, because the request does not fit in one bridge call. */
+export class ChatMessageTooLongError extends Error {
+  constructor() {
+    super("The Chat request is too long for the bridge.");
+    this.name = "ChatMessageTooLongError";
+  }
+}
+
 // biome-ignore lint/style/useConsistentTypeDefinitions: the bridge takes JSON records, which an interface is not assignable to.
 export type ChatRelayRequest = {
   body: string | null;
@@ -33,6 +67,7 @@ export interface ChatRelayResponse {
 
 export interface ChatRelayBridge {
   cancel: (id: string) => Promise<void>;
+  cancelAll: () => Promise<void>;
   onData: (callback: (event: { data: string; id: string }) => void) => void;
   onEnd: (callback: (event: { id: string; ok: boolean }) => void) => void;
   onResponse: (callback: (event: ChatRelayResponse) => void) => void;
@@ -47,9 +82,9 @@ interface OpenRequest {
 
 const noBodyStatuses = new Set([204, 205, 304]);
 
-/** The error a browser's own `fetch` gives, which eve's client retries on. */
+/** The error WebKit's own `fetch` gives, which eve's client retries on. */
 function connectionLost(): TypeError {
-  return new TypeError("fetch failed");
+  return new TypeError("Load failed");
 }
 
 function decodeBase64(data: string): Uint8Array<ArrayBuffer> {
@@ -83,6 +118,19 @@ export function createChatRelayFetch(
       }
 
       const id = newId();
+      const request: ChatRelayRequest = {
+        body,
+        headers: Object.fromEntries(new Headers(init.headers)),
+        id,
+        method: init.method ?? "GET",
+        path: `${url.pathname}${url.search}`,
+      };
+      // The SDK answers a call that is too large without its id, so the page
+      // would wait for that answer forever.
+      if (jsonBytes(request) > bridgeCallBytes - bridgeWrapperBytes) {
+        reject(new ChatMessageTooLongError());
+        return;
+      }
       let reply: ReadableStreamDefaultController<Uint8Array> | null = null;
 
       const settle = () => {
@@ -133,19 +181,11 @@ export function createChatRelayFetch(
         },
       });
 
-      bridge
-        .send({
-          body,
-          headers: Object.fromEntries(new Headers(init.headers)),
-          id,
-          method: init.method ?? "GET",
-          path: `${url.pathname}${url.search}`,
-        })
-        .catch(() => {
-          if (open.has(id)) {
-            fail(connectionLost());
-          }
-        });
+      bridge.send(request).catch(() => {
+        if (open.has(id)) {
+          fail(connectionLost());
+        }
+      });
     });
 
   return (input, init) => {
@@ -161,7 +201,11 @@ export function createChatRelayFetch(
   };
 }
 
+/** Call once per page load, before the first request. */
 export function installChatRelay(bridge: ChatRelayBridge): void {
+  // A page that was reloaded left its streams open in Sage, and nobody reads
+  // them any more. Sage takes calls in order, so this stops only those.
+  bridge.cancelAll().catch(() => undefined);
   globalThis.fetch = createChatRelayFetch(
     bridge,
     globalThis.fetch.bind(globalThis)

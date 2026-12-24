@@ -2,17 +2,21 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  ChatMessageTooLongError,
   type ChatRelayBridge,
   type ChatRelayRequest,
   type ChatRelayResponse,
+  chatMessageTooLong,
   chatRelayOrigin,
   createChatRelayFetch,
+  installChatRelay,
 } from "./chat-relay.ts";
 
 function fakeCore({ refuse = false }: { refuse?: boolean } = {}) {
   const cancelled: string[] = [];
   const sent: ChatRelayRequest[] = [];
   const core = {
+    allCancelled: 0,
     cancelled,
     data: (_event: { data: string; id: string }) => undefined as unknown,
     end: (_event: { id: string; ok: boolean }) => undefined as unknown,
@@ -22,6 +26,10 @@ function fakeCore({ refuse = false }: { refuse?: boolean } = {}) {
   const bridge: ChatRelayBridge = {
     cancel: (id) => {
       cancelled.push(id);
+      return Promise.resolve();
+    },
+    cancelAll: () => {
+      core.allCancelled += 1;
       return Promise.resolve();
     },
     onData: (callback) => {
@@ -53,7 +61,7 @@ function fakeCore({ refuse = false }: { refuse?: boolean } = {}) {
       return `r-${count}`;
     }
   );
-  return { core, outside, relayFetch };
+  return { bridge, core, outside, relayFetch };
 }
 
 const base64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
@@ -128,19 +136,19 @@ test("a reply streams as it comes, though a part ends inside a character", async
 
 test("a refused or lost request fails the way eve's client retries on", async () => {
   const refused = fakeCore({ refuse: true });
-  await assert.rejects(refused.relayFetch(url), new TypeError("fetch failed"));
+  await assert.rejects(refused.relayFetch(url), new TypeError("Load failed"));
 
   const early = fakeCore();
   const noAnswer = early.relayFetch(url);
   early.core.end({ id: "r-1", ok: false });
-  await assert.rejects(noAnswer, new TypeError("fetch failed"));
+  await assert.rejects(noAnswer, new TypeError("Load failed"));
 
   const late = fakeCore();
   const reply = late.relayFetch(url);
   late.core.response({ headers: [], id: "r-1", status: 200 });
   const response = await reply;
   late.core.end({ id: "r-1", ok: false });
-  await assert.rejects(response.text(), new TypeError("fetch failed"));
+  await assert.rejects(response.text(), new TypeError("Load failed"));
 });
 
 test("aborting stops the request in Sage, before and after the answer starts", async () => {
@@ -183,4 +191,59 @@ test("a finished request ignores a later abort, and 204 has no body", async () =
   assert.equal((await reply).body, null);
   controller.abort();
   assert.deepEqual(core.cancelled, []);
+});
+
+test("a request too large for one bridge call fails at once, and is not sent", async () => {
+  const { core, relayFetch } = fakeCore();
+  // Escaped twice, a quote takes four bytes and a line break three.
+  for (const text of [
+    "a".repeat(1024 * 1024),
+    '"'.repeat(262_144),
+    "\n".repeat(349_526),
+    "🌿".repeat(262_144),
+  ]) {
+    const body = JSON.stringify({ message: text });
+    // biome-ignore lint/performance/noAwaitInLoops: each case stands alone.
+    await assert.rejects(
+      relayFetch(`${chatRelayOrigin}/eve/v1/session`, { body, method: "POST" }),
+      ChatMessageTooLongError
+    );
+    assert.equal(chatMessageTooLong(text), true);
+  }
+  assert.deepEqual(core.sent, []);
+});
+
+test("a message that Chat accepts always fits, with a restored chat's history", () => {
+  const { core, relayFetch } = fakeCore();
+  const clientContext = '"'.repeat(12 * 1024);
+  for (const unit of ["a", '"', "\n", "🌿"]) {
+    let low = 0;
+    let high = 1024 * 1024;
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2);
+      if (chatMessageTooLong(unit.repeat(middle))) {
+        high = middle - 1;
+      } else {
+        low = middle;
+      }
+    }
+    const body = JSON.stringify({ clientContext, message: unit.repeat(low) });
+    relayFetch(`${chatRelayOrigin}/eve/v1/session`, {
+      body,
+      method: "POST",
+    }).catch(() => undefined);
+    assert.equal(core.sent.at(-1)?.body, body, JSON.stringify(unit));
+  }
+});
+
+test("a new page stops what the page before it left open", () => {
+  const { bridge, core } = fakeCore();
+  const pageFetch = globalThis.fetch;
+  try {
+    installChatRelay(bridge);
+    assert.equal(core.allCancelled, 1);
+    assert.notEqual(globalThis.fetch, pageFetch);
+  } finally {
+    globalThis.fetch = pageFetch;
+  }
 });

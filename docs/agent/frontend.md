@@ -131,6 +131,8 @@ Choosing a hit opens it:
 
 Once a chat has saved, each request also sends `x-sage-chat-id`, so `search_chats` leaves that chat out.
 
+A message must fit in one bridge call. That is about 980,000 plain letters, and less with many quotes or line breaks, which take more room. A longer message stays in the box, and Chat shows “This message is too long to send. Shorten it, then try again.” The limit is the same in `make dev`.
+
 A reopened conversation waits for Sage’s Chat server before it resumes the stream. After you send, Chat shows a pulsing leaf where the reply will start.
 
 The first text, thinking, or tool row replaces it. The Send button shows a spinner while the leaf shows, and a Stop button while the reply streams.
@@ -234,3 +236,17 @@ When the agent is down, a warning above the prompt says why and the composer sta
 - **In a packaged app**: the reason comes from `chat.agent`. This copy may be incomplete, the app may need a rebuild so the agent is inside the bundle, or port 2001 (2002 in Sage Local) may be taken.
 
 The page’s `connect-src` list leaves out the Chat port, so the web view refuses to connect to it.
+
+## Bridge commands
+
+While Sage is locked, every command below answers “Sage is locked.”, except `chat.requestCancel`, which only stops requests.
+
+- `chat.list`: each chat’s id, title, and the time it last changed, and the ids of the chats [saved before eve 1.0](storage.md#chats-saved-before-eve-10) that are not converted yet
+- `chat.search`: looks through titles and messages, as [Searching transcripts](storage.md#searching-transcripts) explains
+- `chat.get`: one chat, read in parts, as [Opening a conversation](storage.md#opening-a-conversation) explains
+- `chat.save`: creates or updates one chat, sent in chunks, as [The save protocol](storage.md#the-save-protocol) explains
+- `chat.savePrefs`: saves the model and Thinking picked for a chat
+- `chat.rename` and `chat.delete`: rename or delete one chat
+- `chat.agent`: whether Sage’s own Chat server is running, and the reason when it is not
+- `chat.agentToken`: whether Chat can take a request now, as `listening`. In `make dev` it also gives the token.
+- `chat.request` and `chat.requestCancel`: send one request to packaged Chat, and stop one or all of them, as [The Chat screen’s requests](../security/agent-server.md#the-chat-screens-requests) explains

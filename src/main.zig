@@ -1387,14 +1387,20 @@ fn handleChatRequest(context: *anyopaque, invocation: native_sdk.bridge.Invocati
     return std.fmt.bufPrint(output, "{{\"ok\":true}}", .{});
 }
 
-/// Answers while Sage is locked: it only stops a request, and locking has
-/// stopped them all by then.
+/// Stop one request, or with `{ "all": true }` every one. A page sends that when
+/// it loads, because a reload leaves the old page's streams open. This answers
+/// while Sage is locked: it only stops requests, and locking has stopped them
+/// all by then.
 fn handleChatRequestCancel(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
     const self: *App = @ptrCast(@alignCast(context));
     var id_buf: [64]u8 = undefined;
     var used: usize = 0;
-    const id = journal.jsonString(invocation.request.payload, "id", &id_buf, &used) orelse return error.InvalidRequest;
-    self.chat_relay.cancel(id);
+    if (journal.jsonBool(invocation.request.payload, "all") orelse false) {
+        self.chat_relay.cancelAll();
+    } else {
+        const id = journal.jsonString(invocation.request.payload, "id", &id_buf, &used) orelse return error.InvalidRequest;
+        self.chat_relay.cancel(id);
+    }
     return std.fmt.bufPrint(output, "{{\"ok\":true}}", .{});
 }
 
@@ -6590,6 +6596,47 @@ test "chat.request sends nothing while locked, in dev, or without Sage's own Cha
     try std.testing.expectError(error.Locked, handleChatRequest(@ptrCast(&rig.app), request, &output));
     try std.testing.expectEqualStrings("{\"ok\":true}", try handleChatRequestCancel(@ptrCast(&rig.app), cancel, &output));
     try std.testing.expectEqual(@as(usize, 0), rig.app.chat_relay.requests.items.len);
+}
+
+fn dropChatEvent(_: *anyopaque, _: []const u8, _: []const u8) void {}
+
+test "a new page's chat.requestCancel stops every request the old page left open" {
+    const io = std.testing.io;
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    // A Chat server that takes connections and never answers, as an idle stream.
+    const bind = try std.Io.net.IpAddress.parseIp4(eve_sidecar.host, 0);
+    var listener = try std.Io.net.IpAddress.listen(&bind, io, .{});
+    defer listener.deinit(io);
+    const token: [agent_server.token_hex_len]u8 = @splat('a');
+    const own: i32 = @intCast(std.c.getpid());
+    const relay = &rig.app.chat_relay;
+    for ([_][]const u8{ "old-1", "old-2" }) |id| {
+        var payload_buf: [128]u8 = undefined;
+        const payload = try std.fmt.bufPrint(&payload_buf, "{{\"id\":\"{s}\",\"method\":\"GET\",\"path\":\"/eve/v1/health\"}}", .{id});
+        try relay.start(payload, &token, own, listener.socket.address.getPort());
+    }
+
+    var output: [256]u8 = undefined;
+    const nothing = native_sdk.bridge.Invocation{
+        .request = .{ .id = "t-cancel-nothing", .command = "chat.requestCancel", .payload = "{}" },
+        .source = .{},
+    };
+    try std.testing.expectError(error.InvalidRequest, handleChatRequestCancel(@ptrCast(&rig.app), nothing, &output));
+    try std.testing.expectEqual(@as(usize, 2), relay.requests.items.len);
+
+    const all = native_sdk.bridge.Invocation{
+        .request = .{ .id = "t-cancel-all", .command = "chat.requestCancel", .payload = "{\"all\":true}" },
+        .source = .{},
+    };
+    try std.testing.expectEqualStrings("{\"ok\":true}", try handleChatRequestCancel(@ptrCast(&rig.app), all, &output));
+    var waited: usize = 0;
+    while (relay.requests.items.len > 0) : (waited += 1) {
+        if (waited > 1000) return error.TestTimedOut;
+        relay.drain(.{ .context = &rig, .emit_fn = dropChatEvent });
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
 }
 
 test "chat.agent refuses while locked with encryption off" {

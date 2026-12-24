@@ -70,6 +70,8 @@ Five queues exist: embeddings, Dream jobs, lock jobs, agent server jobs, and ses
 
 The agent server listens on its own background thread and gives each connection its own task, so one slow client cannot hold up the rest. Each request becomes a job on the agent server queue, and the loop thread does the database work and writes the reply. [Local agent server](security/agent-server.md) covers its limits and timeouts.
 
+The Chat screen’s requests to packaged Chat have a path of their own too. Each open request has a worker thread, up to 16 at once, which keeps what it reads and wakes the loop thread. The loop thread turns it into window events, as [The Chat screen’s requests](security/agent-server.md#the-chat-screens-requests) explains.
+
 Dictation has a path of its own, not a job queue, because audio arrives continuously. The Native SDK’s audio thread fills a ring of about 60s.
 
 One worker thread per session feeds the ring to the speech engine. The engine reports text from its own threads into a result queue, which wakes the loop thread, and the loop thread turns the results into window events. [Dictation](dictation.md#threads) covers each step.

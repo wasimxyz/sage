@@ -15,6 +15,7 @@
 //! events: one `chat:response`, any number of `chat:data`, and one `chat:end`.
 
 const std = @import("std");
+const native_sdk = @import("native_sdk");
 const agent_server = @import("agent_server.zig");
 const eve_sidecar = @import("eve_sidecar.zig");
 const journal = @import("journal.zig");
@@ -29,8 +30,10 @@ const max_response_head: usize = 16 * 1024;
 /// A worker waits once this much is unread, so a stuck page cannot fill memory.
 const max_pending: usize = 1024 * 1024;
 const pending_wait_ms: i64 = 5;
-/// One `chat:data` event. A multiple of 3, so base64 pads only the last one.
-const event_bytes: usize = 48 * 1024;
+/// The reply bytes in one `chat:data` event. In base64, with the id, that stays
+/// under the 8 KiB the Native SDK sets for an event. A multiple of 3, so only
+/// the last one is padded.
+const event_bytes: usize = 6000;
 const path_prefix = "/eve/v1/";
 
 /// The only headers the page may set. Sage writes `Host`, `Authorization`,
@@ -147,8 +150,8 @@ pub const Relay = struct {
         if (self.find(id)) |request| self.cancelRequest(request);
     }
 
-    /// Stop every request, when Sage locks. Text that has not reached the page
-    /// is dropped.
+    /// Stop every request, when Sage locks or a new page starts. Text that has
+    /// not reached the page is dropped.
     pub fn cancelAll(self: *Relay) void {
         for (self.requests.items) |request| self.cancelRequest(request);
     }
@@ -463,6 +466,7 @@ const TestPage = struct {
     fn taken(self: *TestPage, name: []const u8, payload: []const u8) !void {
         const allocator = std.testing.allocator;
         std.debug.assert(self.ended == null);
+        try std.testing.expect(payload.len <= native_sdk.platform.max_window_event_detail_bytes);
         const parsed = try std.json.parseFromSlice(std.json.Value, allocator, payload, .{});
         defer parsed.deinit();
         const fields = parsed.value.object;
@@ -584,6 +588,24 @@ test "a request reaches Sage's own Chat server once, with the token, and its rep
     try std.testing.expectEqual(@as(usize, 0), relay.requests.items.len);
 }
 
+test "a long reply arrives whole, in events the Native SDK allows" {
+    const body = "0123456789" ** 10_000;
+    const head = std.fmt.comptimePrint("HTTP/1.1 200 OK\r\nContent-Length: {d}\r\n\r\n", .{body.len});
+    var server: TestServer = undefined;
+    const port = try server.listen(&.{ head, body }, false);
+    var relay: Relay = .{ .io = std.testing.io };
+    defer relay.stop();
+    var page: TestPage = .{};
+    defer page.deinit();
+    try relay.start(test_payload, &test_token, ownPid(), port);
+    try page.drainUntilEnd(&relay);
+    server.close();
+
+    try std.testing.expectEqual(true, page.ended.?);
+    try std.testing.expectEqualStrings(body, page.body.items);
+    try std.testing.expect(page.events >= body.len / event_bytes);
+}
+
 test "nothing is sent when another program holds the port" {
     const io = std.testing.io;
     const bind = try std.Io.net.IpAddress.parseIp4(eve_sidecar.host, 0);
@@ -670,6 +692,15 @@ test "stop waits for a request that is still open" {
         stream.close(std.testing.io);
     } else |_| {}
     server.close();
+}
+
+// `frontend/src/lib/chat/chat-relay.ts` keeps a copy, `bridgeCallBytes`. The SDK
+// drops the id of a call that is larger, so the page must not send one.
+test "the page's limit for one bridge call is the Native SDK's" {
+    const page = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "frontend/src/lib/chat/chat-relay.ts", std.testing.allocator, .limited(64 * 1024));
+    defer std.testing.allocator.free(page);
+    try std.testing.expect(std.mem.indexOf(u8, page, "const bridgeCallBytes = 1024 * 1024;") != null);
+    try std.testing.expectEqual(@as(usize, 1024 * 1024), native_sdk.bridge.max_message_bytes);
 }
 
 test "the page cannot reach another route, add a header, or set the token" {

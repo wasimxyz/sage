@@ -78,6 +78,17 @@ test("the web view has no way to reach Chat's port", () => {
   );
 });
 
+test("a message too long for the bridge stays in the box", () => {
+  const screen = read("frontend/src/components/chat-screen.tsx");
+  const submit = screen.slice(screen.indexOf("const handleSubmit = useCallback("));
+  const check = submit.indexOf("if (chatMessageTooLong(next)) {");
+  assert.ok(check > 0 && check < submit.indexOf('setText("");'));
+  // The SDK drops the answer to an oversized call, so none may be made.
+  const relay = read("frontend/src/lib/chat/chat-relay.ts");
+  const refuse = relay.indexOf("reject(new ChatMessageTooLongError());");
+  assert.ok(refuse > 0 && refuse < relay.indexOf("bridge.send(request)"));
+});
+
 test("locking and quitting stop the replies that are still coming in", () => {
   const main = read("src/main.zig");
   const lock = zigFunction(main, "sessionLock");
