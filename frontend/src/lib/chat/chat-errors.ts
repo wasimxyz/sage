@@ -1,8 +1,11 @@
 import { handlerErrorMessage } from "../handler-errors.ts";
+import { ChatMessageTooLongError } from "./chat-relay.ts";
 import { ChatNotListeningError } from "./chat-token.ts";
 
 const unlockMessage = "Unlock the app first.";
 const missingChatMessage = "This chat could not be found.";
+export const messageTooLongMessage =
+  "This message is too long to send. Shorten it, then try again.";
 const lockedPattern = /journal is locked/iu;
 const agentDownPattern =
   /Server returned 50[234]|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENOTFOUND|Failed to fetch|fetch failed/iu;
@@ -15,6 +18,9 @@ export function formatChatSendError(
   error: unknown,
   downMessage: string
 ): string {
+  if (error instanceof ChatMessageTooLongError) {
+    return messageTooLongMessage;
+  }
   if (isAgentDownError(error)) {
     return downMessage;
   }

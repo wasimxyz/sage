@@ -520,7 +520,7 @@ pub fn controlEndedSession(response: []const u8) bool {
 /// Connect to the Chat server with process id `pid`, or null when it does not
 /// hold the port. It is checked on both sides of the connect. When it holds the
 /// port before and after, nothing else could have taken the connection between.
-fn connectToServer(io: std.Io, pid: i32, server_port: u16) ?std.Io.net.Stream {
+pub fn connectToServer(io: std.Io, pid: i32, server_port: u16) ?std.Io.net.Stream {
     if (!ollama_server.listensOn(pid, server_port)) return null;
     const address = std.Io.net.IpAddress.parseIp4(host, server_port) catch return null;
     const stream = std.Io.net.IpAddress.connect(&address, io, .{
@@ -662,14 +662,15 @@ const HookIdSet = struct {
     }
 };
 
-const CancelAbort = struct {
+/// Ends a request to the Chat server from another thread.
+pub const CancelAbort = struct {
     io: std.Io,
     mutex: std.Io.Mutex = .init,
     stream: ?std.Io.net.Stream = null,
     fired: std.atomic.Value(bool) = .init(false),
     done: std.atomic.Value(bool) = .init(false),
 
-    fn arm(self: *CancelAbort, stream: std.Io.net.Stream) void {
+    pub fn arm(self: *CancelAbort, stream: std.Io.net.Stream) void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         if (self.fired.load(.acquire)) {
@@ -679,7 +680,14 @@ const CancelAbort = struct {
         self.stream = stream;
     }
 
-    fn fire(self: *CancelAbort) void {
+    /// Call before the socket closes, so `fire` never shuts down another one.
+    pub fn disarm(self: *CancelAbort) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.stream = null;
+    }
+
+    pub fn fire(self: *CancelAbort) void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         self.fired.store(true, .release);

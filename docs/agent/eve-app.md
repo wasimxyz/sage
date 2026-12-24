@@ -189,7 +189,7 @@ Every Chat request must send Sage’s agent-server token as `Authorization: Bear
 
 eve also serves its workflow routes under `/.well-known/workflow/` on the same port, and the channel never sees them. `lib/workflow-guard.ts` checks the same token there. [Local agent server](../security/agent-server.md#the-chat-port) covers that guard, where the token comes from in each mode, and the dev terminal hook.
 
-Packaged Chat loads from `zero://app`, so the channel allows cross-origin requests (CORS) from that origin for GET and POST. It echoes the request headers the web view sends, including `authorization`. In development, Chat stays same-origin through the Vite `/eve` proxy and does not need CORS.
+The channel allows cross-origin requests (CORS) from `zero://app` for GET and POST, and from no other origin. The Chat screen needs none of it now: a packaged page sends through Sage, and in development Chat stays same-origin through the Vite `/eve` proxy.
 
 ## Configuration
 
@@ -217,7 +217,7 @@ The working directory is `~/Library/Application Support/com.wasimxyz.sage/eve/`,
 
 That `node_modules` is a production install: `make package` and `make package-local` run `npm --prefix agent install --omit=dev`, so `typescript`, `@types`, Biome, and `@vercel/blob` never reach the bundle. Run `npm --prefix agent install` again before `make check`, which needs `typescript` and Biome.
 
-Chat calls `http://127.0.0.1:2001` (`2002` in Sage Local) through `useEveAgent({ host })`. If the bundled Node.js is missing, the port is in use, or the bundle has no built agent, Chat shows the reason from the `chat.agent` bridge command. Chat waits for both that command and the health check, so another program answering on port 2001 cannot make Chat ready or get the token, as [Who gets the token](../security/agent-server.md#who-gets-the-token) explains.
+Sage sends the Chat screen’s requests to `http://127.0.0.1:2001` (`2002` in Sage Local), as [The Chat screen’s requests](../security/agent-server.md#the-chat-screens-requests) explains. If the bundled Node.js is missing, the port is in use, or the bundle has no built agent, Chat shows the reason from the `chat.agent` bridge command. Chat waits for both that command and the health check, so another program answering on port 2001 cannot make Chat ready or get the token, as [Who gets the token](../security/agent-server.md#who-gets-the-token) explains.
 
 Sage stops Chat when it quits or locks. After a crash or a force quit it can’t, so packaged Chat checks once a second whether the Sage that started it is still running, and exits when it isn’t. That frees the Chat port for the next launch.
 

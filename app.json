@@ -74,6 +74,8 @@
             { "name": "chat.delete", "origins": ["zero://app"] },
             { "name": "chat.agent", "origins": ["zero://app"] },
             { "name": "chat.agentToken", "origins": ["zero://app"] },
+            { "name": "chat.request", "origins": ["zero://app"] },
+            { "name": "chat.requestCancel", "origins": ["zero://app"] },
             { "name": "agent.instructions.get", "origins": ["zero://app"] },
             { "name": "agent.instructions.save", "origins": ["zero://app"] },
             { "name": "ollama.models", "origins": ["zero://app"] },

@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { formatChatSaveError, formatChatSendError } from "./chat-errors.ts";
+import {
+  formatChatSaveError,
+  formatChatSendError,
+  messageTooLongMessage,
+} from "./chat-errors.ts";
+import { ChatMessageTooLongError } from "./chat-relay.ts";
 import { ChatNotListeningError } from "./chat-token.ts";
 
 const downMessage = "The Chat agent isn't running.";
@@ -20,6 +25,20 @@ test("formatChatSendError says why Chat is down when Sage held a request back", 
   assert.equal(
     formatChatSendError(new ChatNotListeningError(), downMessage),
     downMessage
+  );
+});
+
+test("formatChatSendError says when a message is too long", () => {
+  assert.equal(
+    formatChatSendError(new ChatMessageTooLongError(), downMessage),
+    messageTooLongMessage
+  );
+});
+
+test("formatChatSendError does not call Chat down when a request is lost midway", () => {
+  assert.equal(
+    formatChatSendError(new TypeError("Load failed"), downMessage),
+    "Could not send the message."
   );
 });
 

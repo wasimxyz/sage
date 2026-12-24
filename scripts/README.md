@@ -122,7 +122,7 @@ Sage Local differs from the real app in these ways:
 | Sage Local | 11437 | 2002 |
 | `make dev` | 11436 | 2000 |
 
-The recipe runs the `package` steps with `-Dlocal=true`, `-Dinstall-prefix` set to `zig-out/local`, and `VITE_SAGE_CHAT_ORIGIN=http://127.0.0.1:2002` for the frontend build. Then it sets the bundle id and the two names in `Info.plist` with PlistBuddy. That must come before `copy-agent-into-app.sh`, which signs the app, because editing the plist after it breaks the seal.
+The recipe runs the `package` steps with `-Dlocal=true` and `-Dinstall-prefix` set to `zig-out/local`. Then it sets the bundle id and the two names in `Info.plist` with PlistBuddy. That must come before `copy-agent-into-app.sh`, which signs the app, because editing the plist after it breaks the seal.
 
 `zig-out/bin` and `zig-out/package` stay as they are. `SAGE_MEMORY=true make package-local` builds with Memory on.
 

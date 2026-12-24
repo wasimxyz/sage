@@ -1,3 +1,8 @@
+import type {
+  ChatRelayBridge,
+  ChatRelayRequest,
+  ChatRelayResponse,
+} from "./lib/chat/chat-relay.ts";
 import {
   type DictationStopReason,
   dictationStopReasons,
@@ -1732,14 +1737,61 @@ export async function getChatAgent(): Promise<ChatAgentStatus> {
   };
 }
 
-/** Null while Sage's own Chat server does not hold Chat's port. */
+/**
+ * Null while Chat cannot be reached: in a packaged app, while Sage's own Chat
+ * server does not hold Chat's port. The token itself comes only in `make dev`.
+ * A packaged app gives an empty string, and Sage adds the token.
+ */
 export async function getChatAgentToken(): Promise<string | null> {
-  const { token } = asRecord(await invoke("chat.agentToken", {}));
-  if (typeof token !== "string" || token.length === 0) {
-    return null;
-  }
-  return token;
+  const { listening, token } = asRecord(await invoke("chat.agentToken", {}));
+  return listening === true ? asString(token) : null;
 }
+
+function asChatHeaders(value: NativeSdkJson | undefined): [string, string][] {
+  return Array.isArray(value)
+    ? value.map((pair) => {
+        if (!Array.isArray(pair)) {
+          throw new Error("A Chat header is malformed.");
+        }
+        return [asString(pair[0]), asString(pair[1])];
+      })
+    : [];
+}
+
+/** The commands and events `lib/chat/chat-relay.ts` sends Chat requests with. */
+export const chatRelayBridge: ChatRelayBridge = {
+  cancel: async (id: string) => {
+    await invoke("chat.requestCancel", { id });
+  },
+  cancelAll: async () => {
+    await invoke("chat.requestCancel", { all: true });
+  },
+  onData: (callback) => {
+    onWindowEvent("chat:data", (detail) => {
+      const { data, id } = asRecord(detail);
+      callback({ data: asString(data), id: asString(id) });
+    });
+  },
+  onEnd: (callback) => {
+    onWindowEvent("chat:end", (detail) => {
+      const { id, ok } = asRecord(detail);
+      callback({ id: asString(id), ok: ok === true });
+    });
+  },
+  onResponse: (callback: (event: ChatRelayResponse) => void) => {
+    onWindowEvent("chat:response", (detail) => {
+      const { headers, id, status } = asRecord(detail);
+      callback({
+        headers: asChatHeaders(headers),
+        id: asString(id),
+        status: asNumber(status),
+      });
+    });
+  },
+  send: async (request: ChatRelayRequest) => {
+    await invoke("chat.request", request);
+  },
+};
 
 export interface AgentInstructions {
   builtin: string;

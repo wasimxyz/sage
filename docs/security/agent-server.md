@@ -80,11 +80,12 @@ A search by words runs on the loop thread too. It decrypts the text it counts in
 
 The same token guards the Chat server on each build’s Chat port, as [Builds](../architecture.md#builds) lists. Session routes need `Authorization: Bearer <token>`, and a missing or wrong token returns 401. `GET /eve/v1/health` stays public and reports only that the agent is up.
 
-Because health is public, a healthy answer does not prove the process on the Chat port is Sage’s agent. Only the `chat.agent` bridge command knows whether Sage’s own server is there, so Chat checks both.
+Because health is public, a healthy answer does not prove the process on the Chat port is Sage’s agent. Only Sage knows whether its own server is there, so Chat asks the `chat.agent` bridge command first.
 
 Each Chat caller gets the token its own way:
 
-- **The Chat screen** reads it through `chat.agentToken`, which refuses while Sage is locked. It asks again for every request and keeps no copy.
+- **The Chat screen in a packaged app** never gets it. The screen hands each request to Sage, and Sage adds the token, as [The Chat screen’s requests](#the-chat-screens-requests) explains.
+- **The Chat screen in `make dev`** reads it through `chat.agentToken`, which refuses while Sage is locked. It asks again for every request and keeps no copy.
 - **Sage itself** sends it when you delete a chat, to cancel the turn and end the session. A worker thread does this, and zeroes its copy when it is done.
 - **The agent in `make dev` and `make eval`** reads `token` from `agent-server.json` on each check, or from the recall proxy’s copy in a memory-on eval. Until that file exists, requests return 401.
 - **The `eve dev` terminal** gets it from `agent/scripts/dev-auth-hook.ts`, which the `dev` script loads ahead of eve. On each `/eve/v1/…` request to `127.0.0.1`, the hook reads the token from `agent-server.json` and replaces the bearer eve built. It leaves Ollama requests alone, because they use other paths.
@@ -98,17 +99,40 @@ The Chat channel allows it for a caller with the token in `make dev` and `make e
 
 ### Who gets the token
 
-Another program can take the Chat port before Sage’s own server does, or after that server exits. So a packaged Sage sends the token only while macOS says that the server Sage started is listening on `127.0.0.1` at the port:
+Another program can take the Chat port before Sage’s own server does, or after that server exits. So a packaged Sage sends the token, and your messages, only while macOS says that the server Sage started is listening on `127.0.0.1` at the port:
 
 - **`chat.agent`** reports `starting` until the server holds the port, and `ready` after that.
-- **`chat.agentToken`** returns an empty token at any other time, so Chat sends nothing. A saved chat waits up to 30 seconds for the server before it resumes. A message doesn’t wait: its text goes back in the message box, with the reason above it.
+- **`chat.agentToken`** answers `"listening": false` at any other time, so Chat sends nothing. A saved chat waits up to 30 seconds for the server before it resumes. A message doesn’t wait: its text goes back in the message box, with the reason above it.
+- **The Chat screen’s requests** check before and after they connect, as the next section explains.
 - **The health check** waits for `ready` too.
-- **Session controls** check before and after they connect, as [Checking who holds the port](../architecture.md#checking-who-holds-the-port) explains for Ollama.
-- **Packaged Chat’s own jobs** wait until its server listens, as the next section explains.
+- **Session controls** make the same two checks, as [Checking who holds the port](../architecture.md#checking-who-holds-the-port) explains for Ollama.
+- **Packaged Chat’s own jobs** wait until its server listens, as [The workflow routes](#the-workflow-routes) explains.
 
-The Chat screen’s requests are checked only before they go out, not after they connect. So each token is good for one Chat server, and never works on the next.
+Each token is good for one Chat server, and never works on the next.
 
 In `make dev` and `make eval`, the agent runs apart from Sage, so Sage does not check.
+
+### The Chat screen’s requests
+
+In a packaged app, the web view never connects to the Chat port. When a server hangs and then exits, WebKit can send the waiting request again by itself, to whatever program holds the port by then. That request carries your message, and the page can’t stop it.
+
+So the page hands each request to Sage, and `src/chat_relay.zig` sends it:
+
+1. The page calls `chat.request` with an id, the method, the path, the headers, and the body.
+2. Sage checks that it is unlocked and that its own Chat server holds the port.
+3. A worker thread connects, and checks the port again after it connects. A connection that is open can’t move to another program.
+4. The worker adds the token and sends the request once. If the server goes away, the request fails, and Sage never sends it again.
+5. The answer goes to the page as window events: `chat:response` with the status and headers, `chat:data` for each part of the body, and `chat:end`. Each `chat:data` event stays under 8 KiB, the size the Native SDK sets for an event.
+
+`chat.requestCancel` stops a request by its id. Locking or quitting Sage stops them all, and text the page has not read is dropped. A page also stops them all when it loads, because a reload leaves the old page’s streams open.
+
+Sage takes only `GET` and `POST`, only paths under `/eve/v1/`, and only the headers Chat uses. The page can’t set the token, name another route, or add a line to the request. At most 16 requests are open at once.
+
+One bridge call holds at most 1 MiB. The Native SDK answers a larger call without saying which call it was, so the page would wait forever. The page measures each request first and never sends one that is too large. [Streaming a turn](../agent/frontend.md#streaming-a-turn) explains what you see then.
+
+eve’s client can only call `fetch`, so `frontend/src/lib/chat/chat-relay.ts` wraps it for one made-up address, `http://chat.sage.invalid`. The page’s `connect-src` names neither that address nor the Chat port, so a call that misses the wrapper goes nowhere.
+
+`make dev` sends through the Vite proxy instead, and `chat.request` refuses there.
 
 ## The workflow routes
 

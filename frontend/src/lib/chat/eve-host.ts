@@ -1,20 +1,5 @@
 import type { ChatAgentStatusKind } from "@/bridge";
-
-export const packagedEveHost = "http://127.0.0.1:2001";
-
-const loopbackOrigin = /^http:\/\/127\.0\.0\.1:\d{1,5}$/u;
-
-/**
- * The Chat address a packaged build uses. Sage Local is built with
- * `VITE_SAGE_CHAT_ORIGIN=http://127.0.0.1:2002`. Anything that isn't a
- * loopback origin with a port, or no value at all, keeps the release address,
- * so a stray variable can never point Chat at another host.
- */
-export function packagedHostFor(configured: unknown): string {
-  return typeof configured === "string" && loopbackOrigin.test(configured)
-    ? configured
-    : packagedEveHost;
-}
+import { chatRelayOrigin } from "./chat-relay.ts";
 
 export const eveHealthPollMs = 4000;
 export const eveStartupPollMs = 250;
@@ -45,11 +30,10 @@ export interface AgentHealthInput {
 }
 
 /**
- * True when a health check goes to Sage's own server. In a packaged build,
- * `chat.agent` reports `ready` only while the server Sage started holds the
- * port. Asking only then means the web view opens no connection to another
- * program, so keep this check ahead of the request. `sidecar` is null in
- * `make dev`, where the agent starts on its own.
+ * True when there is a server to ask. In a packaged build, `chat.agent` reports
+ * `ready` only while the server Sage started holds the port, and Sage sends a
+ * health check only then. `sidecar` is null in `make dev`, where the agent
+ * starts on its own.
  */
 export function shouldAskHealth(sidecar: SidecarStatus): boolean {
   return sidecar === null || sidecar === "ready";
@@ -57,8 +41,8 @@ export function shouldAskHealth(sidecar: SidecarStatus): boolean {
 
 /**
  * A packaged build is ready only when `chat.agent` reports `ready` and health
- * answers `{ "ok": true }`. Health is public, so another program bound to 2001
- * can answer it; the status is what proves Sage's own server holds the port.
+ * answers `{ "ok": true }`. The status proves Sage's own server holds the port,
+ * and health says that the server answers.
  * `sidecar` is null in `make dev`, where the agent starts on its own and
  * health decides.
  */
@@ -90,16 +74,19 @@ export function sameAgentHealth(
   return true;
 }
 
+/** `make dev` uses the Vite proxy. A packaged page sends through Sage. */
 export function eveHost(): string {
-  return import.meta.env.DEV
-    ? ""
-    : packagedHostFor(import.meta.env.VITE_SAGE_CHAT_ORIGIN);
+  return import.meta.env.DEV ? "" : chatRelayOrigin;
 }
 
+/** Adds the token in `make dev`. It is empty in a packaged app. */
 export function withChatAuthorization(
   headers: Record<string, string>,
   token: string
 ): Record<string, string> {
+  if (token === "") {
+    return headers;
+  }
   return {
     ...headers,
     authorization: `Bearer ${token}`,
