@@ -121,8 +121,8 @@ import {
 } from "@/lib/chat/model-prefs";
 import { savedEvent, shownMessage } from "@/lib/chat/reply-drafts";
 import {
+  agentErrorStep,
   historyClientContext,
-  isEndedSessionError,
   returnToBox,
   type SentMessage,
   unansweredText,
@@ -544,10 +544,14 @@ function ChatTurnSession({
         lastSentRef.current,
         liveEventsRef.current
       );
+      const step = agentErrorStep(error, unanswered, pendingResendRef.current);
+      if (step === "ignore") {
+        return;
+      }
       // A send, the resume of a reopened chat, or the open stream of an idle
       // one can learn that the session no longer runs. eve reports a stranded
       // session on resume, so recover there too instead of showing an error.
-      if (isEndedSessionError(error) && recoverDeadSession(unanswered)) {
+      if (step === "recover" && recoverDeadSession(unanswered)) {
         return;
       }
       if (unanswered !== null) {
@@ -555,7 +559,15 @@ function ChatTurnSession({
       }
       showError(formatChatSendError(error, downCopy));
     },
-    [aliveRef, downCopy, lastSentRef, recoverDeadSession, setText, showError]
+    [
+      aliveRef,
+      downCopy,
+      lastSentRef,
+      pendingResendRef,
+      recoverDeadSession,
+      setText,
+      showError,
+    ]
   );
 
   // True until the server has taken a message, or the send has failed.

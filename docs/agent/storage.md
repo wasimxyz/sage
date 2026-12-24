@@ -121,6 +121,8 @@ Chat recovers once per open conversation:
 2. It remounts without resuming. If your last message has no answer yet, it sends it again.
 3. Each message in the new session includes the saved transcript as eve `clientContext`, so the model can read the earlier conversation.
 
+A message that Chat is about to send again stays out of the message box. It goes back in the box, with the error above it, if Chat can’t save the change in step 1 or the new session doesn’t take the message.
+
 An eve upgrade that changes the session format ends every saved session at once, so it comes with a migration that clears every stored session id, as `0018` and `0024` did. Reopened conversations then start fresh without the 38-second wait.
 
 If the new session ends too, Chat does not recover again. It shows “Could not send the message.” and refuses every message until you open another chat and come back.

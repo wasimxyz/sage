@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
@@ -11,6 +12,7 @@ import {
 
 import { convertChatEvents } from "./legacy-events.ts";
 import {
+  agentErrorStep,
   buildHistoryTranscript,
   historyClientContext,
   isEndedSessionError,
@@ -21,6 +23,16 @@ import {
 import { legacyRecoveredChat, legacySession } from "./test-chats.ts";
 
 const jsonHeaders = { "content-type": "application/json" };
+
+// Node can't render the Chat screen, so one test reads its source.
+const chatScreen = readFileSync(
+  new URL("../../components/chat-screen.tsx", import.meta.url),
+  "utf8"
+);
+const marksMessageBeforeSave =
+  /pendingResendRef\.current = unanswered;\s*persist\(/u;
+const ignoresMarkedMessage =
+  /const step = agentErrorStep\(\s*error,\s*unanswered,\s*pendingResendRef\.current,?\s*\);\s*if \(step === "ignore"\) \{\s*return;\s*\}/u;
 
 function serverError(status: number, body: object): ClientError {
   return new ClientError(status, JSON.stringify(body), jsonHeaders);
@@ -245,4 +257,112 @@ test("a message put back in the box is never sent again by Chat", () => {
   assert.equal(box, "And today?");
   // The open chat's stream gives up later, after you typed something else.
   assert.equal(unansweredText(lastSent.current, answeredTurn), null);
+});
+
+// eve tries a stream's 404 or 409 again for about 40 seconds, but not a 410.
+const sessionExpired = () =>
+  Response.json(
+    { code: "session_expired", error: "Gone.", ok: false },
+    { status: 410 }
+  );
+
+/** A request that waits until eve gives up on it. */
+function untilAborted(init: RequestInit | undefined): Promise<Response> {
+  return new Promise((_resolve, reject) => {
+    init?.signal?.addEventListener("abort", () => {
+      reject(init.signal?.reason);
+    });
+  });
+}
+
+/**
+ * Sends a message into a saved session through eve's own store, and lists what
+ * Chat does each time eve reports the failure. A recovery replaces the store a
+ * moment later, as the Chat screen does once it has saved the chat.
+ */
+async function stepsForFailedSend(
+  answer: (init: RequestInit | undefined) => Promise<Response>
+): Promise<string[]> {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (_input, init) => answer(init);
+  const store = new SessionStore({
+    baseUrl: "http://127.0.0.1:1",
+    initialSession: { sessionId: "sess_1", streamIndex: 0 },
+  });
+  const text = "And today?";
+  const steps: string[] = [];
+  let resending: string | null = null;
+  const report = (error: unknown) => {
+    const unanswered = unansweredText(
+      { deliveryId: null, text },
+      store.snapshot.events
+    );
+    const step = agentErrorStep(error, unanswered, resending);
+    steps.push(step);
+    if (step === "recover") {
+      resending = unanswered;
+      setTimeout(() => store.newSession(), 0);
+    }
+  };
+  store.setCallbacks({ onError: report });
+  try {
+    await store.send({ message: text }).catch(report);
+    return steps;
+  } finally {
+    store.newSession();
+    globalThis.fetch = realFetch;
+  }
+}
+
+test("a send into a dead session is only sent again", async () => {
+  assert.deepEqual(
+    await stepsForFailedSend((init) =>
+      init?.method === "POST"
+        ? Promise.resolve(sessionExpired())
+        : untilAborted(init)
+    ),
+    ["recover", "ignore"]
+  );
+});
+
+test("a send still on its way when its session is given up is only sent again", async () => {
+  assert.deepEqual(
+    await stepsForFailedSend((init) =>
+      init?.method === "POST"
+        ? untilAborted(init)
+        : Promise.resolve(sessionExpired())
+    ),
+    ["recover", "ignore"]
+  );
+});
+
+test("a send that fails for another reason is shown", async () => {
+  assert.deepEqual(
+    await stepsForFailedSend((init) =>
+      init?.method === "POST"
+        ? Promise.resolve(
+            Response.json({ error: "Down.", ok: false }, { status: 500 })
+          )
+        : untilAborted(init)
+    ),
+    // eve reports it twice, with the same error and so the same words.
+    ["show", "show"]
+  );
+});
+
+test("agentErrorStep recovers an idle chat with nothing to send again", () => {
+  assert.equal(
+    agentErrorStep(new SessionNotActiveError(), null, null),
+    "recover"
+  );
+});
+
+test("the Chat screen asks agentErrorStep before it puts a message back", () => {
+  // The first error marks the message, and a second one finds the mark.
+  assert.match(chatScreen, marksMessageBeforeSave);
+  const handler = chatScreen.slice(
+    chatScreen.indexOf("const handleAgentError = useCallback(")
+  );
+  const beforeBox = handler.slice(0, handler.indexOf("returnToBox("));
+  assert.match(beforeBox, ignoresMarkedMessage);
 });

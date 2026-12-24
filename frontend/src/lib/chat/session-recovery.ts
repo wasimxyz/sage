@@ -96,6 +96,27 @@ export function returnToBox(
 }
 
 /**
+ * What Chat does with an error from eve. `unanswered` is the message still
+ * waiting for an answer, and `resending` is the one a recovery is about to send
+ * again.
+ *
+ * One failed send can reach Chat twice. eve calls `onError`, then rejects the
+ * send with the same error. eve also rejects a send that is still on its way
+ * when a recovery replaces its session. By then the recovery has the message,
+ * so it must not go back in the box as well.
+ */
+export function agentErrorStep(
+  error: unknown,
+  unanswered: string | null,
+  resending: string | null
+): "ignore" | "recover" | "show" {
+  if (unanswered !== null && unanswered === resending) {
+    return "ignore";
+  }
+  return isEndedSessionError(error) ? "recover" : "show";
+}
+
+/**
  * What you and Sage said in the saved sessions, as Markdown turns, newest
  * kept when it runs past the limit. eve's transcript leaves out reasoning,
  * tool calls, and text Sage wrote on the way to a tool call. Sage's replies
