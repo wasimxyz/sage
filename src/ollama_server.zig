@@ -1070,12 +1070,17 @@ test "calls reach the child once it holds the port, and stop when it exits" {
     try std.testing.expect(status.running);
     try std.testing.expectEqualStrings("nomic-embed-text:latest", status.model_name);
 
-    // The child dies and another program takes the port it leaves.
+    // The child dies and another program takes the port it leaves. macOS stops
+    // listing a dying child's sockets a moment before it frees the port, so a
+    // null `listenerPid` is too early. Wait for the exit itself:
+    // `listenerPid` sets `pid` to 0 once the child is gone.
     signalServer(pid, .KILL);
     var tries: usize = 0;
-    while (rig.server.listenerPid(io) != null and tries < 100) : (tries += 1) {
+    while (rig.server.pid != 0 and tries < 100) : (tries += 1) {
         try std.Io.sleep(io, .fromMilliseconds(20), .awake);
+        _ = rig.server.listenerPid(io);
     }
+    try std.testing.expectEqual(@as(i32, 0), rig.server.pid);
     var other = try takePort(io);
     defer other.deinit(io);
     try expectNothingSent(io, &other);
