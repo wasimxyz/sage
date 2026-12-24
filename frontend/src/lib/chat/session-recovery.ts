@@ -45,6 +45,56 @@ export function isEndedSessionError(error: unknown): boolean {
   );
 }
 
+/** The last message you sent from an open chat. */
+export interface SentMessage {
+  /** eve's name for the message. Null until the server takes it. */
+  deliveryId: string | null;
+  text: string;
+}
+
+/**
+ * The text of `sent` while Sage has not answered it, or null. `events` are the
+ * live session's.
+ *
+ * eve keeps a chat's stream open between messages, so an error can come long
+ * after a reply. Only a message that is still waiting is sent again or put back
+ * in the box. eve settles a message on the same line as its turn, when the
+ * reply finishes or you stop it.
+ *
+ * eve settles a message whose reply failed too, but calls `onError` before it
+ * publishes that event. So call this with the events Chat last rendered, as
+ * `handleAgentError` does. With newer ones, a failed message would count as
+ * answered and be lost.
+ */
+export function unansweredText(
+  sent: SentMessage | null,
+  events: readonly SessionStreamEvent[]
+): string | null {
+  if (sent === null) {
+    return null;
+  }
+  const settled = events.some(
+    (event) =>
+      event.type === "delivery.settled" &&
+      event.data.deliveryId === sent.deliveryId
+  );
+  return settled ? null : sent.text;
+}
+
+/**
+ * Puts a message back in the box and forgets that it was sent. From then on it
+ * is yours to change or send, so a later error must not send it again or write
+ * over what you typed since.
+ */
+export function returnToBox(
+  text: string,
+  lastSent: { current: SentMessage | null },
+  setText: (text: string) => void
+): void {
+  lastSent.current = null;
+  setText(text);
+}
+
 /**
  * What you and Sage said in the saved sessions, as Markdown turns, newest
  * kept when it runs past the limit. eve's transcript leaves out reasoning,

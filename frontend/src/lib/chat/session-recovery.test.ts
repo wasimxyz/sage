@@ -5,6 +5,8 @@ import {
   ClientError,
   ClientSessionStrandedError,
   SessionNotActiveError,
+  SessionStore,
+  type SessionStreamEvent,
 } from "eve/client";
 
 import { convertChatEvents } from "./legacy-events.ts";
@@ -12,8 +14,11 @@ import {
   buildHistoryTranscript,
   historyClientContext,
   isEndedSessionError,
+  returnToBox,
+  type SentMessage,
+  unansweredText,
 } from "./session-recovery.ts";
-import { legacyRecoveredChat } from "./test-chats.ts";
+import { legacyRecoveredChat, legacySession } from "./test-chats.ts";
 
 const jsonHeaders = { "content-type": "application/json" };
 
@@ -123,4 +128,121 @@ test("historyClientContext is empty for a chat with nothing said", () => {
     ),
     true
   );
+});
+
+/**
+ * Sends a message through eve's own store to a fake server, which streams
+ * `events` and then loses the session, as turning encryption on does. Gives
+ * the text Chat would send again.
+ */
+async function resendAfterSessionLoss(
+  events: readonly SessionStreamEvent[],
+  deliveryId: string
+): Promise<string | null> {
+  const lines = new Map<number, { at: string; facts: unknown[] }>();
+  for (const { meta, ...fact } of events) {
+    const line = lines.get(meta.position.line) ?? { at: meta.at, facts: [] };
+    line.facts.push(fact);
+    lines.set(meta.position.line, line);
+  }
+  const realFetch = globalThis.fetch;
+  let streams = 0;
+  globalThis.fetch = (_input, init) => {
+    if (init?.method === "POST") {
+      return Promise.resolve(
+        Response.json({ deliveryId, sessionId: "sess_1" }, { status: 202 })
+      );
+    }
+    streams += 1;
+    // eve tries a 404 again for about 40 seconds, and a 410 not at all.
+    return Promise.resolve(
+      streams > 1
+        ? Response.json(
+            { code: "session_expired", error: "Gone.", ok: false },
+            { status: 410 }
+          )
+        : new Response(
+            [...lines.values()]
+              .map((line) => `${JSON.stringify(line)}\n`)
+              .join(""),
+            {
+              headers: {
+                "x-eve-stream-tail-index": "-1",
+                "x-eve-stream-version": "27",
+              },
+            }
+          )
+    );
+  };
+  const store = new SessionStore({ baseUrl: "http://127.0.0.1:1" });
+  let sent: SentMessage = { deliveryId: null, text: "How did I sleep?" };
+  const lost = new Promise<string | null>((resolve) => {
+    store.setCallbacks({
+      onError: (error) => {
+        assert.equal(isEndedSessionError(error), true);
+        resolve(unansweredText(sent, store.snapshot.events));
+      },
+    });
+  });
+  try {
+    const delivery = await store.send({ message: sent.text });
+    sent = { ...sent, deliveryId: delivery.deliveryId };
+    return await lost;
+  } finally {
+    store.newSession();
+    globalThis.fetch = realFetch;
+  }
+}
+
+const answeredTurn = convertChatEvents(legacySession);
+const settledAt = answeredTurn.findIndex(
+  (event) => event.type === "turn.settled"
+);
+const answered = answeredTurn.find(
+  (event) => event.type === "delivery.settled"
+);
+
+test("an answered message is not sent again when its session goes away", async () => {
+  assert.ok(answered?.type === "delivery.settled");
+  assert.equal(
+    await resendAfterSessionLoss(answeredTurn, answered.data.deliveryId),
+    null
+  );
+});
+
+test("a message whose reply was cut off is sent again", async () => {
+  assert.ok(answered?.type === "delivery.settled");
+  assert.equal(
+    await resendAfterSessionLoss(
+      answeredTurn.slice(0, settledAt),
+      answered.data.deliveryId
+    ),
+    "How did I sleep?"
+  );
+});
+
+test("unansweredText keeps a message the server has not taken", () => {
+  assert.equal(unansweredText(null, answeredTurn), null);
+  // An earlier message's answer says nothing about this one.
+  assert.equal(
+    unansweredText({ deliveryId: null, text: "And today?" }, answeredTurn),
+    "And today?"
+  );
+});
+
+test("a message put back in the box is never sent again by Chat", () => {
+  // The Chat server was down, so eve never took the message.
+  const lastSent: { current: SentMessage | null } = {
+    current: { deliveryId: null, text: "And today?" },
+  };
+  let box = "";
+  const setText = (text: string) => {
+    box = text;
+  };
+  const refused = unansweredText(lastSent.current, answeredTurn);
+  assert.equal(refused, "And today?");
+  returnToBox("And today?", lastSent, setText);
+  assert.equal(box, "And today?");
+  // The open chat's stream gives up later, after you typed something else.
+  assert.equal(unansweredText(lastSent.current, answeredTurn), null);
 });

@@ -143,7 +143,7 @@ test("a message fails at once while Sage's Chat server is gone, so its text is n
   assert.match(screen, /waitMs: sendingRef\.current \? 0 : chatTokenWaitMs,/u);
   assert.match(
     screen,
-    /sendingRef\.current = true;\s*try \{\s*await sendToAgent\(text\);\s*\} finally \{\s*sendingRef\.current = false;/u
+    /sendingRef\.current = true;\s*try \{\s*const \{ deliveryId \} = await sendToAgent\(text\);\s*lastSentRef\.current = \{ deliveryId, text \};\s*\} finally \{\s*sendingRef\.current = false;/u
   );
   assert.equal(
     count(screen, "agent.send") + count(screen, "sendToAgent("),
