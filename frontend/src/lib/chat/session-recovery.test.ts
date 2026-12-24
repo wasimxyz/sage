@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
@@ -22,6 +23,16 @@ import {
 import { legacyRecoveredChat, legacySession } from "./test-chats.ts";
 
 const jsonHeaders = { "content-type": "application/json" };
+
+// Node can't render the Chat screen, so one test reads its source.
+const chatScreen = readFileSync(
+  new URL("../../components/chat-screen.tsx", import.meta.url),
+  "utf8"
+);
+const marksMessageBeforeSave =
+  /pendingResendRef\.current = unanswered;\s*persist\(/u;
+const ignoresMarkedMessage =
+  /const step = agentErrorStep\(\s*error,\s*unanswered,\s*pendingResendRef\.current,?\s*\);\s*if \(step === "ignore"\) \{\s*return;\s*\}/u;
 
 function serverError(status: number, body: object): ClientError {
   return new ClientError(status, JSON.stringify(body), jsonHeaders);
@@ -344,4 +355,14 @@ test("agentErrorStep recovers an idle chat with nothing to send again", () => {
     agentErrorStep(new SessionNotActiveError(), null, null),
     "recover"
   );
+});
+
+test("the Chat screen asks agentErrorStep before it puts a message back", () => {
+  // The first error marks the message, and a second one finds the mark.
+  assert.match(chatScreen, marksMessageBeforeSave);
+  const handler = chatScreen.slice(
+    chatScreen.indexOf("const handleAgentError = useCallback(")
+  );
+  const beforeBox = handler.slice(0, handler.indexOf("returnToBox("));
+  assert.match(beforeBox, ignoresMarkedMessage);
 });
