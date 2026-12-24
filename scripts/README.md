@@ -90,7 +90,7 @@ It also runs these tests, which skip on Linux:
 
 Building the speech library needs the macOS 26 SDK. The release workflow, `.github/workflows/release.yml`, runs on `macos-26` and stops early when the SDK is older.
 
-`ci.yml` stays on `macos-latest`, because `native check` and `native test` do not build the library. On a Mac without that SDK, add `-Dspeech=false` to the build, and Sage runs without the mic.
+`native check` and `native test` do not build the library, so the macOS job in `ci.yml` compiles it in a step of its own. On a Mac without that SDK, add `-Dspeech=false` to the build, and Sage runs without the mic.
 
 ## App icon
 

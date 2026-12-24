@@ -8,7 +8,7 @@
 - These change together:
   - `abiVersion` here and in `src/speech_apple.zig`;
   - the 8 `@_cdecl` exports here and the names in `src/speech_apple.zig`;
-  - the `-eq 8` symbol count and the `swiftc` flags in the `speech` job of `.github/workflows/ci.yml`;
+  - the `-eq 8` symbol count and the `swiftc` flags in the `macos` job of `.github/workflows/ci.yml`;
   - `addSpeechLibrary` in `build.zig`;
   - the `macos-26` runner in both workflows.
 - Keep the `.fastResults` reporting option. Without it, text shows up about 3.5 seconds late.

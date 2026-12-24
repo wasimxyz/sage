@@ -241,7 +241,7 @@ A status call reads the cache. Until the first answer, the model reads `checking
 
 Building it needs the macOS 26 SDK, which Xcode 26 includes. Pass `-Dspeech=false` to skip it on a Mac without that SDK, and Sage then has no mic.
 
-`native check` and `native test` do not build it. CI has a separate job on `macos-26` that compiles just the library, so a Swift error shows on the pull request. The release workflow runs on `macos-26` too, because packaging builds it.
+`native check` and `native test` do not build it. CI’s macOS job runs on `macos-26` and compiles just the library after the Zig tests, so a Swift error shows on the pull request. The release workflow runs on `macos-26` too, because packaging builds it.
 
 After a macOS update, check that the engine still works.
 
