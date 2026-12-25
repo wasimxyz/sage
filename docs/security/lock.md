@@ -42,6 +42,21 @@ A running Sage also locks when any of these happen:
 
 Idle time counts from the last keyboard, mouse, scroll, or gesture input Sage receives. Time spent in another app counts as idle. Idle time does not run while the microphone is on, as [Dictation and the lock](#dictation-and-the-lock) explains.
 
+## Saving before a lock
+
+A locked Sage refuses every save, so a running Sage saves the open entry before it locks:
+
+1. The core sends the page `lock:pending`.
+2. The page saves the open entry, with its title and the words typed since the last save.
+3. The page answers with `lock.saved`.
+4. The core locks and sends `lock:changed`.
+
+The core waits up to one second for that answer and then locks without it, so a page that cannot answer delays the lock by a second at most. If the core cannot reach the page, it locks at once. If the save fails, Sage still locks, and the words typed since the last save are lost.
+
+The Mac can fall asleep inside that second. Sage then locks as soon as the Mac wakes.
+
+`lock.saved` only ends a wait the core started. At any other time it changes nothing, locked or not, so the page cannot lock Sage with it.
+
 ## Touch ID
 
 Touch ID uses Apple’s LocalAuthentication framework, the same system prompt other Mac apps use. `lock.status` reports two things: `touchIdBiometrics` is true when Touch ID works right now, and `touchIdHardware` is true when the Mac has a sensor with a finger enrolled, even if macOS can’t use it at the moment, as with a closed lid over an external display.
@@ -99,7 +114,7 @@ The Native SDK host never runs this check itself. `checksForUpdatesAtLaunch` in 
 
 Dictation ends whenever Sage locks, with the reason `locked`. That covers the lock turning on, the idle lock, **Sage > Lock**, the Mac or display sleeping, and the screen saver starting. Sleep, the display, and the screen saver end it even when the lock is off, because they run the same code.
 
-**Sage > Lock** with the lock off ends dictation first and then asks you to turn the lock on. The core sends `dictation:stopped` before `lock:changed`, drops any words it had not sent, and sends no dictation events while Sage is locked. `dictation.stop` still answers while locked, so a stop that arrives late does no harm.
+**Sage > Lock** with the lock off ends dictation first and then asks you to turn the lock on. The core sends `dictation:stopped` before `lock:pending` and `lock:changed`, drops any words it had not sent, and sends no dictation events while Sage is locked. `dictation.stop` still answers while locked, so a stop that arrives late does no harm.
 
 The idle clock waits only while the microphone is capturing, not from the moment you press the mic. The idle check runs every 15 seconds, and each pass while the mic is on counts as activity. When the session ends, the full idle time counts again from that moment.
 

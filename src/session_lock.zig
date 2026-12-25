@@ -8,6 +8,8 @@ const observer_class_name: [:0]const u8 = "SageSessionLockObserver";
 
 pub const Callbacks = struct {
     on_lock: *const fn (context: *anyopaque) void,
+    /// The time a lock gives the page to save ran out. See `startSaveWait`.
+    on_save_wait_over: *const fn (context: *anyopaque) void,
     idle_timeout_ms: *const fn (context: *anyopaque) i64,
     /// Whether something is using the session right now, such as the
     /// microphone during dictation. The idle clock waits while it is.
@@ -20,6 +22,7 @@ var callbacks: ?Callbacks = null;
 var clock_io: ?std.Io = null;
 var last_activity_ms: i64 = 0;
 var observer: ?*anyopaque = null;
+var save_wait_modes: ?*anyopaque = null;
 var event_monitor: ?*anyopaque = null;
 var system_library: ?std.DynLib = null;
 
@@ -46,6 +49,55 @@ pub fn resetIdleClock() void {
     last_activity_ms = nowMs();
 }
 
+/// Start the clock that ends a lock's wait for the page to save. When it runs
+/// out, `on_save_wait_over` is called on the main thread. False when there is
+/// no clock, as in a test, and the caller then locks at once.
+pub fn startSaveWait(seconds: f64) bool {
+    if (!installed) return false;
+    const api = objc.load() orelse return false;
+    const target = observer orelse return false;
+    const modes = saveWaitModes(api) orelse return false;
+    cancelSaveWait();
+    objc.msgVoidSelIdDelayModes(
+        api,
+        target,
+        objc.sel(api, "performSelector:withObject:afterDelay:inModes:"),
+        objc.sel(api, "saveWaitOver:"),
+        null,
+        seconds,
+        modes,
+    );
+    return true;
+}
+
+/// The run loop modes the save wait's clock runs in: the common modes, so an
+/// open menu or dialog cannot hold the lock off. Made once and kept.
+fn saveWaitModes(api: objc.Api) ?*anyopaque {
+    if (save_wait_modes) |modes| return modes;
+    const array_class = api.get_class("NSArray") orelse return null;
+    // `NSRunLoopCommonModes` is this string.
+    const common = objc.nsString(api, "kCFRunLoopCommonModes") orelse return null;
+    const array = objc.msg1(api, array_class, objc.sel(api, "arrayWithObject:"), common) orelse return null;
+    save_wait_modes = objc.msg(api, array, objc.sel(api, "retain"));
+    return save_wait_modes;
+}
+
+/// Stop the clock from `startSaveWait`, because the lock already ran.
+pub fn cancelSaveWait() void {
+    if (!installed) return;
+    const api = objc.load() orelse return;
+    const target = observer orelse return;
+    const nsobject = api.get_class("NSObject") orelse return;
+    objc.msgVoidIdSelId(
+        api,
+        nsobject,
+        objc.sel(api, "cancelPreviousPerformRequestsWithTarget:selector:object:"),
+        target,
+        objc.sel(api, "saveWaitOver:"),
+        null,
+    );
+}
+
 fn recordActivity() void {
     last_activity_ms = nowMs();
 }
@@ -68,6 +120,7 @@ fn observerClass(api: objc.Api) ?*anyopaque {
     if (!api.add_method(cls, objc.sel(api, "notificationReceived:"), @ptrCast(&notificationReceivedImp), "v@:@")) return null;
     if (!api.add_method(cls, objc.sel(api, "lockOnMain:"), @ptrCast(&lockOnMainImp), "v@:@")) return null;
     if (!api.add_method(cls, objc.sel(api, "checkIdle:"), @ptrCast(&checkIdleImp), "v@:@")) return null;
+    if (!api.add_method(cls, objc.sel(api, "saveWaitOver:"), @ptrCast(&saveWaitOverImp), "v@:@")) return null;
     api.register_class_pair(cls);
     return cls;
 }
@@ -149,6 +202,15 @@ fn lockOnMainImp(self: ?*anyopaque, cmd: *anyopaque, notification: ?*anyopaque) 
     const context = callback_context orelse return;
     const next = callbacks orelse return;
     next.on_lock(context);
+}
+
+fn saveWaitOverImp(self: ?*anyopaque, cmd: *anyopaque, arg: ?*anyopaque) callconv(.c) void {
+    _ = self;
+    _ = cmd;
+    _ = arg;
+    const context = callback_context orelse return;
+    const next = callbacks orelse return;
+    next.on_save_wait_over(context);
 }
 
 fn checkIdleImp(self: ?*anyopaque, cmd: *anyopaque, arg: ?*anyopaque) callconv(.c) void {

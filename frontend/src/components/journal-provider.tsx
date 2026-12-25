@@ -41,6 +41,7 @@ import {
 import { useMemoryFeature } from "@/components/memory-feature-provider";
 import { useSettings } from "@/components/settings-context";
 import { useHiddenIds } from "@/hooks/use-hidden-ids";
+import { registerBeforeLock } from "@/lib/before-lock";
 import { createChatIndexQueue } from "@/lib/chat/chat-index-queue";
 import { onChatConverted } from "@/lib/chat/convert-stored-chats";
 import { deleteFailure } from "@/lib/delete-errors";
@@ -498,16 +499,21 @@ export function JournalProvider({ children }: { children: ReactNode }) {
     }, autosaveMs);
   }, [clearEmbedTimer]);
 
-  const flush = useCallback(async () => {
+  // Saves the open entry now, without waiting out the autosave timer.
+  const saveNow = useCallback(async () => {
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
-    clearEmbedTimer();
     persistChainRef.current = persistChainRef.current.then(() =>
       persistRef.current()
     );
     await persistChainRef.current;
+  }, []);
+
+  const flush = useCallback(async () => {
+    clearEmbedTimer();
+    await saveNow();
     clearEmbedTimer();
     const id = idRef.current;
     if (id !== null) {
@@ -515,7 +521,7 @@ export function JournalProvider({ children }: { children: ReactNode }) {
     }
     // A failed save leaves the entry dirty.
     return !dirtyRef.current;
-  }, [clearEmbedTimer, enqueueEmbed]);
+  }, [clearEmbedTimer, enqueueEmbed, saveNow]);
 
   const registerEditor = useCallback((adapter: EditorAdapter | null) => {
     adapterRef.current = adapter;
@@ -544,6 +550,18 @@ export function JournalProvider({ children }: { children: ReactNode }) {
   const leaveEntry = useCallback(
     (): boolean => beforeLeaveRef.current?.() ?? false,
     []
+  );
+
+  // Sage locks next, and by the time this provider unmounts the editor is gone
+  // and the core refuses the save. Only the save runs here: the embedding
+  // waits for the next unlock, when `embedStaleEntries` finds the entry.
+  useEffect(
+    () =>
+      registerBeforeLock(async () => {
+        leaveEntry();
+        await saveNow();
+      }),
+    [leaveEntry, saveNow]
   );
 
   const changeTitle = useCallback(
