@@ -39,12 +39,24 @@ Only the wrapped keys are stored, in rows of the `app_setting` table:
 
 A journal with only a recovery slot has no `enc.kdf` or `enc.wrapped_key` row. Versions of Sage from before recovery keys read that as encryption off, so open such a journal only in this version or newer. [Recovery](recovery.md#you-open-the-journal-in-an-older-sage) covers what happens if you do not.
 
-Each slot carries its own label as authenticated data, so a password wrap pasted into the recovery rows fails to open, and the other way around. Sage writes a slot’s rows in one transaction, so a setup cannot half finish. If neither slot has both of its rows, Sage treats encryption as off.
+Each slot carries its own label as authenticated data, so a password wrap pasted into the recovery rows fails to open, and the other way around. Sage writes a slot’s rows in one transaction, so a setup cannot half finish.
+
+## Whether encryption is on
+
+Turning encryption off decrypts every field, and then deletes the on flag and both slots in one transaction. So a row that goes missing or changes does not mean that encryption is off. At each launch, Sage decides in this order:
+
+1. With a password slot, encryption is on, whatever `enc.enabled` says.
+2. With only a recovery slot, encryption is on when `enc.enabled` is there, or when the journal holds an encrypted field. A version from before recovery keys leaves this slot behind when it turns encryption off.
+3. With no complete slot, encryption is on when every protected field in the journal is encrypted. If any of them is plaintext, encryption is off, so a journal you can read always opens.
+
+If encryption is on and the flag does not say so, Sage writes the flag again. Plaintext saved in the meantime is encrypted after the next unlock, as [Recovery](recovery.md#encryption-is-on-but-a-field-is-plaintext) explains.
+
+An encrypted journal starts locked even when it has no password and no Touch ID row left. With no slot, only the Touch ID copy of the key can open it, as [Recovery](recovery.md#the-stored-key-material-is-missing-or-damaged) explains.
 
 ## Rows that track unfinished work
 
 - `enc.rewrite_pending`: the walk that encrypts or decrypts rows has not finished
-- `enc.disable_pending`: a requested disable still needs to decrypt rows
+- `enc.disable_pending`: a requested disable still needs to decrypt rows. Its value is sealed with the data key, so only an unlocked Sage can ask for one.
 - `enc.scrub_pending`: the file rebuild has not finished
 - `enc.ciphertext_checked`: Sage has checked every prefixed field. Older vaults get a one-time rewrite after unlock, before data commands can run.
 
@@ -107,7 +119,7 @@ Unlocking with a password happens in four steps in `handleLockUnlock` in `src/ma
 3. Only then does the lock open.
 4. With Touch ID on, Sage stores the Keychain copy again if it is missing, as on a new Mac.
 
-If the stored key material cannot be opened, Sage stays locked even with the right password, as [Recovery](recovery.md#the-stored-key-material-is-damaged) explains. Unlocking with Touch ID reads the same data key from the Keychain instead, as [The Touch ID Keychain mirror](keychain.md) explains.
+If the stored key material cannot be opened, Sage stays locked even with the right password, as [Recovery](recovery.md#the-stored-key-material-is-missing-or-damaged) explains. Unlocking with Touch ID reads the same data key from the Keychain instead, as [The Touch ID Keychain mirror](keychain.md) explains.
 
 ## Unlocking with the recovery key
 
@@ -206,7 +218,7 @@ From then on, `PRAGMA secure_delete=ON` zeroes the bytes of deleted or overwritt
 
 Recovery after a crash follows the pending rows:
 
-- If `enc.disable_pending` is set, Sage waits for unlock, decrypts the remaining rows, and removes the setup rows only after the walk succeeds.
+- If `enc.disable_pending` is set, Sage waits for unlock and checks that the data key opens its value. Then it decrypts the remaining rows, and removes the setup rows only after the walk succeeds. If the key does not open the value, encryption stays on and Sage encrypts the remaining rows instead.
 - If only `enc.rewrite_pending` is set, Sage encrypts the remaining rows instead.
 - On launch with encryption on, Sage also checks protected fields for plaintext and marks a rewrite if it finds any.
 

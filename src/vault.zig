@@ -115,9 +115,14 @@ pub fn aadTopicNote(buf: []u8, topic_id: i64) []u8 {
     return std.fmt.bufPrint(buf, "topic_note:note:{d}", .{topic_id}) catch unreachable;
 }
 
+/// Sage writes "true" here when it turns encryption on, and deletes the row
+/// together with the key slots when it turns encryption off.
 const enabled_key = "enc.enabled";
 const rewrite_pending_key = "enc.rewrite_pending";
+/// The request to turn encryption off, sealed with the data key. Only an
+/// unlocked Sage can write one, so a value that does not open is not a request.
 const disable_pending_key = "enc.disable_pending";
+const aad_disable_request = "app_setting:enc.disable_pending";
 const ciphertext_checked_key = "enc.ciphertext_checked";
 /// Row names are public so lock.zig can re-wrap the data key in the same
 /// transaction as a password change.
@@ -135,6 +140,7 @@ pub const recovery_rotate_key = "enc.recovery_rotate";
 /// rows written with it could never be read with the real one.
 pub const key_check_key = "enc.key_check";
 const aad_key_check = "app_setting:enc.key_check";
+/// What `sealCheck` seals. The label says which row it is for.
 const key_check_text = "sage key check";
 
 const Aes256Gcm = std.crypto.aead.aes_gcm.Aes256Gcm;
@@ -230,8 +236,12 @@ pub const Vault = struct {
     /// can resume after unlock instead of vacuuming a mixed database.
     rewrite_pending: bool = false,
     /// True while a requested disable still needs to decrypt rows and remove
-    /// the setup rows. This takes precedence over `rewrite_pending`.
+    /// the setup rows. This takes precedence over `rewrite_pending`. After a
+    /// relaunch, `disableRequested` checks the request once the key is in
+    /// memory.
     disable_pending: bool = false,
+    /// The stored `enc.disable_pending` value while `disable_pending` is true.
+    disable_request: [key_check_encoded_len]u8 = @splat(0),
     /// True once a full row walk has authenticated every prefixed field.
     /// Older vaults get one such pass before data commands can run.
     ciphertext_checked: bool = false,
@@ -302,7 +312,7 @@ pub const Vault = struct {
     /// Say whether `key` opens this journal's key check.
     pub fn checkKey(self: *const Vault, key: *const [data_key_len]u8) KeyCheck {
         if (self.key_check.len == 0) return .unknown;
-        return if (opensKeyCheck(self.key_check, key)) .match else .mismatch;
+        return if (opensCheck(self.key_check, key, aad_key_check)) .match else .mismatch;
     }
 
     /// Write the key check when it is missing or does not open with the key
@@ -319,7 +329,7 @@ pub const Vault = struct {
     /// that has done neither is the thing the check is for, so it never comes
     /// here. A failed write changes nothing, and a later unlock tries again.
     pub fn writeKeyCheck(self: *Vault, key: *const [data_key_len]u8) void {
-        const sealed = self.sealKeyCheck(key) catch return;
+        const sealed = self.sealCheck(key, aad_key_check) catch return;
         const outcome = self.db.exec(&.{.{
             .sql = upsert_sql,
             .params = &.{ .{ .text = key_check_key }, .{ .text = &sealed } },
@@ -345,11 +355,11 @@ pub const Vault = struct {
         self.key_check = self.allocator.dupe(u8, sealed) catch &.{};
     }
 
-    fn sealKeyCheck(self: *const Vault, key: *const [data_key_len]u8) ![key_check_encoded_len]u8 {
+    fn sealCheck(self: *const Vault, key: *const [data_key_len]u8, aad: []const u8) ![key_check_encoded_len]u8 {
         var blob: [key_check_len]u8 = undefined;
         try std.Io.randomSecure(self.io, blob[0..nonce_len]);
         var tag: [tag_len]u8 = undefined;
-        Aes256Gcm.encrypt(blob[nonce_len..][0..key_check_text.len], &tag, key_check_text, aad_key_check, blob[0..nonce_len].*, key.*);
+        Aes256Gcm.encrypt(blob[nonce_len..][0..key_check_text.len], &tag, key_check_text, aad, blob[0..nonce_len].*, key.*);
         blob[nonce_len + key_check_text.len ..][0..tag_len].* = tag;
         var sealed: [key_check_encoded_len]u8 = undefined;
         _ = std.base64.standard.Encoder.encode(&sealed, &blob);
@@ -371,7 +381,7 @@ pub const Vault = struct {
 
         var bundle = try self.wrapWithPassword(password, &data_key);
         defer bundle.deinit(self.allocator);
-        const check = try self.sealKeyCheck(&data_key);
+        const check = try self.sealCheck(&data_key, aad_key_check);
 
         const outcome = self.db.exec(&.{
             .{ .sql = upsert_sql, .params = &.{ .{ .text = kdf_key }, .{ .text = bundle.kdf_json } } },
@@ -408,7 +418,7 @@ pub const Vault = struct {
 
         var bundle = try self.wrapWithRecoveryKey(recovery_key, &data_key);
         defer bundle.deinit(self.allocator);
-        const check = try self.sealKeyCheck(&data_key);
+        const check = try self.sealCheck(&data_key, aad_key_check);
 
         const outcome = self.db.exec(&.{
             .{ .sql = upsert_sql, .params = &.{ .{ .text = recovery_kdf_key }, .{ .text = bundle.kdf_json } } },
@@ -529,17 +539,51 @@ pub const Vault = struct {
         self.zeroKey();
     }
 
-    /// Persist both flags before the caller starts decrypting rows. A crash
+    /// Persist both rows before the caller starts decrypting rows. A crash
     /// during the walk must resume as a disable, not fall through to encrypt.
     pub fn beginDisable(self: *Vault) !void {
         if (!self.enabled) return error.EncryptionNotEnabled;
+        var key = self.key orelse return error.Locked;
+        defer std.crypto.secureZero(u8, &key);
+        const request = try self.sealCheck(&key, aad_disable_request);
         const outcome = self.db.exec(&.{
             .{ .sql = upsert_sql, .params = &.{ .{ .text = rewrite_pending_key }, .{ .text = "true" } } },
-            .{ .sql = upsert_sql, .params = &.{ .{ .text = disable_pending_key }, .{ .text = "true" } } },
+            .{ .sql = upsert_sql, .params = &.{ .{ .text = disable_pending_key }, .{ .text = &request } } },
         });
         if (outcome != .ok) return error.SqliteWriteFailed;
         self.rewrite_pending = true;
         self.disable_pending = true;
+        self.disable_request = request;
+    }
+
+    /// Whether an unlocked Sage asked for the disable that is pending: the
+    /// stored request opens with the data key in memory.
+    pub fn disableRequested(self: *const Vault) bool {
+        if (!self.disable_pending) return false;
+        var key = self.key orelse return false;
+        defer std.crypto.secureZero(u8, &key);
+        return opensCheck(&self.disable_request, &key, aad_disable_request);
+    }
+
+    /// Forget a request that does not open, and keep encryption on. The rows
+    /// may be a mix by now, since an older Sage that quit partway leaves such
+    /// a request, so the rewrite is owed.
+    pub fn dropDisableRequest(self: *Vault) !void {
+        const outcome = self.db.exec(&.{
+            .{ .sql = "DELETE FROM app_setting WHERE key = ?1;", .params = &.{.{ .text = disable_pending_key }} },
+            .{ .sql = upsert_sql, .params = &.{ .{ .text = rewrite_pending_key }, .{ .text = "true" } } },
+        });
+        if (outcome != .ok) return error.SqliteWriteFailed;
+        self.disable_pending = false;
+        self.rewrite_pending = true;
+    }
+
+    /// Encryption is on although the flag does not say so. Put the flag back,
+    /// so an older Sage reads the journal the same way. If the write fails,
+    /// the next launch decides the same again.
+    pub fn keepEnabled(self: *Vault) void {
+        self.enabled = true;
+        upsertFlag(self.db, enabled_key, true) catch {};
     }
 
     pub fn setRewritePending(self: *Vault, on: bool) !void {
@@ -775,9 +819,13 @@ pub const Vault = struct {
         if (outcome != .ok) return error.SqliteQueryFailed;
         if (rows.failed) return error.SqlitePageFailed;
         var saw_scrub = false;
+        var flag_on = false;
         for (rows.rows.items) |row| {
             if (std.mem.eql(u8, row.key, enabled_key)) {
-                self.enabled = std.mem.eql(u8, row.value, "true");
+                // Turning encryption off deletes this row, so a row with any
+                // other value than "true" does not mean off.
+                self.enabled = true;
+                flag_on = std.mem.eql(u8, row.value, "true");
             } else if (std.mem.eql(u8, row.key, kdf_key) and row.value.len > 0) {
                 self.kdf_json = try self.allocator.dupe(u8, row.value);
             } else if (std.mem.eql(u8, row.key, wrapped_key_key) and row.value.len > 0) {
@@ -793,7 +841,12 @@ pub const Vault = struct {
             } else if (std.mem.eql(u8, row.key, rewrite_pending_key)) {
                 self.rewrite_pending = std.mem.eql(u8, row.value, "true");
             } else if (std.mem.eql(u8, row.key, disable_pending_key)) {
-                self.disable_pending = std.mem.eql(u8, row.value, "true");
+                // Any other length, such as the "true" an older Sage wrote,
+                // is a request that never opens.
+                self.disable_pending = row.value.len > 0;
+                if (row.value.len == key_check_encoded_len) {
+                    self.disable_request = row.value[0..key_check_encoded_len].*;
+                }
             } else if (std.mem.eql(u8, row.key, ciphertext_checked_key)) {
                 self.ciphertext_checked = std.mem.eql(u8, row.value, "true");
             } else if (std.mem.eql(u8, row.key, scrub_pending_key)) {
@@ -801,11 +854,16 @@ pub const Vault = struct {
                 self.scrub_pending = std.mem.eql(u8, row.value, "true");
             }
         }
+        // Turning encryption off deletes the flag and both slots in one
+        // transaction, so a password slot that is still here means encryption
+        // is on, whatever the flag says. A recovery slot on its own does not:
+        // a Sage from before recovery keys leaves it behind.
+        if (self.hasPasswordSlot()) self.enabled = true;
         // Each slot's two rows are written together, and a journal needs at
-        // least one complete slot. Treat anything less as off.
-        if (!self.hasPasswordSlot() and !self.hasRecoverySlot()) {
-            self.enabled = false;
-        }
+        // least one complete slot. Anything less reads as off here, and
+        // `keepEncryptionOn` in main.zig checks that against the stored text.
+        if (!self.hasPasswordSlot() and !self.hasRecoverySlot()) self.enabled = false;
+        if (self.enabled and !flag_on) self.keepEnabled();
         // Databases from before these flags have no scrub row. One rebuild is
         // still owed; the first successful scrub persists false.
         if (self.enabled and !saw_scrub) {
@@ -832,15 +890,16 @@ fn openField(allocator: std.mem.Allocator, key: *const [data_key_len]u8, aad: []
     return plaintext;
 }
 
-/// A damaged value opens with no key, so it reads as a mismatch, and the next
-/// unlock with the password or the recovery key writes a good one.
-fn opensKeyCheck(stored: []const u8, key: *const [data_key_len]u8) bool {
+/// Whether `key` opens a value that `sealCheck` wrote under the same label. A
+/// damaged value opens with no key. For the key check that is a mismatch, and
+/// the next unlock with the password or the recovery key writes a good one.
+fn opensCheck(stored: []const u8, key: *const [data_key_len]u8, aad: []const u8) bool {
     if (std.base64.standard.Decoder.calcSizeForSlice(stored) catch null != key_check_len) return false;
     var blob: [key_check_len]u8 = undefined;
     std.base64.standard.Decoder.decode(&blob, stored) catch return false;
     var text: [key_check_text.len]u8 = undefined;
     const tag: [tag_len]u8 = blob[nonce_len + key_check_text.len ..][0..tag_len].*;
-    Aes256Gcm.decrypt(&text, blob[nonce_len..][0..key_check_text.len], tag, aad_key_check, blob[0..nonce_len].*, key.*) catch return false;
+    Aes256Gcm.decrypt(&text, blob[nonce_len..][0..key_check_text.len], tag, aad, blob[0..nonce_len].*, key.*) catch return false;
     return std.mem.eql(u8, &text, key_check_text);
 }
 
@@ -1165,6 +1224,60 @@ test "a partial key state reads as disabled" {
     var vault = try Vault.init(std.testing.allocator, std.testing.io, &db);
     defer vault.deinit();
     try std.testing.expect(!vault.enabled);
+}
+
+test "a password slot keeps encryption on whatever the flag says" {
+    var db = try testDb();
+    defer db.deinit();
+    {
+        var vault = try Vault.init(std.testing.allocator, std.testing.io, &db);
+        defer vault.deinit();
+        try vault.enable("correct horse");
+    }
+    const outcome = db.exec(&.{.{
+        .sql = "DELETE FROM app_setting WHERE key = ?1;",
+        .params = &.{.{ .text = enabled_key }},
+    }});
+    try std.testing.expect(outcome == .ok);
+    var vault = try Vault.init(std.testing.allocator, std.testing.io, &db);
+    defer vault.deinit();
+    try std.testing.expect(vault.enabled);
+    try std.testing.expectError(error.Locked, vault.encryptField(std.testing.allocator, aad_entry_body, "new words"));
+    try vault.unlockWithPassword("correct horse");
+}
+
+test "a request to turn encryption off opens only with the data key" {
+    var db = try testDb();
+    defer db.deinit();
+    {
+        var vault = try Vault.init(std.testing.allocator, std.testing.io, &db);
+        defer vault.deinit();
+        try vault.enable("correct horse");
+        try std.testing.expect(!vault.disableRequested());
+        try vault.beginDisable();
+        try std.testing.expect(vault.disableRequested());
+        // A locked Sage cannot ask.
+        vault.lockMemory();
+        try std.testing.expectError(error.Locked, vault.beginDisable());
+    }
+    {
+        // After a crash, the request waits for the key.
+        var vault = try Vault.init(std.testing.allocator, std.testing.io, &db);
+        defer vault.deinit();
+        try std.testing.expect(vault.disable_pending);
+        try std.testing.expect(!vault.disableRequested());
+        try vault.unlockWithPassword("correct horse");
+        try std.testing.expect(vault.disableRequested());
+        // The key check is sealed with the same key for another row.
+        vault.disable_request = vault.key_check[0..key_check_encoded_len].*;
+        try std.testing.expect(!vault.disableRequested());
+        try vault.dropDisableRequest();
+    }
+    var vault = try Vault.init(std.testing.allocator, std.testing.io, &db);
+    defer vault.deinit();
+    try std.testing.expect(vault.enabled);
+    try std.testing.expect(!vault.disable_pending);
+    try std.testing.expect(vault.rewrite_pending);
 }
 
 test "out-of-range kdf settings fail with an error instead of trapping" {

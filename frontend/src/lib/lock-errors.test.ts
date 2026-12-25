@@ -4,6 +4,8 @@ import test from "node:test";
 import {
   lockErrorMessage,
   minPasswordLength,
+  noWayInMessage,
+  passwordUnlockMessage,
   recoveryUnlockMessage,
 } from "./lock-errors.ts";
 
@@ -79,5 +81,46 @@ test("recoveryUnlockMessage blames the key only when the key is wrong", () => {
   assert.equal(
     recoveryUnlockMessage(new Error("handler_failed: RecoveryKeyUnavailable")),
     "This journal has no recovery key."
+  );
+});
+
+const noWays = {
+  passwordSet: false,
+  recoveryKeySet: false,
+  touchIdEnabled: false,
+};
+const useRecoveryKey = "Could not read the journal key. Use your recovery key.";
+const restoreBackup =
+  "Could not read the journal key. Restore your journal from a backup.";
+
+test("passwordUnlockMessage blames the password only when it is wrong", () => {
+  const status = { ...noWays, passwordSet: true };
+  assert.equal(
+    passwordUnlockMessage(new Error("handler_failed: WrongPassword"), status),
+    "Wrong password."
+  );
+  // The password was right, and the stored key did not open.
+  for (const raw of ["CorruptKeyMaterial", "KeyUnwrapFailed"]) {
+    const error = new Error(`handler_failed: ${raw}`);
+    assert.equal(passwordUnlockMessage(error, status), restoreBackup);
+    assert.equal(
+      passwordUnlockMessage(error, { ...status, recoveryKeySet: true }),
+      useRecoveryKey
+    );
+    assert.equal(
+      passwordUnlockMessage(error, { ...status, touchIdEnabled: true }),
+      "Could not read the journal key. Use Touch ID, or restore your journal from a backup."
+    );
+  }
+});
+
+test("noWayInMessage speaks up only with no password and no Touch ID", () => {
+  assert.equal(noWayInMessage(null), null);
+  assert.equal(noWayInMessage({ ...noWays, passwordSet: true }), null);
+  assert.equal(noWayInMessage({ ...noWays, touchIdEnabled: true }), null);
+  assert.equal(noWayInMessage(noWays), restoreBackup);
+  assert.equal(
+    noWayInMessage({ ...noWays, recoveryKeySet: true }),
+    useRecoveryKey
   );
 });

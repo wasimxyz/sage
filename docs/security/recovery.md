@@ -22,11 +22,19 @@ If your password or Touch ID still works, unlock and choose **Make a new recover
 
 If you have no password, or forgot it, and Touch ID cannot read the Keychain copy, the journal cannot be opened.
 
-## The stored key material is damaged
+## The stored key material is missing or damaged
 
-If the `enc.kdf` or `enc.wrapped_key` rows are damaged, your correct password still passes the password check, but opening the data key fails. Sage stays locked.
+If the `enc.kdf` or `enc.wrapped_key` rows are missing or damaged, your correct password still passes the password check, but opening the data key fails. Sage stays locked, and the lock screen says what to try:
 
-The recovery key is stored in separate rows, so **Use recovery key** may still open the journal. If both slots are damaged, the only fix is editing the database file by hand. Sage has no reset flow for this case: [wasimxyz/sage#55](https://github.com/wasimxyz/sage/issues/55) proposed one and was closed as not planned.
+- With a recovery key: “Could not read the journal key. Use your recovery key.” It is stored in separate rows, so it may still open the journal.
+- With Touch ID on: “Could not read the journal key. Use Touch ID, or restore your journal from a backup.” The Keychain copy may still open the journal. Then change your password in Settings > Security, which stores the key again.
+- With neither: “Could not read the journal key. Restore your journal from a backup.”
+
+The last message also shows when an encrypted journal has no password, no Touch ID, and no recovery key left in its settings.
+
+To restore, quit Sage and put back the whole data folder, `~/Library/Application Support/com.wasimxyz.sage`, from a backup such as Time Machine. Keep a copy of the damaged folder until the old entries open.
+
+If you have no backup, the only fix is editing the database file by hand. Sage has no reset flow for this case: [wasimxyz/sage#55](https://github.com/wasimxyz/sage/issues/55) proposed one and was closed as not planned.
 
 ## Touch ID cannot read the key
 
@@ -59,6 +67,8 @@ Sage sets `enc.rewrite_pending` before it walks the rows. If it quits during tha
 ## Sage quits while turning encryption off
 
 Sage sets `enc.disable_pending` and `enc.rewrite_pending` before it decrypts rows. After the next unlock, Sage finishes decrypting and removes the setup rows.
+
+If Sage 0.6.9 or older was turning encryption off when it quit, a newer Sage keeps encryption on and encrypts the rows again. Turn encryption off once more in Settings > Security.
 
 A field that looks like ciphertext but fails its authentication tag keeps encryption on and keeps the key. Sage reports the failure without throwing the key away.
 

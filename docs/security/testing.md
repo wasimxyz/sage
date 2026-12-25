@@ -31,6 +31,7 @@ The Zig tests cover:
 - **Recovery**: unlocking with the recovery key, the rotate flag across relaunches, and replacing the key
 - **The Keychain copy**: a fake keychain drives each path in `src/keychain.zig`, including both keychains, the read order, a wrong login copy beside a good stronger one, and each failed step of a move. The app tests cover the key check, a stale check from an older Sage, a missing or wrong copy at Touch ID unlock, a password unlock that stores a missing copy, and a launch that deletes a copy Touch ID being off rules out.
 - **Crashes and retries**: an enable or disable cut off mid-rewrite, and a file rebuild that fails, then succeeds
+- **Whether encryption is on**: a missing or changed settings row, a journal with no key slot left, a request to turn encryption off that the data key does not open, and each kind of journal with encryption off, which still opens
 - **Locked refusals**: the commands that refuse while locked or while a rewrite is pending, the Chat token, and the packaged Chat server waiting for unlock
 - **Session locks and idle time**: clearing the journal key and world key, and the idle timeout values
 - **The bundled Ollama**: finding the binary, its environment, the leftover-server check, each build’s ports, the start errors, and unloading models on lock

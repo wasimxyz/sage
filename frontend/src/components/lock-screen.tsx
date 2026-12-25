@@ -10,14 +10,18 @@ import {
   useState,
 } from "react";
 
-import { startWindowDrag } from "@/bridge";
+import { type LockStatus, startWindowDrag } from "@/bridge";
 import { useLock } from "@/components/lock-provider";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
 import { useWindowFullscreen } from "@/hooks/use-window-fullscreen";
-import { recoveryUnlockMessage } from "@/lib/lock-errors";
+import {
+  noWayInMessage,
+  passwordUnlockMessage,
+  recoveryUnlockMessage,
+} from "@/lib/lock-errors";
 import { waitSecondsFromMs } from "@/lib/lock-wait";
 import { normalizeRecoveryKey } from "@/lib/recovery-key";
 
@@ -72,7 +76,7 @@ export function LockScreen() {
         if (outcome.tooManyAttempts) {
           setError(null);
         } else {
-          setError("Wrong password.");
+          setError(passwordUnlockMessage(outcome.error, status));
         }
       } catch {
         // LockProvider keeps the lock screen mounted if status cannot be read.
@@ -80,7 +84,7 @@ export function LockScreen() {
         setPasswordBusy(false);
       }
     },
-    [password, passwordBusy, waitSeconds, tryPassword]
+    [password, passwordBusy, status, waitSeconds, tryPassword]
   );
 
   const handleShowRecovery = useCallback(() => {
@@ -120,17 +124,18 @@ export function LockScreen() {
   // The recovery key is for a journal whose Keychain copy is lost or whose
   // password is forgotten, so it only shows when one was saved. The button
   // waits for a failed attempt: a wrong password, a Touch ID that did not
-  // open the journal, or a wrong-guess wait left over from before a reload.
+  // open the journal, or a wrong-guess wait left over from before a reload. It
+  // shows at once when there is no password and no Touch ID to try first.
   const canUseRecoveryKey = Boolean(status?.encrypted && status.recoveryKeySet);
-  const failedAttempt =
-    passwordFailed || touchIdError !== null || waitSeconds > 0;
+  const problem = unlockProblem(status, touchIdError);
+  const failedAttempt = passwordFailed || problem !== null || waitSeconds > 0;
   const showRecovery = recoveryMode && canUseRecoveryKey;
 
   const message = lockScreenMessage(
     statusError,
     waitSeconds,
     error,
-    showRecovery ? null : touchIdError
+    showRecovery ? null : problem
   );
 
   return (
@@ -374,11 +379,20 @@ function LockStatusError({
   );
 }
 
+// What is wrong before the password box is used: Touch ID did not unlock, or
+// the journal has neither a password nor Touch ID left.
+function unlockProblem(
+  status: LockStatus | null,
+  touchIdError: string | null
+): string | null {
+  return touchIdError ?? noWayInMessage(status);
+}
+
 function lockScreenMessage(
   statusError: string | null,
   waitSeconds: number,
   error: string | null,
-  touchIdError: string | null
+  problem: string | null
 ): string | null {
   if (statusError !== null) {
     return null;
@@ -386,7 +400,7 @@ function lockScreenMessage(
   if (waitSeconds > 0) {
     return waitMessage(waitSeconds);
   }
-  return error ?? touchIdError;
+  return error ?? problem;
 }
 
 // Let the browser paint the busy label before starting the native unlock.

@@ -122,7 +122,7 @@ check=$(sqlite3 "$stage/app.db" "PRAGMA quick_check;") ||
   fail "The copy of the dev journal failed its check. Nothing was changed."
 
 # A password slot and a recovery slot each hold a key setting and a wrapped
-# key, and encryption counts as on only while one slot is complete (see
+# key, and a slot opens the journal only while it is complete (see
 # src/vault.zig). Touch ID alone opens a journal through the dev app's
 # Keychain item, which this script does not copy. So a copy with no password
 # slot would open only with its recovery key.

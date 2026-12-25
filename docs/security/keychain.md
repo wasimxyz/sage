@@ -92,7 +92,7 @@ For a key read from the Keychain, Sage decides in this order:
 1. A key that opens the key check opens the journal.
 2. Otherwise Sage tries the key on one stored encrypted field, such as an entry’s text.
 3. A key that opens that field opens the journal, and Sage writes the key check for it.
-4. A key that fails that field is refused, once Sage has checked every stored field against the data key.
+4. A key that fails that field is refused, once Sage has checked every stored field against the data key, or when no key slot is left.
 5. Otherwise, a key is let through when there is no key check yet, and refused when it fails the check.
 
 Step 3 covers two cases. A journal encrypted before the check existed gets one, and a check that an older Sage left behind for an earlier key is replaced. An older Sage knows nothing of `enc.key_check`, so turning encryption off and on there keeps the old check.
@@ -114,7 +114,7 @@ Every store deletes both copies first, then writes one.
 
 If the read fails, Touch ID unlock answers “Could not read the journal key. Use your password.”
 
-With no password set, it answers “Could not read the journal key. Use your recovery key.” Turning Touch ID off and on again stores a fresh copy.
+With no password set, it answers “Could not read the journal key. Use your recovery key.” With no recovery key either, it answers “Could not read the journal key. Restore your journal from a backup.” Turning Touch ID off and on again stores a fresh copy.
 
 ## Older versions of Sage
 

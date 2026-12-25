@@ -1,3 +1,5 @@
+import type { LockStatus } from "@/bridge";
+
 import { isTooManyAttempts, rawHandlerError } from "./handler-errors.ts";
 
 // Mirrors `min_password_len` in `src/vault.zig`. The password wraps the
@@ -33,6 +35,47 @@ const namedMessages: ReadonlyArray<readonly [string, string]> = [
   ["RecoveryKeyUnavailable", "This journal has no recovery key."],
   ["Securing", "Sage is still securing your journal. Try again in a moment."],
 ];
+
+type UnlockWays = Pick<
+  LockStatus,
+  "passwordSet" | "recoveryKeySet" | "touchIdEnabled"
+>;
+
+// The journal key stored under the password is missing or damaged, so the
+// message names what can still open the journal.
+function unreadableKeyMessage(status: UnlockWays | null): string {
+  if (status?.recoveryKeySet) {
+    return "Could not read the journal key. Use your recovery key.";
+  }
+  return status?.touchIdEnabled
+    ? "Could not read the journal key. Use Touch ID, or restore your journal from a backup."
+    : "Could not read the journal key. Restore your journal from a backup.";
+}
+
+/**
+ * What the lock screen says when the password did not unlock. Sage checks the
+ * password before it reads the key, so an error about the key means that the
+ * password was right.
+ */
+export function passwordUnlockMessage(
+  error: unknown,
+  status: UnlockWays | null
+): string {
+  const raw = rawHandlerError(error);
+  return raw.includes("CorruptKeyMaterial") || raw.includes("KeyUnwrapFailed")
+    ? unreadableKeyMessage(status)
+    : "Wrong password.";
+}
+
+/**
+ * What the lock screen says when an encrypted journal has no password and no
+ * Touch ID left to unlock it with. Null while there is one of them to try.
+ */
+export function noWayInMessage(status: UnlockWays | null): string | null {
+  return status === null || status.passwordSet || status.touchIdEnabled
+    ? null
+    : unreadableKeyMessage(status);
+}
 
 /**
  * What the lock screen says when the recovery key did not unlock. A wrong key

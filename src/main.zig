@@ -956,6 +956,38 @@ fn syncPendingFlags(self: *App) void {
     self.scrub_pending = self.vault.scrub_pending;
 }
 
+/// Settle whether encryption is on before anything reads or writes a protected
+/// field. The settings rows alone cannot say that it is off, because a row can
+/// go missing or change while the journal stays encrypted. Sage would then show
+/// ciphertext as text and store new entries in plain text.
+///
+/// An encrypted journal starts locked, even when the lock's own rows are gone,
+/// since nothing can be read or saved before its key is in memory.
+fn keepEncryptionOn(self: *App) !void {
+    if (!self.vault.enabled and try storedTextIsEncrypted(self)) self.vault.keepEnabled();
+    if (self.vault.enabled) self.lock.unlocked = false;
+}
+
+/// Whether the text in the file shows that encryption was never turned off,
+/// for a journal whose settings rows say that it is. Turning it off decrypts
+/// every field before it deletes a key slot.
+///
+/// - With a recovery slot, one encrypted field is enough. The recovery key
+///   still opens the journal.
+/// - With no slot, every field has to be encrypted. A journal that holds any
+///   plain text opens as it always has, so nobody is kept out of text they can
+///   read. Nearly every journal that is not encrypted stops at that check.
+fn storedTextIsEncrypted(self: *App) !bool {
+    if (!self.vault.hasRecoverySlot() and try self.store.hasPlaintextProtectedFields()) return false;
+    const sample = try self.store.sampleEncryptedField() orelse return false;
+    const allocator = self.store.allocator;
+    defer {
+        if (sample.key.len > 0) allocator.free(sample.key);
+        if (sample.value.len > 0) allocator.free(sample.value);
+    }
+    return vault_mod.Vault.hasCiphertextEnvelope(allocator, sample.value);
+}
+
 fn markRewriteForPlaintext(self: *App) !void {
     if (!self.vault.enabled or self.disable_pending or self.rewrite_pending) return;
     if (!self.vault.ciphertext_checked) {
@@ -2432,8 +2464,15 @@ fn handleEncryptionScrub(context: *anyopaque, invocation: native_sdk.bridge.Invo
     _ = invocation;
     const self: *App = @ptrCast(@alignCast(context));
     if (self.disable_pending) {
-        try finishEncryptionDisable(self);
-        return encryptionOk(output);
+        try requireUnlocked(self);
+        if (self.vault.disableRequested()) {
+            try finishEncryptionDisable(self);
+            return encryptionOk(output);
+        }
+        // Nothing shows that an unlocked Sage asked for this, so encryption
+        // stays on.
+        try self.vault.dropDisableRequest();
+        syncPendingFlags(self);
     }
     if (self.rewrite_pending) {
         try requireUnlocked(self);
@@ -3979,7 +4018,7 @@ fn unlockAfterPrompt(self: *App, job: *LockJob) void {
 ///   it. The check was missing, or an older Sage, which knows nothing of the
 ///   check, left one behind for an earlier key.
 /// - A key that fails one is refused, once a full walk has checked every
-///   stored field against the data key.
+///   stored field against the data key, or when no key slot is left.
 ///
 /// With no stored field to go on, a key is let through when there is no key
 /// check yet, as before the check existed, and refused when it fails one.
@@ -3997,6 +4036,10 @@ fn keychainKeyOpensJournal(context: ?*anyopaque, key: *const [vault_mod.data_key
             self.vault.writeKeyCheck(key);
             return true;
         }
+        // With no slot left, every field is encrypted, or Sage would not be
+        // asking for a key.
+        const has_slot = self.vault.hasPasswordSlot() or self.vault.hasRecoverySlot();
+        if (!has_slot) return false;
         if (self.vault.ciphertext_checked and !self.vault.rewrite_pending and !self.vault.disable_pending) return false;
     }
     return check == .unknown;
@@ -4016,8 +4059,10 @@ fn respondKeychainKeyMissing(self: *App, job: *LockJob) void {
     // With no password set, the recovery key is the way back in.
     respondFail(job.responder, job.request_id, if (self.lock.password_set)
         "Could not read the journal key. Use your password."
+    else if (self.vault.hasRecoverySlot())
+        "Could not read the journal key. Use your recovery key."
     else
-        "Could not read the journal key. Use your recovery key.");
+        "Could not read the journal key. Restore your journal from a backup.");
 }
 
 fn clearTouchIdAfterPrompt(self: *App, job: *LockJob) void {
@@ -4255,6 +4300,7 @@ pub fn main(init: std.process.Init) !void {
     try loadModelSettings(&app);
     loadJournalId(&app);
     try app.store.setSecureDelete(true);
+    try keepEncryptionOn(&app);
     syncPendingFlags(&app);
     dropUnusedTouchIdCopy(&app);
     try markRewriteForPlaintext(&app);
@@ -4483,6 +4529,7 @@ const EmbedTestRig = struct {
         self.app.services = .{ .context = probe, .wake_fn = WakeProbe.wake };
         self.app.pull_abort = .{ .io = std.testing.io };
         self.app.chat_relay = .{ .io = std.testing.io };
+        try keepEncryptionOn(&self.app);
         syncPendingFlags(&self.app);
         dropUnusedTouchIdCopy(&self.app);
     }
@@ -4503,6 +4550,7 @@ const EmbedTestRig = struct {
         self.app.onboarding = try onboarding_mod.Onboarding.init(std.testing.allocator, std.testing.io, &self.app.store.db);
         try loadModelSettings(&self.app);
         loadJournalId(&self.app);
+        try keepEncryptionOn(&self.app);
         syncPendingFlags(&self.app);
         dropUnusedTouchIdCopy(&self.app);
     }
@@ -6191,6 +6239,181 @@ test "an older vault re-encrypts plaintext that begins with the ciphertext prefi
     try std.testing.expectEqualStrings(legacy_body, opened);
 }
 
+/// Turn the lock and encryption on with the password the tests use.
+fn encryptWithPassword(rig: *EmbedTestRig) !void {
+    var output: [8192]u8 = undefined;
+    _ = try rig.app.lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
+    _ = try handleEncryptionEnable(@ptrCast(&rig.app), testInvocation("t-enc", "encryption.enable", "{\"password\":\"correct horse\"}"), &output);
+}
+
+fn runSql(rig: *EmbedTestRig, sql: []const u8) !void {
+    if (rig.app.store.db.exec(&.{.{ .sql = sql }}) != .ok) return error.SqliteWriteFailed;
+}
+
+const unlock_with_password = testInvocation("t-unlock", "lock.unlock", "{\"password\":\"correct horse\"}");
+const list_entries = testInvocation("t-list", "journal.list", "{}");
+const save_entry = testInvocation("t-save", "journal.save", "{\"id\":null,\"date\":\"2026-12-25\",\"title\":\"Second walk\",\"format\":\"markdown\",\"wordCount\":2,\"chunk\":\"New words\",\"offset\":0,\"done\":true}");
+
+test "a changed or missing on flag does not turn encryption off" {
+    for ([_][]const u8{
+        "UPDATE app_setting SET value = 'false' WHERE key = 'enc.enabled';",
+        "DELETE FROM app_setting WHERE key = 'enc.enabled';",
+    }) |edit| {
+        var rig: EmbedTestRig = undefined;
+        try rig.init();
+        defer rig.deinit();
+        defer rig.app.eve.clearWorldKey();
+        try encryptWithPassword(&rig);
+
+        try runSql(&rig, edit);
+        try rig.relaunch();
+        try std.testing.expect(rig.app.vault.enabled);
+        try std.testing.expect(!rig.app.lock.unlocked);
+
+        // The password opens it as before, and new text is encrypted.
+        var output: [8192]u8 = undefined;
+        _ = try handleLockUnlock(@ptrCast(&rig.app), unlock_with_password, &output);
+        try std.testing.expect(std.mem.indexOf(u8, try handleList(@ptrCast(&rig.app), list_entries, &output), "Morning walk") != null);
+        _ = try handleSave(@ptrCast(&rig.app), save_entry, &output);
+        try std.testing.expect(!try rig.app.store.hasPlaintextProtectedFields());
+        try std.testing.expectEqual(@as(i64, 1), try rig.app.store.countDataRows("SELECT count(*) AS n FROM app_setting WHERE key = 'enc.enabled' AND value = 'true';"));
+    }
+}
+
+test "plain text saved while the on flag was wrong is encrypted after the next unlock" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    defer rig.app.eve.clearWorldKey();
+    try encryptWithPassword(&rig);
+    try runSql(&rig, "UPDATE app_setting SET value = 'false' WHERE key = 'enc.enabled';");
+    try runSql(&rig, "UPDATE journal_entry SET title = 'Plain title' WHERE id = 1;");
+
+    try rig.relaunch();
+    try markRewriteForPlaintext(&rig.app);
+    var output: [8192]u8 = undefined;
+    _ = try handleLockUnlock(@ptrCast(&rig.app), unlock_with_password, &output);
+    _ = try handleEncryptionScrub(@ptrCast(&rig.app), testInvocation("t-scrub", "encryption.scrub", "{}"), &output);
+    try std.testing.expect(!try rig.app.store.hasPlaintextProtectedFields());
+    try std.testing.expect(std.mem.indexOf(u8, try handleList(@ptrCast(&rig.app), list_entries, &output), "Plain title") != null);
+}
+
+test "an encrypted journal with no key slot left stays locked" {
+    for ([_][]const u8{
+        "DELETE FROM app_setting WHERE key = 'enc.wrapped_key';",
+        "UPDATE app_setting SET value = '' WHERE key = 'enc.kdf';",
+        "DELETE FROM app_setting WHERE key LIKE 'enc.%';",
+    }) |edit| {
+        var rig: EmbedTestRig = undefined;
+        try rig.init();
+        defer rig.deinit();
+        try encryptWithPassword(&rig);
+        try runSql(&rig, edit);
+        try rig.relaunch();
+        try std.testing.expect(rig.app.vault.enabled);
+
+        // The password is right, and there is no key for it to open.
+        var output: [8192]u8 = undefined;
+        try std.testing.expectError(error.CorruptKeyMaterial, handleLockUnlock(@ptrCast(&rig.app), unlock_with_password, &output));
+        try std.testing.expect(!rig.app.lock.unlocked);
+        try std.testing.expectError(error.Locked, handleSave(@ptrCast(&rig.app), save_entry, &output));
+        try std.testing.expect(!try rig.app.store.hasPlaintextProtectedFields());
+    }
+}
+
+test "an encrypted journal stays locked when the lock's own rows are gone" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    try encryptWithPassword(&rig);
+    try runSql(&rig, "DELETE FROM app_setting;");
+    try rig.relaunch();
+    try std.testing.expect(rig.app.vault.enabled);
+    try std.testing.expect(!rig.app.lock.enabled());
+    try std.testing.expect(!rig.app.lock.unlocked);
+    var output: [8192]u8 = undefined;
+    try std.testing.expectError(error.Locked, handleSave(@ptrCast(&rig.app), save_entry, &output));
+}
+
+test "a journal with encryption off opens as it is" {
+    const Case = struct { edits: []const []const u8 = &.{}, encrypt_first: bool = false };
+    // A field with the shape of ciphertext, as if someone pasted one.
+    const paste = "UPDATE journal_entry SET body = 'sage:v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' WHERE id = 1;";
+    for ([_]Case{
+        .{},
+        .{ .encrypt_first = true },
+        .{ .edits = &.{paste} },
+        .{ .edits = &.{paste}, .encrypt_first = true },
+        // An empty journal.
+        .{ .edits = &.{"DELETE FROM journal_entry;"} },
+        // The only text starts with the prefix and is not ciphertext.
+        .{ .edits = &.{ "DELETE FROM journal_entry WHERE id > 1;", "UPDATE journal_entry SET title = '', body = 'sage:v1:my own words';" } },
+        // A Sage from before recovery keys turned encryption off and left
+        // the recovery slot and the key check behind.
+        .{ .edits = &.{"INSERT INTO app_setting (key, value) VALUES ('enc.recovery_kdf', '{}'), ('enc.recovery_wrapped_key', 'abc'), ('enc.key_check', 'abc');"}, .encrypt_first = true },
+        // The flag with no key slot, over text anyone can read.
+        .{ .edits = &.{"INSERT INTO app_setting (key, value) VALUES ('enc.enabled', 'true');"} },
+    }) |case| {
+        var rig: EmbedTestRig = undefined;
+        try rig.init();
+        defer rig.deinit();
+        defer rig.app.eve.clearWorldKey();
+        if (case.encrypt_first) {
+            try encryptWithPassword(&rig);
+            try disableEncryptionNow(&rig.app);
+        }
+        for (case.edits) |edit| try runSql(&rig, edit);
+        try rig.relaunch();
+        try std.testing.expect(!rig.app.vault.enabled);
+        try std.testing.expectEqual(!case.encrypt_first, rig.app.lock.unlocked);
+        var output: [8192]u8 = undefined;
+        if (case.encrypt_first) _ = try handleLockUnlock(@ptrCast(&rig.app), unlock_with_password, &output);
+        _ = try handleSave(@ptrCast(&rig.app), save_entry, &output);
+        try std.testing.expect(std.mem.indexOf(u8, try handleList(@ptrCast(&rig.app), list_entries, &output), "Second walk") != null);
+    }
+}
+
+test "only a request sealed with the data key turns encryption off after a relaunch" {
+    // What an older Sage wrote, and a value of the right length.
+    for ([_][]const u8{ "true", "A" ** 56 }) |value| {
+        var rig: EmbedTestRig = undefined;
+        try rig.init();
+        defer rig.deinit();
+        defer rig.app.eve.clearWorldKey();
+        try encryptWithPassword(&rig);
+        try setSettingRow(&rig, "enc.disable_pending", value);
+
+        try rig.relaunch();
+        var output: [8192]u8 = undefined;
+        _ = try handleLockUnlock(@ptrCast(&rig.app), unlock_with_password, &output);
+        _ = try handleEncryptionScrub(@ptrCast(&rig.app), testInvocation("t-scrub", "encryption.scrub", "{}"), &output);
+        try std.testing.expect(rig.app.vault.enabled);
+        try std.testing.expect(!isSecuring(&rig.app));
+        try std.testing.expectEqual(@as(i64, 0), try rig.app.store.countDataRows("SELECT count(*) AS n FROM app_setting WHERE key = 'enc.disable_pending';"));
+        try std.testing.expect(!try rig.app.store.hasPlaintextProtectedFields());
+        try std.testing.expect(std.mem.indexOf(u8, try handleList(@ptrCast(&rig.app), list_entries, &output), "Morning walk") != null);
+    }
+}
+
+test "a disable that an older Sage left half done ends with encryption on" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    defer rig.app.eve.clearWorldKey();
+    try encryptWithPassword(&rig);
+    try rig.app.store.setRowsEncrypted(false);
+    try setSettingRow(&rig, "enc.disable_pending", "true");
+    try setSettingRow(&rig, "enc.rewrite_pending", "true");
+
+    try rig.relaunch();
+    var output: [8192]u8 = undefined;
+    _ = try handleLockUnlock(@ptrCast(&rig.app), unlock_with_password, &output);
+    _ = try handleEncryptionScrub(@ptrCast(&rig.app), testInvocation("t-scrub", "encryption.scrub", "{}"), &output);
+    try std.testing.expect(rig.app.vault.enabled);
+    try std.testing.expect(!try rig.app.store.hasPlaintextProtectedFields());
+    try std.testing.expect(std.mem.indexOf(u8, try handleList(@ptrCast(&rig.app), list_entries, &output), "Morning walk") != null);
+}
+
 test "a successful scrub does not vacuum again on the next launch" {
     var rig: EmbedTestRig = undefined;
     try rig.init();
@@ -7662,6 +7885,34 @@ test "with no key check yet, a Touch ID copy that opens no entry is refused" {
     try std.testing.expect(!rig.app.lock.unlocked);
     try std.testing.expect(rig.app.vault.dataKey() == null);
     try std.testing.expectEqual(keychain.Presence.missing, keychain.hasKey(rig.app.app_id));
+}
+
+test "a Touch ID copy opens a journal whose key slots are gone, and a wrong one does not" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    defer rig.app.eve.clearWorldKey();
+    defer _ = keychain.deleteKey(rig.app.app_id);
+    const data_key = try encryptWithPasswordAndTouchId(&rig);
+    try runSql(&rig, "DELETE FROM app_setting WHERE key LIKE 'enc.%';");
+
+    // The launch keeps the copy, which is the last one of the key.
+    try rig.relaunch();
+    try std.testing.expectEqual(keychain.Presence.present, keychain.hasKey(rig.app.app_id));
+    var wrong = data_key;
+    wrong[0] +%= 1;
+    try std.testing.expect(!keychainKeyOpensJournal(@ptrCast(&rig.app), &wrong));
+    try unlockWithTouchId(&rig);
+    try expectOkResponse(rig.capture.body());
+    var output: [8192]u8 = undefined;
+    try std.testing.expect(std.mem.indexOf(u8, try handleList(@ptrCast(&rig.app), list_entries, &output), "Morning walk") != null);
+
+    // A new password stores the key again, so the password opens it too.
+    const change = testInvocation("t-pw", "lock.setPassword", "{\"current\":\"correct horse\",\"next\":\"battery staple\"}");
+    try expectOkResponse(try rig.callNow(handleLockSetPassword, change));
+    try rig.relaunch();
+    _ = try handleLockUnlock(@ptrCast(&rig.app), testInvocation("t-unlock", "lock.unlock", "{\"password\":\"battery staple\"}"), &output);
+    try std.testing.expectEqualSlices(u8, &data_key, &rig.app.vault.dataKey().?);
 }
 
 test "a launch deletes a Touch ID copy that the settings say should not exist" {
