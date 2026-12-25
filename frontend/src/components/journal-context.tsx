@@ -14,6 +14,8 @@ export type EditorSelection = { kind: "id"; id: number } | { kind: "draft" };
 export interface EditorAdapter {
   getBody: () => string;
   getText: () => string;
+  /** No words in the body. Empty paragraphs and lists still count as blank. */
+  isBlank: () => boolean;
   isReady: () => boolean;
   loadDoc: (entry: JournalEntry) => void;
   resetDraft: () => void;
@@ -52,10 +54,16 @@ export interface JournalActions {
   refreshAfterDataWipe: () => Promise<void>;
   runStaleEmbeddingPass: () => Promise<boolean>;
   /**
-   * `select`, `showChat`, `showChatTab`, `showMemories`, and `startDraft` save
-   * the open entry first, and answer whether they went. When that save
-   * failed they change nothing and answer false: Sage stays on the entry, so
-   * its text is not dropped.
+   * `select`, `showChat`, `showChatTab`, `showMemories`, and `startDraft`
+   * answer whether they went. Before another entry or screen takes the open
+   * entry's place, they save it. When that save is refused they answer false
+   * and Sage stays on the entry, so its text is not dropped. The one entry
+   * they leave unsaved is a new one with nothing in it.
+   *
+   * They also answer false when a newer one of them started during the save,
+   * and `showMemories` does when memory is off. `select` answers true for the
+   * entry that is already open, and for a row waiting out its Undo, which only
+   * brings Journal to the front.
    */
   select: (id: number) => Promise<boolean>;
   showChat: () => Promise<boolean>;

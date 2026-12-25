@@ -50,9 +50,13 @@ The editor is TipTap with Markdown support. Sage saves one second after you stop
 
 An entry’s body can hold up to 1 MiB. Past that, Sage refuses the save and says “This entry is too long to save. Shorten it, and Sage will save it.” A save that fails for another reason says “Could not save this entry.”
 
-Sage tries a failed save again the next time you type. Until the entry saves, Sage keeps it open, because putting another entry in the editor would drop the unsaved text.
+Sage tries a failed save again when you type, press ⌘S, or try to leave the entry. Until a save works, the text is only in the editor.
 
-Opening another entry, starting a new one, and going to Chat or Memories all stop and say “This entry did not save, so Sage kept it open.” Settings still opens, because the entry stays under it.
+Opening another entry, starting a new one, and going to Chat or Memories all save the open entry first. If that save fails, Sage stays and says “This entry did not save, so Sage kept it open.” Only a new entry with nothing in its title or body lets you go.
+
+Settings still opens, because the entry stays under it. The rules live in `frontend/src/lib/leave-entry.ts`.
+
+Locking Sage, reloading the page, and quitting do not stop. They drop the text that did not save, so copy it somewhere else first.
 
 There is no Underline button, and ⌘U and ⇧⌘U do nothing. Text underlined in an older entry stays underlined, and Sage saves it as `++text++`.
 
@@ -76,7 +80,7 @@ Sage does not save what you type there, because it would land in the wrong entry
 
 ⌘N starts a new entry in the Journal tab and a new chat in the Chat tab, which holds Chat and Memories. It does nothing while Memories holds text you have not saved, or while a dialog, popover, or menu is open, Settings included. The rules live in `frontend/src/lib/new-shortcut.ts`.
 
-A body over 1 MiB is refused. Long bodies travel to the core in 32 KiB chunks, as [Architecture](architecture.md#the-bridge) explains.
+Long bodies travel to the core in 32 KiB chunks, as [Architecture](architecture.md#the-bridge) explains.
 
 After you stop typing for 30 seconds, Sage embeds the entry through `embeddings.generate`. When Sage loads your entries, it also embeds any entry saved since its last embedding, and any summary whose vector is from an older recipe. If Ollama is down, Sage tries that pass again every 15 seconds.
 

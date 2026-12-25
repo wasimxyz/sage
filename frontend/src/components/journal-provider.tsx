@@ -45,6 +45,7 @@ import { createChatIndexQueue } from "@/lib/chat/chat-index-queue";
 import { onChatConverted } from "@/lib/chat/convert-stored-chats";
 import { deleteFailure } from "@/lib/delete-errors";
 import { handlerErrorMessage } from "@/lib/handler-errors";
+import { leaveOnceSaved } from "@/lib/leave-entry";
 import type { ParsedImport } from "@/lib/parse-markdown";
 import {
   type CommitResult,
@@ -85,6 +86,11 @@ async function commitEntryDelete(id: number): Promise<CommitResult> {
     toast.error(handlerErrorMessage(error) || "Could not delete this entry.");
     return "failed";
   }
+}
+
+function clearSaveToasts(): void {
+  toast.dismiss(entryNotSavedToast);
+  toast.dismiss(entryKeptOpenToast);
 }
 
 function isDataWipePaused(ref: { current: boolean }): boolean {
@@ -160,6 +166,13 @@ export function JournalProvider({ children }: { children: ReactNode }) {
   // before anything has loaded. A save goes out only when this matches idRef.
   const editorEntryIdRef = useRef<number | null | undefined>(undefined);
   const dirtyRef = useRef<boolean>(false);
+  // The last save was refused. Dirty alone does not say so: a key typed while
+  // a save is on its way makes the entry dirty again, though that save worked.
+  // Only a save that worked clears this. Two ways out can wait at once, and
+  // clearing it as a save starts would hide a refusal from the other one.
+  const saveRefusedRef = useRef<boolean>(false);
+  // Counts the ways out of the open entry, so an older one can tell.
+  const leaveCountRef = useRef(0);
   const timerRef = useRef<number | null>(null);
   const embedTimerRef = useRef<number | null>(null);
   const pendingEmbedIdsRef = useRef(new Set<number>());
@@ -297,11 +310,12 @@ export function JournalProvider({ children }: { children: ReactNode }) {
       if (!dirtyRef.current) {
         scheduleEmbedRef.current();
       }
+      saveRefusedRef.current = false;
       // The entry saved, so what these said is no longer true.
-      toast.dismiss(entryNotSavedToast);
-      toast.dismiss(entryKeptOpenToast);
+      clearSaveToasts();
     } catch (error) {
       dirtyRef.current = true;
+      saveRefusedRef.current = true;
       // One id, so a save that fails again replaces the toast.
       toast.error(saveFailureMessage(error), { id: entryNotSavedToast });
     }
@@ -747,37 +761,49 @@ export function JournalProvider({ children }: { children: ReactNode }) {
     setUpdatedAt("");
   }, [clearEmbedTimer, loadEntries]);
 
-  // Saves the open entry before another screen or entry takes its place.
-  // False when the save failed and the text is still in the editor: the
-  // caller then stays, because going on would drop that text.
-  const saveBeforeLeaving = useCallback(async (): Promise<boolean> => {
-    leaveEntry();
-    if (await flush()) {
-      return true;
-    }
-    // With no editor on screen, or during a data wipe, there is no text to
-    // keep, and stopping here would leave no way to another screen.
-    if (isDataWipePaused(dataWipePausedRef) || !adapterRef.current?.isReady()) {
-      return true;
-    }
-    toast.error(entryKeptOpen, { id: entryKeptOpenToast });
-    return false;
-  }, [flush, leaveEntry]);
+  // Every way out of the open entry comes through here, but for deleting it.
+  // `go` shows the other screen or entry, and runs only once the open entry has
+  // no text left to lose. False when `go` did not run.
+  const leaveFor = useCallback(
+    async (go: () => Promise<void> | void): Promise<boolean> => {
+      leaveCountRef.current += 1;
+      const count = leaveCountRef.current;
+      leaveEntry();
+      const result = await leaveOnceSaved(
+        {
+          canSave: () =>
+            !isDataWipePaused(dataWipePausedRef) &&
+            adapterRef.current?.isReady() === true,
+          isBlankNew: () =>
+            idRef.current === null &&
+            titleRef.current.trim().length === 0 &&
+            adapterRef.current?.isBlank() === true,
+          isNewest: () => count === leaveCountRef.current,
+          save: flush,
+          wasRefused: () => saveRefusedRef.current,
+        },
+        go
+      );
+      if (result === "kept") {
+        toast.error(entryKeptOpen, { id: entryKeptOpenToast });
+      } else if (result === "went") {
+        clearSaveToasts();
+      }
+      return result === "went";
+    },
+    [flush, leaveEntry]
+  );
 
   const showChat = useCallback(async () => {
     // Every way into Chat comes through here, so the load starts with the
     // save. Chat then opens at once instead of behind a spinner.
-    const [saved] = await Promise.all([
-      saveBeforeLeaving(),
-      preloadChatLayout(),
-    ]);
-    if (!saved) {
-      return false;
-    }
-    setSection("chat");
-    setSettingsOpen(false);
-    return true;
-  }, [saveBeforeLeaving, setSettingsOpen]);
+    const layoutReady = preloadChatLayout();
+    return await leaveFor(async () => {
+      await layoutReady;
+      setSection("chat");
+      setSettingsOpen(false);
+    });
+  }, [leaveFor, setSettingsOpen]);
 
   // Reads the list through refs, so a save that changes the list does not
   // change this function or the actions that hold it.
@@ -790,13 +816,14 @@ export function JournalProvider({ children }: { children: ReactNode }) {
   }, [loadEntries, setSettingsOpen]);
 
   const showMemories = useCallback(async () => {
-    if (!(memoryEnabled && (await saveBeforeLeaving()))) {
+    if (!memoryEnabled) {
       return false;
     }
-    setSection("memories");
-    setSettingsOpen(false);
-    return true;
-  }, [memoryEnabled, saveBeforeLeaving, setSettingsOpen]);
+    return await leaveFor(() => {
+      setSection("memories");
+      setSettingsOpen(false);
+    });
+  }, [leaveFor, memoryEnabled, setSettingsOpen]);
 
   // The Chat tab goes back to the screen last open in it.
   const showChatTab = useCallback(async () => {
@@ -830,28 +857,26 @@ export function JournalProvider({ children }: { children: ReactNode }) {
         setSettingsOpen(false);
         return true;
       }
-      if (!(await saveBeforeLeaving())) {
-        return false;
-      }
-      setSection("journal");
-      setSettingsOpen(false);
-      setSelection({ id, kind: "id" });
-      setEntryLoading(true);
-      return true;
+      return await leaveFor(() => {
+        setSection("journal");
+        setSettingsOpen(false);
+        setSelection({ id, kind: "id" });
+        setEntryLoading(true);
+      });
     },
-    [saveBeforeLeaving, setSettingsOpen]
+    [leaveFor, setSettingsOpen]
   );
 
-  const startDraft = useCallback(async () => {
-    if (!(await saveBeforeLeaving())) {
-      return false;
-    }
-    setSection("journal");
-    setSettingsOpen(false);
-    setSelection({ kind: "draft" });
-    setEntryLoading(false);
-    return true;
-  }, [saveBeforeLeaving, setSettingsOpen]);
+  const startDraft = useCallback(
+    async () =>
+      await leaveFor(() => {
+        setSection("journal");
+        setSettingsOpen(false);
+        setSelection({ kind: "draft" });
+        setEntryLoading(false);
+      }),
+    [leaveFor, setSettingsOpen]
+  );
 
   // The open entry is gone from the editor, and nothing of it saves again.
   // Journal shows a new entry in its place.

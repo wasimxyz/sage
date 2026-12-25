@@ -81,14 +81,31 @@ export function useRouteSync(): boolean {
         if (gen !== applyGenRef.current) {
           return;
         }
-        await applyHashRoute(
+        const isStale = () => gen !== applyGenRef.current;
+        const went = await applyHashRoute(
           journalRef.current,
           chatRef.current,
           memoriesRef.current,
           settingsRef.current,
-          () => gen !== applyGenRef.current,
+          isStale,
           memoryEnabled
         );
+        // The open entry did not save, so Sage stayed on it. The address goes
+        // back to it too, or a reload or an unlock would open the screen it
+        // never showed. The entry is read again here, because a new one can
+        // get its id from one save before the next save is refused. When a
+        // click took over during the save, this holds until that one goes.
+        if (!(went || isStale())) {
+          replaceRoute(
+            routeFromProviders(
+              journalRef.current,
+              chatRef.current,
+              memoriesRef.current,
+              settingsRef.current,
+              false
+            )
+          );
+        }
       } finally {
         if (gen === applyGenRef.current) {
           flagsRef.current.applying = false;
@@ -221,6 +238,9 @@ function routeFromProviders(
   });
 }
 
+// Answers false when it did not go, as when the open entry did not save and
+// Sage stayed on it. The Journal, Memories, and Chat functions below answer the
+// same way.
 async function applyHashRoute(
   journal: JournalApi,
   chat: ChatApi,
@@ -228,7 +248,7 @@ async function applyHashRoute(
   settings: SettingsApi,
   isStale: () => boolean,
   memoryEnabled: boolean
-): Promise<void> {
+): Promise<boolean> {
   const requestedRoute = readRoute();
   const route = routeForMemoryFeature(requestedRoute, memoryEnabled);
   // An empty hash, the old `#/home`, a disabled Memories route, or another
@@ -245,11 +265,11 @@ async function applyHashRoute(
     settings.state.open
   );
   if (routesEqual(route, current)) {
-    return;
+    return true;
   }
   if (route.section === "settings") {
     await applySettingsHash(route, journal, settings, isStale);
-    return;
+    return true;
   }
   // Every other route is a screen, so the Settings dialog over it closes, as
   // when Back leaves Settings.
@@ -258,25 +278,17 @@ async function applyHashRoute(
   }
   const screen = routeFromProviders(journal, chat, memories, settings, false);
   if (routesEqual(route, screen)) {
-    return;
+    return true;
   }
-  let went: boolean;
   if (route.section === "journal") {
-    went = await applyJournalHash(route, journal);
-  } else if (route.section === "memories") {
-    went = await applyMemoriesHash(route, journal, memories, isStale);
-  } else {
-    went = await applyChatHash(route, screen, journal, chat, isStale);
+    return await applyJournalHash(route, journal);
   }
-  // The open entry did not save, so Sage stayed on it. The address goes back
-  // to it too, or a reload or an unlock would open the screen it never showed.
-  if (!(went || isStale())) {
-    replaceRoute(screen);
+  if (route.section === "memories") {
+    return await applyMemoriesHash(route, journal, memories, isStale);
   }
+  return await applyChatHash(route, screen, journal, chat, isStale);
 }
 
-// Each of these answers false when the open entry did not save and Sage
-// stayed on it.
 async function applyJournalHash(
   route: Extract<Route, { section: "journal" }>,
   journal: JournalApi
