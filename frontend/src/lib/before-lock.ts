@@ -1,13 +1,14 @@
 /**
- * Saves that must finish before Sage locks. A locked Sage refuses every save,
- * so the core sends `lock:pending` first, the page runs these, and it answers
- * with `lock.saved`. The core waits about a second and then locks anyway.
+ * Saves that must finish before Sage locks or quits. A locked Sage refuses
+ * every save, so the core sends `lock:pending` first, the page runs these, and
+ * it answers with `lock.saved`. The core waits about a second and then locks
+ * anyway. A quit goes the same way, with `quit:pending` and `quit.saved`.
  */
 type Save = () => Promise<unknown>;
 
 const saves = new Set<Save>();
 
-/** Adds a save to run before each lock. Returns a function that removes it. */
+/** Adds a save to run before each lock or quit. Returns a function that removes it. */
 export function registerBeforeLock(save: Save): () => void {
   saves.add(save);
   return () => {
