@@ -229,6 +229,10 @@ A saved chat opens at once, and its session resumes when Sage’s server is ther
 
 A message never waits. If the server is gone when you send, the text goes back in the message box and Chat shows why above it.
 
+A message is part of its chat once the chat has saved the session id the server made for it. Until then the chat keeps its place in the pane: **New chat**, ⌘N, and opening another chat wait for that save, for 2 seconds at most. Without the wait, the message could go to a session that no chat points to, and the text would be gone.
+
+That wait is a few hundredths of a second, and it grows with the number of saved chats. A second Return in that time sends nothing, and a pane that has closed, as on a lock, sends nothing either. `frontend/src/lib/chat/pane-hold.ts` holds the wait.
+
 A `port_busy` status keeps Chat down with “Port 2001 is already in use, so Chat cannot start.” Sage Local names port 2002.
 
 When the agent is down, a warning above the prompt says why and the composer stays off:

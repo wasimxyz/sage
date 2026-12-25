@@ -11,7 +11,36 @@ export const legacyEventFormat = 26;
 
 const converting = new Map<number, Promise<void>>();
 const convertedListeners = new Set<(id: number) => void>();
+const passListeners = new Set<() => void>();
 let launchPass: Promise<void> = Promise.resolve();
+let passRunning = false;
+let passConverting = false;
+
+function setPassConverting(next: boolean): void {
+  if (passConverting === next) {
+    return;
+  }
+  passConverting = next;
+  for (const listener of passListeners) {
+    listener();
+  }
+}
+
+/**
+ * True while a pass has chats left to convert. The message box is off for
+ * that time, because a message could not be sent until the pass is done.
+ */
+export function storedChatsPassConverting(): boolean {
+  return passConverting;
+}
+
+/** Hears each change of `storedChatsPassConverting`. */
+export function onStoredChatsPassChange(listener: () => void): () => void {
+  passListeners.add(listener);
+  return () => {
+    passListeners.delete(listener);
+  };
+}
 
 /**
  * Hears of each chat as soon as it is converted. Conversion deletes the
@@ -64,25 +93,51 @@ export function convertStoredChat(id: number): Promise<void> {
  */
 export async function convertStoredChats(): Promise<void> {
   const ids = await chatUnconvertedIds();
-  for (const id of ids) {
-    try {
-      // biome-ignore lint/performance/noAwaitInLoops: one conversion at a time keeps the core's single chunked save free for replies
-      await convertStoredChat(id);
-    } catch {
-      // Left for the next pass.
+  if (ids.length === 0) {
+    return;
+  }
+  setPassConverting(true);
+  try {
+    for (const id of ids) {
+      try {
+        // biome-ignore lint/performance/noAwaitInLoops: one conversion at a time keeps the core's single chunked save free for replies
+        await convertStoredChat(id);
+      } catch {
+        // Left for the next pass.
+      }
     }
+  } finally {
+    setPassConverting(false);
   }
 }
 
 /**
  * Starts the pass at launch once `after` settles, and keeps it so a message
- * sent meanwhile can wait for it. A conversion renumbers a chat's events,
- * and `search_chats` and `get_chat` name messages by those numbers, so no
- * turn should run while one is under way.
+ * sent before the pass has read its list can wait for it. A conversion
+ * renumbers a chat's events, and `search_chats` and `get_chat` name messages
+ * by those numbers, so no turn should run while one is under way.
  */
 export function startStoredChatsPass(after: Promise<void>): Promise<void> {
-  launchPass = after.then(() => convertStoredChats()).catch(() => undefined);
-  return launchPass;
+  passRunning = true;
+  const pass = after
+    .then(() => convertStoredChats())
+    .catch(() => undefined)
+    .finally(() => {
+      if (launchPass === pass) {
+        passRunning = false;
+      }
+    });
+  launchPass = pass;
+  return pass;
+}
+
+/**
+ * True from the start of the pass at launch until it is done, including the
+ * moment before it knows whether any chat needs converting. Chat takes no
+ * message in that time: the text stays in the box.
+ */
+export function storedChatsPassRunning(): boolean {
+  return passRunning;
 }
 
 /** Settles once the pass at launch is done, whether or not each chat was. */

@@ -5,8 +5,11 @@ import {
   convertStoredChat,
   convertStoredChats,
   onChatConverted,
+  onStoredChatsPassChange,
   startStoredChatsPass,
+  storedChatsPassConverting,
   storedChatsPassDone,
+  storedChatsPassRunning,
 } from "./convert-stored-chats.ts";
 import { installFakeChatCore } from "./fake-chat-core.ts";
 import { isConvertedLog } from "./legacy-events.ts";
@@ -104,4 +107,53 @@ test("a message sent before the pass at launch ends waits for it", async () => {
   await send;
   assert.equal(core.chats.get(10)?.eventFormat, 27);
   await pass;
+});
+
+test("the pass says it is converting only while it has old chats left", async () => {
+  addLegacyChat(11);
+  const heard: boolean[] = [];
+  const stop = onStoredChatsPassChange(() =>
+    heard.push(storedChatsPassConverting())
+  );
+  try {
+    assert.equal(storedChatsPassConverting(), false);
+    await convertStoredChats();
+    assert.deepEqual(heard, [true, false]);
+    assert.equal(core.chats.get(11)?.eventFormat, 27);
+    // Nothing is left, so a second pass never says it converts.
+    await convertStoredChats();
+    assert.deepEqual(heard, [true, false]);
+  } finally {
+    stop();
+  }
+});
+
+test("a pass that fails on a chat still stops saying it converts", async () => {
+  addLegacyChat(12);
+  core.failNextSave(12, "SqliteWriteFailed");
+  await convertStoredChats();
+  assert.equal(core.chats.get(12)?.eventFormat, 26);
+  assert.equal(storedChatsPassConverting(), false);
+  await convertStoredChats();
+});
+
+test("the pass at launch is running from its start until it is done", async () => {
+  const gate: { open?: () => void } = {};
+  const listLoaded = new Promise<void>((resolve) => {
+    gate.open = resolve;
+  });
+  const pass = startStoredChatsPass(listLoaded);
+  // Before the pass has read its list, no message may be taken.
+  assert.equal(storedChatsPassRunning(), true);
+  assert.equal(storedChatsPassConverting(), false);
+  gate.open?.();
+  await pass;
+  assert.equal(storedChatsPassRunning(), false);
+});
+
+test("a pass at launch whose first step fails still ends", async () => {
+  const pass = startStoredChatsPass(Promise.reject(new Error("no list")));
+  assert.equal(storedChatsPassRunning(), true);
+  await pass;
+  assert.equal(storedChatsPassRunning(), false);
 });
