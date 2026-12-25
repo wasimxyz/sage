@@ -100,13 +100,13 @@ Building the speech library needs the macOS 26 SDK. The release workflow, `.gith
 
 ## App icon
 
-Sage’s icon is a white leaf on a blue sky, with a night sky for dark mode. Its files are in `assets/`:
+Sage’s icon is a white leaf on a blue background, or on navy for dark mode. Its files are in `assets/`:
 
 - `AppIcon.icns`: the light icon at every size. `app.json` lists it, so `native package` ships it as it is. macOS 15 and older show it, and `make dev` shows it in the Dock.
-- `AppIcon.icon`: the Icon Composer source, with a day sky, a night sky, and the leaf. Icon Composer comes with Xcode.
-- `Assets.car`: `AppIcon.icon` compiled. macOS 26 and later show it in place of `AppIcon.icns`. They show the night sky when **Icon & widget style** in System Settings > Appearance is Dark.
+- `AppIcon.icon`: the Icon Composer source, with the leaf and two backgrounds, `sky-day.png` and `sky-night.png`. Icon Composer comes with Xcode.
+- `Assets.car`: `AppIcon.icon` compiled. macOS 26 and later show it in place of `AppIcon.icns`. They show the navy icon when **Icon & widget style** in System Settings > Appearance is Dark.
 
-`make app-icon` runs `render-app-icon.sh`, which builds all three. It draws `scripts/app-icon.html`, a copy of the icon mockup’s drawing code, in headless Chrome. It writes `AppIcon.icns` and the two skies in `AppIcon.icon`, then compiles `Assets.car` with Xcode’s `actool`. `AppIcon.icon/Assets/leaf.svg` is written by hand.
+`make app-icon` runs `render-app-icon.sh`, which builds all three. It draws `scripts/app-icon.html` in headless Chrome. It writes `AppIcon.icns` and the two backgrounds in `AppIcon.icon`, then compiles `Assets.car` with Xcode’s `actool`. `AppIcon.icon/Assets/leaf.svg` is written by hand.
 
 The script needs Google Chrome and Xcode 26 or later. Run it after you change the page or `AppIcon.icon`, and commit what it writes. Packaging only copies `Assets.car`, so it needs neither.
 

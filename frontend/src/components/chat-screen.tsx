@@ -66,7 +66,6 @@ import {
   isChatComposerLocked,
   useChat,
 } from "@/components/chat-provider";
-import { Clouds } from "@/components/clouds";
 import { useDictationActions } from "@/components/dictation-provider";
 import { useDream } from "@/components/dream-provider";
 import { Hint } from "@/components/hint";
@@ -814,7 +813,7 @@ function ChatTurnSession({
   const welcome = messages.length === 0 && initialEvents.length === 0;
 
   return (
-    <ChatPane className={cn(welcome && "relative justify-center pb-24")}>
+    <ChatPane className={cn(welcome && "justify-center pb-24")}>
       {welcome ? <ChatWelcome /> : null}
       {messages.length > 0 ? (
         <ChatTranscriptShell
@@ -855,7 +854,7 @@ function ChatTurnSession({
           </ThoughtSecondsContext>
         </ChatTranscriptShell>
       ) : null}
-      <ChatComposerBar welcome={welcome}>
+      <ChatComposerBar>
         <ChatPromptForm
           dictation
           onStop={stopTurn}
@@ -1073,50 +1072,32 @@ function ChatEmptyState({
   );
 }
 
-/**
- * The top of a new chat: faint, still clouds near the edges, then today's
- * date and a greeting over the message box.
- */
+/** The top of a new chat: today's date and a greeting over the message box. */
 function ChatWelcome() {
   const now = useGreetingNow();
-  return (
-    <>
-      <Clouds
-        className="clouds-edges pointer-events-none absolute inset-0"
-        still
-        tone="faint"
-      />
-      <div
-        className={cn(
-          TRANSCRIPT_GUTTER_CLASS,
-          "relative flex flex-col items-center gap-2 pb-4 text-center"
-        )}
-      >
-        <p className="text-muted-foreground text-sm font-medium">
-          {formatTodayHeading(now)}
-        </p>
-        <h1 className="text-3xl font-semibold tracking-tight">
-          {greetingFor(now)}
-        </h1>
-      </div>
-    </>
-  );
-}
-
-function ChatComposerBar({
-  children,
-  welcome = false,
-}: {
-  children: ReactNode;
-  /** On a new chat the box sits under the greeting, over the clouds. */
-  welcome?: boolean;
-}) {
   return (
     <div
       className={cn(
         TRANSCRIPT_GUTTER_CLASS,
-        "shrink-0 pt-3 pb-5",
-        welcome ? "relative" : "bg-background/80 backdrop-blur"
+        "flex flex-col items-center gap-2 pb-4 text-center"
+      )}
+    >
+      <p className="text-muted-foreground text-sm font-medium">
+        {formatTodayHeading(now)}
+      </p>
+      <h1 className="text-3xl font-semibold tracking-tight">
+        {greetingFor(now)}
+      </h1>
+    </div>
+  );
+}
+
+function ChatComposerBar({ children }: { children: ReactNode }) {
+  return (
+    <div
+      className={cn(
+        TRANSCRIPT_GUTTER_CLASS,
+        "bg-background/80 shrink-0 pt-3 pb-5 backdrop-blur"
       )}
       data-slot="chat-composer-bar"
     >

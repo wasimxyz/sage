@@ -101,17 +101,10 @@
   --sidebar-ring: oklch(0.708 0 0);
   /* Hidden titlebar band. Leading inset is set in app-shell.tsx. */
   --titlebar-height: 3.25rem;
-  /* The one blue: the Dream dot and the new chat's faint clouds. */
+  /* Dream's blue: its dot and its progress ring. */
   --brand: #3461bf;
-  /* Cloud dots, read by components/clouds.tsx, and the sky behind them. */
-  --cloud-dot-rgb: 255, 255, 255;
-  --cloud-dot-lo: 0.18;
-  --cloud-dot-hi: 0.9;
-  --cloud-stars: 0;
+  /* The lock screen's background, close to the app icon's blue. */
   --sky: linear-gradient(180deg, #2e6bc9 0%, #5d97e0 55%, #b4d3f4 100%);
-  /* The faint clouds behind a new chat: brand blue, only where a cloud is. */
-  --cloud-faint-rgb: 52, 97, 191;
-  --cloud-faint-hi: 0.22;
   --card-shadow:
     0 0 0 0.5px rgb(0 0 0 / 0.15), 0 30px 60px -12px rgb(16 40 90 / 0.4);
 }
@@ -154,13 +147,7 @@
   --sidebar-border: oklch(1 0 0 / 8%);
   --sidebar-ring: oklch(0.556 0 0);
   --brand: #7d9ce8;
-  --cloud-dot-rgb: 185, 198, 230;
-  --cloud-dot-lo: 0.06;
-  --cloud-dot-hi: 0.42;
-  --cloud-stars: 1;
   --sky: linear-gradient(180deg, #050a1a 0%, #0c1736 60%, #1a2a52 100%);
-  --cloud-faint-rgb: 125, 156, 232;
-  --cloud-faint-hi: 0.14;
   --card-shadow:
     0 0 0 1px rgb(255 255 255 / 0.1), 0 30px 60px -12px rgb(0 0 0 / 0.6);
 }
@@ -407,25 +394,6 @@ html:has(
 .tiptap pre code {
   padding: 0;
   background: transparent;
-}
-
-/* Clouds that read as texture behind text. Only dots inside a cloud show. */
-.clouds-faint {
-  --cloud-dot-rgb: var(--cloud-faint-rgb);
-  --cloud-dot-lo: 0;
-  --cloud-dot-hi: var(--cloud-faint-hi);
-  --cloud-stars: 0;
-}
-
-/* Keeps the new chat's clouds to the upper left, the upper right, and the
-   bottom, away from the greeting and the message box. */
-.clouds-edges {
-  --clouds-edges:
-    radial-gradient(ellipse 22rem 8rem at 12% 22%, #000 25%, transparent 75%),
-    radial-gradient(ellipse 18rem 7rem at 90% 12%, #000 25%, transparent 75%),
-    radial-gradient(ellipse 24rem 7rem at 72% 96%, #000 25%, transparent 75%);
-  -webkit-mask-image: var(--clouds-edges);
-  mask-image: var(--clouds-edges);
 }
 
 @utility hide-scrollbar {

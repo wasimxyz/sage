@@ -2,7 +2,7 @@
 # Render Sage's app icon from scripts/app-icon.html with headless Chrome, then
 # build the files the app ships:
 #   assets/AppIcon.icns    the light icon at every size, for every macOS
-#   assets/AppIcon.icon/   the Icon Composer source; this writes its two skies
+#   assets/AppIcon.icon/   the Icon Composer source; this writes its two backgrounds
 #   assets/Assets.car      AppIcon.icon compiled, with the dark icon, which
 #                          macOS 26 and later use instead of AppIcon.icns
 # The leaf layer, assets/AppIcon.icon/Assets/leaf.svg, is written by hand.
@@ -48,8 +48,8 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$work/AppIcon.iconset" -o "$root/assets/AppIcon.icns"
 
-shot 1024 1 "$icon/Assets/sky-day.png" "theme=day&mode=full&parts=sky,dots"
-shot 1024 1 "$icon/Assets/sky-night.png" "theme=night&mode=full&parts=sky,dots"
+shot 1024 1 "$icon/Assets/sky-day.png" "theme=day&mode=full&parts=sky"
+shot 1024 1 "$icon/Assets/sky-night.png" "theme=night&mode=full&parts=sky"
 
 mkdir "$work/car"
 xcrun actool "$icon" --compile "$work/car" --platform macosx \
@@ -57,4 +57,4 @@ xcrun actool "$icon" --compile "$work/car" --platform macosx \
   --output-partial-info-plist "$work/car/partial.plist" >/dev/null
 cp "$work/car/Assets.car" "$root/assets/Assets.car"
 
-echo "Wrote assets/AppIcon.icns, the skies in assets/AppIcon.icon, and assets/Assets.car"
+echo "Wrote assets/AppIcon.icns, the backgrounds in assets/AppIcon.icon, and assets/Assets.car"
