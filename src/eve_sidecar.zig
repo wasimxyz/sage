@@ -571,7 +571,6 @@ pub fn deleteSessionData(io: std.Io, data_dir: []const u8, session_id: []const u
     var root_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const root = std.fmt.bufPrint(&root_buf, "{s}/eve/.eve/.workflow-data", .{data_dir}) catch return;
 
-    deleteExactFile(io, root, "runs", session_id, ".json");
     deleteMatchingNames(io, root, "steps", session_id, .run);
     deleteMatchingNames(io, root, "events", session_id, .run);
     deleteMatchingNames(io, root, "waits", session_id, .run);
@@ -581,22 +580,29 @@ pub fn deleteSessionData(io: std.Io, data_dir: []const u8, session_id: []const u
     deleteMatchingNames(io, root, ".locks/steps", session_id, .run);
     deleteMatchingNames(io, root, ".locks/waits", session_id, .run);
     deleteMatchingNames(io, root, ".locks/attributes", session_id, .run);
+    // Last, because the sweep finds a session by this file. If Sage quits
+    // partway, the next launch finds the session again.
+    deleteExactFile(io, root, "runs", session_id, ".json");
 }
+
+/// Stops a running sweep after the session it is on. The next launch goes on.
+pub var stop_sweep: std.atomic.Value(bool) = .init(false);
 
 /// Remove workflow files for run ids that no chat row still references.
 /// Run files younger than `orphan_grace_ms` are left alone so a crash
 /// before the first save does not collect an in-progress session.
 pub fn sweepOrphanedSessions(io: std.Io, data_dir: []const u8, session_ids: []const []const u8) void {
-    sweepOrphanedSessionsGrace(io, data_dir, session_ids, orphan_grace_ms);
+    sweepOrphanedSessionsGrace(io, data_dir, session_ids, orphan_grace_ms, &stop_sweep);
 }
 
-/// Same as `sweepOrphanedSessions` with a caller-chosen grace. Tests pass
-/// `0` to treat every run file as old.
+/// Same as `sweepOrphanedSessions` with a caller-chosen grace and stop flag.
+/// Tests pass `0` to treat every run file as old.
 pub fn sweepOrphanedSessionsGrace(
     io: std.Io,
     data_dir: []const u8,
     session_ids: []const []const u8,
     grace_ms: i64,
+    stop: *const std.atomic.Value(bool),
 ) void {
     if (data_dir.len == 0) return;
 
@@ -604,6 +610,7 @@ pub fn sweepOrphanedSessionsGrace(
     const root = std.fmt.bufPrint(&root_buf, "{s}/eve/.eve/.workflow-data", .{data_dir}) catch return;
     var runs_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const runs_path = joinUnder(&runs_buf, root, "runs") orelse return;
+    if (hasLinkedFolder(io, root)) return;
 
     var pass: usize = 0;
     while (pass < match_pass_cap) : (pass += 1) {
@@ -627,10 +634,49 @@ pub fn sweepOrphanedSessionsGrace(
         dir.close(io);
         if (count == 0) return;
         for (0..count) |index| {
+            if (stop.load(.acquire)) return;
             deleteSessionData(io, data_dir, names[index][0..lens[index]]);
         }
         if (count < names.len) return;
     }
+}
+
+/// The folders eve releases before 1.0 kept session files in.
+const session_folders = [_][]const u8{
+    "runs",
+    "steps",
+    "events",
+    "waits",
+    "streams",
+    "streams/runs",
+    "streams/chunks",
+    "hooks",
+    "hooks/by-run",
+    "hooks/id-index",
+    "hooks/resumes",
+    "hooks/token-index",
+    "hooks/tokens",
+    ".locks",
+    ".locks/attributes",
+    ".locks/hooks",
+    ".locks/runs",
+    ".locks/steps",
+    ".locks/waits",
+};
+
+/// True when one of the session folders is a symlink. Deleting through it
+/// would delete files somewhere else.
+fn hasLinkedFolder(io: std.Io, root: []const u8) bool {
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    for (session_folders) |rel_dir| {
+        const path = joinUnder(&path_buf, root, rel_dir) orelse return true;
+        const stat = std.Io.Dir.cwd().statFile(io, path, .{ .follow_symlinks = false }) catch |err| {
+            if (err == error.FileNotFound) continue;
+            return true;
+        };
+        if (stat.kind == .sym_link) return true;
+    }
+    return false;
 }
 
 const NameMatch = enum { run, stream_chunk };
@@ -951,7 +997,8 @@ fn deleteMatchingIndexKeys(
     var count: usize = 0;
     var it = dir.iterate();
     while (it.next(io) catch null) |entry| {
-        if (entry.kind != .directory and entry.kind != .sym_link) continue;
+        // A symlink here can lead out of the session folder.
+        if (entry.kind != .directory) continue;
         if (!isSafeName(entry.name)) continue;
         if (entry.name.len > 128) continue;
         var name_buf: [128]u8 = undefined;
@@ -1173,7 +1220,7 @@ fn runFileIsYoung(io: std.Io, runs_path: []const u8, name: []const u8, grace_ms:
     var file = std.Io.Dir.cwd().openFile(io, path, .{}) catch return true;
     defer file.close(io);
     const stat = file.stat(io) catch return true;
-    const now_ms = std.Io.Clock.awake.now(io).toMilliseconds();
+    const now_ms = std.Io.Clock.real.now(io).toMilliseconds();
     const mtime_ms: i64 = @intCast(@divTrunc(stat.mtime.nanoseconds, 1_000_000));
     return now_ms - mtime_ms < grace_ms;
 }
@@ -1894,7 +1941,8 @@ test "sweepOrphanedSessions deletes old unreferenced runs" {
     try testWriteDisposedRunTree(io, root, keep, keep_hook, keep ++ ":turn-control:0", "strm_01BBBBBBBBBBBBBBBBBBBBBBBB_user");
 
     const keep_ids = [_][]const u8{keep};
-    sweepOrphanedSessionsGrace(io, data_dir, &keep_ids, 0);
+    const stop: std.atomic.Value(bool) = .init(false);
+    sweepOrphanedSessionsGrace(io, data_dir, &keep_ids, 0, &stop);
 
     try expectAbsMissing(io, root, "runs/" ++ gone ++ ".json");
     try expectAbsMissing(io, root, "hooks/id-index/" ++ gone_hook);
@@ -1922,9 +1970,116 @@ test "sweepOrphanedSessions keeps a young unreferenced run" {
     try expectAbsExists(io, root, "hooks/id-index/" ++ gone_hook ++ "/evnt.json");
 }
 
+test "sweepOrphanedSessions tells an old run from a young one by its file time" {
+    const io = std.testing.io;
+    const old = "wrun_01AAAAAAAAAAAAAAAAAAAAAAAA";
+    const young = "wrun_01BBBBBBBBBBBBBBBBBBBBBBBB";
+    const old_hook = "hook_01AAAAAAAAAAAAAAAAAAAAAAAA";
+    const young_hook = "hook_01BBBBBBBBBBBBBBBBBBBBBBBB";
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var data_dir_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const data_dir = try testTmpAbs(io, &tmp, &data_dir_buf);
+    var root_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root = try std.fmt.bufPrint(&root_buf, "{s}/eve/.eve/.workflow-data", .{data_dir});
+
+    try testWriteDisposedRunTree(io, root, old, old_hook, old ++ ":turn-control:0", "strm_01AAAAAAAAAAAAAAAAAAAAAAAA_user");
+    try testWriteDisposedRunTree(io, root, young, young_hook, young ++ ":turn-control:0", "strm_01BBBBBBBBBBBBBBBBBBBBBBBB_user");
+    try testAgeRun(io, &tmp, old, orphan_grace_ms + 60_000);
+    try testAgeRun(io, &tmp, young, orphan_grace_ms - 60_000);
+
+    const stop: std.atomic.Value(bool) = .init(false);
+    sweepOrphanedSessionsGrace(io, data_dir, &.{}, orphan_grace_ms, &stop);
+
+    try expectAbsMissing(io, root, "runs/" ++ old ++ ".json");
+    try expectAbsMissing(io, root, "streams/chunks/strm_01AAAAAAAAAAAAAAAAAAAAAAAA_user");
+    try expectAbsMissing(io, root, "hooks/id-index/" ++ old_hook);
+    try expectAbsExists(io, root, "runs/" ++ young ++ ".json");
+    try expectAbsExists(io, root, "streams/chunks/strm_01BBBBBBBBBBBBBBBBBBBBBBBB_user/chunk");
+    try expectAbsExists(io, root, "hooks/id-index/" ++ young_hook ++ "/evnt.json");
+}
+
+test "sweepOrphanedSessions deletes nothing through a symlink" {
+    const io = std.testing.io;
+    const gone = "wrun_01AAAAAAAAAAAAAAAAAAAAAAAA";
+    const gone_hook = "hook_01AAAAAAAAAAAAAAAAAAAAAAAA";
+    const stop: std.atomic.Value(bool) = .init(false);
+
+    // `linked` is the entry that leads out of the session folder, `outside`
+    // is a file there that names the session, and `keeps_run` is true when
+    // the link stops the whole sweep.
+    const cases = [_]struct { linked: []const u8, outside: []const u8, keeps_run: bool }{
+        .{ .linked = "events", .outside = gone ++ "/a.txt", .keeps_run = true },
+        .{ .linked = "hooks", .outside = "resumes/a.json", .keeps_run = true },
+        .{ .linked = "hooks/id-index/hook_x", .outside = "a.txt", .keeps_run = false },
+        .{ .linked = "hooks/token-index/x", .outside = "a.txt", .keeps_run = false },
+        .{ .linked = "events/" ++ gone, .outside = "a.txt", .keeps_run = false },
+    };
+    for (cases) |case| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var data_dir_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const data_dir = try testTmpAbs(io, &tmp, &data_dir_buf);
+        var root_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const root = try std.fmt.bufPrint(&root_buf, "{s}/eve/.eve/.workflow-data", .{data_dir});
+        try testWriteDisposedRunTree(io, root, gone, gone_hook, gone ++ ":turn-control:0", "strm_01AAAAAAAAAAAAAAAAAAAAAAAA_user");
+
+        var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const outside = try std.fmt.bufPrint(&path_buf, "{s}/outside/{s}", .{ data_dir, case.outside });
+        try testWriteAbs(io, outside, "mentions " ++ gone);
+        var root_dir = try std.Io.Dir.openDirAbsolute(io, root, .{});
+        defer root_dir.close(io);
+        root_dir.deleteTree(io, case.linked) catch {};
+        var target_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const target = try std.fmt.bufPrint(&target_buf, "{s}/outside", .{data_dir});
+        try root_dir.symLink(io, target, case.linked, .{ .is_directory = true });
+
+        sweepOrphanedSessionsGrace(io, data_dir, &.{}, 0, &stop);
+
+        try std.testing.expect(testAbsExists(io, outside));
+        var run_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const run = try std.fmt.bufPrint(&run_buf, "{s}/runs/{s}.json", .{ root, gone });
+        try std.testing.expectEqual(case.keeps_run, testAbsExists(io, run));
+    }
+}
+
+test "a stopped sweep leaves the rest for the next launch" {
+    const io = std.testing.io;
+    const gone = "wrun_01AAAAAAAAAAAAAAAAAAAAAAAA";
+    const gone_hook = "hook_01AAAAAAAAAAAAAAAAAAAAAAAA";
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var data_dir_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const data_dir = try testTmpAbs(io, &tmp, &data_dir_buf);
+    var root_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root = try std.fmt.bufPrint(&root_buf, "{s}/eve/.eve/.workflow-data", .{data_dir});
+    try testWriteDisposedRunTree(io, root, gone, gone_hook, gone ++ ":turn-control:0", "strm_01AAAAAAAAAAAAAAAAAAAAAAAA_user");
+
+    var stop: std.atomic.Value(bool) = .init(true);
+    sweepOrphanedSessionsGrace(io, data_dir, &.{}, 0, &stop);
+    try expectAbsExists(io, root, "runs/" ++ gone ++ ".json");
+    try expectAbsExists(io, root, "hooks/id-index/" ++ gone_hook ++ "/evnt.json");
+
+    stop.store(false, .release);
+    sweepOrphanedSessionsGrace(io, data_dir, &.{}, 0, &stop);
+    try expectAbsMissing(io, root, "runs/" ++ gone ++ ".json");
+    try expectAbsMissing(io, root, "hooks/id-index/" ++ gone_hook);
+}
+
 test "sweepOrphanedSessions ignores a missing tree" {
     sweepOrphanedSessions(std.testing.io, "/tmp/sage-eve-missing-orphan-sweep", &.{});
-    sweepOrphanedSessionsGrace(std.testing.io, "/tmp/sage-eve-missing-orphan-sweep", &.{}, 0);
+    const stop: std.atomic.Value(bool) = .init(false);
+    sweepOrphanedSessionsGrace(std.testing.io, "/tmp/sage-eve-missing-orphan-sweep", &.{}, 0, &stop);
+}
+
+/// Dates a run file `age_ms` before now.
+fn testAgeRun(io: std.Io, tmp: *std.testing.TmpDir, session_id: []const u8, age_ms: i64) !void {
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buf, "eve/.eve/.workflow-data/runs/{s}.json", .{session_id});
+    const now = std.Io.Clock.real.now(io);
+    try tmp.dir.setTimestamps(io, path, .{ .modify_timestamp = .{ .new = .{ .nanoseconds = now.nanoseconds - @as(i96, age_ms) * 1_000_000 } } });
 }
 
 fn testTmpAbs(io: std.Io, tmp: *std.testing.TmpDir, buf: []u8) ![]const u8 {
