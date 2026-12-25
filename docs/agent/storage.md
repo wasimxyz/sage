@@ -110,7 +110,7 @@ An eve session can end for good, for example after a model call error or an eve 
 
 The refusal is one of these:
 
-- `409 session_not_active`: the session ended.
+- `409 session_not_active`: the session ended. In `make dev`, every session ends when `eve dev` stops.
 - `409 session_stranded`: an older eve version built it.
 - `410 session_expired`: eve deleted its history after the session ended.
 - `404 Session not found.`: the workflow files are gone. eve’s client retries this one for about 38 seconds before it reports it.
@@ -222,10 +222,10 @@ A conversion that stops partway leaves the chat as it was, and Sage clears lefto
 
 ## eve’s session files
 
-eve keeps its own copy of each session outside Sage’s SQLite file. Since eve 1.0, Workflow’s local store keeps it in one SQLite file of its own, `world.db`:
+eve keeps its own copy of each session outside Sage’s SQLite file:
 
-- **`make dev`**: under `agent/.eve/.workflow-data/`, always plaintext
-- **Packaged app**: under `.eve/.workflow-data` in `~/Library/Application Support/com.wasimxyz.sage/eve/` (`com.wasimxyz.sage-local` in Sage Local), encrypted when journal encryption is on
+- **`make dev`**: in the memory of `eve dev`, until it stops. Earlier eve releases kept a plaintext `world.db` under `agent/.eve/.workflow-data/`, which `make reset-dev` deletes.
+- **Packaged app**: in one SQLite file of Workflow’s local store, `world.db`, under `.eve/.workflow-data` in `~/Library/Application Support/com.wasimxyz.sage/eve/` (`com.wasimxyz.sage-local` in Sage Local), encrypted when journal encryption is on
 
 [Encryption at rest](../security/encryption.md#chat-workflow-files) covers how that file is encrypted. The SQLite rows in Sage’s own file are the record Sage encrypts and shows in the Chat screen.
 

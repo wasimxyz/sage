@@ -78,8 +78,9 @@ export default defineAgent({
     workflow: {
       // Sage keeps every transcript in SQLite. When a session ends, as when
       // you delete its chat, the Workflow store deletes the run's inputs,
-      // outputs, and events. eve does this for private sessions outside
-      // development anyway; 0 makes `eve dev` do the same.
+      // outputs, and events. eve does this for private sessions anyway; 0
+      // keeps it from depending on how eve classes a session. `eve dev` keeps
+      // sessions in memory and does not use this store.
       retention: 0,
       world: "@sage/world-encrypted-local",
     },

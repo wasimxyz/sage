@@ -166,7 +166,7 @@ When encryption is on, Sage derives a separate 32-byte world key from the data k
 - Sage writes it only into the pipe the Chat server reads at start, never into the process environment.
 - The Workflow runtime encrypts message and tool payloads with it before they reach disk, including the session’s event stream. Run ids, event types, step names, and timestamps stay readable.
 
-`eve dev`, including `make dev`, never receives the world key, so `world.db` under `agent/.eve/` stays plaintext even when journal encryption is on.
+`eve dev`, including `make dev`, never receives the world key. It keeps its sessions in memory, but the traces it writes under `agent/.eve/traces/` hold messages in plaintext, even when journal encryption is on. A packaged app writes no traces.
 
 Packaged Chat does not run while Sage is locked, with or without encryption. A session lock stops the packaged Chat server and clears the world key from the Node.js process. Turning encryption on or off deletes the session files, so plaintext and ciphertext never mix, but the SQLite chat transcripts stay. An open chat then moves to a new session, but only once while it stays open, as [Chat storage](../agent/storage.md#recovering-a-session-that-ended) explains.
 

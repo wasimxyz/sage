@@ -20,9 +20,6 @@
     "@ts-morph/common": {
       "minimatch": "^11.0.8"
     },
-    "eve": {
-      "undici": "^8.12.2"
-    },
     "framer-motion": "13.4.4",
     "motion-dom": "13.4.4",
     "motion-utils": "13.3.0"
@@ -41,14 +38,14 @@
     "@tiptap/pm": "3.31.0",
     "@tiptap/react": "3.31.0",
     "@tiptap/starter-kit": "3.31.0",
-    "ai": "^7.0.183",
+    "ai": "^7.1.20",
     "chrono-node": "^2.10.3",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
     "cn": "^0.2.6",
     "date-fns": "^4.4.0",
-    "eve": "^1.5.0",
+    "eve": "^1.27.0",
     "lucide-react": "^1.70.0",
     "motion": "13.5.1",
     "nanoid": "^6.0.2",

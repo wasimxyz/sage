@@ -4,8 +4,9 @@
 //
 // Sage's side is the real Chat agent: an `eve dev` server started from
 // `agent/`, on qwen3.5:9b with Thinking on, calling the real tools against the
-// running Sage. Its sessions land in `agent/.eve/.workflow-data/world.db`,
-// where `make dev` resumes them.
+// running Sage. Its sessions live in memory and end when it stops, so the next
+// message in a seeded chat starts a new session, as in any chat whose session
+// ended.
 //
 // Ben's side comes from `chats.yaml` in the seed folder. His first message in
 // each chat is written there. Each later one is written by the same local

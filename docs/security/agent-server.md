@@ -130,7 +130,7 @@ Sage takes only `GET` and `POST`, only paths under `/eve/v1/`, and only the head
 
 One bridge call holds at most 1 MiB. The Native SDK answers a larger call without saying which call it was, so the page would wait forever. The page measures each request first and never sends one that is too large. [Streaming a turn](../agent/frontend.md#streaming-a-turn) explains what you see then.
 
-eve’s client can only call `fetch`, so `frontend/src/lib/chat/chat-relay.ts` wraps it for one made-up address, `http://chat.sage.invalid`. The page’s `connect-src` names neither that address nor the Chat port, so a call that misses the wrapper goes nowhere.
+eve’s client and the health check call the global `fetch`, so `frontend/src/lib/chat/chat-relay.ts` wraps it for one made-up address, `http://chat.sage.invalid`. The page’s `connect-src` names neither that address nor the Chat port, so a call that misses the wrapper goes nowhere.
 
 `make dev` sends through the Vite proxy instead, and `chat.request` refuses there.
 
@@ -144,13 +144,13 @@ eve also serves its job runner and webhook routes under `/.well-known/workflow/`
 
 If the guard file is missing, a packaged Sage does not start Chat. Sage never runs `eve start`. If you run `eve start` by hand, it loads no guard, so its workflow routes answer without a token.
 
-A packaged Chat runs most jobs in its own process. The runner posts the rest back to its own flow route: the jobs it picks up again when Chat starts, and every job in `eve dev`. So the guard also adds the token to those calls:
+A packaged Chat runs most jobs in its own process. The runner posts the rest back to its own flow route: the jobs it picks up again when Chat starts. So the guard also adds the token to those calls. `eve dev` keeps its sessions in memory and has no job runner. The guard follows these rules:
 
 - It adds the token only on `127.0.0.1`, the one address Chat listens on. A call to `localhost` or `[::1]` goes out without it.
 - It adds the token only for the port the runner posts to, read from `WORKFLOW_LOCAL_BASE_URL` or `PORT`. A call to any other port goes out without it.
 - In a packaged app, it holds these calls until this process listens on that port, so they reach only Chat’s own server. If the port is taken, Chat exits and sends nothing.
 
-Sage sets `WORKFLOW_LOCAL_BASE_URL` to `http://127.0.0.1:<port>` for a packaged Chat, and `eve dev` sets it to its own address. With only `PORT` set, the runner would post to `localhost`. The guard cannot add the token to jobs that skip `fetch`, so it refuses to start while `WORKFLOW_NODE_HTTP` is on.
+Sage sets `WORKFLOW_LOCAL_BASE_URL` to `http://127.0.0.1:<port>` for a packaged Chat. With only `PORT` set, the runner would post to `localhost`. The guard cannot add the token to jobs that skip `fetch`, so it refuses to start while `WORKFLOW_NODE_HTTP` is on.
 
 ## Session files
 

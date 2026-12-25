@@ -1,6 +1,6 @@
 # Chat agent
 
-The eve 1.5 app behind Chat. Read `docs/agent/README.md`, then `docs/agent/eve-app.md`. Routes and the token are covered in `docs/security/agent-server.md`.
+The eve 1.27 app behind Chat. Read `docs/agent/README.md`, then `docs/agent/eve-app.md`. Routes and the token are covered in `docs/security/agent-server.md`.
 
 ## Versions
 
