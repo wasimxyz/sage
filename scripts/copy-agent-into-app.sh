@@ -73,6 +73,12 @@ plist="$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :NSMicrophoneUsageDescription $mic_text" "$plist" 2>/dev/null ||
   /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string $mic_text" "$plist"
 
+# `native package` also writes the app.json description into the plist as the
+# copyright line. The About window shows that line under the description Sage
+# already gives it, so the same text appears twice. Delete the key, before
+# signing too.
+/usr/libexec/PlistBuddy -c "Delete :NSHumanReadableCopyright" "$plist" 2>/dev/null || true
+
 # The app icon. `native package` ships assets/AppIcon.icns as it is, and macOS
 # 15 and older show it. macOS 26 and later show the icon named AppIcon in
 # Assets.car instead, which also has a dark version. Name it in the plist
