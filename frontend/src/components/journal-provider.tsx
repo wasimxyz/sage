@@ -54,11 +54,15 @@ import {
   onCommitted,
   restore,
 } from "@/lib/pending-deletes";
+import { entryKeptOpen, saveFailureMessage } from "@/lib/save-errors";
 import { type ChatTabSection, chatTabSection } from "@/lib/sidebar-tab";
 import { createSummaryEmbedQueue } from "@/lib/summary-embed-queue";
 import { deleteWithUndo, toastTitle } from "@/lib/undoable-delete";
 
 const autosaveMs = 1000;
+// Toast ids for a failed save and for a way out it stopped.
+const entryNotSavedToast = "entry-not-saved";
+const entryKeptOpenToast = "entry-kept-open";
 const embedDelayMs = 30_000;
 const staleEmbeddingRetryMs = 15_000;
 const emptyMeta = {};
@@ -293,11 +297,13 @@ export function JournalProvider({ children }: { children: ReactNode }) {
       if (!dirtyRef.current) {
         scheduleEmbedRef.current();
       }
+      // The entry saved, so what these said is no longer true.
+      toast.dismiss(entryNotSavedToast);
+      toast.dismiss(entryKeptOpenToast);
     } catch (error) {
       dirtyRef.current = true;
-      toast.error(
-        error instanceof Error ? error.message : "Could not save this entry."
-      );
+      // One id, so a save that fails again replaces the toast.
+      toast.error(saveFailureMessage(error), { id: entryNotSavedToast });
     }
   }, [applySaved]);
 
@@ -741,14 +747,37 @@ export function JournalProvider({ children }: { children: ReactNode }) {
     setUpdatedAt("");
   }, [clearEmbedTimer, loadEntries]);
 
-  const showChat = useCallback(async () => {
+  // Saves the open entry before another screen or entry takes its place.
+  // False when the save failed and the text is still in the editor: the
+  // caller then stays, because going on would drop that text.
+  const saveBeforeLeaving = useCallback(async (): Promise<boolean> => {
     leaveEntry();
+    if (await flush()) {
+      return true;
+    }
+    // With no editor on screen, or during a data wipe, there is no text to
+    // keep, and stopping here would leave no way to another screen.
+    if (isDataWipePaused(dataWipePausedRef) || !adapterRef.current?.isReady()) {
+      return true;
+    }
+    toast.error(entryKeptOpen, { id: entryKeptOpenToast });
+    return false;
+  }, [flush, leaveEntry]);
+
+  const showChat = useCallback(async () => {
     // Every way into Chat comes through here, so the load starts with the
-    // flush. Chat then opens at once instead of behind a spinner.
-    await Promise.all([flush(), preloadChatLayout()]);
+    // save. Chat then opens at once instead of behind a spinner.
+    const [saved] = await Promise.all([
+      saveBeforeLeaving(),
+      preloadChatLayout(),
+    ]);
+    if (!saved) {
+      return false;
+    }
     setSection("chat");
     setSettingsOpen(false);
-  }, [flush, leaveEntry, setSettingsOpen]);
+    return true;
+  }, [saveBeforeLeaving, setSettingsOpen]);
 
   // Reads the list through refs, so a save that changes the list does not
   // change this function or the actions that hold it.
@@ -761,24 +790,22 @@ export function JournalProvider({ children }: { children: ReactNode }) {
   }, [loadEntries, setSettingsOpen]);
 
   const showMemories = useCallback(async () => {
-    if (!memoryEnabled) {
-      return;
+    if (!(memoryEnabled && (await saveBeforeLeaving()))) {
+      return false;
     }
-    leaveEntry();
-    await flush();
     setSection("memories");
     setSettingsOpen(false);
-  }, [flush, leaveEntry, memoryEnabled, setSettingsOpen]);
+    return true;
+  }, [memoryEnabled, saveBeforeLeaving, setSettingsOpen]);
 
   // The Chat tab goes back to the screen last open in it.
   const showChatTab = useCallback(async () => {
     if (
       chatTabSection(chatTabSectionRef.current, memoryEnabled) === "memories"
     ) {
-      await showMemories();
-      return;
+      return await showMemories();
     }
-    await showChat();
+    return await showChat();
   }, [memoryEnabled, showChat, showMemories]);
 
   // The screen stays as it is under the dialog. Its entry saves first, so
@@ -795,32 +822,36 @@ export function JournalProvider({ children }: { children: ReactNode }) {
       if (isHidden("entry", id)) {
         setSection("journal");
         setSettingsOpen(false);
-        return;
+        return true;
       }
       const { current } = selectionRef;
       if (current.kind === "id" && current.id === id) {
         setSection("journal");
         setSettingsOpen(false);
-        return;
+        return true;
       }
-      leaveEntry();
-      await flush();
+      if (!(await saveBeforeLeaving())) {
+        return false;
+      }
       setSection("journal");
       setSettingsOpen(false);
       setSelection({ id, kind: "id" });
       setEntryLoading(true);
+      return true;
     },
-    [flush, leaveEntry, setSettingsOpen]
+    [saveBeforeLeaving, setSettingsOpen]
   );
 
   const startDraft = useCallback(async () => {
-    leaveEntry();
-    await flush();
+    if (!(await saveBeforeLeaving())) {
+      return false;
+    }
     setSection("journal");
     setSettingsOpen(false);
     setSelection({ kind: "draft" });
     setEntryLoading(false);
-  }, [flush, leaveEntry, setSettingsOpen]);
+    return true;
+  }, [saveBeforeLeaving, setSettingsOpen]);
 
   // The open entry is gone from the editor, and nothing of it saves again.
   // Journal shows a new entry in its place.

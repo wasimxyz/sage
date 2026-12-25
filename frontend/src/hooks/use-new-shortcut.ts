@@ -40,7 +40,11 @@ export function useNewShortcut() {
       if (target === "chat") {
         // From Memories, Chat comes back first.
         showChat()
-          .then(newChat)
+          .then((shown) => {
+            if (shown) {
+              newChat();
+            }
+          })
           .catch(() => undefined);
         return;
       }

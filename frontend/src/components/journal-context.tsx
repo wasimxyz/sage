@@ -51,15 +51,21 @@ export interface JournalActions {
   ) => Promise<number>;
   refreshAfterDataWipe: () => Promise<void>;
   runStaleEmbeddingPass: () => Promise<boolean>;
-  select: (id: number) => Promise<void>;
-  showChat: () => Promise<void>;
+  /**
+   * `select`, `showChat`, `showChatTab`, `showMemories`, and `startDraft` save
+   * the open entry first, and answer whether they went. When that save
+   * failed they change nothing and answer false: Sage stays on the entry, so
+   * its text is not dropped.
+   */
+  select: (id: number) => Promise<boolean>;
+  showChat: () => Promise<boolean>;
   /** The Chat tab: back to Chat, or to Memories when that was open last. */
-  showChatTab: () => Promise<void>;
+  showChatTab: () => Promise<boolean>;
   showJournal: () => Promise<void>;
-  showMemories: () => Promise<void>;
+  showMemories: () => Promise<boolean>;
   /** Save the open entry, then open the Settings dialog over the screen. */
   showSettings: () => Promise<void>;
-  startDraft: () => Promise<void>;
+  startDraft: () => Promise<boolean>;
 }
 
 export interface EntryState {
