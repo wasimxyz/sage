@@ -3,7 +3,7 @@
     "id": "com.wasimxyz.sage",
     "name": "Sage",
     "display_name": "Sage",
-    "description": "A private AI for emotional wellbeing. It runs local AI, so your thoughts never leave your Mac.",
+    "description": "Private, offline-only AI for emotional wellbeing. Sage runs locally and encrypts your data at rest, so your thoughts never leave your machine.",
     "version": "0.6.9",
     "icons": ["assets/AppIcon.icns"],
     "platforms": ["macos"],
