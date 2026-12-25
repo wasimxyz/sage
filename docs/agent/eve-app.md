@@ -42,18 +42,21 @@ When a header is missing or invalid, the agent falls back:
 
 Before each model call, the agent asks Ollama’s `/api/tags` about the model. It refuses a model that runs in the cloud or is not pulled.
 
-Two middlewares wrap the model. One moves a `<think>…</think>` block in the reply text to thinking. The other, in `lib/reply-drafts.ts`, keeps only the reply in Sage’s earlier replies, without the draft before a stray `</think>`, so the model reads what Chat showed.
+Four middlewares wrap the model. One moves a `<think>…</think>` block in the reply text to thinking. Another, in `lib/reply-drafts.ts`, keeps only the reply in Sage’s earlier replies, without the draft before a stray `</think>`, so the model reads what Chat showed. The last two are in `lib/full-window.ts`:
+
+- **A reply that fills the context window** ends there. eve would ask the model to continue, up to twice, and save each piece as a reply of its own, so Chat, search, and export would show one reply as several.
+- **A summary of a long chat** runs without Thinking, whatever the switch says. eve writes one when the chat reaches 90% of the window, and thinking could use up the room that is left, which fails your message.
 
 ## Tools
 
 Four tools read the journal and past chats through Sage’s agent server:
 
 - **`search_journal`**: finds entries by meaning and by words, by time, or both. Each entry has an id, title, date, and snippet. A search with a query also returns a score, which is 0 for an entry that only its words found. It ranks each entry by the better of its summary and the chunks of its text, and by the words of its title and body, so an entry Dream hasn’t summarized still appears, and so does one that holds a name its vectors miss. An empty result with no `note` tells the model to suggest Dream in the sidebar.
-- **`get_journal_entry`**: reads one full entry by id, up to the size limit below
+- **`get_journal_entry`**: reads one entry by id, in parts when it is very long
 - **`search_chats`**: finds what was said in earlier chats, by meaning and by words, by time, or both
 - **`get_chat`**: reads part of one earlier chat by id
 
-eve sends the model at most 48,000 bytes of one tool result. A longer one, such as an entry of about 8,000 words, loses its middle, with a note there that says how much was cut. The tool card in Chat still gets the whole result.
+eve sends the model at most 48,000 bytes of one tool result, and cuts the middle out of a longer one. So `lib/entry-parts.ts` splits an entry of more than about 7,000 words into parts of up to 40,000 bytes, which end at a line or a word. Each part says which one it is and how to read the next, with the tool’s `part` argument. Chat counts the parts of one entry as one entry read.
 
 ### Ids
 

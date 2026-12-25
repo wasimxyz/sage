@@ -36,8 +36,27 @@ function isRead(name: string): boolean {
   return name === readEntryToolName || name === readChatToolName;
 }
 
+/** The id an entry read names. A long entry takes a read for each part. */
+function entryReadId(part: EveToolPart): string | null {
+  const { input } = part;
+  return toolPartName(part) === readEntryToolName &&
+    typeof input === "object" &&
+    input !== null &&
+    "id" in input
+    ? String(input.id)
+    : null;
+}
+
 function readKey(part: EveToolPart): string {
-  return part.input === undefined ? part.callId : JSON.stringify(part.input);
+  return (
+    entryReadId(part) ??
+    (part.input === undefined ? part.callId : JSON.stringify(part.input))
+  );
+}
+
+/** How many entries or chats a run of reads names, each counted once. */
+export function readCount(parts: readonly EveToolPart[]): number {
+  return new Set(parts.map(readKey)).size;
 }
 
 function readPhrase(name: string, count: number, unfinished: boolean): string {

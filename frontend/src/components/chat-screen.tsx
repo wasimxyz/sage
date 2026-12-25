@@ -110,6 +110,7 @@ import {
   eveHost,
   withChatAuthorization,
 } from "@/lib/chat/eve-host";
+import { createGoneSessionFetch } from "@/lib/chat/gone-session";
 import { indexChatMessages } from "@/lib/chat/index-chat";
 import {
   type ChatLoadPromise,
@@ -189,6 +190,7 @@ function mergeSession(
 }
 
 const titleLimit = 60;
+const goneSessionFetch = createGoneSessionFetch();
 
 const expiredSessionRestoredMessage =
   "The previous session expired. History was restored into a fresh session.";
@@ -575,6 +577,7 @@ function ChatTurnSession({
 
   const agent = useEveAgent({
     baseUrl: eveHost(),
+    fetch: goneSessionFetch,
     // eve calls this for every request, each retry of the stream included, and
     // sends nothing until it answers.
     headers: async (): Promise<Record<string, string>> => {

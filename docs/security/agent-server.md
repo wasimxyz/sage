@@ -130,7 +130,7 @@ Sage takes only `GET` and `POST`, only paths under `/eve/v1/`, and only the head
 
 One bridge call holds at most 1 MiB. The Native SDK answers a larger call without saying which call it was, so the page would wait forever. The page measures each request first and never sends one that is too large. [Streaming a turn](../agent/frontend.md#streaming-a-turn) explains what you see then.
 
-eve’s client and the health check call the global `fetch`, so `frontend/src/lib/chat/chat-relay.ts` wraps it for one made-up address, `http://chat.sage.invalid`. The page’s `connect-src` names neither that address nor the Chat port, so a call that misses the wrapper goes nowhere.
+eve’s client, through `gone-session.ts`, and the health check call the global `fetch`, so `frontend/src/lib/chat/chat-relay.ts` wraps it for one made-up address, `http://chat.sage.invalid`. The page’s `connect-src` names neither that address nor the Chat port, so a call that misses the wrapper goes nowhere.
 
 `make dev` sends through the Vite proxy instead, and `chat.request` refuses there.
 

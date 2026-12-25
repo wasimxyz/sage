@@ -555,6 +555,7 @@ pub const migrations = [_]native_sdk.relational_store.Migration{
     .{ .version = 27, .name = "embed_prefixes", .sql = @embedFile("schema/0027_embed_prefixes.sql") },
     .{ .version = 28, .name = "topics", .sql = @embedFile("schema/0028_topics.sql") },
     .{ .version = 29, .name = "topic_lines", .sql = @embedFile("schema/0029_topic_lines.sql") },
+    .{ .version = 30, .name = "end_eve_sessions", .sql = @embedFile("schema/0030_end_eve_sessions.sql") },
 };
 
 /// Shipped Chat system prompt. Settings shows this read-only. The build
@@ -2918,6 +2919,14 @@ pub const Store = struct {
     }
 
     pub fn chatSave(self: *Store, payload: []const u8, output: []u8) ![]const u8 {
+        return self.chatSaveEnding(payload, output, false);
+    }
+
+    /// `chatSave`, and with `end_session`, an eve session the chat moves off
+    /// goes into `chat_session_end` in the same write. Chat moves to a new
+    /// session when eve refuses the old one, and a session an older eve
+    /// started is refused but not ended, so it would keep what you wrote.
+    pub fn chatSaveEnding(self: *Store, payload: []const u8, output: []u8, end_session: bool) ![]const u8 {
         var string_buf: [128 * 1024]u8 = undefined;
         var used: usize = 0;
         const convert = jsonBool(payload, "convert") orelse false;
@@ -3015,6 +3024,7 @@ pub const Store = struct {
                 self.chat_save_context_length,
                 self.chat_save_base_seq,
                 elements,
+                end_session,
             );
             break :blk id;
         };
@@ -3111,8 +3121,8 @@ pub const Store = struct {
         return .{ .json = writer.buffered(), .session_id = session_id };
     }
 
-    /// The eve sessions of deleted chats still to end, oldest first, at most
-    /// `max`. The caller owns the slice and each id.
+    /// The eve sessions still to end, of deleted chats and of chats that moved
+    /// to a new session, oldest first, at most `max`. The caller owns the slice and each id.
     pub fn sessionsToEnd(self: *Store, allocator: std.mem.Allocator, max: usize) ![][]u8 {
         var rows = ChatRows.init(self.allocator);
         defer rows.deinit();
@@ -3304,6 +3314,7 @@ pub const Store = struct {
         context_length: ?i64,
         base_seq: i64,
         elements: []const []const u8,
+        end_session: bool,
     ) !void {
         const count = try self.chatEventCount(id);
         if (base_seq > count) return error.InvalidSaveChunk;
@@ -3317,11 +3328,16 @@ pub const Store = struct {
             chatContextLengthValue(context_length),
             .{ .integer = id },
         };
+        // Runs before the update, while the row still names the old session.
+        const queue_old_session: native_sdk.relational_store.Statement = .{
+            .sql = "INSERT OR IGNORE INTO chat_session_end (session_id) SELECT eve_session_id FROM chat_conversation WHERE id = ?1 AND ?3 = 1 AND length(eve_session_id) > 0 AND eve_session_id IS NOT ?2;",
+            .params = &.{ .{ .integer = id }, update_params[0], .{ .integer = @intFromBool(end_session) } },
+        };
         if (!events_changed) {
-            const outcome = self.db.exec(&.{.{
+            const outcome = self.db.exec(&.{ queue_old_session, .{
                 .sql = "UPDATE chat_conversation SET eve_session_id = ?1, stream_index = ?2, model = ?3, thinking = ?4, context_length = COALESCE(context_length, ?5) WHERE id = ?6;",
                 .params = &update_params,
-            }});
+            } });
             if (outcome != .ok) return error.SqliteWriteFailed;
             return;
         }
@@ -3330,6 +3346,7 @@ pub const Store = struct {
             .{ .integer = base_seq },
         };
         const prefix = [_]native_sdk.relational_store.Statement{
+            queue_old_session,
             .{
                 .sql = "UPDATE chat_conversation SET eve_session_id = ?1, stream_index = ?2, model = ?3, thinking = ?4, context_length = COALESCE(context_length, ?5), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?6;",
                 .params = &update_params,
@@ -12837,6 +12854,35 @@ test "a deleted chat's eve session waits in chat_session_end, and wipes clear it
     try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM chat_session_end;"));
 }
 
+test "a chat that moves to a new eve session leaves the old one to end" {
+    var store = try testStore();
+    defer store.deinit();
+    var out: [512]u8 = undefined;
+    const old = "wrun_01AAAAAAAAAAAAAAAAAAAAAAAA";
+    const waiting = "SELECT count(*) AS n FROM chat_session_end;";
+    const fields = "\"title\":\"Moved\",\"model\":\"llama3.2\",\"thinking\":false,\"contextLength\":32768,\"offset\":0,\"done\":true";
+    _ = try store.chatSave("{\"id\":null,\"eveSessionId\":\"" ++ old ++ "\",\"streamIndex\":4,\"baseSeq\":0,\"chunk\":\"[{}]\"," ++ fields ++ "}", &out);
+
+    // A turn saved in the same session ends nothing.
+    _ = try store.chatSaveEnding("{\"id\":1,\"eveSessionId\":\"" ++ old ++ "\",\"streamIndex\":8,\"baseSeq\":1,\"chunk\":\"[{}]\"," ++ fields ++ "}", &out, true);
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows(waiting));
+
+    // Chat drops the session when eve refuses it. `make dev` queues nothing.
+    const dropped = "{\"id\":1,\"eveSessionId\":null,\"streamIndex\":0,\"baseSeq\":2,\"chunk\":\"[]\"," ++ fields ++ "}";
+    _ = try store.chatSaveEnding(dropped, &out, false);
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows(waiting));
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE chat_conversation SET eve_session_id = '" ++ old ++ "';" }}) == .ok);
+    _ = try store.chatSaveEnding(dropped, &out, true);
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM chat_session_end WHERE session_id = '" ++ old ++ "';"));
+
+    // The new session's first turn, and then a move with events in the save.
+    const second = "wrun_01BBBBBBBBBBBBBBBBBBBBBBBB";
+    _ = try store.chatSaveEnding("{\"id\":1,\"eveSessionId\":\"" ++ second ++ "\",\"streamIndex\":3,\"baseSeq\":2,\"chunk\":\"[{}]\"," ++ fields ++ "}", &out, true);
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows(waiting));
+    _ = try store.chatSaveEnding("{\"id\":1,\"eveSessionId\":\"wrun_01CCCCCCCCCCCCCCCCCCCCCCCC\",\"streamIndex\":3,\"baseSeq\":3,\"chunk\":\"[{}]\"," ++ fields ++ "}", &out, true);
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM chat_session_end WHERE session_id = '" ++ second ++ "';"));
+}
+
 test "a conversion refuses a chat that is already converted" {
     var store = try testStore();
     defer store.deinit();
@@ -12930,6 +12976,23 @@ test "migration 24 forgets eve sessions and marks chats with events for conversi
     defer store.deinit();
     try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM chat_conversation WHERE id = 1 AND event_format = 26 AND eve_session_id IS NULL AND stream_index = 0 AND updated_at = '2026-03-02T10:00:00.000Z';"));
     try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM chat_conversation WHERE id = 2 AND event_format = 27;"));
+}
+
+test "migration 30 queues every eve session to end, then forgets it" {
+    var store = try upgradedStoreFrom(29, &.{
+        "INSERT INTO chat_conversation (id, title, events, eve_session_id, stream_index, created_at, updated_at) VALUES (1, 'Old', '', 'wrun_01AAAAAAAAAAAAAAAAAAAAAAAA', 12, '2026-12-01T10:00:00.000Z', '2026-12-02T10:00:00.000Z');",
+        "INSERT INTO chat_event (conversation_id, seq, event) VALUES (1, 0, '{}');",
+        "INSERT INTO chat_conversation (id, title, events, eve_session_id, stream_index, created_at, updated_at) VALUES (2, 'Deleting', '', 'wrun_01BBBBBBBBBBBBBBBBBBBBBBBB', 3, '2026-12-01T10:00:00.000Z', '2026-12-03T10:00:00.000Z');",
+        "INSERT INTO chat_conversation (id, title, events, created_at, updated_at) VALUES (3, 'No session', '', '2026-12-01T10:00:00.000Z', '2026-12-04T10:00:00.000Z');",
+        // A session already waiting stays queued once.
+        "INSERT INTO chat_session_end (session_id) VALUES ('wrun_01BBBBBBBBBBBBBBBBBBBBBBBB');",
+    });
+    defer store.deinit();
+    try std.testing.expectEqual(@as(i64, 2), try store.countDataRows("SELECT count(*) AS n FROM chat_session_end WHERE session_id IN ('wrun_01AAAAAAAAAAAAAAAAAAAAAAAA', 'wrun_01BBBBBBBBBBBBBBBBBBBBBBBB');"));
+    try std.testing.expectEqual(@as(i64, 2), try store.countDataRows("SELECT count(*) AS n FROM chat_session_end;"));
+    try std.testing.expectEqual(@as(i64, 3), try store.countDataRows("SELECT count(*) AS n FROM chat_conversation WHERE eve_session_id IS NULL AND stream_index = 0;"));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM chat_conversation WHERE id = 1 AND updated_at = '2026-12-02T10:00:00.000Z' AND event_format = 27;"));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM chat_event;"));
 }
 
 test "searchChats ranks messages, keeps two per chat, and leaves out the excluded chat" {

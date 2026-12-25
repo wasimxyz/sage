@@ -28,7 +28,6 @@ import {
   type SageChat,
   type SeedChat,
   type SentTurn,
-  type SessionEvents,
   saveHeldChat,
   toolUses,
   writeBenMessage,
@@ -82,12 +81,7 @@ function fakeSage(queue: FakeTurn[]): {
     const turns: ChatEventTurn[] = [];
     let stream: SessionStreamEvent[] = [];
     return {
-      events: (): Promise<SessionEvents> =>
-        Promise.resolve({
-          events: stream,
-          sessionId,
-          streamIndex: stream.length,
-        }),
+      events: () => Promise.resolve(stream),
       send: (message: string): Promise<SentTurn> => {
         sent.push(message);
         const next = queue.shift();
@@ -330,7 +324,7 @@ test("a chat that never searches runs again, then is kept with a warning", async
   );
 });
 
-test("a failed turn keeps the turns before it, with no session to resume", async () => {
+test("a failed turn keeps the turns before it", async () => {
   const sage = fakeSage([
     { reply: "What made this week different?", tools: ["search_journal"] },
     { reply: "", status: "failed" },
@@ -345,16 +339,14 @@ test("a failed turn keeps the turns before it, with no session to resume", async
 
   const saved = eventsToSave(stream, held.final);
 
-  assert.equal(saved.eveSessionId, null);
-  assert.equal(saved.streamIndex, 0);
   assert.equal(
-    saved.events.filter((event) => event.type === "delivery.consumed").length,
+    saved.filter((event) => event.type === "delivery.consumed").length,
     1
   );
-  assert.ok(saved.events.length < stream.events.length);
+  assert.ok(saved.length < stream.length);
   // The cut falls between turns, before the next message is admitted.
-  assert.equal(saved.events.at(-1)?.type, "delivery.settled");
-  assert.equal(stream.events[saved.events.length]?.type, "delivery.admitted");
+  assert.equal(saved.at(-1)?.type, "delivery.settled");
+  assert.equal(stream[saved.length]?.type, "delivery.admitted");
 });
 
 test("a chat where no turn worked is not saved", async () => {
@@ -377,7 +369,7 @@ test("a chat where no turn worked is not saved", async () => {
 // Saving
 // ---------------------------------------------------------------------------
 
-test("a saved chat carries its session and picker, then gets indexed", async () => {
+test("a saved chat carries its picker and no session, then gets indexed", async () => {
   const sage = fakeSage([
     { reply: "What made this week different?", tools: ["search_journal"] },
     { reply: "Relief makes sense." },
@@ -397,8 +389,9 @@ test("a saved chat carries its session and picker, then gets indexed", async () 
   assert.equal(first?.model, "qwen3.5:9b");
   assert.equal(first?.thinking, true);
   assert.equal(first?.contextLength, CHAT_CONTEXT_LENGTH);
-  assert.equal(first?.eveSessionId, "wrun_1");
-  assert.ok(Number(first?.streamIndex) > 0);
+  // The session ended with the seed's server, so nothing could resume it.
+  assert.equal(first?.eveSessionId, null);
+  assert.equal(first?.streamIndex, 0);
   assert.deepEqual(calls.at(-1), {
     command: "embeddings.generate",
     payload: { chatId: 7 },
@@ -430,12 +423,7 @@ test("the saved stream reads through eve's conversationOf as the Chat screen sho
     { beats: [], name: "sundays", opening: "How have my Sundays changed?" },
     deps(
       () => ({
-        events: () =>
-          Promise.resolve({
-            events: stream,
-            sessionId: "wrun_9",
-            streamIndex: stream.length,
-          }),
+        events: () => Promise.resolve(stream),
         send: () =>
           Promise.resolve({
             events: stream,
