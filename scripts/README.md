@@ -23,6 +23,8 @@ The script then does two things for [dictation](../docs/dictation.md):
 
 `make test` runs `security-tests/dictation-no-audio.test.ts`, which checks that the plist step and the library copy come before `sign-app.sh`, and that the text matches the one `build.zig` gives the dev build.
 
+The script also deletes `NSHumanReadableCopyright` from `Info.plist`, before the final signing. `native package` fills it with the `description` in `app.json`, which the About window already shows, so the same text appeared twice.
+
 It also adds the [app icon](#app-icon) for macOS 26 and later. It copies `assets/Assets.car` into `Contents/Resources/` and sets `CFBundleIconName` to `AppIcon` in `Info.plist`, also before the final signing. It stops if `assets/Assets.car` is missing.
 
 `make package-archive` runs `make package`, then `make release-archive`. That runs these scripts in order on the app that already contains the Chat agent and Node.js:
