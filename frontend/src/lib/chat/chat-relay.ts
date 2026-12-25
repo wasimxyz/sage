@@ -7,8 +7,8 @@
  * to its own Chat server, adds the token, and sends the request once. The
  * answer comes back as window events. `src/chat_relay.zig` is the other side.
  *
- * eve's client calls the global `fetch` and takes no other, so
- * `installChatRelay` wraps it for one made-up address. Nothing answers at that
+ * eve's client, through `gone-session.ts`, and the health check call the global
+ * `fetch`, so `installChatRelay` wraps it for one made-up address. Nothing answers at that
  * address and the page's `connect-src` leaves it out, so a call that misses the
  * wrapper fails instead of going out.
  */

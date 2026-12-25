@@ -196,9 +196,8 @@ export async function startEveServer(
   let url: string | null = null;
   const listening = await waitFor(
     () => {
-      // The whole log, not its tail. eve prints the ready line first, and
-      // retrying runs that earlier servers left in the root can print hundreds
-      // of lines before the next look.
+      // The whole log, not its tail. eve 1.5 printed the ready line first, and
+      // could print hundreds of lines after it before the next look.
       const port = parseListeningPort(readWholeLog(options.logFile));
       if (port !== null) {
         url = `http://127.0.0.1:${port}`;

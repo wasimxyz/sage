@@ -4,8 +4,9 @@
 //
 // Sage's side is the real Chat agent: an `eve dev` server started from
 // `agent/`, on qwen3.5:9b with Thinking on, calling the real tools against the
-// running Sage. Its sessions land in `agent/.eve/.workflow-data/world.db`,
-// where `make dev` resumes them.
+// running Sage. Its sessions live in memory and end when it stops, so the next
+// message in a seeded chat starts a new session, as in any chat whose session
+// ended.
 //
 // Ben's side comes from `chats.yaml` in the seed folder. His first message in
 // each chat is written there. Each later one is written by the same local
@@ -276,12 +277,6 @@ export interface SentTurn {
   status: "completed" | "failed" | "waiting";
 }
 
-export interface SessionEvents {
-  events: readonly SessionStreamEvent[];
-  sessionId: string;
-  streamIndex: number;
-}
-
 /** How eve says a delivery ended. */
 type DeliveryStatus = "awaiting-input" | "cancelled" | "completed" | "failed";
 
@@ -295,8 +290,8 @@ export function sentStatus(status: DeliveryStatus): SentTurn["status"] {
 
 /** One conversation with the Chat agent. A test answers for it. */
 export interface SageChat {
-  /** Every event of the session so far, and its cursor. */
-  events: () => Promise<SessionEvents>;
+  /** Every event of the session so far. */
+  events: () => Promise<readonly SessionStreamEvent[]>;
   send: (message: string) => Promise<SentTurn>;
 }
 
@@ -332,11 +327,7 @@ export function eveChats(url: string, token: string): StartSageChat {
           throw new Error("The chat has no session yet.");
         }
         const snapshot = await session.snapshot();
-        return {
-          events: snapshot.events,
-          sessionId: snapshot.session.sessionId,
-          streamIndex: snapshot.session.streamIndex,
-        };
+        return snapshot.events;
       },
       async send(message) {
         const signal = AbortSignal.timeout(TURN_TIMEOUT_MS);
@@ -538,32 +529,19 @@ export async function holdChat(
 }
 
 /**
- * The events to save: the whole stream when every turn worked, so the chat
- * resumes on its own session. Otherwise only the turns before the first bad
- * one, with no session, so `make dev` starts a new one from the transcript.
+ * The events to save: the whole stream when every turn worked, and otherwise
+ * only the turns before the first bad one.
  */
 export function eventsToSave(
-  stream: SessionEvents,
+  events: readonly SessionStreamEvent[],
   attempt: Attempt
-): {
-  events: readonly SessionStreamEvent[];
-  eveSessionId: string | null;
-  streamIndex: number;
-} {
+): readonly SessionStreamEvent[] {
   const keep = finishedTurns(attempt).length;
   if (keep === attempt.turns.length) {
-    return {
-      events: stream.events,
-      eveSessionId: stream.sessionId,
-      streamIndex: stream.streamIndex,
-    };
+    return events;
   }
-  const cut = turnStart(stream.events, keep);
-  return {
-    events: cut === -1 ? stream.events : stream.events.slice(0, cut),
-    eveSessionId: null,
-    streamIndex: 0,
-  };
+  const cut = turnStart(events, keep);
+  return cut === -1 ? events : events.slice(0, cut);
 }
 
 function deliveryIdOf(event: SessionStreamEvent): unknown {
@@ -599,7 +577,11 @@ function turnStart(
   return -1;
 }
 
-/** Saves a held chat and indexes its messages. Returns its id, or null when no turn worked. */
+/**
+ * Saves a held chat and indexes its messages. Returns its id, or null when no
+ * turn worked. It saves no eve session, because the session ends with the
+ * seed's `eve dev` server. `make dev` starts a new one from the transcript.
+ */
 export async function saveHeldChat(
   call: BridgeCall,
   held: HeldChat
@@ -607,17 +589,17 @@ export async function saveHeldChat(
   if (finishedTurns(held.final).length === 0) {
     return null;
   }
-  const toSave = eventsToSave(await held.final.sage.events(), held.final);
+  const events = eventsToSave(await held.final.sage.events(), held.final);
   const label = `seed-dev-${held.chat.name}`;
   const id = saveChatEvents(
     call,
     label,
-    JSON.stringify(toSave.events),
+    JSON.stringify(events),
     {
       contextLength: CHAT_CONTEXT_LENGTH,
-      eveSessionId: toSave.eveSessionId,
+      eveSessionId: null,
       model: CHAT_MODEL,
-      streamIndex: toSave.streamIndex,
+      streamIndex: 0,
       thinking: true,
       title: chatTitle(held.chat.opening),
     },

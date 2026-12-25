@@ -17,6 +17,7 @@ import {
   journalSearchRangeText,
   searchLabel,
 } from "@/lib/chat/journal-tool-output";
+import { readCount } from "@/lib/chat/tool-group-title";
 import {
   readEntryToolName,
   searchJournalToolName,
@@ -244,7 +245,7 @@ export function JournalReadToolCard({ parts }: { parts: EveToolPart[] }) {
   if (parts.some(toolPartRunning)) {
     return (
       <JournalRunningRow
-        label={`Reading ${entriesLabel(parts.length)}…`}
+        label={`Reading ${entriesLabel(readCount(parts))}…`}
         state="running"
         toolName={readEntryToolName}
       />
@@ -274,7 +275,7 @@ export function JournalReadToolCard({ parts }: { parts: EveToolPart[] }) {
   if (entries.size === 0 && failed === 0) {
     return (
       <JournalRunningRow
-        label={`Reading ${entriesLabel(parts.length)}`}
+        label={`Reading ${entriesLabel(readCount(parts))}`}
         state="cancelled"
         toolName={readEntryToolName}
       />

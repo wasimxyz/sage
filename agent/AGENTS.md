@@ -1,6 +1,6 @@
 # Chat agent
 
-The eve 1.5 app behind Chat. Read `docs/agent/README.md`, then `docs/agent/eve-app.md`. Routes and the token are covered in `docs/security/agent-server.md`.
+The eve 1.27 app behind Chat. Read `docs/agent/README.md`, then `docs/agent/eve-app.md`. Routes and the token are covered in `docs/security/agent-server.md`.
 
 ## Versions
 
@@ -27,6 +27,7 @@ The eve 1.5 app behind Chat. Read `docs/agent/README.md`, then `docs/agent/eve-a
 
 - `eve`, `ai`, and `@ai-sdk/provider-utils` move together in `agent/package.json` and `frontend/package.json`, overrides included.
 - `agent/packages/world-encrypted-local/package.json` pins `@workflow/world` and `@workflow/world-local` exactly, to the versions in `agent/package.json`. npm doesn't apply overrides to a `file:` package.
+- Every eve version bump ends every saved session, because eve compares the exact version. Add the migration that `src/schema/AGENTS.md` describes.
 - Search for renamed eve APIs everywhere, including shell scripts and `security-tests/`.
 - Before you drop the v26 event reader or the converter, check that no saved chat still has `event_format` 26.
 

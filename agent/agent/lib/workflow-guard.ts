@@ -8,12 +8,13 @@
 // with `--import`, before the server starts listening.
 //
 // eve hands most jobs to a handler in the same process. The rest go over HTTP
-// to the server's own flow route: every job in `eve dev`, and in a packaged app
-// the ones the runner picks up again at launch, before eve adds the handler. So
-// the same module adds the bearer to those calls. It does so only on 127.0.0.1
-// and only for the port the runner posts to, so no other loopback fetch carries
-// the token. The token comes from expectedChatToken(): the spawn pipe in a
-// packaged app, agent-server.json in dev and eval.
+// to the server's own flow route: the ones the runner picks up again at launch,
+// before eve adds the handler. So the same module adds the bearer to those
+// calls. It does so only on 127.0.0.1 and only for the port the runner posts
+// to, so no other loopback fetch carries the token. The token comes from
+// expectedChatToken(): the spawn pipe in a packaged app, agent-server.json in
+// dev and eval. `eve dev` keeps its sessions in memory and has no job runner,
+// so there the module only guards the routes.
 //
 // In a packaged app these calls wait until this process listens on that port, so
 // they reach only this server.
@@ -96,10 +97,10 @@ function effectivePort(url: URL): number {
 }
 
 // The port the runner posts to. @workflow/world-local reads
-// WORKFLOW_LOCAL_BASE_URL first and PORT second. A packaged Sage and `eve dev`
-// both set the two before the runner starts. With only PORT set, the runner
-// posts to `localhost` and no call is signed. With neither set, it probes for
-// its port and no call is signed.
+// WORKFLOW_LOCAL_BASE_URL first and PORT second. A packaged Sage sets both
+// before the runner starts. With only PORT set, the runner posts to `localhost`
+// and no call is signed. With neither set, it probes for its port and no call
+// is signed.
 function runnerPort(env: Env): number | null {
   const base = env.WORKFLOW_LOCAL_BASE_URL?.trim();
   if (base !== undefined && base !== "") {

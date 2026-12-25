@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { TurnFailedError } from "eve/client";
+
 import {
   formatChatSaveError,
   formatChatSendError,
@@ -38,6 +40,19 @@ test("formatChatSendError says when a message is too long", () => {
 test("formatChatSendError does not call Chat down when a request is lost midway", () => {
   assert.equal(
     formatChatSendError(new TypeError("Load failed"), downMessage),
+    "Could not send the message."
+  );
+});
+
+test("formatChatSendError does not call Chat down when local AI drops a reply", () => {
+  assert.equal(
+    formatChatSendError(
+      new TurnFailedError("turn_0", {
+        code: "MODEL_CALL_FAILED",
+        message: "A network request failed before completing (ECONNRESET).",
+      }),
+      downMessage
+    ),
     "Could not send the message."
   );
 });

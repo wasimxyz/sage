@@ -211,7 +211,7 @@ When input is not a terminal, it skips the upload. The upload script reads `agen
 The script deletes these:
 
 - `~/Library/Application Support/com.wasimxyz.sage-dev`: `app.db`, the memory build marker, and window positions
-- `agent/.eve/.workflow-data`: the Chat session files `make dev` writes
+- `agent/.eve/.workflow-data`: the Chat session files `make dev` wrote with earlier eve releases
 - `~/Library/WebKit/Sage`, `~/Library/Caches/Sage`, and `~/Library/HTTPStorages/Sage.binarycookies`: the web view’s local storage and caches
 - The `journal-data-key` Keychain item for `com.wasimxyz.sage-dev`: the Touch ID copy of the data key. A dev build has no provisioning profile, so the item lives in the login keychain, as [The Touch ID Keychain mirror](../docs/security/keychain.md#builds-without-a-provisioning-profile) explains
 
@@ -290,7 +290,7 @@ With `CHATS=1`, the steps change like this:
 
 1. Before the build, `--check` also reads `chats.yaml`, and the script checks that `qwen3.5:9b` and `nomic-embed-text` are downloaded. A bad file, a missing model, or a `SEED` folder with no `chats.yaml` stops the script before anything is deleted.
 2. After the entries are saved, Dream reads them. Chat searches the summaries Dream writes, so the chats need this first.
-3. The script starts an `eve dev` server from `agent/` on a free port. Its sessions go in `agent/.eve/.workflow-data/world.db`, so `make dev` resumes a seeded chat when you send another message. The server reads the token in the dev app’s `agent-server.json`, never the packaged app’s.
+3. The script starts an `eve dev` server from `agent/` on a free port. Its sessions end when it stops, so the next message you send in a seeded chat starts a new session that is given the earlier messages. The server reads the token in the dev app’s `agent-server.json`, never the packaged app’s.
 4. It holds the chats one at a time. Each finished chat is saved through `chat.save` with the whole event stream, as the Chat screen saves a turn, and its messages are indexed. The title is the first message cut to 60 characters, as the Chat screen does.
 5. It stops the server, and Dream runs again. That pass writes chat titles and summaries, and memories in a memory build.
 6. It prints every chat: Ben’s messages, the tools Sage ran, Sage’s replies, and any warning.

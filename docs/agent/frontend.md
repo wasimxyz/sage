@@ -126,6 +126,7 @@ Choosing a hit opens it:
 
 - A `headers` callback that asks `chat.agentToken` before each request whether Chat can take one, plus the headers described in [The eve app](eve-app.md#choosing-the-model-for-each-request). In `make dev` it also sends the token from that command as `Authorization: Bearer`.
 - The saved events and session of the conversation’s last eve session, when you reopen it
+- A `fetch` that tells it at once when that session is gone, as [Chat storage](storage.md#recovering-a-session-that-ended) explains
 - Lifecycle callbacks that save the turn
 - A `baseUrl`: empty during `make dev` so `/eve` goes through the Vite proxy, or `http://chat.sage.invalid` in a packaged app. That address is made up. `chat-relay.ts` hands every request for it to Sage, as [The Chat screen’s requests](../security/agent-server.md#the-chat-screens-requests) explains.
 

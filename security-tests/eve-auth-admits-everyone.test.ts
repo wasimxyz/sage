@@ -57,7 +57,7 @@ test("eve health route stays public", () => {
   );
   assert.match(
     compiled,
-    /GET\(EVE_HEALTH_ROUTE_PATH,async\(\)=>healthResponse\(\)\)/,
+    /GET\(EVE_HEALTH_ROUTE_PATH,markBuiltInHealthHandler\(async\(\)=>healthResponse\(\)\)\)/,
     "GET /eve/v1/health stays public. It reports only that the agent is up."
   );
 });

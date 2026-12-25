@@ -1,3 +1,5 @@
+import { SessionFailedError, TurnFailedError } from "eve/client";
+
 import { handlerErrorMessage } from "../handler-errors.ts";
 import { ChatMessageTooLongError } from "./chat-relay.ts";
 import { ChatNotListeningError } from "./chat-token.ts";
@@ -41,6 +43,11 @@ function mapChatError(error: unknown, fallback: string): string {
 function isAgentDownError(error: unknown): boolean {
   if (error instanceof ChatNotListeningError) {
     return true;
+  }
+  // Chat itself reported this failure, so it is running. The text can name a
+  // connection Chat lost, such as ECONNRESET when local AI stops mid-reply.
+  if (TurnFailedError.is(error) || SessionFailedError.is(error)) {
+    return false;
   }
   if (typeof error === "object" && error !== null && "status" in error) {
     const { status } = error;

@@ -1217,7 +1217,8 @@ fn handleChatSave(context: *anyopaque, invocation: native_sdk.bridge.Invocation,
     const self: *App = @ptrCast(@alignCast(context));
     try requireReady(self);
     try requireMemoryModeReady(self);
-    return self.store.chatSave(invocation.request.payload, output);
+    // Packaged Chat ends a session the chat moves off, as a delete does.
+    return self.store.chatSaveEnding(invocation.request.payload, output, self.eve.packaged);
 }
 
 fn handleChatSavePrefs(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {

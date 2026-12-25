@@ -42,16 +42,21 @@ When a header is missing or invalid, the agent falls back:
 
 Before each model call, the agent asks Ollama’s `/api/tags` about the model. It refuses a model that runs in the cloud or is not pulled.
 
-Two middlewares wrap the model. One moves a `<think>…</think>` block in the reply text to thinking. The other, in `lib/reply-drafts.ts`, keeps only the reply in Sage’s earlier replies, without the draft before a stray `</think>`, so the model reads what Chat showed.
+Four middlewares wrap the model. One moves a `<think>…</think>` block in the reply text to thinking. Another, in `lib/reply-drafts.ts`, keeps only the reply in Sage’s earlier replies, without the draft before a stray `</think>`, so the model reads what Chat showed. The last two are in `lib/full-window.ts`:
+
+- **A reply that fills the context window** ends there. eve would ask the model to continue, up to twice, and save each piece as a reply of its own, so Chat, search, and export would show one reply as several.
+- **A summary of a long chat** runs without Thinking, whatever the switch says. eve writes one when the chat reaches 90% of the window, and thinking could use up the room that is left, which fails your message.
 
 ## Tools
 
 Four tools read the journal and past chats through Sage’s agent server:
 
 - **`search_journal`**: finds entries by meaning and by words, by time, or both. Each entry has an id, title, date, and snippet. A search with a query also returns a score, which is 0 for an entry that only its words found. It ranks each entry by the better of its summary and the chunks of its text, and by the words of its title and body, so an entry Dream hasn’t summarized still appears, and so does one that holds a name its vectors miss. An empty result with no `note` tells the model to suggest Dream in the sidebar.
-- **`get_journal_entry`**: reads one full entry by id
+- **`get_journal_entry`**: reads one entry by id, in parts when it is very long
 - **`search_chats`**: finds what was said in earlier chats, by meaning and by words, by time, or both
 - **`get_chat`**: reads part of one earlier chat by id
+
+eve sends the model at most 48,000 bytes of one tool result, and cuts the middle out of a longer one. So `lib/entry-parts.ts` splits an entry of more than about 7,000 words into parts of up to 40,000 bytes, which end at a line or a word. Each part says which one it is and how to read the next, with the tool’s `part` argument. Chat counts the parts of one entry as one entry read.
 
 ### Ids
 
@@ -171,7 +176,7 @@ In a memory build, `memory/facts.ts` recalls before the first model call of each
    - `topic-7`: “Page for Priya, the user’s own sentences from their journal (“I” means the user):” and the page
    - `entry-12`: “Journal entry entry-12, 2026-10-03, *title* (not the whole entry, so open it with get_journal_entry before you quote it or rely on a detail): *summary*”
    - `chat-4`: “Earlier chat chat-4, *title* (not the whole chat, so open it with get_chat before you quote it or rely on a detail): *summary*”
-6. eve adds each record to the context once, just before that turn’s input, and keeps it for the rest of the session. Recalled records sit outside history, so compaction never summarizes them away.
+6. eve wraps each record in `<recalled_memory slot="facts">` tags and adds it to the context once, just before that turn’s input. It keeps it for the rest of the session. Recalled records sit outside history, so compaction never summarizes them away.
 
 A source’s text is its summary, or the start of its text when it has none, and never the passage that matched. So the record reads the same from one query to the next, and Ollama keeps its cache of the start of the prompt.
 
@@ -207,7 +212,7 @@ Memory is a build option, not an agent setting, as [Memories](memories.md#turnin
 
 `make dev` starts `eve dev` on port 2000, then `native dev`. You can also start the agent alone with `npm --prefix agent run dev`. The Vite dev server proxies `/eve` to that port, so the frontend uses same-origin paths for fetches and for the `useEveAgent` hook.
 
-`eve dev` writes its session files to `agent/.eve/` in plaintext, because it never receives the world key.
+`eve dev` keeps its sessions in memory, so they end when it stops. The next message in an open chat starts a new session, as [Chat storage](storage.md#recovering-a-session-that-ended) explains. It writes traces of its turns, with the messages in them, to `agent/.eve/traces/` in plaintext. A packaged app writes none.
 
 ## How Chat starts in a packaged app
 

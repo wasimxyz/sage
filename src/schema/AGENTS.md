@@ -16,7 +16,7 @@ Files here are append-only. Installed journals may have applied every earlier mi
 - A new column or table is either encrypted or listed under "What stays readable" in `docs/security/encryption.md`.
 - Delete-all and bulk delete must clear every new table.
 - Ids shown to the model or in tool cards are never reused. Entries and chats keep their own counters.
-- An eve upgrade that changes the session format adds a migration that clears `eve_session_id`.
+- Every eve version bump, a patch release too, adds a migration like `0030`. It queues each `eve_session_id` in `chat_session_end`, then clears it. eve runs a session only on the exact version that started it.
 - A list limit in the store splits the work into batches instead of failing.
 
 ## The dev database

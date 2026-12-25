@@ -12,7 +12,7 @@ Chat uses these tables:
 - `chat_summary`: Dream’s summary of each chat
 - `chat_id_counter`: the highest chat id given out
 - `chat_event_convert`: where a conversion writes a chat’s events before it swaps them in, as [Chats saved before eve 1.0](#chats-saved-before-eve-10) explains
-- `chat_session_end`: the eve sessions of deleted chats that the agent has not ended yet, as [eve’s session files](#eves-session-files) explains
+- `chat_session_end`: the eve sessions that the agent has not ended yet, of deleted chats and of chats that moved to a new session, as [eve’s session files](#eves-session-files) explains
 
 `src/schema/` holds the migrations that made them, from `0006_chat.sql` on.
 
@@ -113,7 +113,7 @@ The refusal is one of these:
 - `409 session_not_active`: the session ended.
 - `409 session_stranded`: an older eve version built it.
 - `410 session_expired`: eve deleted its history after the session ended.
-- `404 Session not found.`: the workflow files are gone. eve’s client retries this one for about 38 seconds before it reports it.
+- `404 Session not found.`: the workflow files are gone, or in `make dev`, `eve dev` stopped, and its sessions with it. eve’s client would retry this one for about 38 seconds, and Chat takes no message while it resumes. The Chat server on this Mac saves a session before it answers with its id, so a missing one is gone for good. `frontend/src/lib/chat/gone-session.ts` turns the answer into `410 session_expired`, and Chat recovers at once.
 
 Chat recovers once per open conversation:
 
@@ -123,7 +123,7 @@ Chat recovers once per open conversation:
 
 A message that Chat is about to send again stays out of the message box. It goes back in the box, with the error above it, if Chat can’t save the change in step 1 or the new session doesn’t take the message.
 
-An eve upgrade that changes the session format ends every saved session at once, so it comes with a migration that clears every stored session id, as `0018` and `0024` did. Reopened conversations then start fresh without the 38-second wait.
+eve runs a session only on the exact version that started it, so every eve upgrade ends every saved session at once. It comes with a migration that queues each stored session id in `chat_session_end` and then clears it, as `0030` did. Reopened conversations then start fresh with no message about an expired session, and packaged Chat clears what the old sessions kept.
 
 If the new session ends too, Chat does not recover again. It shows “Could not send the message.” and refuses every message until you open another chat and come back.
 
@@ -222,16 +222,18 @@ A conversion that stops partway leaves the chat as it was, and Sage clears lefto
 
 ## eve’s session files
 
-eve keeps its own copy of each session outside Sage’s SQLite file. Since eve 1.0, Workflow’s local store keeps it in one SQLite file of its own, `world.db`:
+eve keeps its own copy of each session outside Sage’s SQLite file:
 
-- **`make dev`**: under `agent/.eve/.workflow-data/`, always plaintext
-- **Packaged app**: under `.eve/.workflow-data` in `~/Library/Application Support/com.wasimxyz.sage/eve/` (`com.wasimxyz.sage-local` in Sage Local), encrypted when journal encryption is on
+- **`make dev`**: in the memory of `eve dev`, until it stops. Earlier eve releases kept a plaintext `world.db` under `agent/.eve/.workflow-data/`, which `make reset-dev` deletes.
+- **Packaged app**: in one SQLite file of Workflow’s local store, `world.db`, under `.eve/.workflow-data` in `~/Library/Application Support/com.wasimxyz.sage/eve/` (`com.wasimxyz.sage-local` in Sage Local), encrypted when journal encryption is on
 
 [Encryption at rest](../security/encryption.md#chat-workflow-files) covers how that file is encrypted. The SQLite rows in Sage’s own file are the record Sage encrypts and shows in the Chat screen.
 
 The agent sets `experimental.workflow.retention` to `0`. When a session ends, the store deletes its run’s inputs, outputs, events, and stream. It keeps a record of the run: its id, times, status, step names, model, token counts, and its title.
 
 Every session’s title is “Sage chat”, set in `agent/agent/channels/eve.ts`, so the record holds nothing you wrote. A session ends when you delete its chat, or after 30 idle days.
+
+A refused session is not always an ended one. A session from an older eve version keeps its data until something ends it. So in a packaged app, a save that moves a chat off its session adds the old id to `chat_session_end` in the same write, and the agent ends it as it does for a deleted chat.
 
 When eve compacts a long session, it moves the session to a new run, but the session’s stream stays with its first run, which keeps running until the session ends. So nothing is deleted while the chat can still resume, and ending the session deletes both runs’ data.
 

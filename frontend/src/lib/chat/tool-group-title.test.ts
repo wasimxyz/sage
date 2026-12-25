@@ -4,7 +4,11 @@ import test from "node:test";
 import type { EveMessagePart, EveToolPart } from "eve/client";
 
 import { assistantRuns } from "./assistant-runs.ts";
-import { liveToolGroupTitle, toolGroupTitle } from "./tool-group-title.ts";
+import {
+  liveToolGroupTitle,
+  readCount,
+  toolGroupTitle,
+} from "./tool-group-title.ts";
 
 function call(
   name: string,
@@ -65,6 +69,17 @@ test("an entry read twice counts once", () => {
     toolGroupTitle([search("s"), read("a", 1), read("b", 1)]).title,
     "Searched journal, read 1 entry"
   );
+});
+
+test("the parts of a long entry count as one entry", () => {
+  const parts = [
+    read("a", 1),
+    call("get_journal_entry", "b", { id: "entry-1", part: 2 }),
+    call("get_journal_entry", "c", { id: "entry-1", part: 3 }),
+    read("d", 2),
+  ];
+  assert.equal(toolGroupTitle(parts).title, "Read 2 entries");
+  assert.equal(readCount(parts), 2);
 });
 
 test("a call still running shimmers its tool's phrase", () => {

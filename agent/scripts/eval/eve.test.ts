@@ -208,8 +208,8 @@ test("startEveServer fails with the log when the server exits early", async (t) 
   );
 });
 
-// eve 1.5 prints the ready line first. Right after it, it can print hundreds of
-// lines as it retries workflow runs that earlier servers left in the root.
+// eve 1.5 printed the ready line first. Right after it, it could print hundreds
+// of lines as it retried workflow runs that earlier servers left in the root.
 const floodedServerScript = `
 const http = require("node:http");
 const server = http.createServer((req, res) => res.end("{}"));

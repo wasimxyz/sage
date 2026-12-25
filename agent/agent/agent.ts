@@ -1,6 +1,7 @@
 import { extractReasoningMiddleware, wrapLanguageModel } from "ai";
 import { defineAgent, defineDynamic } from "eve";
 import { createOllama } from "ollama-ai-provider-v2";
+import { keepCutOffText, summarizeWithoutThinking } from "./lib/full-window";
 import { createLocalAiFetch } from "./lib/local-ai";
 import { assertLocalModel, localOllamaBaseURL } from "./lib/local-models";
 import { dropReplyDrafts } from "./lib/reply-drafts";
@@ -58,7 +59,14 @@ function contextLengthFromContext(ctx: SessionAuthCtx): number {
 
 function ollamaChatModel(modelId: string) {
   return wrapLanguageModel({
-    middleware: [extractThinkTags, dropReplyDrafts],
+    // The first one sees the stream last, after a <think> block has left the
+    // text.
+    middleware: [
+      keepCutOffText,
+      summarizeWithoutThinking,
+      extractThinkTags,
+      dropReplyDrafts,
+    ],
     model: ollama(modelId),
   });
 }
@@ -78,8 +86,9 @@ export default defineAgent({
     workflow: {
       // Sage keeps every transcript in SQLite. When a session ends, as when
       // you delete its chat, the Workflow store deletes the run's inputs,
-      // outputs, and events. eve does this for private sessions outside
-      // development anyway; 0 makes `eve dev` do the same.
+      // outputs, and events. eve does this for private sessions anyway; 0
+      // keeps it from depending on how eve classes a session. `eve dev` keeps
+      // sessions in memory and does not use this store.
       retention: 0,
       world: "@sage/world-encrypted-local",
     },
