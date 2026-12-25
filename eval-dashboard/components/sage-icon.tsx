@@ -2,7 +2,7 @@ import { LeafIcon } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 
-/** Sage's leaf: the lucide leaf that Sage's app icon draws on its sky. */
+/** Sage's leaf: the lucide leaf in Sage's app icon. */
 export function SageIcon({ className }: { className?: string }) {
   return (
     <LeafIcon
