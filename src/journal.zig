@@ -4547,10 +4547,10 @@ pub const Store = struct {
         if (outcome != .ok) return error.SqliteWriteFailed;
     }
 
-    /// The `updated_at` of an entry or chat. A Dream job reads it before it loads
-    /// the source's text and gives it back to `replaceMentions`, which drops the
-    /// job's names if a save has moved it since. `error.NotFound` when the source
-    /// is gone. Caller frees the slice via the store allocator.
+    /// The `updated_at` of an entry or chat. A job that sends the source's text
+    /// to a model reads it before the text, and writes nothing if a save has
+    /// moved it by the time the model answers. `error.NotFound` when the source is
+    /// gone. Caller frees the slice via the store allocator.
     pub fn sourceUpdatedAt(self: *Store, source: DreamSource, source_id: i64) ![]u8 {
         var rows = KvRows.init(self.allocator);
         defer rows.deinit();
@@ -4563,6 +4563,17 @@ pub const Store = struct {
         if (rows.failed) return error.SqlitePageFailed;
         if (rows.rows.items.len == 0) return error.NotFound;
         return self.allocator.dupe(u8, rows.rows.items[0].value);
+    }
+
+    /// Whether the source was saved, or deleted, after `updated_at` was read from
+    /// `sourceUpdatedAt`.
+    pub fn sourceChangedSince(self: *Store, source: DreamSource, source_id: i64, updated_at: []const u8) !bool {
+        const current = self.sourceUpdatedAt(source, source_id) catch |err| switch (err) {
+            error.NotFound => return true,
+            else => return err,
+        };
+        defer self.allocator.free(current);
+        return !std.mem.eql(u8, current, updated_at);
     }
 
     /// Put a source back to unread by the names step, so it is pending for the

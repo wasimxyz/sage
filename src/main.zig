@@ -2581,8 +2581,9 @@ const EmbedJob = struct {
     generation: u64 = 0,
     chat_id: i64 = 0,
     /// A `generate_summary` job's summary: when it was written, so the write
-    /// can tell that Dream has not replaced it since. A `generate_line` job
-    /// keeps the line's `updated_at` here, for the same check.
+    /// can tell that Dream has not replaced it since. A `generate` job keeps the
+    /// entry's `updated_at` here, and a `generate_line` job the line's, for the
+    /// same check.
     summarized_at: []u8 = &.{},
     /// A `generate_line` job's line.
     line_id: i64 = 0,
@@ -2885,6 +2886,9 @@ fn startGenerateJob(self: *App, invocation: native_sdk.bridge.Invocation, respon
 
     // The body read and chunking are fast and keep the database on the loop
     // thread; only the Ollama round-trip moves to a worker.
+    const updated_at = try self.store.sourceUpdatedAt(.entry, id);
+    var updated_at_owned = true;
+    defer if (updated_at_owned) allocator.free(updated_at);
     const loaded = try self.store.loadBody(id);
     defer {
         allocator.free(loaded.body);
@@ -2912,12 +2916,14 @@ fn startGenerateJob(self: *App, invocation: native_sdk.bridge.Invocation, respon
         .request_id = try allocator.dupe(u8, invocation.request.id),
         .entry_id = id,
         .chunks = chunks,
+        .summarized_at = updated_at,
         .generation = self.store.data_generation,
     };
     errdefer allocator.free(job.request_id);
     const thread = try std.Thread.spawn(.{}, runGenerateJob, .{ self.io, allocator, self.embed_queue, services, job, currentModels(self) });
     thread.detach();
     chunks_owned = false;
+    updated_at_owned = false;
 }
 
 /// Embed an entry's stored summary again, with no summary model: the text
@@ -3304,15 +3310,24 @@ fn completeEmbedJob(self: *App, job: *EmbedJob) void {
                 respondFail(job.responder, job.request_id, "Journal data was deleted.");
                 return;
             }
-            self.store.replaceEmbeddings(job.entry_id, job.chunks, job.vectors, job.model_name) catch {
+            // A save while the model worked may have removed text these chunks
+            // hold. Write none, so the entry stays due and its new text is
+            // embedded next.
+            const changed = self.store.sourceChangedSince(.entry, job.entry_id, job.summarized_at) catch {
                 respondFail(job.responder, job.request_id, "Could not store the embeddings.");
                 return;
             };
+            if (!changed) {
+                self.store.replaceEmbeddings(job.entry_id, job.chunks, job.vectors, job.model_name) catch {
+                    respondFail(job.responder, job.request_id, "Could not store the embeddings.");
+                    return;
+                };
+            }
             const dimensions = if (job.vectors.len > 0) job.vectors[0].len else 0;
             var buffer: [256]u8 = undefined;
             var writer = std.Io.Writer.fixed(&buffer);
             writer.writeAll("{\"chunks\":") catch return;
-            writer.print("{d}", .{job.chunks.len}) catch return;
+            writer.print("{d}", .{if (changed) 0 else job.chunks.len}) catch return;
             writer.writeAll(",\"dimensions\":") catch return;
             writer.print("{d}", .{dimensions}) catch return;
             writer.writeAll(",\"model\":") catch return;
@@ -5571,6 +5586,7 @@ test "stale embed jobs do not write after deleteAllData" {
         .chunks = fresh_chunks,
         .vectors = fresh_vectors,
         .model_name = try allocator.dupe(u8, "nomic-embed-text:v1.5"),
+        .summarized_at = try rig.app.store.sourceUpdatedAt(.entry, 4),
         .generation = rig.app.store.data_generation,
     };
     completeEmbedJob(&rig.app, fresh_embed);
@@ -8143,6 +8159,60 @@ test "the dictation and tidy commands are registered" {
             if (std.mem.eql(u8, known, name)) found = true;
         }
         try std.testing.expect(found);
+    }
+}
+
+test "embeddings.generate writes no chunks for an entry saved while it was being embedded" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    const allocator = rig.app.store.allocator;
+    try std.testing.expect(rig.app.store.db.exec(&.{.{ .sql = "UPDATE journal_entry SET updated_at = '2026-09-01T10:00:00.000Z' WHERE id = 1;" }}) == .ok);
+    // Point the client at a port nobody listens on, so the worker comes back
+    // with no vectors, whatever runs on this Mac.
+    const saved_port = ollama.port;
+    ollama.port = try ollama_server.freeTestPort(std.testing.io);
+    defer ollama.port = saved_port;
+
+    for ([_]bool{ true, false }) |saved_meanwhile| {
+        rig.capture = .{};
+        const invocation = native_sdk.bridge.Invocation{
+            .request = .{ .id = "t-generate", .command = "embeddings.generate", .payload = "{\"id\":1}" },
+            .source = .{},
+        };
+        try handleEmbeddingsGenerate(@ptrCast(&rig.app), invocation, rig.responder());
+        var jobs: []*EmbedJob = &.{};
+        var waited_ms: usize = 0;
+        while (jobs.len == 0 and waited_ms < 20_000) : (waited_ms += 5) {
+            std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake) catch {};
+            jobs = rig.queue.takeAll(std.testing.io);
+        }
+        defer std.heap.page_allocator.free(jobs);
+        try std.testing.expectEqual(@as(usize, 1), jobs.len);
+        // What the model would have answered.
+        const job = jobs[0];
+        job.err = null;
+        job.model_name = try allocator.dupe(u8, "nomic-embed-text:latest");
+        job.vectors = try allocator.alloc([]f32, job.chunks.len);
+        for (job.vectors) |*vector| vector.* = try allocator.dupe(f32, &.{ 0, 1, 0 });
+
+        if (saved_meanwhile) {
+            var output: [512]u8 = undefined;
+            _ = try rig.app.store.save("{\"id\":1,\"title\":\"Morning walk\",\"date\":\"2026-08-28\",\"format\":\"plain\",\"chunk\":\"I walked.\",\"done\":true,\"wordCount\":2}", &output);
+        }
+        completeEmbedJob(&rig.app, job);
+        try std.testing.expect(std.mem.indexOf(u8, rig.capture.body(), "\"ok\":true") != null);
+
+        if (saved_meanwhile) {
+            try std.testing.expect(std.mem.indexOf(u8, rig.capture.body(), "\"chunks\":0") != null);
+            try std.testing.expectEqual(@as(i64, 0), try rig.app.store.countDataRows("SELECT count(*) AS n FROM entry_embedding;"));
+            try std.testing.expect(try rig.app.store.entryEmbeddingsStale(1));
+        } else {
+            // The next call reads the new text and writes it.
+            try std.testing.expect(std.mem.indexOf(u8, rig.capture.body(), "\"chunks\":1") != null);
+            try std.testing.expectEqual(@as(i64, 1), try rig.app.store.countDataRows("SELECT count(*) AS n FROM entry_embedding WHERE chunk_text = 'I walked.';"));
+            try std.testing.expect(!try rig.app.store.entryEmbeddingsStale(1));
+        }
     }
 }
 

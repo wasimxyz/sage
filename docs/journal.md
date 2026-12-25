@@ -74,6 +74,8 @@ A body over 1 MiB is refused. Long bodies travel to the core in 32 KiB chunks, a
 
 After you stop typing for 30 seconds, Sage embeds the entry through `embeddings.generate`. When Sage loads your entries, it also embeds any entry saved since its last embedding, and any summary whose vector is from an older recipe. If Ollama is down, Sage tries that pass again every 15 seconds.
 
+If you save an entry while Sage embeds it, Sage drops that embedding, because it was made from the old text. The next one reads the new text.
+
 For `nomic-embed-text`, Sage puts `search_document: ` in front of each chunk and summary it embeds, and `search_query: ` in front of a search. The other models Settings > Dream lists get prefixes of their own, and a model it doesn’t list gets none. [Dream](dream.md#embedding-prefixes) explains why.
 
 Saving also marks the entry for the next [Dream](dream.md), which refreshes its summary.
@@ -147,4 +149,4 @@ While Sage is locked, every command below answers “Sage is locked.”
 - `journal.exportDialog` and `journal.export`: pick a folder and write the export
 - `embeddings.status`: whether Ollama is running and the embedding model is pulled
 - `embeddings.pending`: lists what needs embedding as `ids` (entries), `chatIds`, and `summaryIds` (entries whose summary vector is from an older recipe). Each of the entry and summary lists holds at most 4,096 ids. `moreEntries` and `moreSummaries` say another page follows, and `{ "entryAfter", "summaryAfter" }` asks for it.
-- `embeddings.generate`: embeds one entry, or the next messages of one chat with `{ "chatId" }`, or one entry’s stored summary again with `{ "summaryId" }`. A summary call makes no summary and writes only when the summary is still the one it read, so a newer summary from Dream is never overwritten. Its answer says `updated`.
+- `embeddings.generate`: embeds one entry, or the next messages of one chat with `{ "chatId" }`, or one entry’s stored summary again with `{ "summaryId" }`. An entry call writes nothing when the entry was saved after the call read it, and answers `chunks` 0. A summary call makes no summary and writes only when the summary is still the one it read, so a newer summary from Dream is never overwritten. Its answer says `updated`.

@@ -150,6 +150,7 @@ An entry or chat is pending when its `updated_at` is newer than the time Dream l
 - Saving an entry bumps its `updated_at`.
 - Saving a chat bumps its `updated_at` only when the transcript changes. Reopening a chat or changing its model does not.
 - A chat with no User or Sage text is skipped until its transcript changes.
+- An entry or chat you save while Dream works on it stays pending. Dream drops the chunks, summary, and chat title it made from the old text, and the next Dream reads the new text.
 
 Dream also repairs sources whose embeddings or summaries are missing, for example after Settings > Data deletes them. That repair does not read names or lines again.
 

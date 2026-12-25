@@ -150,8 +150,8 @@ pub const Job = struct {
     /// The lines that passed the checks, and one vector for each.
     found_lines: []topics.FoundLine = &.{},
     found_vectors: [][]f32 = &.{},
-    /// The source's `updated_at` from before its text was read. The write drops
-    /// the names if a save has moved it.
+    /// The source's `updated_at` from before its text was read. If a save has
+    /// moved it by the time the job is done, nothing the job made is written.
     source_updated_at: []u8 = &.{},
     /// The local day the mentions are dated: an entry's date, or the day of a
     /// chat's newest User message.
@@ -748,22 +748,18 @@ fn spawnItem(host: Host, item: journal.DreamItem) SpawnResult {
     const scan_about = host.memory_enabled and item.needs_about;
     const reads_topics = scan_names or scan_about;
 
-    // The names step and the About you step write only if the source has not
-    // changed since its text was read, so the time is read first. A save after
-    // this leaves the text read newer than the time, and the write is dropped.
-    var updated_at: []u8 = &.{};
+    // A job writes only if the source has not changed since its text was read,
+    // so the time is read first.
+    const updated_at = host.store.sourceUpdatedAt(item.source, item.id) catch |err| switch (err) {
+        error.NotFound => return .skipped,
+        else => return .failed,
+    };
     var mentioned_on: []u8 = &.{};
     var handed_off = false;
     defer if (!handed_off) {
-        if (updated_at.len > 0) allocator.free(updated_at);
+        allocator.free(updated_at);
         if (mentioned_on.len > 0) allocator.free(mentioned_on);
     };
-    if (reads_topics) {
-        updated_at = host.store.sourceUpdatedAt(item.source, item.id) catch |err| switch (err) {
-            error.NotFound => return .skipped,
-            else => return .failed,
-        };
-    }
 
     switch (item.source) {
         .entry => {
@@ -1050,8 +1046,18 @@ fn freeLoaded(allocator: std.mem.Allocator, text: []u8, user_text: []u8, user_da
 /// About you step made.
 const Written = struct { topics: usize = 0, lines: usize = 0 };
 
+/// Write what an item job made. When the source was saved while the model
+/// worked, none of it is written: the job read text the save may have removed,
+/// and a row stamped now would hide the change from the next Dream. The source
+/// keeps its old Dream mark, so it stays pending.
 fn writeItem(store: *journal.Store, job: *Job) !Written {
     if (!try store.sourceExists(job.source, job.source_id)) return .{};
+    if (try store.sourceChangedSince(job.source, job.source_id, job.source_updated_at)) {
+        // Both drop their own write, and set the source back to unread.
+        _ = try writeNames(store, job);
+        _ = try writeAbout(store, job);
+        return .{};
+    }
     if (job.source == .conversation and job.title.len > 0) {
         store.applyDreamChatTitle(job.source_id, job.title) catch {};
     }
@@ -1060,7 +1066,7 @@ fn writeItem(store: *journal.Store, job: *Job) !Written {
             .entry => if (job.chunks.len > 0) {
                 try store.replaceEmbeddings(job.source_id, job.chunks, job.vectors, job.model_name);
             },
-            // A save since the batch was read leaves the chat due for the next pass.
+            // A chat converted since the batch was read stays due for the next pass.
             .conversation => {
                 _ = try store.addChatMessageEmbeddings(job.source_id, job.chat_batch, job.vectors, job.model_name);
             },
@@ -1073,7 +1079,7 @@ fn writeItem(store: *journal.Store, job: *Job) !Written {
         }
     }
     var written: Written = .{};
-    try markRead(store, job);
+    try store.markDreamed(job.source, job.source_id);
     // The names go in after the source is marked dreamed, so the mark is not
     // what makes a source with no mentions look finished.
     written.topics = try writeNames(store, job);
@@ -1081,24 +1087,6 @@ fn writeItem(store: *journal.Store, job: *Job) !Written {
     // the mark above makes.
     written.lines = try writeAbout(store, job);
     return written;
-}
-
-/// Mark the source dreamed. A names or About you job read the source's time
-/// before its text. A save since then is newer than what the job read, so the
-/// mark is left for the Dream that reads it, and the source stays pending.
-fn markRead(store: *journal.Store, job: *const Job) !void {
-    if ((job.scan_names or job.scan_about) and try sourceChangedSince(store, job)) return;
-    try store.markDreamed(job.source, job.source_id);
-}
-
-/// Whether the source was saved, or deleted, after the job read its time.
-fn sourceChangedSince(store: *journal.Store, job: *const Job) !bool {
-    const current = store.sourceUpdatedAt(job.source, job.source_id) catch |err| switch (err) {
-        error.NotFound => return true,
-        else => return err,
-    };
-    defer store.allocator.free(current);
-    return !std.mem.eql(u8, current, job.source_updated_at);
 }
 
 /// Record which topics the source mentions. The write is dropped when the source
@@ -1334,10 +1322,13 @@ test "index-only Dream repairs a summary and writes no names or lines" {
     const summary = try std.testing.allocator.dupe(u8, "A refreshed summary.");
     defer std.testing.allocator.free(summary);
     var vector = [_]f32{ 0.1, 0.2, 0.3 };
+    const read_at = try store.sourceUpdatedAt(.entry, 1);
+    defer store.allocator.free(read_at);
     var job = Job{
         .kind = .item,
         .source = .entry,
         .source_id = 1,
+        .source_updated_at = read_at,
         .need_summary = true,
         .summary = summary,
         .summary_vector = &vector,
@@ -1350,6 +1341,136 @@ test "index-only Dream repairs a summary and writes no names or lines" {
     try std.testing.expect(!(try store.entrySummaryStale(1)));
     try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM topic;"));
     try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM topic_line;"));
+}
+
+/// Start the job for `item` and wait for its worker. No local AI runs for a test,
+/// so the job comes back with nothing made, and `fillIndex` puts in what the
+/// models would have. Caller frees the job with `destroyJob`.
+fn spawnedJob(host: Host, item: journal.DreamItem) !*Job {
+    try std.testing.expectEqual(SpawnResult.spawned, spawnItem(host, item));
+    var waited_ms: usize = 0;
+    while (waited_ms < 20_000) : (waited_ms += 5) {
+        const jobs = host.queue.takeAll(host.io);
+        defer if (jobs.len > 0) std.heap.page_allocator.free(jobs);
+        if (jobs.len > 0) return jobs[0];
+        std.Io.sleep(host.io, .fromMilliseconds(5), .awake) catch {};
+    }
+    return error.TestTimedOut;
+}
+
+/// Put a summary into `job` that repeats the text it read, and the index rows
+/// for that text, as the models would have made them.
+fn fillIndex(allocator: std.mem.Allocator, job: *Job) !void {
+    job.err = null;
+    job.model_name = try allocator.dupe(u8, "nomic-embed-text:v1.5");
+    job.summary_model_name = try allocator.dupe(u8, "qwen3:8b");
+    job.summary = try allocator.dupe(u8, job.text);
+    job.summary_vector = try allocator.dupe(f32, &.{ 1, 0, 0 });
+    if (job.source == .entry) job.chunks = try ollama.chunkText(allocator, job.text);
+    const count = if (job.source == .entry) job.chunks.len else job.chat_batch.messages.len;
+    job.vectors = try allocator.alloc([]f32, count);
+    for (job.vectors) |*vector| vector.* = try allocator.dupe(f32, &.{ 1, 0, 0 });
+}
+
+test "an entry saved while Dream reads it keeps its old text out of the chunks and the summary, and stays pending" {
+    var store = try namesTestStore();
+    defer store.deinit();
+    try std.testing.expect(store.db.exec(&.{.{
+        .sql = "INSERT INTO journal_entry (id, entry_date, title, body, word_count, updated_at) VALUES (1, '2026-09-01', 'Entry', 'I walked. The keeper told me a secret.', 8, '2026-09-01T10:00:00.000Z');",
+    }}) == .ok);
+    var queue: Queue = .{};
+    defer queue.jobs.deinit(std.heap.page_allocator);
+    var runner: Runner = .{};
+    const host = lineTestHost(&store, &queue, &runner, false);
+
+    const pending = try store.listPendingDream(false);
+    defer store.allocator.free(pending);
+    try std.testing.expectEqual(@as(usize, 1), pending.len);
+    const late = try spawnedJob(host, pending[0]);
+    defer destroyJob(store.allocator, late);
+    try fillIndex(store.allocator, late);
+    try std.testing.expectEqualStrings("I walked. The keeper told me a secret.", late.text);
+
+    // The user takes the second sentence out while the model works.
+    var output: [256]u8 = undefined;
+    _ = try store.save("{\"id\":1,\"title\":\"Entry\",\"date\":\"2026-09-01\",\"format\":\"plain\",\"chunk\":\"I walked.\",\"done\":true,\"wordCount\":2}", &output);
+    _ = try writeItem(&store, late);
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM entry_embedding;"));
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM entry_summary;"));
+    try std.testing.expectEqual(@as(usize, 1), try store.countPendingDream(false));
+
+    // The next Dream reads the new text and finishes the entry.
+    const next = try spawnedJob(host, pending[0]);
+    defer destroyJob(store.allocator, next);
+    try fillIndex(store.allocator, next);
+    _ = try writeItem(&store, next);
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM entry_embedding WHERE chunk_text = 'I walked.';"));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM entry_summary WHERE summary = 'I walked.';"));
+    try std.testing.expectEqual(@as(usize, 0), try store.countPendingDream(false));
+}
+
+test "a save during a Dream leaves the chunks and the summary an entry already had" {
+    var store = try namesTestStore();
+    defer store.deinit();
+    try std.testing.expect(store.db.exec(&.{.{
+        .sql = "INSERT INTO journal_entry (id, entry_date, title, body, word_count, updated_at) VALUES (1, '2026-09-01', 'Entry', 'I walked. The keeper told me a secret.', 8, '2026-09-01T10:00:00.000Z');",
+    }}) == .ok);
+    var queue: Queue = .{};
+    defer queue.jobs.deinit(std.heap.page_allocator);
+    var runner: Runner = .{};
+    const host = lineTestHost(&store, &queue, &runner, false);
+    const item = journal.DreamItem{ .source = .entry, .id = 1, .needs_memory_extraction = true, .needs_names = false, .needs_about = false };
+    const late = try spawnedJob(host, item);
+    defer destroyJob(store.allocator, late);
+    try fillIndex(store.allocator, late);
+
+    // The page embeds the new text after the save, before Dream is done.
+    var output: [256]u8 = undefined;
+    _ = try store.save("{\"id\":1,\"title\":\"Entry\",\"date\":\"2026-09-01\",\"format\":\"plain\",\"chunk\":\"I walked.\",\"done\":true,\"wordCount\":2}", &output);
+    try store.replaceEmbeddings(1, &.{"I walked."}, &.{&.{ 0, 1, 0 }}, "nomic-embed-text:v1.5");
+    _ = try writeItem(&store, late);
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM entry_embedding;"));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM entry_embedding WHERE chunk_text = 'I walked.';"));
+    try std.testing.expectEqual(@as(usize, 1), try store.countPendingDream(false));
+}
+
+test "a chat saved while Dream reads it gets no summary, title, or Dream mark from its old text" {
+    var store = try namesTestStore();
+    defer store.deinit();
+    try std.testing.expect(store.db.exec(&.{
+        .{ .sql = "INSERT INTO chat_conversation (id, title, events, updated_at) VALUES (1, 'Chat', '', '2026-09-01T10:00:00.000Z');" },
+        .{ .sql = "INSERT INTO chat_event (conversation_id, seq, event) VALUES (1, 0, '{\"type\":\"message.received\",\"data\":{\"message\":\"I walked.\"}}');" },
+    }) == .ok);
+    var queue: Queue = .{};
+    defer queue.jobs.deinit(std.heap.page_allocator);
+    var runner: Runner = .{};
+    const host = lineTestHost(&store, &queue, &runner, false);
+
+    const pending = try store.listPendingDream(false);
+    defer store.allocator.free(pending);
+    try std.testing.expectEqual(@as(usize, 1), pending.len);
+    const late = try spawnedJob(host, pending[0]);
+    defer destroyJob(store.allocator, late);
+    try fillIndex(store.allocator, late);
+    late.title = try store.allocator.dupe(u8, "An old title");
+
+    // Another message arrives while the model works.
+    var output: [256]u8 = undefined;
+    _ = try store.chatSave("{\"id\":1,\"title\":\"Chat\",\"eveSessionId\":null,\"streamIndex\":0,\"model\":null,\"thinking\":null,\"contextLength\":32768,\"baseSeq\":1,\"offset\":0,\"chunk\":\"[{\\\"type\\\":\\\"message.received\\\",\\\"data\\\":{\\\"message\\\":\\\"Then I cooked.\\\"}}]\",\"done\":true}", &output);
+    _ = try writeItem(&store, late);
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM chat_summary;"));
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM chat_embedding;"));
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM dream_state;"));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM chat_conversation WHERE title = 'Chat';"));
+
+    // The next Dream summarizes the whole chat.
+    const next = try spawnedJob(host, pending[0]);
+    defer destroyJob(store.allocator, next);
+    try std.testing.expect(std.mem.indexOf(u8, next.text, "Then I cooked.") != null);
+    try fillIndex(store.allocator, next);
+    _ = try writeItem(&store, next);
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM chat_summary WHERE summary LIKE '%Then I cooked.%';"));
+    try std.testing.expectEqual(@as(usize, 0), try store.countPendingDream(false));
 }
 
 test "a Dream run lists the next batch after a full one and works through every source" {
@@ -1529,7 +1650,7 @@ test "a memory build's Dream item writes names and lines and no facts or events"
     try std.testing.expectEqual(@as(usize, 0), try store.countPendingDream(true));
 
     // A job with no names or About you step still marks the source, and writes no memories.
-    var plain = Job{ .kind = .item, .source = .entry, .source_id = 1 };
+    var plain = Job{ .kind = .item, .source = .entry, .source_id = 1, .source_updated_at = job.source_updated_at };
     _ = try writeItem(&store, &plain);
     try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM semantic_fact;"));
     try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM episodic_event;"));
@@ -1709,8 +1830,8 @@ test "a memory-build Dream run reads the names of sources it needs no model for 
 
 // --- The lines step and the About you step ---
 
-/// A Dream host for a test, with no worker threads: every item it works on needs
-/// no model.
+/// A Dream host for a test. No local AI runs, so an item that needs a model comes
+/// back with nothing made.
 fn lineTestHost(store: *journal.Store, queue: *Queue, runner: *Runner, memory: bool) Host {
     return .{
         .store = store,
