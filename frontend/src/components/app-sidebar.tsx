@@ -248,7 +248,11 @@ function NewChatItem() {
   } = useChat();
   const start = useCallback(() => {
     showChat()
-      .then(newChat)
+      .then((shown) => {
+        if (shown) {
+          newChat();
+        }
+      })
       .catch(() => undefined);
   }, [newChat, showChat]);
   return (

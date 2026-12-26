@@ -1,3 +1,4 @@
+import { isNodeEmpty } from "@tiptap/core";
 import type { Editor, JSONContent } from "@tiptap/react";
 import type { JournalEntry } from "@/bridge";
 import { clearHistory } from "./editor-history.ts";
@@ -67,4 +68,12 @@ export function loadEntryContent(editor: Editor, entry: JournalEntry) {
 export function loadBlankContent(editor: Editor) {
   editor.commands.setContent(emptyDoc, { emitUpdate: false });
   forgetHistory(editor);
+}
+
+/**
+ * True when the body has nothing to lose: only empty paragraphs, lists, or
+ * headings, spaces, and line breaks. A divider counts as something.
+ */
+export function isBlankDoc(doc: Editor["state"]["doc"]): boolean {
+  return isNodeEmpty(doc, { ignoreWhitespace: true });
 }
