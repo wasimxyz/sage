@@ -48,11 +48,41 @@ An entry has two kinds of vector, and Chat’s search reads both:
 
 The editor is TipTap with Markdown support. Sage saves one second after you stop typing, through `journal.save`, and stores the body as Markdown. Older `plain` entries open as plain text.
 
+Sage also saves the open entry just before it locks, except when the Mac goes to sleep, as [Saving before a lock](security/lock.md#saving-before-a-lock) explains. It does the same just before it quits, as [Saving before a quit](#saving-before-a-quit) explains.
+
+An entry’s body can hold up to 1 MiB. Past that, Sage refuses the save and says “This entry is too long to save. Shorten it, and Sage will save it.” A save that fails for another reason says “Could not save this entry.”
+
+Sage tries a failed save again when you type, press ⌘S, or try to leave the entry. Until a save works, the text is only in the editor.
+
+Opening another entry, starting a new one, and going to Chat or Memories all save the open entry first. If that save fails, Sage stays and says “This entry did not save, so Sage kept it open.” Only a new entry with nothing in its title or body lets you go.
+
+Settings still opens, because the entry stays under it. The rules live in `frontend/src/lib/leave-entry.ts`.
+
+Locking Sage, reloading the page, and quitting do not stop. They drop the text that did not save, so copy it somewhere else first.
+
 There is no Underline button, and ⌘U and ⇧⌘U do nothing. Text underlined in an older entry stays underlined, and Sage saves it as `++text++`.
 
 Text you type after it is not underlined, and pasted underline is dropped. Plus signs with a space after them, as in `C++ and C++`, stay plain text. The rules live in `frontend/src/lib/legacy-underline.ts`.
 
 ⌘S saves at once and shows “Sage saves your entry automatically.”
+
+### Saving before a quit
+
+A quit ends Sage within a few milliseconds, and the page hears nothing first. So Sage holds the quit until the open entry is saved:
+
+1. Sage is asked to quit: by **Sage > Quit Sage**, by closing the window, from the Dock, at log out or restart, by an update, or by `kill`.
+2. The core sends the page `quit:pending`.
+3. The page saves the open entry, with its title and the words typed since the last save.
+4. The page answers with `quit.saved`.
+5. Sage quits.
+
+The core waits up to one second for that answer and then quits without it, so a page that has crashed or cannot answer delays the quit by a second at most. A locked Sage quits at once. If the save fails, Sage still quits, and the words typed since the last save are lost.
+
+AppKit asks Sage only once. A second request to quit while the first one waits, such as `kill` after **Quit Sage**, quits at once. A force quit, a crash, or a power cut gives the page no time either, so those can still lose the words typed since the last save.
+
+`quit.saved` only ends a wait a quit started. At any other time it changes nothing, so the page cannot quit Sage with it.
+
+The Native SDK’s macOS host has no hook for this, so `src/quit_save.zig` adds one to the host’s app delegate and replaces one in its window delegate. If a newer SDK renames or changes what Sage uses, Sage quits as before, with no wait. The tests in `src/quit_save.zig` fail first, because they check the pinned SDK’s source.
 
 ## Dictating
 
@@ -70,7 +100,7 @@ Sage does not save what you type there, because it would land in the wrong entry
 
 ⌘N starts a new entry in the Journal tab and a new chat in the Chat tab, which holds Chat and Memories. It does nothing while Memories holds text you have not saved, or while a dialog, popover, or menu is open, Settings included. The rules live in `frontend/src/lib/new-shortcut.ts`.
 
-A body over 1 MiB is refused. Long bodies travel to the core in 32 KiB chunks, as [Architecture](architecture.md#the-bridge) explains.
+Long bodies travel to the core in 32 KiB chunks, as [Architecture](architecture.md#the-bridge) explains. When the core refuses a body over 1 MiB, it drops the chunks it already holds.
 
 After you stop typing for 30 seconds, Sage embeds the entry through `embeddings.generate`. When Sage loads your entries, it also embeds any entry saved since its last embedding, and any summary whose vector is from an older recipe. If Ollama is down, Sage tries that pass again every 15 seconds.
 
@@ -145,6 +175,7 @@ While Sage is locked, every command below answers “Sage is locked.”
 - `journal.tidy`: cleans up spoken or selected text with the Tidy model and answers with the new text, as [Dictation](dictation.md#tidy) explains
 - `journal.importDialog` and `journal.readFile`: pick Markdown files and read them
 - `journal.exportDialog` and `journal.export`: pick a folder and write the export
+- `quit.saved`: the page’s answer to `quit:pending`, as [Saving before a quit](#saving-before-a-quit) explains. It answers while Sage is locked too.
 - `embeddings.status`: whether Ollama is running and the embedding model is pulled
 - `embeddings.pending`: lists what needs embedding as `ids` (entries), `chatIds`, and `summaryIds` (entries whose summary vector is from an older recipe). Each of the entry and summary lists holds at most 4,096 ids. `moreEntries` and `moreSummaries` say another page follows, and `{ "entryAfter", "summaryAfter" }` asks for it.
 - `embeddings.generate`: embeds one entry, or the next messages of one chat with `{ "chatId" }`, or one entry’s stored summary again with `{ "summaryId" }`. A summary call makes no summary and writes only when the summary is still the one it read, so a newer summary from Dream is never overwritten. Its answer says `updated`.

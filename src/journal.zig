@@ -745,6 +745,14 @@ pub const Store = struct {
         clearSensitiveBuffer(&self.chat_save_events);
     }
 
+    /// Drop a journal save and a chat save that have not finished, and zero
+    /// the chunks they hold, which are plain text. Sage calls this when it
+    /// locks. The next save starts again from its first chunk.
+    pub fn clearPendingSaves(self: *Store) void {
+        self.resetPendingJournalSave();
+        self.resetPendingChatSave();
+    }
+
     /// Forget the decrypted topic names. The next match reads them again.
     pub fn clearTopicNames(self: *Store) void {
         if (self.topic_names) |*cache| cache.deinit();
@@ -2928,6 +2936,9 @@ pub const Store = struct {
     /// started is refused but not ended, so it would keep what you wrote.
     pub fn chatSaveEnding(self: *Store, payload: []const u8, output: []u8, end_session: bool) ![]const u8 {
         var string_buf: [128 * 1024]u8 = undefined;
+        // The chunk decoded here is chat text. Zero it on the way out, so no
+        // copy stays on the stack after the save, or after a lock.
+        defer std.crypto.secureZero(u8, &string_buf);
         var used: usize = 0;
         const convert = jsonBool(payload, "convert") orelse false;
         const title = jsonString(payload, "title", &string_buf, &used) orelse
@@ -3571,6 +3582,9 @@ pub const Store = struct {
 
     pub fn save(self: *Store, payload: []const u8, output: []u8) ![]const u8 {
         var string_buf: [128 * 1024]u8 = undefined;
+        // The chunk decoded here is entry text. Zero it on the way out, so no
+        // copy stays on the stack after the save, or after a lock.
+        defer std.crypto.secureZero(u8, &string_buf);
         var used: usize = 0;
         const title = jsonString(payload, "title", &string_buf, &used) orelse return error.InvalidRequest;
         const date = jsonString(payload, "date", &string_buf, &used) orelse return error.InvalidRequest;
@@ -3598,8 +3612,15 @@ pub const Store = struct {
             if (!self.save_active or self.save_new != new_entry or self.save_id != id or offset != self.save_body.items.len) {
                 return error.InvalidSaveChunk;
             }
-            if (self.save_body.items.len > max_save_body_bytes) return error.TooLarge;
-            if (chunk.len > max_save_body_bytes - self.save_body.items.len) return error.TooLarge;
+            // An entry over the limit ends its save here, on a chunk that may
+            // not be the last. Drop the chunks held so far, because the page
+            // starts again from the first chunk.
+            if (self.save_body.items.len > max_save_body_bytes or
+                chunk.len > max_save_body_bytes - self.save_body.items.len)
+            {
+                self.resetPendingJournalSave();
+                return error.TooLarge;
+            }
         }
 
         try self.save_body.appendSlice(self.allocator, chunk);
@@ -10531,6 +10552,84 @@ test "save overwrites its retained body after completion" {
     try std.testing.expectEqual(@as(usize, 0), store.save_body.items.len);
     const zeroes = [_]u8{0} ** 6;
     try std.testing.expectEqualSlices(u8, &zeroes, body_ptr[0..body_len]);
+}
+
+test "clearPendingSaves zeroes an entry save that has not finished" {
+    var store = try testStore();
+    defer store.deinit();
+
+    var output: [8192]u8 = undefined;
+    _ = try store.save(
+        "{\"id\":null,\"title\":\"New page\",\"date\":\"2026-09-02\",\"wordCount\":1,\"format\":\"plain\",\"offset\":0,\"chunk\":\"secret\",\"done\":false}",
+        &output,
+    );
+    const body_ptr = store.save_body.items.ptr;
+    const body_len = store.save_body.items.len;
+    try std.testing.expectEqualStrings("secret", store.save_body.items);
+
+    store.clearPendingSaves();
+
+    try std.testing.expect(!store.save_active);
+    try std.testing.expectEqual(@as(usize, 0), store.save_body.items.len);
+    const zeroes = [_]u8{0} ** 6;
+    try std.testing.expectEqualSlices(u8, &zeroes, body_ptr[0..body_len]);
+
+    // The rest of that save is refused, so the dropped chunk is never written.
+    try std.testing.expectError(error.InvalidSaveChunk, store.save(
+        "{\"id\":null,\"title\":\"New page\",\"date\":\"2026-09-02\",\"wordCount\":1,\"format\":\"plain\",\"offset\":6,\"chunk\":\" tail\",\"done\":true}",
+        &output,
+    ));
+    const listed = try store.list(&output);
+    try std.testing.expect(std.mem.indexOf(u8, listed, "New page") == null);
+}
+
+test "clearPendingSaves zeroes a chat save that has not finished" {
+    var store = try testStore();
+    defer store.deinit();
+
+    var output: [8192]u8 = undefined;
+    _ = try store.chatSave(
+        "{\"id\":null,\"title\":\"Secret title\",\"eveSessionId\":null,\"streamIndex\":0,\"baseSeq\":0,\"offset\":0,\"chunk\":\"[{\\\"text\\\":\\\"secret\",\"done\":false}",
+        &output,
+    );
+    const events_ptr = store.chat_save_events.items.ptr;
+    const events_len = store.chat_save_events.items.len;
+    const title_ptr = store.chat_save_title.items.ptr;
+    const title_len = store.chat_save_title.items.len;
+    try std.testing.expectEqualStrings("[{\"text\":\"secret", store.chat_save_events.items);
+    try std.testing.expectEqualStrings("Secret title", store.chat_save_title.items);
+
+    store.clearPendingSaves();
+
+    try std.testing.expect(!store.chat_save_active);
+    try std.testing.expectEqual(@as(usize, 0), store.chat_save_events.items.len);
+    try std.testing.expectEqual(@as(usize, 0), store.chat_save_title.items.len);
+    // A test build writes its "undefined" byte over a list it clears, so
+    // these bytes are not zeroes here. What matters is that the text is gone.
+    try std.testing.expect(std.mem.indexOf(u8, events_ptr[0..events_len], "secret") == null);
+    try std.testing.expect(std.mem.indexOf(u8, title_ptr[0..title_len], "Secret") == null);
+
+    // The rest of that save is refused, so the dropped chunk is never written.
+    try std.testing.expectError(error.InvalidSaveChunk, store.chatSave(
+        "{\"id\":null,\"title\":\"Secret title\",\"eveSessionId\":null,\"streamIndex\":0,\"baseSeq\":0,\"offset\":16,\"chunk\":\"\\\"}]\",\"done\":true}",
+        &output,
+    ));
+}
+
+test "save drops the chunks it holds when an entry passes 1 MiB before its last chunk" {
+    var store = try testStore();
+    defer store.deinit();
+
+    // One chunk more than the limit, plus a byte, so the refused chunk is
+    // not the last one and no `done` clears the save.
+    const oversized = try largeJournalBody(std.testing.allocator, max_save_body_bytes + chunk_bytes + 1);
+    defer std.testing.allocator.free(oversized);
+    try std.testing.expectError(error.TooLarge, saveJournalBody(&store, "Too big", oversized));
+
+    try std.testing.expect(!store.save_active);
+    try std.testing.expectEqual(@as(usize, 0), store.save_body.items.len);
+    try std.testing.expect(store.save_body.capacity >= max_save_body_bytes);
+    try std.testing.expect(std.mem.allEqual(u8, store.save_body.items.ptr[0..max_save_body_bytes], 0));
 }
 
 test "save rejects a negative chunk offset" {

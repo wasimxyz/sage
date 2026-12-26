@@ -58,7 +58,7 @@ What happens to grey words depends on the reason:
 
 - **In an entry**, the page puts the grey words in as normal text for every reason it hears about. When you leave, they are in the entry before the save that goes with leaving. A grey tail that was cut at 1 KiB keeps its “…” and loses its start.
 - **In Chat**, grey words are kept for every reason except leaving, where they are dropped. Words that settled stay in the box.
-- **When Sage locks or quits**, the core drops any words it has not sent yet. Saving also waits one second after the last change, and a locked Sage refuses saves. With the lock on, the last second of words before a lock may not be saved.
+- **When Sage locks or quits**, the core drops any words it has not sent yet. The page saves the words it already has before Sage locks, as [Saving before a lock](security/lock.md#saving-before-a-lock) explains. When the Mac goes to sleep, Sage locks at once, so the words since the last save are lost.
 
 A stop with a message shows it in a toast. A refused microphone adds **Open System Settings**.
 

@@ -53,6 +53,7 @@ import {
 } from "@/lib/chat/model-prefs";
 import type { ModelsLoad } from "@/lib/chat/models-load";
 import { keepsOpenPane } from "@/lib/chat/open-chat";
+import { createPaneHold } from "@/lib/chat/pane-hold";
 import { deleteFailure } from "@/lib/delete-errors";
 import { handlerErrorMessage } from "@/lib/handler-errors";
 import { chatDefaults, fallbackChatModel } from "@/lib/model-settings";
@@ -117,9 +118,17 @@ interface ChatActions {
   clearError: () => void;
   /** Hide a chat now and delete it when the undo toast closes. */
   deleteConversation: (id: number) => void;
+  /**
+   * Keeps the open chat in the pane until `kept` settles, for 2 seconds at
+   * most. `newChat` and `openConversation` wait for it, so a message that is
+   * on its way is not cut off. They do nothing if the message was not kept.
+   * See `lib/chat/pane-hold.ts`.
+   */
+  holdPane: (kept: Promise<boolean>) => void;
   lockContextLength: () => void;
-  /** Back to an empty chat. */
+  /** Back to an empty chat. Waits for `holdPane`. */
   newChat: () => void;
+  /** Waits for `holdPane`. */
   openConversation: (id: number, focus?: ChatFocus) => void;
   recordCreated: (id: number, title: string) => void;
   refreshList: () => Promise<void>;
@@ -218,10 +227,13 @@ export function useOpenConversation(): ChatActions["openConversation"] {
 
 export function isChatComposerLocked(state: {
   agent: ChatState["agent"];
+  /** Chats from before eve 1.0 are still being converted. */
+  converting?: boolean;
   dreaming?: boolean;
   models: ChatState["models"];
 }): boolean {
   return (
+    state.converting === true ||
     state.dreaming === true ||
     state.agent.kind === "down" ||
     state.models.kind === "down" ||
@@ -256,7 +268,19 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     kind: "new",
     load: emptyChatLoad,
   });
+  // The chat in the pane, as the last change left it. Changes that waited for
+  // a message run one right after the other, before React draws the first, so
+  // each reads this and not `selection`. Every change goes through
+  // `changeSelection`, which keeps the two the same.
   const selectionRef = useRef(selection);
+  const changeSelection = useCallback(
+    (change: (current: ChatSelection) => ChatSelection) => {
+      const next = change(selectionRef.current);
+      selectionRef.current = next;
+      setSelection(next);
+    },
+    []
+  );
   const [paneKey, setPaneKey] = useState(0);
   const [listLoaded, setListLoaded] = useState(false);
   const [listFailed, setListFailed] = useState(false);
@@ -284,10 +308,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [contextLengthLocked, setContextLengthLocked] = useState(false);
   const [agent, setAgent] = useState<AgentHealth>({ kind: "checking" });
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    selectionRef.current = selection;
-  }, [selection]);
 
   const showError = useCallback((message: string) => {
     setError(message);
@@ -331,8 +351,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     // list loads.
     restore("chat", commitChatDelete);
     // Chats saved before eve 1.0 are converted once, in the background. A
-    // chat opened first is converted as it opens, and a message sent
-    // meanwhile waits for the pass.
+    // chat opened first is converted as it opens, and Chat takes no message
+    // until the pass is done.
     startStoredChatsPass(
       commitAll("chat")
         .then(() => refreshList())
@@ -450,16 +470,27 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     [selection]
   );
 
-  // Back to an empty chat. New chat, a deleted open chat, and a wipe of every
-  // chat all land here.
-  const newChat = useCallback(() => {
+  const [paneHold] = useState(() => createPaneHold());
+  const holdPane = useCallback(
+    (kept: Promise<boolean>) => {
+      paneHold.hold(kept);
+    },
+    [paneHold]
+  );
+
+  const showNewChat = useCallback(() => {
     setError(null);
-    setSelection({ kind: "new", load: emptyChatLoad });
+    changeSelection(() => ({ kind: "new", load: emptyChatLoad }));
     newChatPickedRef.current = false;
     setPrefs(defaultPrefsRef.current);
     setContextLengthLocked(false);
     setPaneKey((current) => current + 1);
-  }, []);
+  }, [changeSelection]);
+
+  // Back to an empty chat, from New chat or a wipe of every chat.
+  const newChat = useCallback(() => {
+    paneHold.after(showNewChat);
+  }, [paneHold, showNewChat]);
 
   const renameConversation = useCallback(async (id: number, title: string) => {
     try {
@@ -475,56 +506,79 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const openConversation = useCallback((id: number, focus?: ChatFocus) => {
-    // A chat that is waiting out its undo window cannot be opened.
-    if (isHidden("chat", id)) {
-      return;
-    }
-    // The chat is already open, such as from its row or a search hit. Keep
-    // its pane, so a reply that is still coming in is not cut off, and
-    // scroll to the hit if there is one.
-    if (keepsOpenPane(selectionRef.current, id)) {
-      if (focus) {
-        setSelection((current) =>
-          current.kind === "saved" && current.id === id
-            ? { ...current, focus }
-            : current
-        );
+  const showConversation = useCallback(
+    (id: number, focus?: ChatFocus) => {
+      // A chat that is waiting out its undo window cannot be opened.
+      if (isHidden("chat", id)) {
+        return;
       }
-      return;
-    }
-    setError(null);
-    setSelection({
-      focus,
-      id,
-      kind: "saved",
-      load: loadConversation(id),
-    });
-    setContextLengthLocked(true);
-    setPaneKey((current) => current + 1);
-  }, []);
+      // The chat is already open, such as from its row or a search hit. Keep
+      // its pane, so a reply that is still coming in is not cut off, and
+      // scroll to the hit if there is one.
+      if (keepsOpenPane(selectionRef.current, id)) {
+        if (focus) {
+          changeSelection((current) => ({ ...current, focus }));
+        }
+        return;
+      }
+      setError(null);
+      changeSelection(() => ({
+        focus,
+        id,
+        kind: "saved",
+        load: loadConversation(id),
+      }));
+      setContextLengthLocked(true);
+      setPaneKey((current) => current + 1);
+    },
+    [changeSelection]
+  );
+
+  const openConversation = useCallback(
+    (id: number, focus?: ChatFocus) => {
+      paneHold.after(() => showConversation(id, focus));
+    },
+    [paneHold, showConversation]
+  );
 
   const deleteConversation = useCallback(
     (id: number) => {
-      // Deleting the open chat shows a new chat. Undo reopens it.
-      const wasOpen = selection.kind === "saved" && selection.id === id;
       const title = allConversations.find((row) => row.id === id)?.title ?? "";
-      if (wasOpen) {
-        newChat();
-      }
+      let closedPane = false;
       deleteWithUndo({
         commit: () => commitChatDelete(id),
         id,
         kind: "chat",
         message: `“${toastTitle(title, "Untitled chat")}” deleted.`,
         onUndo: () => {
-          if (wasOpen) {
-            openConversation(id);
-          }
+          paneHold.after(
+            () => {
+              if (closedPane) {
+                showConversation(id);
+              }
+            },
+            { always: true }
+          );
         },
       });
+      // Deleting the open chat shows a new chat. Undo reopens it. Both run even
+      // if a message in the chat was not kept, since the chat itself is going.
+      paneHold.after(
+        () => {
+          const { current } = selectionRef;
+          if (
+            current.kind === "saved" &&
+            current.id === id &&
+            isHidden("chat", id)
+          ) {
+            closedPane = true;
+            showNewChat();
+          }
+        },
+        { always: true }
+      );
     },
-    [allConversations, newChat, openConversation, selection]
+    [allConversations, paneHold, showConversation, showNewChat]
   );
 
   const recordCreated = useCallback(
@@ -534,7 +588,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         const without = current.filter((row) => row.id !== id);
         return [{ id, title, updatedAt }, ...without];
       });
-      setSelection((current) => {
+      changeSelection((current) => {
         if (current.kind === "saved") {
           return current.id === id ? current : { ...current, id };
         }
@@ -558,7 +612,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       });
       setContextLengthLocked(true);
     },
-    [prefs.contextLength, prefs.model, prefs.thinking]
+    [changeSelection, prefs.contextLength, prefs.model, prefs.thinking]
   );
 
   const selectModel = useCallback(
@@ -601,6 +655,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       applyConversationPrefs,
       clearError,
       deleteConversation,
+      holdPane,
       lockContextLength,
       newChat,
       openConversation,
@@ -617,6 +672,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       applyConversationPrefs,
       clearError,
       deleteConversation,
+      holdPane,
       lockContextLength,
       newChat,
       openConversation,

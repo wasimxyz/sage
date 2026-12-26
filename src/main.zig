@@ -12,6 +12,7 @@ const menu = @import("menu.zig");
 const update_sheet = @import("update_sheet.zig");
 const microphone = @import("microphone.zig");
 const session_lock = @import("session_lock.zig");
+const quit_save = @import("quit_save.zig");
 const ollama = @import("ollama.zig");
 const onboarding_mod = @import("onboarding.zig");
 const model_settings = @import("model_settings.zig");
@@ -92,6 +93,8 @@ const command_names = [_][]const u8{
     "lock.removePassword",
     "lock.disable",
     "lock.setTouchId",
+    "lock.saved",
+    "quit.saved",
     "encryption.enable",
     "encryption.disable",
     "encryption.newRecoveryKey",
@@ -461,6 +464,9 @@ const App = struct {
     /// `checkForUpdatesOnceUnlocked`.
     update_check_pending: bool = false,
     lock_job: ?*LockJob = null,
+    /// A lock was asked for and waits for the page to save the open entry.
+    /// `finishSessionLock` runs when the page answers or the wait runs out.
+    lock_waits_for_page: bool = false,
     /// The recovery key Sage just generated, normalized. It waits here until
     /// `encryption.enable` or `encryption.saveRecoveryKey` is called with the
     /// same text, so the web view can show a key but never choose one. Zeroed
@@ -558,9 +564,12 @@ const App = struct {
         self.syncLockMenu();
         session_lock.install(self.io, self, .{
             .on_lock = onSessionLock,
+            .on_sleep = onMacSleep,
+            .on_save_wait_over = onLockSaveWaitOver,
             .idle_timeout_ms = idleTimeoutForSession,
             .idle_held = idleHeldForSession,
         });
+        quit_save.install(self, .{ .ask_page = askPageToSaveBeforeQuit });
         speech_apple.configure(
             self.io,
             if (self.launch_mode.dev_paths) self.env_map.get(speech_apple.dev_library_env) else null,
@@ -627,6 +636,30 @@ const App = struct {
     fn onSessionLock(context: *anyopaque) void {
         const self: *App = @ptrCast(@alignCast(context));
         sessionLock(self);
+    }
+
+    /// The Mac is going to sleep, so Sage locks without waiting for the page.
+    fn onMacSleep(context: *anyopaque) void {
+        const self: *App = @ptrCast(@alignCast(context));
+        sleepLock(self);
+    }
+
+    /// Sage was asked to quit: from the menu, the Dock, a signal, or by closing
+    /// its window. Tell the page, which saves the open entry and answers with
+    /// `quit.saved`. False when no page can have anything to save, and Sage
+    /// then quits at once. A locked Sage has no entry open and refuses a save.
+    fn askPageToSaveBeforeQuit(context: *anyopaque) bool {
+        const self: *App = @ptrCast(@alignCast(context));
+        if (!self.lock.unlocked) return false;
+        const runtime = self.runtime orelse return false;
+        runtime.emitWindowEvent(1, "quit:pending", "{}") catch return false;
+        return true;
+    }
+
+    /// The page did not answer `lock:pending` in time, so Sage locks without it.
+    fn onLockSaveWaitOver(context: *anyopaque) void {
+        const self: *App = @ptrCast(@alignCast(context));
+        if (self.lock_waits_for_page) finishSessionLock(self);
     }
 
     fn idleTimeoutForSession(context: *anyopaque) i64 {
@@ -745,6 +778,8 @@ const App = struct {
             .{ .name = "lock.unlock", .context = self, .invoke_fn = handleLockUnlock },
             .{ .name = "lock.unlockRecoveryKey", .context = self, .invoke_fn = handleLockUnlockRecoveryKey },
             .{ .name = "lock.removePassword", .context = self, .invoke_fn = handleLockRemovePassword },
+            .{ .name = "lock.saved", .context = self, .invoke_fn = handleLockSaved },
+            .{ .name = "quit.saved", .context = self, .invoke_fn = handleQuitSaved },
             .{ .name = "encryption.enable", .context = self, .invoke_fn = handleEncryptionEnable },
             .{ .name = "encryption.saveRecoveryKey", .context = self, .invoke_fn = handleEncryptionSaveRecoveryKey },
             .{ .name = "encryption.scrub", .context = self, .invoke_fn = handleEncryptionScrub },
@@ -853,21 +888,73 @@ fn readFileVault(allocator: std.mem.Allocator, io: std.Io) lock_mod.FileVault {
     return .unknown;
 }
 
-/// Lock the current session and clear every in-memory copy of its keys.
+/// How long a lock waits for the page to save the open entry. The page
+/// normally answers far sooner, so this only limits a page that cannot answer.
+const lock_save_wait_seconds: f64 = 1;
+
+/// Lock the current session. A locked Sage refuses a save, so the page saves
+/// the open entry first: `lock:pending` asks it to, and `finishSessionLock`
+/// runs when it answers with `lock.saved` or the wait runs out. When the Mac
+/// goes to sleep, `sleepLock` runs instead.
 fn sessionLock(self: *App) void {
+    if (!beginLock(self)) return;
+    if (!self.lock.unlocked or self.lock_waits_for_page) return;
+    if (askPageToSave(self)) {
+        self.lock_waits_for_page = true;
+        return;
+    }
+    finishSessionLock(self);
+}
+
+/// Lock because the Mac is going to sleep. The Mac could be asleep before the
+/// page answers, with the journal key still in memory, so this asks the page
+/// nothing and ends a wait that already runs. Words typed since the last save
+/// are lost.
+fn sleepLock(self: *App) void {
+    if (beginLock(self)) finishSessionLock(self);
+}
+
+/// What every lock request does first. False when the lock is off.
+fn beginLock(self: *App) bool {
     // Sleep and the screen saver end dictation even when the lock is off, so
     // this comes before the early return. `dictation:stopped` reaches the web
-    // view before `lock:changed`.
+    // view before `lock:pending` and `lock:changed`.
     self.dictation.cancelAll(dictationHost(self), .locked);
-    if (!self.lock.enabled()) {
-        App.emitMainWindowEvent(self, "lock:unavailable");
-        return;
+    if (self.lock.enabled()) return true;
+    App.emitMainWindowEvent(self, "lock:unavailable");
+    return false;
+}
+
+/// Tell the page a lock is coming and start the clock that ends the wait.
+/// False when the app has not started or there is no clock, and Sage then
+/// locks at once: it never waits without a clock. On macOS the SDK reports no
+/// error for a page that is gone or has crashed, so that is true too, and the
+/// clock ends the wait.
+fn askPageToSave(self: *App) bool {
+    const runtime = self.runtime orelse return false;
+    if (!session_lock.startSaveWait(lock_save_wait_seconds)) return false;
+    runtime.emitWindowEvent(1, "lock:pending", "{}") catch {
+        session_lock.cancelSaveWait();
+        return false;
+    };
+    return true;
+}
+
+/// Lock now and clear every in-memory copy of the session's keys.
+fn finishSessionLock(self: *App) void {
+    if (self.lock_waits_for_page) {
+        self.lock_waits_for_page = false;
+        session_lock.cancelSaveWait();
+        // A dictation that started during the wait ends here.
+        self.dictation.cancelAll(dictationHost(self), .locked);
     }
     if (!self.lock.lockSession()) return;
     touchid.resetContext();
     self.vault.lockMemory();
     // The topic names Dream matches against are plain text in memory.
     self.store.clearTopicNames();
+    // So are the chunks of an entry save or a chat save that has not finished.
+    self.store.clearPendingSaves();
     wipeRecoveryCandidate(self);
     if (self.agent.started) agent_server.setAvailable(&self.agent, false);
     // A reply that is still coming in stops here. Text the page has not read
@@ -1972,6 +2059,30 @@ fn handleLockStatus(context: *anyopaque, invocation: native_sdk.bridge.Invocatio
         .journal_id = if (self.journal_id) |*id| id else "",
     };
     return self.lock.status(touchid.availability(), self.vault.enabled, securing, scrubbing, extra, output);
+}
+
+/// The page's answer to `lock:pending`: the open entry is saved, or cannot be.
+/// It only ends a wait that `sessionLock` started, so it needs no unlock check
+/// and cannot lock a Sage that nobody asked to lock.
+fn handleLockSaved(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
+    _ = invocation;
+    const self: *App = @ptrCast(@alignCast(context));
+    if (self.lock_waits_for_page) finishSessionLock(self);
+    var writer = std.Io.Writer.fixed(output);
+    try writer.writeAll("{\"ok\":true}");
+    return writer.buffered();
+}
+
+/// The page's answer to `quit:pending`: the open entry is saved, or cannot be.
+/// It only ends a wait that a quit started, so it needs no unlock check and
+/// cannot quit a Sage that nobody asked to quit.
+fn handleQuitSaved(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
+    _ = context;
+    _ = invocation;
+    quit_save.saved();
+    var writer = std.Io.Writer.fixed(output);
+    try writer.writeAll("{\"ok\":true}");
+    return writer.buffered();
 }
 
 fn handleLockSetIdleTimeout(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
@@ -4354,6 +4465,7 @@ test {
     _ = menu;
     _ = update_sheet;
     _ = session_lock;
+    _ = quit_save;
     _ = touchid;
     _ = vault_mod;
     _ = window_chrome;
@@ -5845,6 +5957,188 @@ test "session files stay while a chat from before eve 1.0 waits for its conversi
     try std.testing.expectEqualStrings(session, ids[0]);
 }
 
+test "a lock that waits for the page takes its save, then locks on lock.saved" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    defer rig.app.eve.clearWorldKey();
+    // The unload flag is global, so start and end with it clear.
+    ollama.unload_after_request.store(false, .release);
+    defer ollama.unload_after_request.store(false, .release);
+
+    var output: [8192]u8 = undefined;
+    _ = try rig.app.lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
+    // With encryption on, the save needs the data key, which the wait keeps.
+    const enable = testInvocation("t-wait-enc", "encryption.enable", "{\"password\":\"correct horse\"}");
+    _ = try handleEncryptionEnable(@ptrCast(&rig.app), enable, &output);
+    try std.testing.expect(rig.app.vault.dataKey() != null);
+    const save = testInvocation(
+        "t-wait-save",
+        "journal.save",
+        "{\"id\":null,\"title\":\"Typed late\",\"date\":\"2026-12-25\",\"wordCount\":2,\"format\":\"markdown\",\"offset\":0,\"chunk\":\"Last words.\",\"done\":true}",
+    );
+    const saved = testInvocation("t-wait-saved", "lock.saved", "{}");
+
+    // The rig has no page, so `sessionLock` cannot start the wait itself.
+    rig.app.lock_waits_for_page = true;
+    // A second lock request during the wait changes nothing.
+    sessionLock(&rig.app);
+    try std.testing.expect(rig.app.lock.unlocked);
+    try std.testing.expect(rig.app.lock_waits_for_page);
+    try std.testing.expect(rig.app.vault.dataKey() != null);
+
+    _ = try handleSave(@ptrCast(&rig.app), save, &output);
+    try std.testing.expectEqualStrings("{\"ok\":true}", try handleLockSaved(@ptrCast(&rig.app), saved, &output));
+    try std.testing.expect(!rig.app.lock.unlocked);
+    try std.testing.expect(!rig.app.lock_waits_for_page);
+    try std.testing.expect(rig.app.vault.dataKey() == null);
+    try std.testing.expectError(error.Locked, handleSave(@ptrCast(&rig.app), save, &output));
+
+    const unlock = testInvocation("t-wait-unlock", "lock.unlock", "{\"password\":\"correct horse\"}");
+    _ = try handleLockUnlock(@ptrCast(&rig.app), unlock, &output);
+    const list = testInvocation("t-wait-list", "journal.list", "{}");
+    try std.testing.expect(std.mem.indexOf(u8, try handleList(@ptrCast(&rig.app), list, &output), "Typed late") != null);
+}
+
+test "lock.saved locks nothing when no lock waits" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    defer rig.app.eve.clearWorldKey();
+    // The unload flag is global, so start and end with it clear.
+    ollama.unload_after_request.store(false, .release);
+    defer ollama.unload_after_request.store(false, .release);
+
+    var output: [8192]u8 = undefined;
+    _ = try rig.app.lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
+    const saved = testInvocation("t-saved-idle", "lock.saved", "{}");
+    try std.testing.expectEqualStrings("{\"ok\":true}", try handleLockSaved(@ptrCast(&rig.app), saved, &output));
+    try std.testing.expect(rig.app.lock.unlocked);
+
+    // It answers while locked too, and changes nothing.
+    sessionLock(&rig.app);
+    try std.testing.expect(!rig.app.lock.unlocked);
+    try std.testing.expectEqualStrings("{\"ok\":true}", try handleLockSaved(@ptrCast(&rig.app), saved, &output));
+    try std.testing.expect(!rig.app.lock.unlocked);
+}
+
+test "a lock locks without the page when the wait runs out or there is no page" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    defer rig.app.eve.clearWorldKey();
+    // The unload flag is global, so start and end with it clear.
+    ollama.unload_after_request.store(false, .release);
+    defer ollama.unload_after_request.store(false, .release);
+
+    var output: [8192]u8 = undefined;
+    _ = try rig.app.lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
+
+    // The wait ran out with nothing waiting: nothing locks.
+    App.onLockSaveWaitOver(@ptrCast(&rig.app));
+    try std.testing.expect(rig.app.lock.unlocked);
+
+    rig.app.lock_waits_for_page = true;
+    App.onLockSaveWaitOver(@ptrCast(&rig.app));
+    try std.testing.expect(!rig.app.lock.unlocked);
+    try std.testing.expect(!rig.app.lock_waits_for_page);
+
+    // With no page to ask, a lock never waits.
+    const unlock = testInvocation("t-nowait-unlock", "lock.unlock", "{\"password\":\"correct horse\"}");
+    _ = try handleLockUnlock(@ptrCast(&rig.app), unlock, &output);
+    try std.testing.expect(rig.app.runtime == null);
+    sessionLock(&rig.app);
+    try std.testing.expect(!rig.app.lock.unlocked);
+    try std.testing.expect(!rig.app.lock_waits_for_page);
+}
+
+test "the Mac going to sleep locks at once and ends a wait for the page" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    defer rig.app.eve.clearWorldKey();
+    // The unload flag is global, so start and end with it clear.
+    ollama.unload_after_request.store(false, .release);
+    defer ollama.unload_after_request.store(false, .release);
+
+    // With the lock off there is nothing to lock.
+    App.onMacSleep(@ptrCast(&rig.app));
+    try std.testing.expect(rig.app.lock.unlocked);
+
+    var output: [8192]u8 = undefined;
+    _ = try rig.app.lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
+    const enable = testInvocation("t-sleep-enc", "encryption.enable", "{\"password\":\"correct horse\"}");
+    _ = try handleEncryptionEnable(@ptrCast(&rig.app), enable, &output);
+
+    // The display went to sleep first, so Sage already waits for the page.
+    // Another lock request leaves that wait alone, and sleep ends it.
+    rig.app.lock_waits_for_page = true;
+    App.onSessionLock(@ptrCast(&rig.app));
+    try std.testing.expect(rig.app.lock.unlocked);
+    App.onMacSleep(@ptrCast(&rig.app));
+    try std.testing.expect(!rig.app.lock.unlocked);
+    try std.testing.expect(!rig.app.lock_waits_for_page);
+    try std.testing.expect(rig.app.vault.dataKey() == null);
+
+    // The page's answer comes after the lock and changes nothing.
+    const saved = testInvocation("t-sleep-saved", "lock.saved", "{}");
+    _ = try handleLockSaved(@ptrCast(&rig.app), saved, &output);
+    try std.testing.expect(!rig.app.lock.unlocked);
+
+    // With no wait running, sleep locks without starting one.
+    const unlock = testInvocation("t-sleep-unlock", "lock.unlock", "{\"password\":\"correct horse\"}");
+    _ = try handleLockUnlock(@ptrCast(&rig.app), unlock, &output);
+    App.onMacSleep(@ptrCast(&rig.app));
+    try std.testing.expect(!rig.app.lock.unlocked);
+    try std.testing.expect(!rig.app.lock_waits_for_page);
+}
+
+test "quit.saved answers at any time and quits nothing when no quit waits" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    defer rig.app.eve.clearWorldKey();
+    // The unload flag is global, so start and end with it clear.
+    ollama.unload_after_request.store(false, .release);
+    defer ollama.unload_after_request.store(false, .release);
+
+    var output: [8192]u8 = undefined;
+    const saved = testInvocation("t-quit-saved", "quit.saved", "{}");
+    try std.testing.expectEqualStrings("{\"ok\":true}", try handleQuitSaved(@ptrCast(&rig.app), saved, &output));
+    try std.testing.expect(!quit_save.waiting());
+    try std.testing.expect(rig.app.lock.unlocked);
+
+    // It answers while locked too, and changes nothing.
+    _ = try rig.app.lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
+    sessionLock(&rig.app);
+    try std.testing.expect(!rig.app.lock.unlocked);
+    try std.testing.expectEqualStrings("{\"ok\":true}", try handleQuitSaved(@ptrCast(&rig.app), saved, &output));
+    try std.testing.expect(!quit_save.waiting());
+    try std.testing.expect(!rig.app.lock.unlocked);
+}
+
+test "a quit does not wait when there is no page or Sage is locked" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    defer rig.app.eve.clearWorldKey();
+    // The unload flag is global, so start and end with it clear.
+    ollama.unload_after_request.store(false, .release);
+    defer ollama.unload_after_request.store(false, .release);
+
+    // The rig has no page to ask.
+    try std.testing.expect(rig.app.runtime == null);
+    try std.testing.expect(rig.app.lock.unlocked);
+    try std.testing.expect(!App.askPageToSaveBeforeQuit(@ptrCast(&rig.app)));
+
+    // A locked Sage has no entry open, so it is not asked either.
+    var output: [8192]u8 = undefined;
+    _ = try rig.app.lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
+    sessionLock(&rig.app);
+    try std.testing.expect(!rig.app.lock.unlocked);
+    try std.testing.expect(!App.askPageToSaveBeforeQuit(@ptrCast(&rig.app)));
+}
+
 test "session lock stops a running Dream" {
     var rig: EmbedTestRig = undefined;
     try rig.init();
@@ -7141,6 +7435,52 @@ test "after a recovery unlock encryption can be removed without a password or a 
     try std.testing.expect(std.mem.indexOf(u8, try handleList(@ptrCast(&rig.app), list, &output), "Morning walk") != null);
     // Touch ID is still the lock.
     try std.testing.expect(rig.app.lock.touch_id_enabled);
+}
+
+test "a session lock drops an entry save and a chat save that have not finished" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    defer rig.app.eve.clearWorldKey();
+    // The unload flag is global, so start and end with it clear.
+    ollama.unload_after_request.store(false, .release);
+    defer ollama.unload_after_request.store(false, .release);
+
+    var output: [8192]u8 = undefined;
+    _ = try rig.app.lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
+
+    // The first chunk of each save arrives, and the last chunk never does.
+    const entry_part = testInvocation("t-entry-part", "journal.save", "{\"id\":null,\"title\":\"Long entry\",\"date\":\"2026-09-02\",\"wordCount\":1,\"format\":\"plain\",\"offset\":0,\"chunk\":\"secret\",\"done\":false}");
+    _ = try handleSave(@ptrCast(&rig.app), entry_part, &output);
+    const chat_part = testInvocation("t-chat-part", "chat.save", "{\"id\":null,\"title\":\"Chat\",\"eveSessionId\":null,\"streamIndex\":0,\"baseSeq\":0,\"offset\":0,\"chunk\":\"[{\\\"text\\\":\\\"secret\",\"done\":false}");
+    _ = try handleChatSave(@ptrCast(&rig.app), chat_part, &output);
+    const body = rig.app.store.save_body.items;
+    const events = rig.app.store.chat_save_events.items;
+    try std.testing.expectEqualStrings("secret", body);
+    try std.testing.expectEqualStrings("[{\"text\":\"secret", events);
+
+    sessionLock(&rig.app);
+    try std.testing.expect(!rig.app.lock.unlocked);
+
+    // Both saves are gone, and so is the text they held, where it was.
+    try std.testing.expect(!rig.app.store.save_active);
+    try std.testing.expect(!rig.app.store.chat_save_active);
+    try std.testing.expectEqual(@as(usize, 0), rig.app.store.save_body.items.len);
+    try std.testing.expectEqual(@as(usize, 0), rig.app.store.chat_save_events.items.len);
+    try std.testing.expect(std.mem.allEqual(u8, body.ptr[0..body.len], 0));
+    // A test build writes its "undefined" byte over a list it clears, so the
+    // chat bytes are not zeroes here. What matters is that the text is gone.
+    try std.testing.expect(std.mem.indexOf(u8, events.ptr[0..events.len], "secret") == null);
+
+    // After the unlock, the rest of the old entry save is refused, so text
+    // from before the lock is never written.
+    const unlock = testInvocation("t-unlock", "lock.unlock", "{\"password\":\"correct horse\"}");
+    _ = try handleLockUnlock(@ptrCast(&rig.app), unlock, &output);
+    try std.testing.expect(rig.app.lock.unlocked);
+    const entry_rest = testInvocation("t-entry-rest", "journal.save", "{\"id\":null,\"title\":\"Long entry\",\"date\":\"2026-09-02\",\"wordCount\":1,\"format\":\"plain\",\"offset\":6,\"chunk\":\" tail\",\"done\":true}");
+    try std.testing.expectError(error.InvalidSaveChunk, handleSave(@ptrCast(&rig.app), entry_rest, &output));
+    const list = testInvocation("t-list", "journal.list", "{}");
+    try std.testing.expect(std.mem.indexOf(u8, try handleList(@ptrCast(&rig.app), list, &output), "Long entry") == null);
 }
 
 test "a session lock forgets the recovery candidate and the recovered flag" {
