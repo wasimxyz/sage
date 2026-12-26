@@ -1,4 +1,4 @@
-.PHONY: setup check check-native-sdk-version check-private-keywords test test-js test-zig test-frontend test-agent test-eval-dashboard test-scripts test-security fe-build build dev reset-dev seed-dev seed-local screenshots eval eval-upload eval-download eval-dashboard-build eval-dashboard-dev eval-dashboard-start package package-local app-icon package-archive release-archive precommit
+.PHONY: setup check check-native-sdk-version check-private-keywords test test-js test-zig test-frontend test-agent test-eval-dashboard test-scripts test-security fe-build build dev reset-dev seed-dev seed-local screenshots eval eval-upload eval-download eval-dashboard-build eval-dashboard-dev eval-dashboard-start package package-local smoke-local app-icon package-archive release-archive precommit
 
 # `native build` / `native test` drive this repo's ejected build.zig.
 # Pass the global CLI only when it is actually installed; otherwise
@@ -92,6 +92,7 @@ test-scripts:
 	$(HOLD) sh scripts/check-profile.test.sh
 	$(HOLD) sh scripts/unpack-app.test.sh
 	$(HOLD) sh scripts/notarize.test.sh
+	$(HOLD) sh scripts/smoke-local.test.sh
 
 test-security:
 	$(HOLD) node --test --experimental-strip-types security-tests/*.test.ts
@@ -99,6 +100,7 @@ test-security:
 	$(HOLD) sh security-tests/screenshots-isolated.sh
 	$(HOLD) sh security-tests/agent-dev-modules.sh
 	$(HOLD) sh security-tests/package-local-isolated.sh
+	$(HOLD) sh security-tests/smoke-local-isolated.sh
 
 # Runs a sweep file from agent/evals/content/sweeps. SWEEP picks the file. CLOUD picks
 # where the judge and the simulated user run (claude or gateway), and only when it is
@@ -206,6 +208,16 @@ package-local:
 	/usr/libexec/PlistBuddy -c "Set :CFBundleName Sage Local" "zig-out/local/Sage Local.app/Contents/Info.plist"
 	/usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Sage Local" "zig-out/local/Sage Local.app/Contents/Info.plist"
 	sh scripts/copy-agent-into-app.sh "zig-out/local/Sage Local.app" zig-out/local/lib/libSageSpeech.dylib
+
+# Build Sage Local, then launch a copy of it on scratch journals and check that
+# the packaged app works: the page, the journal, local AI, Chat, the lock, a
+# relaunch, a force quit, and a clean quit. Never opens a journal of yours, and
+# never downloads a model. CHAT=1 also sends one Chat message, and DREAM=1 also
+# runs Dream on one entry. Quit Sage Local first, since the copy uses its ports.
+smoke-local:
+	@sh scripts/smoke-local.sh --before-build
+	@$(MAKE) --no-print-directory package-local
+	@CHAT="$(CHAT)" DREAM="$(DREAM)" SAGE_MEMORY="$(SAGE_MEMORY)" NATIVE_OPTIMIZE="$(NATIVE_OPTIMIZE)" sh scripts/smoke-local.sh
 
 # Render the app icon files in assets/ from scripts/app-icon.html. Needs Google
 # Chrome and Xcode 26 or later. Commit what it writes.
