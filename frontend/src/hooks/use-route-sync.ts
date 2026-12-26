@@ -81,14 +81,31 @@ export function useRouteSync(): boolean {
         if (gen !== applyGenRef.current) {
           return;
         }
-        await applyHashRoute(
+        const isStale = () => gen !== applyGenRef.current;
+        const went = await applyHashRoute(
           journalRef.current,
           chatRef.current,
           memoriesRef.current,
           settingsRef.current,
-          () => gen !== applyGenRef.current,
+          isStale,
           memoryEnabled
         );
+        // The open entry did not save, so Sage stayed on it. The address goes
+        // back to it too, or a reload or an unlock would open the screen it
+        // never showed. The entry is read again here, because a new one can
+        // get its id from one save before the next save is refused. When a
+        // click took over during the save, this holds until that one goes.
+        if (!(went || isStale())) {
+          replaceRoute(
+            routeFromProviders(
+              journalRef.current,
+              chatRef.current,
+              memoriesRef.current,
+              settingsRef.current,
+              false
+            )
+          );
+        }
       } finally {
         if (gen === applyGenRef.current) {
           flagsRef.current.applying = false;
@@ -221,6 +238,9 @@ function routeFromProviders(
   });
 }
 
+// Answers false when it did not go, as when the open entry did not save and
+// Sage stayed on it. The Journal, Memories, and Chat functions below answer the
+// same way.
 async function applyHashRoute(
   journal: JournalApi,
   chat: ChatApi,
@@ -228,7 +248,7 @@ async function applyHashRoute(
   settings: SettingsApi,
   isStale: () => boolean,
   memoryEnabled: boolean
-): Promise<void> {
+): Promise<boolean> {
   const requestedRoute = readRoute();
   const route = routeForMemoryFeature(requestedRoute, memoryEnabled);
   // An empty hash, the old `#/home`, a disabled Memories route, or another
@@ -245,11 +265,11 @@ async function applyHashRoute(
     settings.state.open
   );
   if (routesEqual(route, current)) {
-    return;
+    return true;
   }
   if (route.section === "settings") {
     await applySettingsHash(route, journal, settings, isStale);
-    return;
+    return true;
   }
   // Every other route is a screen, so the Settings dialog over it closes, as
   // when Back leaves Settings.
@@ -258,33 +278,30 @@ async function applyHashRoute(
   }
   const screen = routeFromProviders(journal, chat, memories, settings, false);
   if (routesEqual(route, screen)) {
-    return;
+    return true;
   }
   if (route.section === "journal") {
-    await applyJournalHash(route, journal);
-    return;
+    return await applyJournalHash(route, journal);
   }
   if (route.section === "memories") {
-    await applyMemoriesHash(route, journal, memories, isStale);
-    return;
+    return await applyMemoriesHash(route, journal, memories, isStale);
   }
-  await applyChatHash(route, screen, journal, chat, isStale);
+  return await applyChatHash(route, screen, journal, chat, isStale);
 }
 
 async function applyJournalHash(
   route: Extract<Route, { section: "journal" }>,
   journal: JournalApi
-): Promise<void> {
+): Promise<boolean> {
   // `/journal` is a new entry. Back to it from a saved entry starts one.
   if (route.entryId === null) {
     if (journal.state.selection.kind === "draft") {
       await journal.actions.showJournal();
-      return;
+      return true;
     }
-    await journal.actions.startDraft();
-    return;
+    return await journal.actions.startDraft();
   }
-  await journal.actions.select(route.entryId);
+  return await journal.actions.select(route.entryId);
 }
 
 async function applyMemoriesHash(
@@ -292,14 +309,17 @@ async function applyMemoriesHash(
   journal: JournalApi,
   memories: MemoriesApi,
   isStale: () => boolean
-): Promise<void> {
+): Promise<boolean> {
   if (journal.state.section !== "memories") {
-    await journal.actions.showMemories();
+    if (!(await journal.actions.showMemories())) {
+      return false;
+    }
     if (isStale()) {
-      return;
+      return true;
     }
   }
   memories.actions.show(route.tab, route.topicId);
+  return true;
 }
 
 // Settings opens over the screen already showing. A launch on a settings
@@ -325,7 +345,7 @@ async function applyChatHash(
   journal: JournalApi,
   chat: ChatApi,
   isStale: () => boolean
-): Promise<void> {
+): Promise<boolean> {
   const { selection } = chat.state;
   const plan = planChatRoute(route.chat, {
     onChat: current.section === "chat",
@@ -335,19 +355,22 @@ async function applyChatHash(
         : { kind: "new" },
   });
   if (plan.showChat) {
-    await journal.actions.showChat();
+    if (!(await journal.actions.showChat())) {
+      return false;
+    }
     if (isStale()) {
-      return;
+      return true;
     }
   }
   if (plan.afterShow === "keep") {
-    return;
+    return true;
   }
   if (plan.afterShow === "new-chat") {
     chat.actions.newChat();
-    return;
+    return true;
   }
   chat.actions.openConversation(plan.afterShow.open);
+  return true;
 }
 
 function shouldReplaceHash(
