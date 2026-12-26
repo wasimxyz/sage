@@ -17,6 +17,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { toast } from "sonner";
 
@@ -102,7 +103,9 @@ import { chatMessageTooLong } from "@/lib/chat/chat-relay";
 import { chatTokenForRequest, chatTokenWaitMs } from "@/lib/chat/chat-token";
 import {
   legacyEventFormat,
-  storedChatsPassDone,
+  onStoredChatsPassChange,
+  storedChatsPassConverting,
+  storedChatsPassRunning,
 } from "@/lib/chat/convert-stored-chats";
 import {
   agentDownMessage,
@@ -115,6 +118,12 @@ import {
   type ChatLoadPromise,
   loadConversation,
 } from "@/lib/chat/load-conversation";
+import {
+  createMessageOnItsWay,
+  deliverMessage,
+  type MessageOnItsWay,
+  sendMessage,
+} from "@/lib/chat/message-send";
 import {
   normalizeChatModelId,
   prefsFromConversation,
@@ -193,6 +202,18 @@ const goneSessionFetch = createGoneSessionFetch();
 
 const expiredSessionRestoredMessage =
   "The previous session expired. History was restored into a fresh session.";
+
+// Shown in the message box while chats saved before eve 1.0 are converted.
+const convertingPlaceholder =
+  "Sage is updating chats from an older version… chat pauses until it finishes.";
+
+/** True while the pass at launch has chats from before eve 1.0 left. */
+function useStoredChatsConverting(): boolean {
+  return useSyncExternalStore(
+    onStoredChatsPassChange,
+    storedChatsPassConverting
+  );
+}
 
 const unconvertedChatMessage =
   "Sage could not update this chat from an older version. You can read it but not reply. Sage tries again the next time you open it.";
@@ -345,12 +366,14 @@ function ChatTurn({
     contextLengthRef,
     idRef,
     lastSentRef,
+    messageOnItsWay: createMessageOnItsWay(),
     pendingResendRef,
     recoveringRef,
     selectedModelRef,
     sessionRef,
     thinkingEnabledRef,
   }));
+  const { messageOnItsWay } = turnRefs;
 
   useLayoutEffect(() => {
     if (conversation) {
@@ -390,14 +413,19 @@ function ChatTurn({
     [recordCreated, refreshList]
   );
 
+  // Answers whether the save went through. One that failed says so in the open
+  // chat.
   const persistLater = useCallback(
-    (next: PersistPatch) => {
-      persist(next).catch((error: unknown) => {
-        if (!isPaneAlive(aliveRef) || isMissingRowError(error)) {
-          return;
+    async (next: PersistPatch) => {
+      try {
+        await persist(next);
+        return true;
+      } catch (error) {
+        if (isPaneAlive(aliveRef) && !isMissingRowError(error)) {
+          showError(formatChatSaveError(error));
         }
-        showError(formatChatSaveError(error));
-      });
+        return false;
+      }
     },
     [persist, showError]
   );
@@ -427,6 +455,7 @@ function ChatTurn({
           recoveringRef.current = false;
           recoveredRef.current.used = false;
           pendingResendRef.current = null;
+          messageOnItsWay.finish(false);
           if (unanswered !== null) {
             returnToBox(unanswered, lastSentRef, setText);
           }
@@ -437,7 +466,7 @@ function ChatTurn({
         });
       return true;
     },
-    [persist, setText, showError]
+    [messageOnItsWay, persist, setText, showError]
   );
 
   const downCopy =
@@ -464,12 +493,16 @@ function ChatTurn({
   );
 }
 
-/** The refs a turn shares with its pane. Their identity never changes. */
+/**
+ * What a turn shares with its pane, and keeps when a recovery starts a new
+ * session. Their identity never changes.
+ */
 interface TurnRefs {
   aliveRef: RefObject<boolean>;
   contextLengthRef: RefObject<number>;
   idRef: RefObject<number | null>;
   lastSentRef: RefObject<SentMessage | null>;
+  messageOnItsWay: MessageOnItsWay;
   pendingResendRef: RefObject<string | null>;
   recoveringRef: RefObject<boolean>;
   selectedModelRef: RefObject<string>;
@@ -494,7 +527,7 @@ function ChatTurnSession({
   initialEvents: SessionStreamEvent[];
   initialSession: ClientSessionState | undefined;
   persist: (next: PersistPatch) => Promise<void>;
-  persistLater: (next: PersistPatch) => void;
+  persistLater: (next: PersistPatch) => Promise<boolean>;
   readOnly: boolean;
   recoverDeadSession: (unanswered: string | null) => boolean;
   refs: TurnRefs;
@@ -505,6 +538,7 @@ function ChatTurnSession({
     contextLengthRef,
     idRef,
     lastSentRef,
+    messageOnItsWay,
     pendingResendRef,
     recoveringRef,
     selectedModelRef,
@@ -512,12 +546,13 @@ function ChatTurnSession({
     thinkingEnabledRef,
   } = refs;
   const {
-    actions: { clearError, lockContextLength, showError },
+    actions: { clearError, holdPane, lockContextLength, showError },
     state: { agent: chatAgent, models },
   } = useChat();
   const {
     state: { running: dreaming },
   } = useDream();
+  const converting = useStoredChatsConverting();
   const { leave: leaveDictation } = useDictationActions();
   // eve resumes only the chat's last session. The sessions before it, and
   // every session once the last one can no longer run, show as they were
@@ -573,6 +608,9 @@ function ChatTurnSession({
 
   // True until the server has taken a message, or the send has failed.
   const sendingRef = useRef<boolean>(false);
+  // The save of the session id that the last send brought, or null when it
+  // brought none. eve gives a new id before it answers the send.
+  const sessionSaveRef = useRef<Promise<boolean> | null>(null);
 
   const agent = useEveAgent({
     baseUrl: eveHost(),
@@ -626,7 +664,7 @@ function ChatTurnSession({
       ) {
         return;
       }
-      persistLater({
+      sessionSaveRef.current = persistLater({
         eveSessionId: session?.sessionId ?? null,
         streamIndex: session?.streamIndex ?? 0,
       });
@@ -648,6 +686,7 @@ function ChatTurnSession({
   const sendTurn = useCallback(
     async (text: string) => {
       lastSentRef.current = { deliveryId: null, text };
+      sessionSaveRef.current = null;
       sendingRef.current = true;
       try {
         const { deliveryId } = await sendToAgent(text);
@@ -657,6 +696,18 @@ function ChatTurnSession({
       }
     },
     [lastSentRef, sendToAgent]
+  );
+  const sessionSaved = useCallback(
+    async () => (await sessionSaveRef.current) ?? true,
+    []
+  );
+  // Answers true when the message is about to be sent again.
+  const sendFailed = useCallback(
+    (error: unknown) => {
+      handleAgentErrorRef.current(error);
+      return pendingResendRef.current !== null;
+    },
+    [pendingResendRef]
   );
 
   // A turn that settled while no pane was open comes back when the chat
@@ -700,17 +751,24 @@ function ChatTurnSession({
         return;
       }
       pendingResendRef.current = null;
-      const send = async () => {
-        await sendTurn(next);
-      };
-      send().catch((error: unknown) => {
-        handleAgentErrorRef.current(error);
-      });
+      messageOnItsWay
+        .attempt(
+          () => deliverMessage({ send: () => sendTurn(next), sessionSaved }),
+          sendFailed
+        )
+        .catch(() => undefined);
     }, 0);
     return () => {
       window.clearTimeout(timer);
     };
-  }, [pendingResendRef, recoveringRef, sendTurn]);
+  }, [
+    messageOnItsWay,
+    pendingResendRef,
+    recoveringRef,
+    sendFailed,
+    sendTurn,
+    sessionSaved,
+  ]);
 
   const busy = agent.status === "busy";
   // A reply shows only the text after a stray `</think>`, while it streams
@@ -746,7 +804,10 @@ function ChatTurnSession({
         busy ||
         resuming ||
         readOnly ||
-        isChatComposerLocked({ agent: chatAgent, dreaming, models })
+        messageOnItsWay.isActive() ||
+        // The pass at launch has not finished. The text stays in the box.
+        storedChatsPassRunning() ||
+        isChatComposerLocked({ agent: chatAgent, converting, dreaming, models })
       ) {
         return;
       }
@@ -761,37 +822,47 @@ function ChatTurnSession({
       // Sending ends dictation. Grey words that have not settled are not sent.
       leaveDictation("chat");
       setText("");
-      const send = async () => {
-        // While Sage's Chat server is gone this fails, before a new chat is
-        // saved and before eve shows the message as part of the chat.
-        await chatTokenForRequest({ read: getChatAgentToken, waitMs: 0 });
-        // A turn could read chats the launch pass is still renumbering.
-        await storedChatsPassDone();
-        if (idRef.current === null) {
-          await persist({ events: [], title: clipTitle(next) });
-        }
-        await sendTurn(next);
-      };
-      send().catch((error: unknown) => {
-        handleAgentError(error);
-      });
+      // Until the message is part of this chat, New chat or another chat in
+      // the pane would cut it off. They wait for this.
+      holdPane(messageOnItsWay.start());
+      messageOnItsWay
+        .attempt(
+          () =>
+            sendMessage({
+              checkServer: () =>
+                chatTokenForRequest({ read: getChatAgentToken, waitMs: 0 }),
+              isPaneOpen: () => isPaneAlive(aliveRef),
+              isSaved: () => idRef.current !== null,
+              saveNewChat: () =>
+                persist({ events: [], title: clipTitle(next) }),
+              send: () => sendTurn(next),
+              sessionSaved,
+            }),
+          sendFailed
+        )
+        .catch(() => undefined);
     },
     [
+      aliveRef,
       agentReady,
       busy,
       chatAgent,
       clearError,
+      converting,
       dreaming,
-      handleAgentError,
+      holdPane,
       idRef,
       lastSentRef,
       leaveDictation,
       lockContextLength,
+      messageOnItsWay,
       models,
       persist,
       readOnly,
       resuming,
+      sendFailed,
       sendTurn,
+      sessionSaved,
       setText,
       showError,
     ]
@@ -1130,13 +1201,18 @@ function ChatPromptForm({
   const {
     state: { running: dreaming },
   } = useDream();
-  const locked = isChatComposerLocked({ ...state, dreaming });
+  const converting = useStoredChatsConverting();
+  const locked = isChatComposerLocked({ ...state, converting, dreaming });
   // The form never reads the text. Only the two leaves below do, so a
   // keystroke redraws them and not the model picker or the rest of the form.
   return (
     <PromptInput className="w-full" onSubmit={onSubmit}>
       <PromptInputBody className="relative w-full">
-        <ChatPromptTextarea dreaming={dreaming} locked={locked} />
+        <ChatPromptTextarea
+          converting={converting}
+          dreaming={dreaming}
+          locked={locked}
+        />
         {dictation ? <ChatDictationTail /> : null}
       </PromptInputBody>
       <PromptInputFooter>
@@ -1155,9 +1231,11 @@ function ChatPromptForm({
 }
 
 function ChatPromptTextarea({
+  converting,
   dreaming,
   locked,
 }: {
+  converting: boolean;
   dreaming: boolean;
   locked: boolean;
 }) {
@@ -1177,9 +1255,12 @@ function ChatPromptTextarea({
       textareaRef.current?.scrollTo(0, 0);
     }
   }, [text]);
-  const placeholder = dreaming
-    ? "Sage is dreaming… chat pauses until it finishes."
-    : "What's on your mind?";
+  let placeholder = "What's on your mind?";
+  if (converting) {
+    placeholder = convertingPlaceholder;
+  } else if (dreaming) {
+    placeholder = "Sage is dreaming… chat pauses until it finishes.";
+  }
   // The placeholder is drawn here, not by the textarea. WebKit sizes a native
   // placeholder in a field-sizing textarea once and can keep a narrow width
   // after the box empties, cutting the text off until something restyles it.

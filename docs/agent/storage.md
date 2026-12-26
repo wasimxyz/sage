@@ -205,7 +205,9 @@ Opening a chat that is still waiting converts it first.
 
 A chat that fails keeps its events and tries again at the next launch or opening. Until then it opens converted in memory only, so you can read it but not reply. `frontend/src/lib/chat/legacy-events.ts` and `convert-stored-chats.ts` hold the code.
 
-Conversion gives a chat new event numbers, which `search_chats` and `get_chat` use. So a message you send while the pass at launch is still running waits for it. A search hit you open later still finds its message by its text.
+Conversion gives a chat new event numbers, which `search_chats` and `get_chat` use. So Chat takes no message while the pass at launch runs. A search hit you open later still finds its message by its text.
+
+While the pass has chats left, the message box is off and says “Sage is updating chats from an older version… chat pauses until it finishes.” What you had typed stays in the box.
 
 Before eve converts a session, Chat repairs shapes eve would draw badly, such as a turn with no saved end, which ends as stopped. When eve cannot convert a session, or its result loses messages, Chat keeps what you and Sage said and converts that instead, without that session’s tool calls and thinking.
 

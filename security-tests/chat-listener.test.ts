@@ -149,7 +149,15 @@ test("a message fails at once while Sage's Chat server is gone, so its text is n
   const screen = read("frontend/src/components/chat-screen.tsx");
   assert.match(
     screen,
-    /const send = async \(\) => \{[^;]*await chatTokenForRequest\(\{ read: getChatAgentToken, waitMs: 0 \}\);/u
+    /sendMessage\(\{\s*checkServer: \(\) =>\s*chatTokenForRequest\(\{ read: getChatAgentToken, waitMs: 0 \}\),/u
+  );
+  // It asks before it does anything else with the message.
+  const steps = read("frontend/src/lib/chat/message-send.ts");
+  const start = steps.indexOf("export async function sendMessage(");
+  assert.ok(start > 0, "sendMessage is missing");
+  assert.equal(
+    steps.indexOf("await ", start),
+    steps.indexOf("await checkServer();", start)
   );
   assert.match(screen, /waitMs: sendingRef\.current \? 0 : chatTokenWaitMs,/u);
   assert.match(
