@@ -12,6 +12,7 @@ const menu = @import("menu.zig");
 const update_sheet = @import("update_sheet.zig");
 const microphone = @import("microphone.zig");
 const session_lock = @import("session_lock.zig");
+const quit_save = @import("quit_save.zig");
 const ollama = @import("ollama.zig");
 const onboarding_mod = @import("onboarding.zig");
 const model_settings = @import("model_settings.zig");
@@ -93,6 +94,7 @@ const command_names = [_][]const u8{
     "lock.disable",
     "lock.setTouchId",
     "lock.saved",
+    "quit.saved",
     "encryption.enable",
     "encryption.disable",
     "encryption.newRecoveryKey",
@@ -567,6 +569,7 @@ const App = struct {
             .idle_timeout_ms = idleTimeoutForSession,
             .idle_held = idleHeldForSession,
         });
+        quit_save.install(self, .{ .ask_page = askPageToSaveBeforeQuit });
         speech_apple.configure(
             self.io,
             if (self.launch_mode.dev_paths) self.env_map.get(speech_apple.dev_library_env) else null,
@@ -639,6 +642,18 @@ const App = struct {
     fn onMacSleep(context: *anyopaque) void {
         const self: *App = @ptrCast(@alignCast(context));
         sleepLock(self);
+    }
+
+    /// Sage was asked to quit: from the menu, the Dock, a signal, or by closing
+    /// its window. Tell the page, which saves the open entry and answers with
+    /// `quit.saved`. False when no page can have anything to save, and Sage
+    /// then quits at once. A locked Sage has no entry open and refuses a save.
+    fn askPageToSaveBeforeQuit(context: *anyopaque) bool {
+        const self: *App = @ptrCast(@alignCast(context));
+        if (!self.lock.unlocked) return false;
+        const runtime = self.runtime orelse return false;
+        runtime.emitWindowEvent(1, "quit:pending", "{}") catch return false;
+        return true;
     }
 
     /// The page did not answer `lock:pending` in time, so Sage locks without it.
@@ -764,6 +779,7 @@ const App = struct {
             .{ .name = "lock.unlockRecoveryKey", .context = self, .invoke_fn = handleLockUnlockRecoveryKey },
             .{ .name = "lock.removePassword", .context = self, .invoke_fn = handleLockRemovePassword },
             .{ .name = "lock.saved", .context = self, .invoke_fn = handleLockSaved },
+            .{ .name = "quit.saved", .context = self, .invoke_fn = handleQuitSaved },
             .{ .name = "encryption.enable", .context = self, .invoke_fn = handleEncryptionEnable },
             .{ .name = "encryption.saveRecoveryKey", .context = self, .invoke_fn = handleEncryptionSaveRecoveryKey },
             .{ .name = "encryption.scrub", .context = self, .invoke_fn = handleEncryptionScrub },
@@ -2049,6 +2065,18 @@ fn handleLockSaved(context: *anyopaque, invocation: native_sdk.bridge.Invocation
     _ = invocation;
     const self: *App = @ptrCast(@alignCast(context));
     if (self.lock_waits_for_page) finishSessionLock(self);
+    var writer = std.Io.Writer.fixed(output);
+    try writer.writeAll("{\"ok\":true}");
+    return writer.buffered();
+}
+
+/// The page's answer to `quit:pending`: the open entry is saved, or cannot be.
+/// It only ends a wait that a quit started, so it needs no unlock check and
+/// cannot quit a Sage that nobody asked to quit.
+fn handleQuitSaved(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
+    _ = context;
+    _ = invocation;
+    quit_save.saved();
     var writer = std.Io.Writer.fixed(output);
     try writer.writeAll("{\"ok\":true}");
     return writer.buffered();
@@ -4407,6 +4435,7 @@ test {
     _ = menu;
     _ = update_sheet;
     _ = session_lock;
+    _ = quit_save;
     _ = touchid;
     _ = vault_mod;
     _ = window_chrome;
@@ -5994,6 +6023,52 @@ test "the Mac going to sleep locks at once and ends a wait for the page" {
     App.onMacSleep(@ptrCast(&rig.app));
     try std.testing.expect(!rig.app.lock.unlocked);
     try std.testing.expect(!rig.app.lock_waits_for_page);
+}
+
+test "quit.saved answers at any time and quits nothing when no quit waits" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    defer rig.app.eve.clearWorldKey();
+    // The unload flag is global, so start and end with it clear.
+    ollama.unload_after_request.store(false, .release);
+    defer ollama.unload_after_request.store(false, .release);
+
+    var output: [8192]u8 = undefined;
+    const saved = testInvocation("t-quit-saved", "quit.saved", "{}");
+    try std.testing.expectEqualStrings("{\"ok\":true}", try handleQuitSaved(@ptrCast(&rig.app), saved, &output));
+    try std.testing.expect(!quit_save.waiting());
+    try std.testing.expect(rig.app.lock.unlocked);
+
+    // It answers while locked too, and changes nothing.
+    _ = try rig.app.lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
+    sessionLock(&rig.app);
+    try std.testing.expect(!rig.app.lock.unlocked);
+    try std.testing.expectEqualStrings("{\"ok\":true}", try handleQuitSaved(@ptrCast(&rig.app), saved, &output));
+    try std.testing.expect(!quit_save.waiting());
+    try std.testing.expect(!rig.app.lock.unlocked);
+}
+
+test "a quit does not wait when there is no page or Sage is locked" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    defer rig.app.eve.clearWorldKey();
+    // The unload flag is global, so start and end with it clear.
+    ollama.unload_after_request.store(false, .release);
+    defer ollama.unload_after_request.store(false, .release);
+
+    // The rig has no page to ask.
+    try std.testing.expect(rig.app.runtime == null);
+    try std.testing.expect(rig.app.lock.unlocked);
+    try std.testing.expect(!App.askPageToSaveBeforeQuit(@ptrCast(&rig.app)));
+
+    // A locked Sage has no entry open, so it is not asked either.
+    var output: [8192]u8 = undefined;
+    _ = try rig.app.lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
+    sessionLock(&rig.app);
+    try std.testing.expect(!rig.app.lock.unlocked);
+    try std.testing.expect(!App.askPageToSaveBeforeQuit(@ptrCast(&rig.app)));
 }
 
 test "session lock stops a running Dream" {

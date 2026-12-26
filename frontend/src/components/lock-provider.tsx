@@ -18,6 +18,8 @@ import {
   onLockChanged,
   onLockPending,
   onLockUnavailable,
+  onQuitPending,
+  quitSaved,
   runEncryptionScrub,
   unlockWithPassword,
   unlockWithRecoveryKey,
@@ -182,6 +184,19 @@ export function LockProvider({ children }: { children: ReactNode }) {
       lockSaved().catch(() => undefined);
     }
   }, [savedBeforeLock]);
+
+  // Sage is about to quit, and the page hears nothing more before it is gone.
+  // Run the same saves, then answer: the core quits when it hears back, or
+  // after a moment with no answer.
+  useEffect(
+    () =>
+      onQuitPending(() => {
+        saveBeforeLock()
+          .then(() => quitSaved())
+          .catch(() => undefined);
+      }),
+    []
+  );
 
   useEffect(
     () =>
