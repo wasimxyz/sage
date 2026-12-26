@@ -91,7 +91,7 @@ test("a message too long for the bridge stays in the box", () => {
 
 test("locking and quitting stop the replies that are still coming in", () => {
   const main = read("src/main.zig");
-  const lock = zigFunction(main, "sessionLock");
+  const lock = zigFunction(main, "finishSessionLock");
   const cancel = lock.indexOf("self.chat_relay.cancelAll();");
   assert.ok(cancel > 0 && cancel < lock.indexOf("self.eve.stop();"));
   assert.equal(count(main, "self.chat_relay.stop();\n"), 2);
