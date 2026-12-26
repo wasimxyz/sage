@@ -6694,24 +6694,23 @@ pub const Store = struct {
         const sql = "SELECT 'found' AS key, 'true' AS value WHERE EXISTS (" ++ encrypted_fields_sql ++ ");";
         var rows = KvRows.init(self.allocator);
         defer rows.deinit();
-        const outcome = self.db.query(sql, &encrypted_fields_params, &rows, KvRows.collect);
+        const outcome = self.db.query(sql, &.{.{ .text = vault_mod.field_prefix }}, &rows, KvRows.collect);
         if (outcome != .ok) return error.SqliteQueryFailed;
         if (rows.failed) return error.SqlitePageFailed;
         return rows.rows.items.len > 0;
     }
 
-    /// A few stored fields in the encrypted form, so a key read from the
-    /// Keychain can be tried on real data. A row's `key` is the label the field
-    /// was sealed under, and its `value` is the stored text. There are several,
-    /// because the right key does not open a damaged one. A long field is left
+    /// Up to eight stored fields of one kind in the encrypted form, so a key
+    /// read from the Keychain can be tried on real data. `kind` is an index into
+    /// `encrypted_kinds`, and the caller asks for each one, because damage can
+    /// hit many fields of the same kind. A row's `key` is the label the field was
+    /// sealed under, and its `value` is the stored text. A long field is left
     /// out, since it may not fit one query row. Empty when the journal holds no
     /// such field. The caller calls `deinit`.
-    pub fn sampleEncryptedFields(self: *Store) !KvRows {
-        const sql = "SELECT label AS key, stored AS value FROM (" ++ encrypted_fields_sql ++
-            std.fmt.comptimePrint(") WHERE length(stored) <= {d} LIMIT 8;", .{stored_column_read_bytes});
+    pub fn sampleEncryptedFields(self: *Store, kind: usize) !KvRows {
         var rows = KvRows.init(self.allocator);
         errdefer rows.deinit();
-        const outcome = self.db.query(sql, &encrypted_fields_params, &rows, KvRows.collect);
+        const outcome = self.db.query(encrypted_samples_sql[kind], &.{.{ .text = vault_mod.field_prefix }}, &rows, KvRows.collect);
         if (outcome != .ok) return error.SqliteQueryFailed;
         if (rows.failed) return error.SqlitePageFailed;
         return rows;
@@ -7246,21 +7245,63 @@ fn ciphertextFormSql(comptime column: []const u8) []const u8 {
         " AND rtrim(substr(" ++ column ++ ", length(?1) + 1), '=') NOT GLOB '*[^A-Za-z0-9+/]*'";
 }
 
-/// Stored fields with the form of ciphertext, each with its label. Any journal
-/// with something in it has one of these: an entry, a chat, or Chat
-/// instructions.
-const encrypted_fields_sql =
-    "SELECT ?2 AS label, body AS stored FROM journal_entry WHERE " ++ ciphertextFormSql("body") ++
-    " UNION ALL SELECT ?3, title FROM journal_entry WHERE " ++ ciphertextFormSql("title") ++
-    " UNION ALL SELECT ?4, title FROM chat_conversation WHERE " ++ ciphertextFormSql("title") ++
-    " UNION ALL SELECT ?5, value FROM agent_instruction WHERE key = 'user' AND " ++ ciphertextFormSql("value");
+/// One kind of field that Sage encrypts: a column, and SQL for the label that
+/// each row's text is sealed under.
+const EncryptedKind = struct {
+    table: []const u8,
+    column: []const u8,
+    label: []const u8,
 
-const encrypted_fields_params = [_]native_sdk.relational_store.Value{
-    .{ .text = vault_mod.field_prefix },
-    .{ .text = vault_mod.aad_entry_body },
-    .{ .text = vault_mod.aad_entry_title },
-    .{ .text = vault_mod.aad_chat_title },
-    .{ .text = vault_mod.aad_agent_user },
+    /// The rows whose field has the form of ciphertext. In `agent_instruction`,
+    /// only the user's own row is ever encrypted.
+    fn fromSql(comptime self: EncryptedKind) []const u8 {
+        const only = if (std.mem.eql(u8, self.table, "agent_instruction")) "key = 'user' AND " else "";
+        return " FROM " ++ self.table ++ " WHERE " ++ only ++ ciphertextFormSql(self.column);
+    }
+};
+
+/// Every kind of field `Store.setRowsEncrypted` rewrites. A new one goes here
+/// too. The labels match the label functions in vault.zig and `chatEventAad`.
+pub const encrypted_kinds = [_]EncryptedKind{
+    .{ .table = "journal_entry", .column = "body", .label = "'" ++ vault_mod.aad_entry_body ++ "'" },
+    .{ .table = "journal_entry", .column = "title", .label = "'" ++ vault_mod.aad_entry_title ++ "'" },
+    .{ .table = "entry_embedding", .column = "chunk_text", .label = "'" ++ vault_mod.aad_chunk_text ++ "'" },
+    .{ .table = "entry_summary", .column = "summary", .label = "'" ++ vault_mod.aad_entry_summary ++ "'" },
+    .{ .table = "chat_conversation", .column = "title", .label = "'" ++ vault_mod.aad_chat_title ++ "'" },
+    .{ .table = "chat_event", .column = "event", .label = "'chat_event:' || conversation_id || ':' || seq" },
+    .{ .table = "chat_embedding", .column = "chunk_text", .label = "'chat_embedding:' || conversation_id || ':' || chunk_index" },
+    .{ .table = "chat_summary", .column = "summary", .label = "'chat_summary:' || conversation_id" },
+    .{ .table = "semantic_fact", .column = "subject", .label = "'semantic_fact:subject:' || id" },
+    .{ .table = "semantic_fact", .column = "fact", .label = "'semantic_fact:fact:' || id" },
+    .{ .table = "semantic_fact", .column = "origin_text", .label = "'semantic_fact:origin:' || id" },
+    .{ .table = "episodic_event", .column = "event", .label = "'episodic_event:' || id" },
+    .{ .table = "episodic_event", .column = "origin_text", .label = "'episodic_event:origin:' || id" },
+    .{ .table = "topic", .column = "name", .label = "'topic:name:' || id" },
+    .{ .table = "topic_alias", .column = "alias", .label = "'topic_alias:alias:' || id" },
+    .{ .table = "topic_line", .column = "text", .label = "'topic_line:text:' || id" },
+    .{ .table = "topic_line", .column = "origin_text", .label = "'topic_line:origin:' || id" },
+    .{ .table = "topic_line_source", .column = "quote", .label = "'topic_line_source:quote:' || line_id || ':' || source_type || ':' || source_id" },
+    .{ .table = "topic_note", .column = "note", .label = "'topic_note:note:' || topic_id" },
+    .{ .table = "agent_instruction", .column = "value", .label = "'" ++ vault_mod.aad_agent_user ++ "'" },
+};
+
+/// A row for each stored field, of any kind, with the form of ciphertext.
+const encrypted_fields_sql = blk: {
+    var sql: []const u8 = "";
+    for (encrypted_kinds, 0..) |kind, index| {
+        sql = sql ++ (if (index == 0) "SELECT 1" else " UNION ALL SELECT 1") ++ kind.fromSql();
+    }
+    break :blk sql;
+};
+
+/// The query of `Store.sampleEncryptedFields` for each kind.
+const encrypted_samples_sql = blk: {
+    var list: [encrypted_kinds.len][]const u8 = undefined;
+    for (encrypted_kinds, &list) |kind, *sql| {
+        sql.* = "SELECT " ++ kind.label ++ " AS key, " ++ kind.column ++ " AS value" ++ kind.fromSql() ++
+            std.fmt.comptimePrint(" AND length({s}) <= {d} LIMIT 8;", .{ kind.column, stored_column_read_bytes });
+    }
+    break :blk list;
 };
 
 fn reopenReader(self: *Store) !void {
@@ -11220,6 +11261,76 @@ test "setRowsEncrypted rewrites rows in both directions" {
     const after = try rig.rawTitle(1);
     defer std.testing.allocator.free(after);
     try std.testing.expectEqualStrings("Morning walk", after);
+}
+
+/// One row for each kind of field in `encrypted_kinds` that the fixture entries
+/// do not fill.
+fn insertEveryKindOfField(store: *Store) !void {
+    const outcome = store.db.exec(&.{
+        .{ .sql = "INSERT INTO entry_embedding (entry_id, chunk_index, chunk_text, embedding, model) VALUES (1, 0, 'Made-up words', x'01', 'm');" },
+        .{ .sql = "INSERT INTO entry_summary (entry_id, summary, embedding, model, embed_model) VALUES (1, 'Made-up words', x'01', 'm', 'm');" },
+        .{ .sql = "INSERT INTO chat_conversation (id, title, events) VALUES (7, 'Made-up chat', '[]');" },
+        .{ .sql = "INSERT INTO chat_event (conversation_id, seq, event) VALUES (7, 3, '{}');" },
+        .{ .sql = "INSERT INTO chat_embedding (conversation_id, chunk_index, chunk_text, embedding, model) VALUES (7, 2, 'Made-up words', x'01', 'm');" },
+        .{ .sql = "INSERT INTO chat_summary (conversation_id, summary, embedding, model, embed_model) VALUES (7, 'Made-up words', x'01', 'm', 'm');" },
+        .{ .sql = "INSERT INTO semantic_fact (id, kind, subject, fact, source_type, source_id, model, origin_text) VALUES (5, 'fact', 'Sam', 'Plays chess', 'user', 0, 'm', 'Plays games');" },
+        .{ .sql = "INSERT INTO episodic_event (id, event, occurred_at, embedding, source_type, source_id, model, origin_text) VALUES (6, 'Ran', '2026-06-14', x'01', 'user', 0, 'm', 'Walked');" },
+        .{ .sql = "INSERT INTO topic (id, kind, name, origin) VALUES (8, 'place', 'Fog', 'dream');" },
+        .{ .sql = "INSERT INTO topic_alias (id, topic_id, alias, origin) VALUES (9, 8, 'Mist', 'dream');" },
+        .{ .sql = "INSERT INTO topic_line (id, topic_id, text, origin, origin_text) VALUES (10, 8, 'Fog is thick', 'dream', 'Fog sits low');" },
+        .{ .sql = "INSERT INTO topic_line_source (line_id, source_type, source_id, said_on, quote) VALUES (10, 'entry', 1, '2026-08-28', 'Fog sits low');" },
+        .{ .sql = "INSERT INTO topic_note (topic_id, note) VALUES (8, 'Ask the ranger');" },
+        .{ .sql = "INSERT INTO agent_instruction (key, value) VALUES ('user', 'Keep it short');" },
+    });
+    if (outcome != .ok) return error.SqliteWriteFailed;
+}
+
+test "a key can be tried on every kind of field that Sage encrypts" {
+    var rig: EncRig = undefined;
+    try rig.init("correct horse");
+    defer rig.deinit();
+    const store = &rig.store;
+    try insertEveryKindOfField(store);
+    try store.setRowsEncrypted(true);
+    const key = rig.vault.dataKey().?;
+    var wrong = key;
+    wrong[0] +%= 1;
+    for (encrypted_kinds, 0..) |kind, index| {
+        errdefer std.debug.print("{s}.{s}\n", .{ kind.table, kind.column });
+        var samples = try store.sampleEncryptedFields(index);
+        defer samples.deinit();
+        try std.testing.expect(samples.rows.items.len > 0);
+        for (samples.rows.items) |sample| {
+            try std.testing.expect(rig.vault.keyOpensField(&key, sample.key, sample.value));
+            try std.testing.expect(!rig.vault.keyOpensField(&wrong, sample.key, sample.value));
+        }
+    }
+
+    // One ciphertext of any kind is enough to be found.
+    try store.setRowsEncrypted(false);
+    try std.testing.expect(!try store.hasEncryptedField());
+    inline for (encrypted_kinds) |kind| {
+        errdefer std.debug.print("{s}.{s}\n", .{ kind.table, kind.column });
+        const set = "UPDATE " ++ kind.table ++ " SET " ++ kind.column ++ " = ";
+        try std.testing.expect(store.db.exec(&.{.{ .sql = set ++ "'sage:v1:" ++ "A" ** 40 ++ "';" }}) == .ok);
+        try std.testing.expect(try store.hasEncryptedField());
+        try std.testing.expect(store.db.exec(&.{.{ .sql = set ++ "'plain';" }}) == .ok);
+        try std.testing.expect(!try store.hasEncryptedField());
+    }
+}
+
+test "a field too long for a query row is left out of the fields a key is tried on" {
+    var rig: EncRig = undefined;
+    try rig.init("correct horse");
+    defer rig.deinit();
+    const long = rig.store.db.exec(&.{.{ .sql = "UPDATE journal_entry SET body = replace(hex(zeroblob(110000)), '00', 'ab') WHERE id = 1;" }});
+    try std.testing.expect(long == .ok);
+    try rig.store.setRowsEncrypted(true);
+    const bodies = 0;
+    try std.testing.expectEqualStrings("body", encrypted_kinds[bodies].column);
+    var samples = try rig.store.sampleEncryptedFields(bodies);
+    defer samples.deinit();
+    try std.testing.expectEqual(@as(usize, 2), samples.rows.items.len);
 }
 
 test "setRowsEncrypted rewrites agent instructions" {

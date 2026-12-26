@@ -168,7 +168,12 @@ export function LockProvider({ children }: { children: ReactNode }) {
     setScrubError(null);
     setScrubBusy(true);
     try {
-      await runEncryptionScrub();
+      const { encryptionKept } = await runEncryptionScrub();
+      if (encryptionKept) {
+        toast.warning(
+          "Encryption is still on. Part of your journal is damaged, so Sage could not decrypt all of it."
+        );
+      }
       await refresh();
     } catch {
       setScrubError("Sage could not finish securing your journal.");

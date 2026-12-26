@@ -90,12 +90,14 @@ A Keychain copy can hold the wrong key. An older Sage can write a login copy but
 For a key read from the Keychain, Sage decides in this order:
 
 1. A key that opens the key check opens the journal.
-2. Otherwise Sage tries the key on up to eight stored encrypted fields, such as an entry’s text. One field alone could be damaged.
-3. A key that opens any of them opens the journal, and Sage writes the key check for it.
-4. A key that opens none of them is refused.
+2. Otherwise Sage tries the key on up to eight stored fields of every kind it encrypts, such as titles, entry text, and chat messages. Some of them could be damaged. Fields over 64 KB are left out.
+3. With no key check yet, a key that opens any of them opens the journal, and Sage writes the key check for it.
+4. A key that fails the key check has to open more than half of them, or half when no key slot is left. Sage replaces the key check only when the key opened them all.
 5. With no encrypted field to try, a key is let through when there is no key check yet, and refused when it fails the check.
 
-Step 3 covers two cases. A journal encrypted before the check existed gets one, and a check that an older Sage left behind for an earlier key is replaced. An older Sage knows nothing of `enc.key_check`, so turning encryption off and on there keeps the old check.
+Step 3 is for a journal encrypted by Sage 0.6.5 or older, which wrote no key check. Step 4 is for a check that is damaged, or that such a Sage left behind for an earlier key, because turning encryption off and on there keeps the old check.
+
+Step 5 is stricter while a request to turn encryption off waits, because Sage then goes on to rewrite every field. The key has to open that request. Sage 0.6.9 and older did not seal theirs, so [the password or the recovery key](recovery.md#sage-quits-while-turning-encryption-off) finishes one of those.
 
 A refused copy is deleted, and Touch ID unlock answers as if there were none. The next unlock with the password or the recovery key stores a good one.
 

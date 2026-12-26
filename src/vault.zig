@@ -560,14 +560,21 @@ pub const Vault = struct {
     /// stored request opens with the data key in memory.
     ///
     /// `beginDisable` writes `enc.rewrite_pending` together with the request, so
-    /// a request on its own is an old one. Sage 0.6.9 and older do not know the
-    /// sealed value. They encrypt the rows again, clear that flag, and leave the
-    /// request behind.
+    /// a request on its own is an old one. An unreleased build that has migration
+    /// 0030 and does not know the sealed value can leave one: it encrypts the
+    /// rows again, clears that flag, and keeps the request. No release does,
+    /// because Sage 0.6.9 and older do not open a journal with that migration.
     pub fn disableRequested(self: *const Vault) bool {
         if (!self.disable_pending or !self.rewrite_pending) return false;
         var key = self.key orelse return false;
         defer std.crypto.secureZero(u8, &key);
-        return opensCheck(&self.disable_request, &key, aad_disable_request);
+        return self.keyOpensDisableRequest(&key);
+    }
+
+    /// Say whether `key` opens the stored request to turn encryption off. Only
+    /// the data key does. The "true" that an older Sage wrote opens with no key.
+    pub fn keyOpensDisableRequest(self: *const Vault, key: *const [data_key_len]u8) bool {
+        return opensCheck(&self.disable_request, key, aad_disable_request);
     }
 
     /// Forget a request that does not open, and keep encryption on. The rows
@@ -584,7 +591,7 @@ pub const Vault = struct {
     }
 
     /// Encryption is on although the flag does not say so. Put the flag back,
-    /// so an older Sage reads the journal the same way. One may already have
+    /// so later launches read it from the row. An older Sage may already have
     /// shown ciphertext as text, and someone may have typed in it, so the next
     /// unlock checks every field again. If the write fails, the next launch
     /// decides the same again.

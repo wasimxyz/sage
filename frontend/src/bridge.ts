@@ -1212,8 +1212,13 @@ export async function saveRecoveryKey(recoveryKey: string): Promise<void> {
   await invoke("encryption.saveRecoveryKey", { recoveryKey });
 }
 
-export async function runEncryptionScrub(): Promise<void> {
-  await invoke("encryption.scrub", {});
+/// Finish securing the journal. `encryptionKept` is true when encryption was
+/// being removed and stays on, because a field is damaged.
+export async function runEncryptionScrub(): Promise<{
+  encryptionKept: boolean;
+}> {
+  const response = asRecord(await invoke("encryption.scrub", {}));
+  return { encryptionKept: asBooleanOrNull(response.encryptionKept) === true };
 }
 
 export async function listOllamaModels(): Promise<string[]> {

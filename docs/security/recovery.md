@@ -30,7 +30,9 @@ If the `enc.kdf` or `enc.wrapped_key` rows are missing or damaged, your correct 
 - With Touch ID on: “Could not read the journal key. Use Touch ID, or restore your journal from a backup.” The Keychain copy may still open the journal. Then change your password in Settings > Security, which stores the key again.
 - With neither: “Could not read the journal key. Restore your journal from a backup.”
 
-The last message also shows when an encrypted journal has no password, no Touch ID, and no recovery key left in its settings. If only the `lock.password_hash` row is missing, your password still opens the journal, and Sage writes the row again.
+The last message also shows when an encrypted journal has no password, no Touch ID, and no recovery key left in its settings. If only the `lock.password_hash` row is missing or is not a hash, your password still opens the journal, and Sage writes the row again.
+
+With no key slot left, the Keychain copy is the last one of the key. If Sage then quits while it turns encryption on or off, the next launch keeps that copy, and Touch ID finishes the work.
 
 To restore, quit Sage and put back the whole data folder, `~/Library/Application Support/com.wasimxyz.sage`, from a backup such as Time Machine. Keep a copy of the damaged folder until the old entries open.
 
@@ -60,7 +62,7 @@ A journal encrypted with Touch ID alone has only a recovery slot. Versions of Sa
 
 Open an encrypted journal only in this version or newer. If it already happened, quit the older version, open the journal here, and check your latest entries.
 
-If Sage quits while turning encryption off and you then open the journal in Sage 0.6.9 or older, that version encrypts the rows again. Encryption then stays on here too, until you turn it off once more in Settings > Security.
+Sage 0.6.9 and older do not open a journal that this version has opened. They quit at launch, because the journal has a migration they do not know.
 
 ## Sage quits while turning encryption on
 
@@ -72,7 +74,11 @@ Sage sets `enc.disable_pending` and `enc.rewrite_pending` before it decrypts row
 
 If Sage 0.6.9 or older was turning encryption off when it quit, a newer Sage keeps encryption on and encrypts the rows again. Turn encryption off once more in Settings > Security.
 
-A field that looks like ciphertext but fails its authentication tag keeps encryption on and keeps the key. Sage reports the failure without throwing the key away.
+Sage 0.6.5 and older stored nothing to check a Touch ID key with. If one of them quit after it decrypted the last field, Touch ID answers “Could not read the journal key. Use your password.”, or points to the recovery key when no password is set. Unlock that way once, and Touch ID works again.
+
+A field that looks like ciphertext but fails its authentication tag stops the walk. Sage keeps the key and encrypts every row again, the damaged text as it is, so everything else still opens. It says “Encryption is still on. Part of your journal is damaged, so Sage could not decrypt all of it.”
+
+The damaged field then shows its `sage:v1:` text. Restore it from a backup before you turn encryption off again, because the next walk finishes, and Sage deletes the key.
 
 ## Encryption is on but a field is plaintext
 

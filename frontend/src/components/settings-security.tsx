@@ -48,6 +48,7 @@ import {
   minPasswordLength,
   removeEncryptionFirst,
 } from "@/lib/lock-errors";
+import { showsEncryptionControls } from "@/lib/lock-state";
 
 const encryptedOnDisk =
   "Titles, bodies, summaries, embedding text, chat transcripts, dreamed memories, and Chat instructions are encrypted on disk.";
@@ -920,9 +921,7 @@ function EncryptionGroup({
   refresh: () => Promise<void>;
   status: LockStatus;
 }) {
-  // An encrypted journal can have neither: its lock settings went missing, and
-  // the recovery key opened it.
-  if (!(status.passwordSet || status.touchIdEnabled || status.encrypted)) {
+  if (!showsEncryptionControls(status)) {
     return (
       <SettingsRow
         description="Turn on Touch ID or set a password to enable encryption."
