@@ -582,9 +582,10 @@ export function JournalProvider({ children }: { children: ReactNode }) {
     []
   );
 
-  // Sage locks next, and by the time this provider unmounts the editor is gone
-  // and the core refuses the save. The entry is not embedded before the lock.
-  // After the next unlock, `embedStaleEntries` finds it.
+  // Sage locks or quits next. After a lock, by the time this provider unmounts
+  // the editor is gone and the core refuses the save. A quit ends the page with
+  // no unmount and no `pagehide`. The entry is not embedded before the lock or
+  // the quit. After the next unlock or launch, `embedStaleEntries` finds it.
   useEffect(
     () =>
       registerBeforeLock(async () => {

@@ -57,6 +57,8 @@ The Mac going to sleep is the exception. It could be asleep before the page answ
 
 `lock.saved` only ends a wait the core started. At any other time it changes nothing, locked or not, so the page cannot lock Sage with it.
 
+A quit saves the open entry the same way, as [Saving before a quit](../journal.md#saving-before-a-quit) explains.
+
 ## Touch ID
 
 Touch ID uses Apple’s LocalAuthentication framework, the same system prompt other Mac apps use. `lock.status` reports two things: `touchIdBiometrics` is true when Touch ID works right now, and `touchIdHardware` is true when the Mac has a sensor with a finger enrolled, even if macOS can’t use it at the moment, as with a closed lid over an external display.
