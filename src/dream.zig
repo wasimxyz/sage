@@ -825,8 +825,9 @@ fn spawnItem(host: Host, item: journal.DreamItem) SpawnResult {
     const trimmed = std.mem.trim(u8, text, " \t\r\n");
     if (trimmed.len == 0) {
         freeLoaded(allocator, text, user_text, user_days, date, recent);
-        if (item.source == .conversation) {
-            host.store.markChatIndexSkipped(item.id) catch return .failed;
+        switch (item.source) {
+            .entry => host.store.clearEntryIndex(item.id) catch return .failed,
+            .conversation => host.store.markChatIndexSkipped(item.id) catch return .failed,
         }
         host.store.markDreamed(item.source, item.id) catch return .failed;
         if (scan_names) writeNoNames(host.store, item, updated_at, mentioned_on) catch return .failed;
@@ -1406,6 +1407,29 @@ test "an entry saved while Dream reads it keeps its old text out of the chunks a
     _ = try writeItem(&store, next);
     try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM entry_embedding WHERE chunk_text = 'I walked.';"));
     try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM entry_summary WHERE summary = 'I walked.';"));
+    try std.testing.expectEqual(@as(usize, 0), try store.countPendingDream(false));
+}
+
+test "Dream clears the chunks and the summary an older version left for an emptied entry" {
+    var store = try namesTestStore();
+    defer store.deinit();
+    // What 0.6.10 left: the text is gone, and rows made from it are not.
+    try std.testing.expect(store.db.exec(&.{.{
+        .sql = "INSERT INTO journal_entry (id, entry_date, title, body, word_count, updated_at) VALUES (1, '2026-09-01', 'Entry', '', 0, '2026-09-01T10:00:00.000Z');",
+    }}) == .ok);
+    try store.replaceEmbeddings(1, &.{"The keeper told me a secret."}, &.{&.{ 1, 0, 0 }}, "nomic-embed-text:v1.5");
+    try store.replaceSummary(1, "A secret from the keeper.", &.{ 1, 0, 0 }, "qwen3:8b", "nomic-embed-text:v1.5");
+    var queue: Queue = .{};
+    defer queue.jobs.deinit(std.heap.page_allocator);
+    var runner: Runner = .{};
+    const host = lineTestHost(&store, &queue, &runner, false);
+
+    const pending = try store.listPendingDream(false);
+    defer store.allocator.free(pending);
+    try std.testing.expectEqual(@as(usize, 1), pending.len);
+    try std.testing.expectEqual(SpawnResult.skipped, spawnItem(host, pending[0]));
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM entry_embedding;"));
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM entry_summary;"));
     try std.testing.expectEqual(@as(usize, 0), try store.countPendingDream(false));
 }
 

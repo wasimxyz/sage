@@ -2062,8 +2062,8 @@ pub const Store = struct {
     ///
     /// With a `range`, only entries dated inside it are read, by meaning and
     /// by words, and the answer also gives `total` (every entry in the range),
-    /// `unsummarized` (no summary and no chunks, so nothing for a search by
-    /// meaning to read), and, when the range holds no entries, the dates
+    /// `unsummarized` (words, but no summary and no chunks, so nothing for a
+    /// search by meaning to read), and, when the range holds no entries, the dates
     /// `nearest` to it.
     pub fn searchEntries(self: *Store, request: EntrySearch, writer: *std.Io.Writer) !void {
         return self.searchEntriesWith(.{ .summary = self.embed_cutoffs.summary, .chunk = self.embed_cutoffs.chunk }, request, writer);
@@ -2502,13 +2502,13 @@ pub const Store = struct {
     const RangeCounts = struct { total: i64, unsummarized: i64 };
 
     /// How many entries are dated inside `range`, and how many of those have
-    /// neither a summary nor a chunk, so a search by meaning has nothing to
-    /// read.
+    /// words but neither a summary nor a chunk, so a search by meaning has
+    /// nothing to read yet. An entry with no words does not wait for either.
     fn countEntriesInRange(self: *Store, range: DateRange) !RangeCounts {
         var counts = CountRows{};
         const outcome = self.db.query(
             \\SELECT COUNT(*) AS n,
-            \\       COALESCE(SUM(entry_summary.entry_id IS NULL AND NOT EXISTS (
+            \\       COALESCE(SUM(journal_entry.word_count > 0 AND entry_summary.entry_id IS NULL AND NOT EXISTS (
             \\         SELECT 1 FROM entry_embedding WHERE entry_embedding.entry_id = journal_entry.id
             \\       )), 0) AS unsummarized
             \\FROM journal_entry
@@ -3666,11 +3666,11 @@ pub const Store = struct {
         const id = jsonI64(payload, "id") orelse return error.InvalidRequest;
         const outcome = self.db.exec(&.{
             .{
-                .sql = "DELETE FROM entry_summary WHERE entry_id = ?1;",
+                .sql = delete_entry_summary_sql,
                 .params = &.{.{ .integer = id }},
             },
             .{
-                .sql = "DELETE FROM entry_embedding WHERE entry_id = ?1;",
+                .sql = delete_entry_chunks_sql,
                 .params = &.{.{ .integer = id }},
             },
             .{
@@ -4261,7 +4261,7 @@ pub const Store = struct {
                 const delete_params = try a.alloc(relational.Value, 1);
                 delete_params[0] = .{ .integer = entry_id };
                 try statements.append(a, .{
-                    .sql = "DELETE FROM entry_embedding WHERE entry_id = ?1;",
+                    .sql = delete_entry_chunks_sql,
                     .params = delete_params,
                 });
             }
@@ -4293,7 +4293,7 @@ pub const Store = struct {
     /// Remove an entry's chunk rows after a write that stopped partway.
     fn dropEntryEmbeddings(self: *Store, entry_id: i64) void {
         _ = self.db.exec(&.{.{
-            .sql = "DELETE FROM entry_embedding WHERE entry_id = ?1;",
+            .sql = delete_entry_chunks_sql,
             .params = &.{.{ .integer = entry_id }},
         }});
     }
@@ -4339,7 +4339,7 @@ pub const Store = struct {
 
         const outcome = self.db.exec(&.{
             .{
-                .sql = "DELETE FROM entry_summary WHERE entry_id = ?1;",
+                .sql = delete_entry_summary_sql,
                 .params = delete_params,
             },
             .{
@@ -6628,7 +6628,8 @@ pub const Store = struct {
         defer self.allocator.free(stored_title);
         const stored_body = try self.encryptForStorage(vault_mod.aad_entry_body, body);
         defer self.allocator.free(stored_body);
-        const outcome = self.db.exec(&.{
+        const entry_param = [_]native_sdk.relational_store.Value{.{ .integer = id }};
+        const statements = [_]native_sdk.relational_store.Statement{
             .{
                 .sql = "UPDATE journal_entry SET entry_date = ?1, title = ?2, body = ?3, word_count = ?4, body_format = ?5, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?6;",
                 .params = &.{
@@ -6640,6 +6641,24 @@ pub const Store = struct {
                     .{ .integer = id },
                 },
             },
+            .{ .sql = delete_entry_chunks_sql, .params = &entry_param },
+            .{ .sql = delete_entry_summary_sql, .params = &entry_param },
+        };
+        // An entry with an empty body gets no new chunks or summary, so nothing
+        // later would replace the ones it has. They go in the same write as the
+        // text. An entry that is only a divider has no words either, and the next
+        // pass makes its rows again.
+        const used: usize = if (word_count == 0) statements.len else 1;
+        if (self.db.exec(statements[0..used]) != .ok) return error.SqliteWriteFailed;
+    }
+
+    /// Delete the chunks and the summary of an entry with no text. A save that
+    /// empties an entry does this itself, and versions up to 0.6.10 did not.
+    pub fn clearEntryIndex(self: *Store, entry_id: i64) !void {
+        const entry_param = [_]native_sdk.relational_store.Value{.{ .integer = entry_id }};
+        const outcome = self.db.exec(&.{
+            .{ .sql = delete_entry_chunks_sql, .params = &entry_param },
+            .{ .sql = delete_entry_summary_sql, .params = &entry_param },
         });
         if (outcome != .ok) return error.SqliteWriteFailed;
     }
@@ -8197,6 +8216,9 @@ const ChatEmbedRewriteRows = struct {
         }
     }
 };
+
+const delete_entry_chunks_sql = "DELETE FROM entry_embedding WHERE entry_id = ?1;";
+const delete_entry_summary_sql = "DELETE FROM entry_summary WHERE entry_id = ?1;";
 
 /// The condition for a source the names step has not read, or read before the
 /// current `topics.names_version`. A source with no `dream_state` row is
@@ -11979,6 +12001,20 @@ test "searchEntries counts what the cutoff dropped and what has no summary" {
     try std.testing.expect(std.mem.indexOf(u8, json, "],\"matched\":1,\"belowCutoff\":1,\"unreadable\":0,\"total\":3,\"unsummarized\":1}") != null);
 }
 
+test "searchEntries does not count an entry with no words as waiting for a summary" {
+    var store = try testStore();
+    defer store.deinit();
+    const vec = [_]f32{ 1.0, 0.0, 0.0 };
+    for ([_]i64{ 1, 2 }) |id| try store.replaceSummary(id, "A summary.", &vec, "qwen3:8b", "nomic-embed-text:v1.5");
+    var output: [8192]u8 = undefined;
+    // Entry 1 loses its text and its summary. Entry 3 still waits for one.
+    _ = try store.save("{\"id\":1,\"title\":\"Entry\",\"date\":\"2026-08-28\",\"format\":\"markdown\",\"chunk\":\"\",\"done\":true,\"wordCount\":0}", &output);
+    var writer = std.Io.Writer.fixed(&output);
+    const range = DateRange.parse("2026-08-01", "2026-08-31").?;
+    try store.searchEntries(.{ .vector = &vec, .range = range, .limit = 5 }, &writer);
+    try std.testing.expect(std.mem.indexOf(u8, writer.buffered(), "\"total\":3,\"unsummarized\":1}") != null);
+}
+
 test "searchEntries names the nearest dates when the range holds no entries" {
     var store = try testStore();
     defer store.deinit();
@@ -12325,6 +12361,29 @@ test "listPendingDream schedules stale chat indexes in every build" {
         }
     }
     try std.testing.expect(found_chat);
+}
+
+test "an entry saved with no words loses its chunks and summary, and other entries keep theirs" {
+    var store = try testStore();
+    defer store.deinit();
+    for ([_]i64{ 1, 2 }) |id| {
+        try store.replaceEmbeddings(id, &.{"The keeper told me a secret."}, &.{&.{ 1, 0, 0 }}, "nomic-embed-text:v1.5");
+        try store.replaceSummary(id, "A secret from the keeper.", &.{ 1, 0, 0 }, "qwen3:8b", "nomic-embed-text:v1.5");
+    }
+    var output: [512]u8 = undefined;
+
+    // An entry that still has words keeps both until they are made again.
+    _ = try store.save("{\"id\":1,\"title\":\"Entry\",\"date\":\"2026-09-01\",\"format\":\"markdown\",\"chunk\":\"I walked.\",\"done\":true,\"wordCount\":2}", &output);
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM entry_embedding WHERE entry_id = 1;"));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM entry_summary WHERE entry_id = 1;"));
+
+    // The title can stay. Only the text is searched by meaning.
+    _ = try store.save("{\"id\":1,\"title\":\"Entry\",\"date\":\"2026-09-01\",\"format\":\"markdown\",\"chunk\":\"\",\"done\":true,\"wordCount\":0}", &output);
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM entry_embedding WHERE entry_id = 1;"));
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM entry_summary WHERE entry_id = 1;"));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM entry_embedding WHERE entry_id = 2;"));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM entry_summary WHERE entry_id = 2;"));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM journal_entry WHERE id = 1 AND title = 'Entry' AND body = '';"));
 }
 
 test "listPendingDream skips index-only entries without text" {
