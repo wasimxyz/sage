@@ -9579,8 +9579,17 @@ test "embeddings.generate clears the chunks and summary an older version left fo
         try store.replaceEmbeddings(id, &.{"The keeper told me a secret."}, &.{&.{ 1, 0, 0 }}, "nomic-embed-text:v1.5");
         try store.replaceSummary(id, "A secret from the keeper.", &.{ 1, 0, 0 }, "qwen3:8b", "nomic-embed-text:v1.5");
     }
-    // A Dream has marked the entry done, so only the pass at launch finds it.
-    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE journal_entry SET body = '', word_count = 0, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now','+1 second') WHERE id = 1;" }}) == .ok);
+    // The entry was emptied after its rows were made, and a Dream has marked it
+    // done since, so only the pass at launch finds it.
+    try std.testing.expect(store.db.exec(&.{
+        .{ .sql = "UPDATE entry_embedding SET embedded_at = '2026-09-01T10:00:00.000Z' WHERE entry_id = 1;" },
+        .{ .sql = "UPDATE entry_summary SET summarized_at = '2026-09-01T10:00:00.000Z' WHERE entry_id = 1;" },
+        .{ .sql = "UPDATE journal_entry SET body = '', word_count = 0, updated_at = '2026-09-02T10:00:00.000Z' WHERE id = 1;" },
+    }) == .ok);
+    try store.markDreamed(.entry, 1);
+    const pending = try store.listPendingDream(false);
+    defer store.allocator.free(pending);
+    for (pending) |item| try std.testing.expect(!(item.source == .entry and item.id == 1));
     var output: [512]u8 = undefined;
     try std.testing.expect(std.mem.indexOf(u8, try store.listPendingEmbeddings("{}", &output), "\"ids\":[1") != null);
 

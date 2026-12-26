@@ -110,7 +110,9 @@ For `nomic-embed-text`, Sage puts `search_document: ` in front of each chunk and
 
 Saving also marks the entry for the next [Dream](dream.md), which refreshes its summary.
 
-When you delete all of an entry’s text, the save also deletes its chunks and its summary, so search by meaning can’t find the old text. The title stays searchable. Versions up to 0.6.10 kept both, and the pass that runs when Sage loads your entries deletes what they left.
+When you delete all of an entry’s text, the save also deletes its chunks and its summary, so search by meaning can’t find the old text. The title stays searchable.
+
+Versions up to 0.6.10 kept both, and the pass that runs when Sage loads your entries deletes what they left. It misses an entry you emptied in 0.6.9 or older while Sage was embedding it or Dream was reading it, because those rows can be newer than the save. **Delete embeddings** in Settings > Data clears them.
 
 ## How dates read
 

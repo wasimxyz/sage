@@ -2062,8 +2062,8 @@ pub const Store = struct {
     ///
     /// With a `range`, only entries dated inside it are read, by meaning and
     /// by words, and the answer also gives `total` (every entry in the range),
-    /// `unsummarized` (no summary and no chunks, so nothing for a search by
-    /// meaning to read), and, when the range holds no entries, the dates
+    /// `unsummarized` (words, but no summary and no chunks, so nothing for a
+    /// search by meaning to read), and, when the range holds no entries, the dates
     /// `nearest` to it.
     pub fn searchEntries(self: *Store, request: EntrySearch, writer: *std.Io.Writer) !void {
         return self.searchEntriesWith(.{ .summary = self.embed_cutoffs.summary, .chunk = self.embed_cutoffs.chunk }, request, writer);
@@ -2502,13 +2502,13 @@ pub const Store = struct {
     const RangeCounts = struct { total: i64, unsummarized: i64 };
 
     /// How many entries are dated inside `range`, and how many of those have
-    /// neither a summary nor a chunk, so a search by meaning has nothing to
-    /// read.
+    /// words but neither a summary nor a chunk, so a search by meaning has
+    /// nothing to read yet. An entry with no words does not wait for either.
     fn countEntriesInRange(self: *Store, range: DateRange) !RangeCounts {
         var counts = CountRows{};
         const outcome = self.db.query(
             \\SELECT COUNT(*) AS n,
-            \\       COALESCE(SUM(entry_summary.entry_id IS NULL AND NOT EXISTS (
+            \\       COALESCE(SUM(journal_entry.word_count > 0 AND entry_summary.entry_id IS NULL AND NOT EXISTS (
             \\         SELECT 1 FROM entry_embedding WHERE entry_embedding.entry_id = journal_entry.id
             \\       )), 0) AS unsummarized
             \\FROM journal_entry
@@ -6644,9 +6644,10 @@ pub const Store = struct {
             .{ .sql = delete_entry_chunks_sql, .params = &entry_param },
             .{ .sql = delete_entry_summary_sql, .params = &entry_param },
         };
-        // An entry with no words has nothing to make a chunk or a summary from,
-        // so no later pass would replace the ones it has. They go in the same
-        // write as the text.
+        // An entry with an empty body gets no new chunks or summary, so nothing
+        // later would replace the ones it has. They go in the same write as the
+        // text. An entry that is only a divider has no words either, and the next
+        // pass makes its rows again.
         const used: usize = if (word_count == 0) statements.len else 1;
         if (self.db.exec(statements[0..used]) != .ok) return error.SqliteWriteFailed;
     }
@@ -11998,6 +11999,20 @@ test "searchEntries counts what the cutoff dropped and what has no summary" {
     try store.searchEntries(.{ .vector = &near, .range = range, .limit = 5 }, &writer);
     const json = writer.buffered();
     try std.testing.expect(std.mem.indexOf(u8, json, "],\"matched\":1,\"belowCutoff\":1,\"unreadable\":0,\"total\":3,\"unsummarized\":1}") != null);
+}
+
+test "searchEntries does not count an entry with no words as waiting for a summary" {
+    var store = try testStore();
+    defer store.deinit();
+    const vec = [_]f32{ 1.0, 0.0, 0.0 };
+    for ([_]i64{ 1, 2 }) |id| try store.replaceSummary(id, "A summary.", &vec, "qwen3:8b", "nomic-embed-text:v1.5");
+    var output: [8192]u8 = undefined;
+    // Entry 1 loses its text and its summary. Entry 3 still waits for one.
+    _ = try store.save("{\"id\":1,\"title\":\"Entry\",\"date\":\"2026-08-28\",\"format\":\"markdown\",\"chunk\":\"\",\"done\":true,\"wordCount\":0}", &output);
+    var writer = std.Io.Writer.fixed(&output);
+    const range = DateRange.parse("2026-08-01", "2026-08-31").?;
+    try store.searchEntries(.{ .vector = &vec, .range = range, .limit = 5 }, &writer);
+    try std.testing.expect(std.mem.indexOf(u8, writer.buffered(), "\"total\":3,\"unsummarized\":1}") != null);
 }
 
 test "searchEntries names the nearest dates when the range holds no entries" {

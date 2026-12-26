@@ -7,8 +7,9 @@ interface Nearest {
 
 // What Sage's journal search sends back. `total`, `unsummarized`, and
 // `nearest` come only with a date range, so a missing count reads as 0.
-// `unsummarized` counts the entries in the range that have neither a summary
-// nor embedded text, so there is nothing for a search by meaning to read.
+// `unsummarized` counts the entries in the range that have words but neither a
+// summary nor embedded text, so there is nothing for a search by meaning to
+// read yet.
 // `keywordOnly` is true when Sage could not embed the query, so the entries
 // matched the words of the query alone.
 interface Reply {
