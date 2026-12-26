@@ -562,6 +562,7 @@ const App = struct {
         self.syncLockMenu();
         session_lock.install(self.io, self, .{
             .on_lock = onSessionLock,
+            .on_sleep = onMacSleep,
             .on_save_wait_over = onLockSaveWaitOver,
             .idle_timeout_ms = idleTimeoutForSession,
             .idle_held = idleHeldForSession,
@@ -632,6 +633,12 @@ const App = struct {
     fn onSessionLock(context: *anyopaque) void {
         const self: *App = @ptrCast(@alignCast(context));
         sessionLock(self);
+    }
+
+    /// The Mac is going to sleep, so Sage locks without waiting for the page.
+    fn onMacSleep(context: *anyopaque) void {
+        const self: *App = @ptrCast(@alignCast(context));
+        sleepLock(self);
     }
 
     /// The page did not answer `lock:pending` in time, so Sage locks without it.
@@ -871,16 +878,10 @@ const lock_save_wait_seconds: f64 = 1;
 
 /// Lock the current session. A locked Sage refuses a save, so the page saves
 /// the open entry first: `lock:pending` asks it to, and `finishSessionLock`
-/// runs when it answers with `lock.saved` or the wait runs out.
+/// runs when it answers with `lock.saved` or the wait runs out. When the Mac
+/// goes to sleep, `sleepLock` runs instead.
 fn sessionLock(self: *App) void {
-    // Sleep and the screen saver end dictation even when the lock is off, so
-    // this comes before the early return. `dictation:stopped` reaches the web
-    // view before `lock:pending` and `lock:changed`.
-    self.dictation.cancelAll(dictationHost(self), .locked);
-    if (!self.lock.enabled()) {
-        App.emitMainWindowEvent(self, "lock:unavailable");
-        return;
-    }
+    if (!beginLock(self)) return;
     if (!self.lock.unlocked or self.lock_waits_for_page) return;
     if (askPageToSave(self)) {
         self.lock_waits_for_page = true;
@@ -889,9 +890,30 @@ fn sessionLock(self: *App) void {
     finishSessionLock(self);
 }
 
+/// Lock because the Mac is going to sleep. The Mac could be asleep before the
+/// page answers, with the journal key still in memory, so this asks the page
+/// nothing and ends a wait that already runs. Words typed since the last save
+/// are lost.
+fn sleepLock(self: *App) void {
+    if (beginLock(self)) finishSessionLock(self);
+}
+
+/// What every lock request does first. False when the lock is off.
+fn beginLock(self: *App) bool {
+    // Sleep and the screen saver end dictation even when the lock is off, so
+    // this comes before the early return. `dictation:stopped` reaches the web
+    // view before `lock:pending` and `lock:changed`.
+    self.dictation.cancelAll(dictationHost(self), .locked);
+    if (self.lock.enabled()) return true;
+    App.emitMainWindowEvent(self, "lock:unavailable");
+    return false;
+}
+
 /// Tell the page a lock is coming and start the clock that ends the wait.
-/// False when there is no page to tell or no clock, and Sage then locks at
-/// once: it never waits without a clock.
+/// False when the app has not started or there is no clock, and Sage then
+/// locks at once: it never waits without a clock. On macOS the SDK reports no
+/// error for a page that is gone or has crashed, so that is true too, and the
+/// clock ends the wait.
 fn askPageToSave(self: *App) bool {
     const runtime = self.runtime orelse return false;
     if (!session_lock.startSaveWait(lock_save_wait_seconds)) return false;
@@ -5929,6 +5951,47 @@ test "a lock locks without the page when the wait runs out or there is no page" 
     _ = try handleLockUnlock(@ptrCast(&rig.app), unlock, &output);
     try std.testing.expect(rig.app.runtime == null);
     sessionLock(&rig.app);
+    try std.testing.expect(!rig.app.lock.unlocked);
+    try std.testing.expect(!rig.app.lock_waits_for_page);
+}
+
+test "the Mac going to sleep locks at once and ends a wait for the page" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    defer rig.app.eve.clearWorldKey();
+    // The unload flag is global, so start and end with it clear.
+    ollama.unload_after_request.store(false, .release);
+    defer ollama.unload_after_request.store(false, .release);
+
+    // With the lock off there is nothing to lock.
+    App.onMacSleep(@ptrCast(&rig.app));
+    try std.testing.expect(rig.app.lock.unlocked);
+
+    var output: [8192]u8 = undefined;
+    _ = try rig.app.lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
+    const enable = testInvocation("t-sleep-enc", "encryption.enable", "{\"password\":\"correct horse\"}");
+    _ = try handleEncryptionEnable(@ptrCast(&rig.app), enable, &output);
+
+    // The display went to sleep first, so Sage already waits for the page.
+    // Another lock request leaves that wait alone, and sleep ends it.
+    rig.app.lock_waits_for_page = true;
+    App.onSessionLock(@ptrCast(&rig.app));
+    try std.testing.expect(rig.app.lock.unlocked);
+    App.onMacSleep(@ptrCast(&rig.app));
+    try std.testing.expect(!rig.app.lock.unlocked);
+    try std.testing.expect(!rig.app.lock_waits_for_page);
+    try std.testing.expect(rig.app.vault.dataKey() == null);
+
+    // The page's answer comes after the lock and changes nothing.
+    const saved = testInvocation("t-sleep-saved", "lock.saved", "{}");
+    _ = try handleLockSaved(@ptrCast(&rig.app), saved, &output);
+    try std.testing.expect(!rig.app.lock.unlocked);
+
+    // With no wait running, sleep locks without starting one.
+    const unlock = testInvocation("t-sleep-unlock", "lock.unlock", "{\"password\":\"correct horse\"}");
+    _ = try handleLockUnlock(@ptrCast(&rig.app), unlock, &output);
+    App.onMacSleep(@ptrCast(&rig.app));
     try std.testing.expect(!rig.app.lock.unlocked);
     try std.testing.expect(!rig.app.lock_waits_for_page);
 }

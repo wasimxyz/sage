@@ -179,6 +179,16 @@ export function JournalProvider({ children }: { children: ReactNode }) {
   const dataWipePausedRef = useRef(false);
   const activeImportsRef = useRef(0);
   const importIdleWaitersRef = useRef<Array<() => void>>([]);
+  // False once Sage locks and this provider unmounts. The next one, after the
+  // unlock, embeds what is left, so this one must not go on beside it.
+  const mountedRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     selectionRef.current = selection;
@@ -321,7 +331,7 @@ export function JournalProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const scheduleStaleEmbeddingRetry = useCallback(() => {
-    if (staleEmbeddingRetryTimerRef.current !== null) {
+    if (!mountedRef.current || staleEmbeddingRetryTimerRef.current !== null) {
       return;
     }
     staleEmbeddingRetryTimerRef.current = window.setTimeout(() => {
@@ -334,7 +344,7 @@ export function JournalProvider({ children }: { children: ReactNode }) {
 
   const embedEntry = useCallback(
     async (id: number) => {
-      if (!pendingEmbedIdsRef.current.has(id)) {
+      if (!(mountedRef.current && pendingEmbedIdsRef.current.has(id))) {
         return;
       }
       pendingEmbedIdsRef.current.delete(id);
@@ -553,8 +563,8 @@ export function JournalProvider({ children }: { children: ReactNode }) {
   );
 
   // Sage locks next, and by the time this provider unmounts the editor is gone
-  // and the core refuses the save. Only the save runs here: the embedding
-  // waits for the next unlock, when `embedStaleEntries` finds the entry.
+  // and the core refuses the save. The entry is not embedded before the lock.
+  // After the next unlock, `embedStaleEntries` finds it.
   useEffect(
     () =>
       registerBeforeLock(async () => {

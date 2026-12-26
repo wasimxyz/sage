@@ -5,9 +5,13 @@ const objc = @import("objc.zig");
 
 const idle_check_interval_seconds: f64 = 15;
 const observer_class_name: [:0]const u8 = "SageSessionLockObserver";
+const will_sleep_notification: [:0]const u8 = "NSWorkspaceWillSleepNotification";
 
 pub const Callbacks = struct {
     on_lock: *const fn (context: *anyopaque) void,
+    /// The Mac is going to sleep. It could be asleep before the page answers,
+    /// so this lock must not wait for the page to save.
+    on_sleep: *const fn (context: *anyopaque) void,
     /// The time a lock gives the page to save ran out. See `startSaveWait`.
     on_save_wait_over: *const fn (context: *anyopaque) void,
     idle_timeout_ms: *const fn (context: *anyopaque) i64,
@@ -129,7 +133,7 @@ fn installWorkspaceNotifications(api: objc.Api, target: *anyopaque) void {
     const workspace_class = api.get_class("NSWorkspace") orelse return;
     const workspace = objc.msg(api, workspace_class, objc.sel(api, "sharedWorkspace")) orelse return;
     const center = objc.msg(api, workspace, objc.sel(api, "notificationCenter")) orelse return;
-    addObserver(api, center, target, "NSWorkspaceWillSleepNotification");
+    addObserver(api, center, target, will_sleep_notification);
     addObserver(api, center, target, "NSWorkspaceScreensDidSleepNotification");
 }
 
@@ -198,10 +202,18 @@ fn notificationReceivedImp(self: ?*anyopaque, cmd: *anyopaque, notification: ?*a
 fn lockOnMainImp(self: ?*anyopaque, cmd: *anyopaque, notification: ?*anyopaque) callconv(.c) void {
     _ = self;
     _ = cmd;
-    _ = notification;
     const context = callback_context orelse return;
     const next = callbacks orelse return;
-    next.on_lock(context);
+    if (isWillSleep(notification)) next.on_sleep(context) else next.on_lock(context);
+}
+
+/// Whether the Mac itself is going to sleep, and not only its display.
+fn isWillSleep(notification: ?*anyopaque) bool {
+    const posted = notification orelse return false;
+    const api = objc.load() orelse return false;
+    const name = objc.msg(api, posted, objc.sel(api, "name")) orelse return false;
+    const text = objc.msg(api, name, objc.sel(api, "UTF8String")) orelse return false;
+    return std.mem.eql(u8, std.mem.span(@as([*:0]const u8, @ptrCast(text))), will_sleep_notification);
 }
 
 fn saveWaitOverImp(self: ?*anyopaque, cmd: *anyopaque, arg: ?*anyopaque) callconv(.c) void {
@@ -282,4 +294,63 @@ fn activityInvoke(block: *ActivityBlock, event: ?*anyopaque) callconv(.c) ?*anyo
     _ = block;
     recordActivity();
     return event;
+}
+
+const HeardLocks = struct {
+    locks: u32 = 0,
+    sleeps: u32 = 0,
+
+    fn onLock(context: *anyopaque) void {
+        const self: *HeardLocks = @ptrCast(@alignCast(context));
+        self.locks += 1;
+    }
+
+    fn onSleep(context: *anyopaque) void {
+        const self: *HeardLocks = @ptrCast(@alignCast(context));
+        self.sleeps += 1;
+    }
+
+    fn onWaitOver(_: *anyopaque) void {}
+
+    fn idleTimeout(_: *anyopaque) i64 {
+        return 0;
+    }
+
+    fn idleHeld(_: *anyopaque) bool {
+        return false;
+    }
+};
+
+test "only the Mac going to sleep asks for a lock that does not wait" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const api = objc.load() orelse return error.SkipZigTest;
+    const notification_class = api.get_class("NSNotification") orelse return error.MissingFoundation;
+
+    var heard: HeardLocks = .{};
+    callback_context = &heard;
+    callbacks = .{
+        .on_lock = HeardLocks.onLock,
+        .on_sleep = HeardLocks.onSleep,
+        .on_save_wait_over = HeardLocks.onWaitOver,
+        .idle_timeout_ms = HeardLocks.idleTimeout,
+        .idle_held = HeardLocks.idleHeld,
+    };
+    defer {
+        callback_context = null;
+        callbacks = null;
+    }
+
+    const lock_on_main = objc.sel(api, "lockOnMain:");
+    for ([_][:0]const u8{ "NSWorkspaceScreensDidSleepNotification", "com.apple.screensaver.didstart" }, 1..) |name, locks| {
+        const posted = objc.msg2(api, notification_class, objc.sel(api, "notificationWithName:object:"), objc.nsString(api, name), null);
+        try std.testing.expect(posted != null);
+        lockOnMainImp(null, lock_on_main, posted);
+        try std.testing.expectEqual(@as(u32, @intCast(locks)), heard.locks);
+        try std.testing.expectEqual(@as(u32, 0), heard.sleeps);
+    }
+
+    const sleep = objc.msg2(api, notification_class, objc.sel(api, "notificationWithName:object:"), objc.nsString(api, will_sleep_notification), null);
+    lockOnMainImp(null, lock_on_main, sleep);
+    try std.testing.expectEqual(@as(u32, 2), heard.locks);
+    try std.testing.expectEqual(@as(u32, 1), heard.sleeps);
 }

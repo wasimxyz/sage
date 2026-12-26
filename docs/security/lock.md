@@ -51,9 +51,9 @@ A locked Sage refuses every save, so a running Sage saves the open entry before 
 3. The page answers with `lock.saved`.
 4. The core locks and sends `lock:changed`.
 
-The core waits up to one second for that answer and then locks without it, so a page that cannot answer delays the lock by a second at most. If the core cannot reach the page, it locks at once. If the save fails, Sage still locks, and the words typed since the last save are lost.
+The core waits up to one second for that answer and then locks without it, so a page that has crashed or cannot answer delays the lock by a second at most. The clock starts before `lock:pending` goes out, and with no clock Sage locks at once. If the save fails, Sage still locks, and the words typed since the last save are lost.
 
-The Mac can fall asleep inside that second. Sage then locks as soon as the Mac wakes.
+The Mac going to sleep is the exception. It could be asleep before the page answers, with the journal still unlocked, so Sage locks at once and the words typed since the last save are lost. If Sage is already waiting for the page, that ends the wait.
 
 `lock.saved` only ends a wait the core started. At any other time it changes nothing, locked or not, so the page cannot lock Sage with it.
 
