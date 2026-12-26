@@ -140,7 +140,7 @@ It writes only Sage Local’s data, and it only reads the dev journal. It ignore
 
 1. It stops with “There is no dev journal to copy. Run make seed-dev first.” when `~/Library/Application Support/com.wasimxyz.sage-dev/app.db` is missing.
 2. It stops while Sage Local runs: when a process has Sage Local’s `app.db` open, or when something listens on port 11437 or 2002.
-3. It copies the dev journal into a scratch folder with `sqlite3 -readonly` and `.backup`, clears each chat’s Chat session, and copies the memory marker.
+3. It copies the dev journal into a scratch folder with `sqlite3 -readonly` and `.backup`, clears each chat’s Chat session, and copies the memory marker. The dev app can be open or closed. A clean quit leaves no `app.db-wal`, and `sqlite3 -readonly` can’t open the journal without it, so the script then adds `immutable=1`.
 4. It runs `PRAGMA quick_check` on the copy. It stops when the dev journal is encrypted with no password, because the Touch ID key stays with the dev app and only the recovery key would open the copy.
 5. It turns Touch ID off in an encrypted copy, because an old Touch ID key could still be in Sage Local’s data protection keychain, which `security` can’t be counted on to reach. The password still opens the copy, and turning Touch ID on in Sage Local stores a new key.
 6. It lists what it will delete and asks. With no terminal, it stops unless `YES=1` is set. It asks only when there is something to delete.
@@ -154,7 +154,7 @@ A few things to know when you run more than one copy:
 - A newer worktree’s Sage Local may migrate the shared journal. An older one then quits at launch. Run `make seed-local` to give it a fresh copy, after `make seed-dev` if a newer `make dev` migrated the dev journal too.
 - Each rebuild is signed again, so macOS asks again for the microphone and may ask for access to the login keychain.
 
-`make test` runs `scripts/seed-local.test.sh`. It runs the script against a fake `HOME`, with stubs for `lsof`, `ps`, `security`, and `getconf`, and checks that each refusal deletes nothing, that a run replaces only Sage Local’s data and its one Keychain item, that Touch ID goes off only in an encrypted copy, and that it can run twice in a row. `security-tests/package-local-isolated.sh` checks the recipe and what the script names.
+`make test` runs `scripts/seed-local.test.sh`. It runs the script against a fake `HOME`, with stubs for `lsof`, `ps`, `security`, and `getconf`, and checks that each refusal deletes nothing, that a run replaces only Sage Local’s data and its one Keychain item, that Touch ID goes off only in an encrypted copy, that the dev journal copies with the dev app open or closed, and that it can run twice in a row. `security-tests/package-local-isolated.sh` checks the recipe and what the script names.
 
 ## Releasing
 
@@ -321,7 +321,7 @@ The page is zoomed 10% in the copy the script drives, so every element looks a l
 
 ### What it needs
 
-- **A seeded dev journal**: run `make seed-dev CHATS=1` first. The script copies `~/Library/Application Support/com.wasimxyz.sage-dev/app.db` and stops if the copy has no entry or no chat. It also stops if the dev journal has a password or encryption, since the copy can’t unlock without the dev app’s Keychain item. The dev app can stay open.
+- **A seeded dev journal**: run `make seed-dev CHATS=1` first. The script copies `~/Library/Application Support/com.wasimxyz.sage-dev/app.db` and stops if the copy has no entry or no chat. It also stops if the dev journal has a password or encryption, since the copy can’t unlock without the dev app’s Keychain item. The dev app can be open or closed.
 - **Screen Recording access**: the terminal you run it in needs it. Without it, `screencapture` saves only the desktop. The script checks first. If access is off, macOS asks for it, and you run the script again after you restart the terminal.
 - **No other Sage running**: the copy it builds is a packaged app, so it uses ports 11435 and 2001, as your installed Sage does. The script stops if either port is in use. A Sage Local on ports 11437 and 2002 can stay open.
 - **Sage’s two models**: `nomic-embed-text` and `qwen3.5:9b` must already be in `~/.ollama`. Setup’s Local AI step downloads any model that’s missing as soon as it opens, so the script checks first and stops if one is missing. Download `qwen3.5:9b` in your own Sage under Settings > Models, and `nomic-embed-text` under Settings > Dream. The script ignores `SAGE_EMBED_MODEL` and `SAGE_SUMMARY_MODEL`.
@@ -333,7 +333,7 @@ Settings > Models and setup’s Local AI step show the models in `~/.ollama` and
 
 1. It checks for Screen Recording access and for the dev journal, before the long build.
 2. It builds a packaged app the way `make package` does, with automation on and memory off, under `zig-out/screenshots-build`. `zig-out/bin` and `zig-out/package` stay as they are. Before the copy script signs the app, it changes the bundle id to `com.wasimxyz.sage.screenshots`. That keeps the copy’s web storage apart from your app’s. Automation builds don’t check for updates at launch, so no update sheet covers the window.
-3. It copies the dev journal into a scratch folder with `sqlite3 -readonly` and `.backup`, which reads one consistent state even while the dev app is open. The memory marker comes too. In the copy only, it clears each chat’s Chat session: the copy’s Chat agent doesn’t have the dev app’s sessions, and a chat without one opens as its saved transcript. It also marks setup in the copy as left half done at Welcome. Sage skips setup for a journal with entries, and won’t reopen setup once it is done.
+3. It copies the dev journal into a scratch folder with `sqlite3 -readonly` and `.backup`, which reads one consistent state even while the dev app is open. When the dev app is closed, it adds `immutable=1`, as [Seeding Sage Local](#seeding-sage-local) explains. The memory marker comes too. In the copy only, it clears each chat’s Chat session: the copy’s Chat agent doesn’t have the dev app’s sessions, and a chat without one opens as its saved transcript. It also marks setup in the copy as left half done at Welcome. Sage skips setup for a journal with entries, and won’t reopen setup once it is done.
 4. It starts the app with `SAGE_DATA_DIR` set to the copy. The window’s saved size and place live there too, so the script writes a 1280 by 800 frame there first. `native automate resize` resizes a canvas, not the window.
 5. `agent/scripts/screenshots.ts` drives the app through the automation server:
    1. It checks that the copy has no password, waits for the copy’s local AI to start, and checks that both models are installed.

@@ -69,23 +69,27 @@ fi
 if code_lines "$runner" | grep -Eq 'com\.wasimxyz\.sage["/]'; then
   fail "scripts/screenshots.sh names your app's folder."
 fi
-# The dev journal is only read: a read-only backup of app.db and a copy of the
-# memory marker, both into the scratch journal. No other line touches it.
-if code_lines "$runner" | grep -E '\$(dev_data_dir|dev_db)' | sed 's/^[[:space:]]*//' |
+# The dev journal is only read: a read-only backup of app.db, under the name
+# $dev_source, and a copy of the memory marker, both into the scratch journal.
+# No other line touches it.
+if code_lines "$runner" | grep -E '\$(dev_data_dir|dev_db|dev_source)' | sed 's/^[[:space:]]*//' |
   grep -Fxv 'dev_db="$dev_data_dir/app.db"' |
   grep -Fxv '[ -f "$dev_db" ] ||' |
-  grep -Fxv "sqlite3 -readonly \"\$dev_db\" \".backup '\$data_dir/app.db'\"" |
+  grep -Fxv 'dev_source=$dev_db' |
+  grep -Fxv 'if [ ! -e "$dev_db-wal" ]; then' |
+  grep -Fxv 'dev_source="file:$(printf '"'%s'"' "$dev_db" | sed '"'s/%/%25/g; s/?/%3f/g; s/#/%23/g'"')?immutable=1"' |
+  grep -Fxv "sqlite3 -readonly \"\$dev_source\" \".backup '\$data_dir/app.db'\"" |
   grep -Fxv 'if [ -f "$dev_data_dir/.memory-feature-mode" ]; then' |
   grep -Fxv 'cp "$dev_data_dir/.memory-feature-mode" "$data_dir/.memory-feature-mode"' |
   grep -q .; then
   fail "scripts/screenshots.sh does more with the dev journal than read it."
 fi
 # Every other sqlite3 call writes only the copy.
-if code_lines "$runner" | grep -F 'sqlite3 ' | grep -Fv 'sqlite3 -readonly "$dev_db"' |
+if code_lines "$runner" | grep -F 'sqlite3 ' | grep -Fv 'sqlite3 -readonly "$dev_source"' |
   grep -Fv 'sqlite3 "$data_dir/app.db"' | grep -Fv 'for cmd in' | grep -q .; then
   fail "scripts/screenshots.sh runs sqlite3 on a database that is not the copy."
 fi
-backup_line=$(grep -n 'sqlite3 -readonly "$dev_db"' "$runner" | head -n 1 | cut -d: -f1)
+backup_line=$(grep -n 'sqlite3 -readonly "$dev_source"' "$runner" | head -n 1 | cut -d: -f1)
 [ -n "$backup_line" ] && [ "$backup_line" -lt "$(grep -n 'SAGE_DATA_DIR="$data_dir"' "$runner" | head -n 1 | cut -d: -f1)" ] ||
   fail "scripts/screenshots.sh does not copy the dev journal before Sage starts."
 # Everything it deletes is the copy's storage, the scratch folder, or the build.

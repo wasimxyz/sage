@@ -105,7 +105,14 @@ fi
 trap 'rm -rf "$stage"' EXIT
 trap 'exit 1' INT TERM
 
-sqlite3 -readonly "$dev_db" ".backup '$stage/app.db'"
+# After the dev app quits, its write-ahead files are gone, and sqlite3 -readonly
+# cannot open the journal without them. Nothing writes to it then, so it is
+# opened as a file that does not change.
+dev_source=$dev_db
+if [ ! -e "$dev_db-wal" ]; then
+  dev_source="file:$(printf '%s' "$dev_db" | sed 's/%/%25/g; s/?/%3f/g; s/#/%23/g')?immutable=1"
+fi
+sqlite3 -readonly "$dev_source" ".backup '$stage/app.db'"
 # A chat with a session resumes it when it opens, and Sage Local's Chat agent
 # has none of the dev app's sessions. Without one, a chat opens as its saved
 # transcript. Only the copy changes.

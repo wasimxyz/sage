@@ -13,11 +13,15 @@ fail() {
   exit 1
 }
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/sage-seed-local-test.XXXXXX")
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/sage-seed-local-test.XXXXXX")
 cleanup() {
-  rm -rf "$work"
+  rm -rf "$scratch"
 }
 trap cleanup EXIT
+# The script opens a closed dev journal by URI, where these characters have
+# meanings of their own, so every path in the test holds them.
+work="$scratch/50%25 ?a#b"
+mkdir "$work"
 
 home="$work/home"
 var="$work/var"
@@ -86,13 +90,32 @@ chmod +x "$stubs/lsof" "$stubs/ps" "$stubs/security" "$stubs/getconf"
 # A dev journal with three chats, two of which hold an eve session. EXTRA is
 # more SQL for the app_setting rows.
 make_dev_db() {
-  rm -f "$dev_data/app.db"
+  rm -f "$dev_data/app.db" "$dev_data/app.db-wal" "$dev_data/app.db-shm"
   sqlite3 "$dev_data/app.db" <<EOF
 CREATE TABLE app_setting (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE chat_conversation (id INTEGER PRIMARY KEY, title TEXT NOT NULL, eve_session_id TEXT);
 INSERT INTO chat_conversation (title, eve_session_id) VALUES ('one', 'wrun_a'), ('two', NULL), ('three', 'wrun_b');
 INSERT INTO app_setting (key, value) VALUES ('onboarding.state', 'done');
 ${1:-}
+EOF
+  cp "$dev_data/app.db" "$dev_reference"
+}
+
+# The dev app keeps its journal in write-ahead mode, and a clean quit leaves
+# no -wal or -shm file. macOS's own sqlite3 leaves both, so they are deleted
+# here, once the checkpoint has emptied them.
+close_dev_db() {
+  sqlite3 "$dev_data/app.db" "PRAGMA journal_mode = WAL; PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null
+  rm -f "$dev_data/app.db-wal" "$dev_data/app.db-shm"
+  cp "$dev_data/app.db" "$dev_reference"
+}
+
+# While the dev app is open, its newest rows can be in the -wal file alone.
+open_dev_db() {
+  sqlite3 "$dev_data/app.db" >/dev/null <<EOF
+.dbconfig no_ckpt_on_close on
+PRAGMA journal_mode = WAL;
+INSERT INTO chat_conversation (title) VALUES ('four');
 EOF
   cp "$dev_data/app.db" "$dev_reference"
 }
@@ -162,12 +185,13 @@ run_seed() {
 
 # Everything but Sage Local's own files: the folder names and the checksums of
 # every file. The dev journal, the installed Sage's data and web storage, and
-# the folder SAGE_DATA_DIR names must come out of a run unchanged.
+# the folder SAGE_DATA_DIR names must come out of a run unchanged. A -shm file
+# is left out, because reading an open journal can write to it.
 others() {
   (
     cd "$work"
     find home var elsewhere -type d | grep -v 'sage-local' | sort
-    find home var elsewhere -type f ! -path '*sage-local*' -exec cksum {} + | sort
+    find home var elsewhere -type f ! -path '*sage-local*' ! -name '*-shm' -exec cksum {} + | sort
   )
 }
 
@@ -265,6 +289,25 @@ others_before=$(others)
 out=$(run_seed YES=1 STUB_LSOF_PORTS="2000 11436 2001 11435") ||
   fail "expected a run beside make dev and the installed Sage to succeed, got: $out"
 expect_others_untouched "beside the others"
+
+# The dev journal copies after the dev app has quit.
+seed
+close_dev_db
+others_before=$(others)
+out=$(run_seed YES=1) || fail "expected the journal of a closed dev app to copy, got: $out"
+[ "$(sqlite3 "$local_data/app.db" 'SELECT count(*) FROM chat_conversation;')" = 3 ] ||
+  fail "expected the copy to hold the closed dev app's chats"
+expect_others_untouched "dev app closed"
+
+# While the dev app is open, the copy also holds what is only in the -wal file.
+seed
+open_dev_db
+[ -s "$dev_data/app.db-wal" ] || fail "expected the open dev journal to have a -wal file"
+others_before=$(others)
+out=$(run_seed YES=1) || fail "expected the journal of an open dev app to copy, got: $out"
+[ "$(sqlite3 "$local_data/app.db" 'SELECT count(*) FROM chat_conversation;')" = 4 ] ||
+  fail "expected the copy to hold the row in the -wal file"
+expect_others_untouched "dev app open"
 
 # A password slot opens the copy, so that journal copies.
 seed

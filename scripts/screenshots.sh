@@ -192,7 +192,15 @@ mkdir -p "$data_dir" "$work/logs" "$out"
 # one consistent state, even while the dev app is open. The memory marker
 # comes too, or Sage would treat the copy as a journal that just turned
 # memory off.
-sqlite3 -readonly "$dev_db" ".backup '$data_dir/app.db'"
+#
+# After the dev app quits, its write-ahead files are gone, and sqlite3 -readonly
+# cannot open the journal without them. Nothing writes to it then, so it is
+# opened as a file that does not change.
+dev_source=$dev_db
+if [ ! -e "$dev_db-wal" ]; then
+  dev_source="file:$(printf '%s' "$dev_db" | sed 's/%/%25/g; s/?/%3f/g; s/#/%23/g')?immutable=1"
+fi
+sqlite3 -readonly "$dev_source" ".backup '$data_dir/app.db'"
 # A chat with a session resumes it when it opens, and the copy's Chat agent
 # has none of the dev app's sessions. Without one, a chat opens as its saved
 # transcript. Only the copy changes.
