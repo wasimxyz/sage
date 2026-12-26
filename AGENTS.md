@@ -26,7 +26,8 @@ Sage runs its own pinned Ollama: on `127.0.0.1:11435` inside an app bundle, on `
 - `make check` runs the private keyword check, checks the Native SDK CLI and release versions, then runs `native check` and the lint and type checks for `frontend/`, `agent/`, and `eval-dashboard/`.
 - `make test` runs the Zig tests, each package's tests, the script tests, `security-tests/`, and the private keyword check.
 - Run both before you commit and push, and fix failures before you finish. Docs-only changes skip `make test`. If a target can't run, say which one.
-- `sh: ultracite: command not found` means `make package` or `make package-local` installed the agent without its dev packages. Run `npm --prefix agent install`.
+- `make smoke-local` launches a copy of Sage Local on scratch journals and checks that the packaged app works. Run it when a change touches packaging, launch, the lock, Chat's server, or local AI. Sage Local must be closed.
+- `sh: ultracite: command not found` means `make package`, `make package-local`, or `make smoke-local` installed the agent without its dev packages. Run `npm --prefix agent install`.
 - Never run `make eval`, the eval runner, a dry run, or a sweep, and never ask a subagent to. Only the user runs evals.
 
 ## Before you push

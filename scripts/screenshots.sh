@@ -62,65 +62,9 @@ clear_copy_storage() {
   done
 }
 
-# Ollama and Chat run in process groups of their own and do not watch Sage,
-# so a copy that crashes leaves them holding 11435 and 2001. Stop anything
-# still running from the copy's bundle.
-stop_copy_processes() {
-  [ -d "$build/Sage.app" ] || return 0
-  # The bundle as the script named it, and with symlinks resolved, since a
-  # process may show either.
-  copy_app="$build/Sage.app/"
-  copy_app_real="$(cd "$build" && pwd -P)/Sage.app/"
-  for path in "$copy_app" "$copy_app_real"; do
-    case $path in
-      /?*/Sage.app/) ;;
-      *) return 0 ;;
-    esac
-  done
-  # Only processes whose program sits inside the copy's bundle. The paths
-  # must reach awk itself: an empty pattern would match every process.
-  pids=$(ps -x -U "$(id -u)" -o pid=,command= |
-    COPY_APP="$copy_app" COPY_APP_REAL="$copy_app_real" SELF="$$" awk '
-      BEGIN {
-        app = ENVIRON["COPY_APP"]
-        real = ENVIRON["COPY_APP_REAL"]
-        if (length(app) < 12 || length(real) < 12) exit 0
-      }
-      {
-        pid = $1
-        command = $0
-        sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", command)
-        if (pid == ENVIRON["SELF"]) next
-        if (index(command, app) == 1 || index(command, real) == 1) print pid
-      }')
-  [ -n "$pids" ] || return 0
-  # The copy starts Sage, Ollama and its runners, and Chat. Far more than
-  # that means the match is wrong, so stop nothing.
-  count=$(echo "$pids" | wc -l | tr -d ' ')
-  if [ "$count" -gt 10 ]; then
-    echo "Found $count processes that look like the copy's, more than it starts. Not stopping any." >&2
-    return 0
-  fi
-  echo "Stopping what the copy left running:" $pids >&2
-  # shellcheck disable=SC2086
-  kill $pids 2>/dev/null || true
-  i=0
-  left=$pids
-  while [ "$i" -lt 50 ]; do
-    still=""
-    for pid in $left; do
-      if kill -0 "$pid" 2>/dev/null; then
-        still="$still $pid"
-      fi
-    done
-    left=$still
-    [ -n "$left" ] || return 0
-    i=$((i + 1))
-    sleep 0.1
-  done
-  # shellcheck disable=SC2086
-  kill -KILL $left 2>/dev/null || true
-}
+# A copy that crashes leaves Ollama and Chat holding 11435 and 2001. Cleanup
+# stops anything still running from the copy's bundle.
+. "$root/scripts/stop-copy-processes.sh"
 
 cleanup() {
   status=$?
@@ -129,7 +73,7 @@ cleanup() {
     kill "$sage_pid" 2>/dev/null || true
     wait "$sage_pid" 2>/dev/null || true
   fi
-  stop_copy_processes
+  stop_copy_processes "$build/Sage.app"
   if [ "$status" -ne 0 ] && [ -n "$work" ] && [ -f "$work/sage.log" ]; then
     echo "Sage log:" >&2
     tail -n 40 "$work/sage.log" >&2 || true

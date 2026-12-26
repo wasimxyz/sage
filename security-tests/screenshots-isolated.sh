@@ -8,6 +8,7 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 runner="$root/scripts/screenshots.sh"
 driver="$root/agent/scripts/screenshots.ts"
+stopper="$root/scripts/stop-copy-processes.sh"
 main_zig="$root/src/main.zig"
 runner_zig="$root/src/runner.zig"
 code_lines() {
@@ -21,6 +22,7 @@ fail() {
 
 [ -f "$runner" ] || fail "missing scripts/screenshots.sh"
 [ -f "$driver" ] || fail "missing agent/scripts/screenshots.ts"
+[ -f "$stopper" ] || fail "missing scripts/stop-copy-processes.sh"
 
 # Packaged mode opens com.wasimxyz.sage, your journal, unless SAGE_DATA_DIR
 # names another folder. The script must set it to a folder inside a fresh
@@ -110,7 +112,9 @@ if code_lines "$runner" | grep -Eq 'zig-out/(bin|package)'; then
 fi
 # Ollama and Chat outlive a crashed copy, so cleanup stops them before it
 # deletes the build they run from.
-stop_line=$(grep -n '^  stop_copy_processes$' "$runner" | head -n 1 | cut -d: -f1)
+grep -Fxq '. "$root/scripts/stop-copy-processes.sh"' "$runner" ||
+  fail "scripts/screenshots.sh does not use scripts/stop-copy-processes.sh."
+stop_line=$(grep -n '^  stop_copy_processes "$build/Sage.app"$' "$runner" | head -n 1 | cut -d: -f1)
 build_rm_line=$(grep -n '^  rm -rf "$build"$' "$runner" | head -n 1 | cut -d: -f1)
 [ -n "$stop_line" ] && [ -n "$build_rm_line" ] && [ "$stop_line" -lt "$build_rm_line" ] ||
   fail "scripts/screenshots.sh does not stop what the copy started before it deletes the build."
@@ -152,36 +156,43 @@ parse_lines=$(grep -n 'parseAutomationCommand(command\.name)' "$main_zig" | cut 
 # whose program sits inside the copy's bundle. Run it for real on a fake
 # bundle, beside the same program in another bundle, which must keep running.
 # `exec -a` gives a real sleep a program path inside each bundle. Each starts
-# in a subshell, so launchd reaps it and `kill -0` sees it end.
+# in a subshell, so launchd reaps it and `kill -0` sees it end. The name with a
+# space is Sage Local's, which make smoke-local copies.
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/screenshots-isolated.XXXXXX")
 copy_pid=""
 other_pid=""
 trap 'kill $copy_pid $other_pid 2>/dev/null || true; rm -rf "$tmp"' EXIT
-mkdir -p "$tmp/build/Sage.app" "$tmp/other/Sage.app"
 start_fake() {
-  (bash -c 'exec -a "$0" /bin/sleep 30' "$1/Sage.app/Contents/Resources/ollama/ollama" \
+  (bash -c 'exec -a "$0" /bin/sleep 30' "$1/Contents/Resources/ollama/ollama" \
     >/dev/null 2>&1 &
     echo $! >"$2")
 }
-start_fake "$tmp/build" "$tmp/copy.pid"
-start_fake "$tmp/other" "$tmp/other.pid"
-copy_pid=$(cat "$tmp/copy.pid")
-other_pid=$(cat "$tmp/other.pid")
-sleep 0.5
-kill -0 "$copy_pid" 2>/dev/null && kill -0 "$other_pid" 2>/dev/null ||
-  fail "The fake processes for the cleanup test did not start."
-eval "$(sed -n '/^stop_copy_processes() {/,/^}/p' "$runner")"
-command -v stop_copy_processes >/dev/null 2>&1 ||
-  fail "scripts/screenshots.sh has no stop_copy_processes."
-build="$tmp/build"
-stop_copy_processes 2>/dev/null
-sleep 0.3
-if kill -0 "$copy_pid" 2>/dev/null; then
-  fail "stop_copy_processes left a process from the copy's bundle running."
-fi
-kill -0 "$other_pid" 2>/dev/null ||
-  fail "stop_copy_processes stopped a process from another bundle."
-kill "$other_pid" 2>/dev/null || true
+. "$stopper"
+for name in "Sage.app" "Sage Local.app"; do
+  mkdir -p "$tmp/build/$name" "$tmp/other/$name"
+  start_fake "$tmp/build/$name" "$tmp/copy.pid"
+  start_fake "$tmp/other/$name" "$tmp/other.pid"
+  copy_pid=$(cat "$tmp/copy.pid")
+  other_pid=$(cat "$tmp/other.pid")
+  sleep 0.5
+  kill -0 "$copy_pid" 2>/dev/null && kill -0 "$other_pid" 2>/dev/null ||
+    fail "The fake processes for the cleanup test did not start."
+  [ "$(copy_processes "$tmp/build/$name")" = "$copy_pid" ] ||
+    fail "copy_processes does not find the one process of $name."
+  # Anything but an absolute path to an app that exists stops nothing.
+  for wrong in "" "/" "$tmp/build" "$tmp/missing.app" "build/$name"; do
+    [ -z "$(cd "$tmp" && copy_processes "$wrong")" ] ||
+      fail "copy_processes found processes for \"$wrong\"."
+  done
+  stop_copy_processes "$tmp/build/$name" 2>/dev/null
+  sleep 0.3
+  if kill -0 "$copy_pid" 2>/dev/null; then
+    fail "stop_copy_processes left a process from the copy's bundle running."
+  fi
+  kill -0 "$other_pid" 2>/dev/null ||
+    fail "stop_copy_processes stopped a process from another bundle."
+  kill "$other_pid" 2>/dev/null || true
+done
 
 # Automation builds never check for updates at launch, so no sheet covers the
 # window the script captures.
