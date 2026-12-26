@@ -525,8 +525,9 @@ fn agentInstructionsModule(b: *std.Build) *std.Build.Module {
     return b.createModule(.{ .root_source_file = generated });
 }
 
-/// The SDK's macOS host source, for the tests in src/update_sheet.zig that
-/// pin the private host methods Sage replaces. Only those tests read it.
+/// The SDK's macOS host source, for the tests in src/update_sheet.zig and
+/// src/quit_save.zig that pin the private host methods Sage replaces or adds
+/// to. Only those tests read it.
 fn addSdkHostSource(b: *std.Build, module: *std.Build.Module, native_sdk_path: []const u8) void {
     module.addAnonymousImport("sdk_appkit_host", .{ .root_source_file = nativeSdkPath(b, native_sdk_path, "src/platform/macos/appkit_host.m") });
 }
