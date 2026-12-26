@@ -4,7 +4,7 @@
     "name": "Sage",
     "display_name": "Sage",
     "description": "Private, offline-only AI for emotional wellbeing. Sage runs locally and encrypts your data at rest, so your thoughts never leave your machine.",
-    "version": "0.6.9",
+    "version": "0.6.10",
     "icons": ["assets/AppIcon.icns"],
     "platforms": ["macos"],
     "permissions": ["microphone"],
