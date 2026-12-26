@@ -224,19 +224,23 @@ if code_lines "$seed_script" | grep -F 'Library/' | grep -Fv '$local_id' |
   grep -Fxv 'dev_dir="$HOME/Library/Application Support/$dev_id"' | grep -q .; then
   fail "scripts/seed-local.sh names a ~/Library folder that is not Sage Local's or the dev app's."
 fi
-# The dev journal is only read: a read-only backup of app.db and a copy of the
-# memory marker, both into the scratch folder. No other line touches it.
-if code_lines "$seed_script" | grep -E '\$(dev_dir|dev_db)' | sed 's/^[[:space:]]*//' |
+# The dev journal is only read: a read-only backup of app.db, under the name
+# $dev_source, and a copy of the memory marker, both into the scratch folder.
+# No other line touches it.
+if code_lines "$seed_script" | grep -E '\$(dev_dir|dev_db|dev_source)' | sed 's/^[[:space:]]*//' |
   grep -Fxv 'dev_db="$dev_dir/app.db"' |
   grep -Fxv '[ -f "$dev_db" ] || fail "There is no dev journal to copy. Run make seed-dev first."' |
-  grep -Fxv "sqlite3 -readonly \"\$dev_db\" \".backup '\$stage/app.db'\"" |
+  grep -Fxv 'dev_source=$dev_db' |
+  grep -Fxv 'if [ ! -e "$dev_db-wal" ]; then' |
+  grep -Fxv 'dev_source="file:$(printf '"'%s'"' "$dev_db" | sed '"'s/%/%25/g; s/?/%3f/g; s/#/%23/g'"')?immutable=1"' |
+  grep -Fxv "sqlite3 -readonly \"\$dev_source\" \".backup '\$stage/app.db'\"" |
   grep -Fxv 'if [ -f "$dev_dir/.memory-feature-mode" ]; then' |
   grep -Fxv 'cp "$dev_dir/.memory-feature-mode" "$stage/.memory-feature-mode"' |
   grep -q .; then
   fail "scripts/seed-local.sh does more with the dev journal than read it."
 fi
 # Every other sqlite3 call writes only the copy in the scratch folder.
-if code_lines "$seed_script" | grep -F 'sqlite3 ' | grep -Fv 'sqlite3 -readonly "$dev_db"' |
+if code_lines "$seed_script" | grep -F 'sqlite3 ' | grep -Fv 'sqlite3 -readonly "$dev_source"' |
   grep -Fv 'sqlite3 "$stage/app.db"' | grep -Fv 'for cmd in' | grep -q .; then
   fail "scripts/seed-local.sh runs sqlite3 on a database that is not the copy."
 fi
