@@ -102,7 +102,7 @@ test("every Argon2 run outside the tests uses kdf_params or the stored settings"
   assert.deepEqual(
     filesNaming(shippingCode, /\bargon2\.strHash\b/g),
     ["src/lock.zig"],
-    "Shipping code calls argon2.strHash only in Lock.setPasswordChecked. Check a new call here."
+    "Shipping code calls argon2.strHash only in Lock.hashPassword. Check a new call here."
   );
   assert.deepEqual(
     filesNaming(shippingCode, /\bargon2\.strVerify\b/g),
@@ -133,7 +133,7 @@ test("every Argon2 run outside the tests uses kdf_params or the stored settings"
   );
   assert.match(
     read("src/lock.zig"),
-    /strHash\(next, \.\{\s*\.allocator = self\.allocator,\s*\.params = vault_mod\.kdf_params,/,
-    "setPassword no longer hashes the password with vault_mod.kdf_params."
+    /strHash\(password, \.\{\s*\.allocator = self\.allocator,\s*\.params = vault_mod\.kdf_params,/,
+    "hashPassword no longer hashes the password with vault_mod.kdf_params."
   );
 });
