@@ -11,7 +11,6 @@ import {
 } from "react";
 
 import { startWindowDrag } from "@/bridge";
-import { Clouds } from "@/components/clouds";
 import { useLock } from "@/components/lock-provider";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -143,10 +142,6 @@ export function LockScreen() {
         } as CSSProperties
       }
     >
-      <Clouds
-        className="pointer-events-none absolute inset-0 size-full"
-        still
-      />
       <header
         className="absolute inset-x-0 top-0 z-10 flex h-(--titlebar-height) shrink-0 flex-col"
         data-slot="window-titlebar"
@@ -156,7 +151,7 @@ export function LockScreen() {
       </header>
       {/* The same room above and below, so the card sits in the middle of the
           window and still scrolls when the window is short. */}
-      <main className="relative flex min-h-0 flex-1 overflow-y-auto px-4 py-(--titlebar-height)">
+      <main className="flex min-h-0 flex-1 overflow-y-auto px-4 py-(--titlebar-height)">
         <div className="bg-card text-card-foreground m-auto flex w-full max-w-[360px] flex-col items-center gap-6 rounded-2xl p-8 text-center shadow-(--card-shadow)">
           <div className="flex flex-col items-center gap-4">
             <LeafIcon className="text-muted-foreground size-8" />

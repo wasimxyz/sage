@@ -1115,6 +1115,11 @@ export async function setLockIdleTimeout(idleTimeoutMs: number): Promise<void> {
   await invoke("lock.setIdleTimeout", { idleTimeoutMs });
 }
 
+/** Answers `lock:pending`: the page saved what it could, so Sage locks now. */
+export async function lockSaved(): Promise<void> {
+  await invoke("lock.saved", {});
+}
+
 export async function unlockWithPassword(password: string): Promise<void> {
   await invoke("lock.unlock", { password });
 }
@@ -1836,6 +1841,16 @@ export function onOpenSettings(callback: () => void): () => void {
 /** Subscribe to native session-lock changes. Returns an unsubscribe. */
 export function onLockChanged(callback: () => void): () => void {
   return onWindowEvent("lock:changed", () => {
+    callback();
+  });
+}
+
+/**
+ * Subscribe to a lock that is about to happen. The core waits a moment for
+ * `lockSaved` and then locks. Returns an unsubscribe.
+ */
+export function onLockPending(callback: () => void): () => void {
+  return onWindowEvent("lock:pending", () => {
     callback();
   });
 }

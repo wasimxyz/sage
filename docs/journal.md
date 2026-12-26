@@ -48,6 +48,8 @@ An entry has two kinds of vector, and Chat’s search reads both:
 
 The editor is TipTap with Markdown support. Sage saves one second after you stop typing, through `journal.save`, and stores the body as Markdown. Older `plain` entries open as plain text.
 
+Sage also saves the open entry just before it locks, except when the Mac goes to sleep, as [Saving before a lock](security/lock.md#saving-before-a-lock) explains.
+
 An entry’s body can hold up to 1 MiB. Past that, Sage refuses the save and says “This entry is too long to save. Shorten it, and Sage will save it.” A save that fails for another reason says “Could not save this entry.”
 
 Sage tries a failed save again when you type, press ⌘S, or try to leave the entry. Until a save works, the text is only in the editor.

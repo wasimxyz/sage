@@ -58,8 +58,6 @@ Today’s date, such as Monday, November 23, and a greeting sit above the messag
 
 The greeting turns over at 5 AM, noon, and 5 PM, and the date at midnight. Coming back to the window after the Mac has slept reads the clock again. `frontend/src/lib/greeting.ts` holds the hours, and `frontend/src/hooks/use-greeting-now.ts` holds the timer.
 
-Faint dot clouds sit still near the edges of a new chat. They are the lock screen’s clouds (`clouds.tsx`) with `tone="faint"`, and `frontend/src/index.css` sets their colors for light and dark.
-
 The first message moves the box to the bottom of the pane. The Ollama and agent warnings show above the box, as they do on a saved chat.
 
 A saved chat’s header shows its title, the day it last changed in lighter text, such as Friday, October 2, 2026, and a ⋯ menu with Rename and Delete.
