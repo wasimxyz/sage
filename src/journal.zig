@@ -3199,6 +3199,11 @@ pub const Store = struct {
         return collected.toOwnedSlice(allocator);
     }
 
+    /// True while a chat saved before eve 1.0 still waits for Chat to convert it.
+    pub fn hasUnconvertedChats(self: *Store) !bool {
+        return try self.countDataRows("SELECT count(*) AS n FROM chat_conversation WHERE event_format = 26;") > 0;
+    }
+
     pub fn chatSavePrefs(self: *Store, payload: []const u8, output: []u8) ![]const u8 {
         var string_buf: [512]u8 = undefined;
         var used: usize = 0;

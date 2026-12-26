@@ -967,6 +967,7 @@ fn finishSessionLock(self: *App) void {
     // watch sees the lock, and an embedding call in flight finishes and
     // unloads its model below.
     dream.abort(dreamHost(self), dream_locked_message);
+    eve_sidecar.stop_sweep.store(true, .release);
     // Each generate or embed call from here on unloads its model, and the
     // detached worker below unloads the ones already loaded.
     ollama.unload_after_request.store(true, .release);
@@ -4138,6 +4139,39 @@ fn dropUnusedTouchIdCopy(self: *App) void {
     _ = keychain.deleteKey(self.keychainService());
 }
 
+/// Delete the session files that eve releases before 1.0 left and no chat
+/// points to. Hundreds of chats can take minutes, so a detached worker does it
+/// and the window opens at once.
+fn startChatSessionSweep(self: *App) void {
+    const allocator = std.heap.page_allocator;
+    const session_ids = chatSessionsToKeep(self, allocator) orelse return;
+    const thread = std.Thread.spawn(.{}, runChatSessionSweep, .{ self.io, allocator, self.data_dir, session_ids }) catch {
+        freeSessionIds(allocator, session_ids);
+        return;
+    };
+    thread.detach();
+}
+
+fn runChatSessionSweep(io: std.Io, allocator: std.mem.Allocator, data_dir: []const u8, session_ids: []const []const u8) void {
+    defer freeSessionIds(allocator, session_ids);
+    eve_sidecar.sweepOrphanedSessions(io, data_dir, session_ids);
+}
+
+/// The sessions that chats still point to, or null when Sage must keep every
+/// session file. The update to eve 1.0 forgot each chat's session id, so the
+/// files of a chat that still waits for its conversion look unused. Sage keeps
+/// all of them until no chat waits, and a later launch deletes them.
+fn chatSessionsToKeep(self: *App, allocator: std.mem.Allocator) ?[]const []const u8 {
+    const waiting = self.store.hasUnconvertedChats() catch return null;
+    if (waiting) return null;
+    return self.store.chatSessionIds(allocator) catch null;
+}
+
+fn freeSessionIds(allocator: std.mem.Allocator, session_ids: []const []const u8) void {
+    for (session_ids) |id| allocator.free(id);
+    if (session_ids.len > 0) allocator.free(session_ids);
+}
+
 fn respondKeychainKeyMissing(self: *App, job: *LockJob) void {
     // With no password set, the recovery key is the way back in.
     respondFail(job.responder, job.request_id, if (self.lock.password_set)
@@ -4389,13 +4423,7 @@ pub fn main(init: std.process.Init) !void {
     app.store.clearStagedConversions() catch |err| {
         std.log.err("clearing staged chat conversions failed: {s}", .{@errorName(err)});
     };
-    if (app.store.chatSessionIds(std.heap.page_allocator)) |session_ids| {
-        defer {
-            for (session_ids) |id| std.heap.page_allocator.free(id);
-            if (session_ids.len > 0) std.heap.page_allocator.free(session_ids);
-        }
-        eve_sidecar.sweepOrphanedSessions(init.io, data_dir, session_ids);
-    } else |_| {}
+    startChatSessionSweep(&app);
     defer app.onboarding.deinit();
     defer app.lock.deinit();
     defer app.vault.deinit();
@@ -5905,6 +5933,44 @@ test "session lock clears the key and gates journal and Chat until unlock" {
     try std.testing.expect(rig.app.eve.world_key_hex != null);
     try std.testing.expect(std.mem.indexOf(u8, try handleList(@ptrCast(&rig.app), list, &output), "Morning walk") != null);
     try std.testing.expectEqualStrings("{\"token\":\"\",\"listening\":false}", try handleChatAgentToken(@ptrCast(&rig.app), token, &output));
+}
+
+test "session lock stops a running session sweep" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    // Both flags are global, so start and end with them clear.
+    ollama.unload_after_request.store(false, .release);
+    defer ollama.unload_after_request.store(false, .release);
+    eve_sidecar.stop_sweep.store(false, .release);
+    defer eve_sidecar.stop_sweep.store(false, .release);
+
+    var output: [8192]u8 = undefined;
+    _ = try rig.app.lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
+    sessionLock(&rig.app);
+    try std.testing.expect(eve_sidecar.stop_sweep.load(.acquire));
+}
+
+test "session files stay while a chat from before eve 1.0 waits for its conversion" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    const session = "wrun_01AAAAAAAAAAAAAAAAAAAAAAAA";
+
+    // Migration 24 forgot the session id of the waiting chat.
+    try std.testing.expect(rig.app.store.db.exec(&.{
+        .{ .sql = "INSERT INTO chat_conversation (id, title, events, event_format) VALUES (1, 'Waiting', '', 26);" },
+        .{ .sql = "INSERT INTO chat_conversation (id, title, events, eve_session_id) VALUES (2, 'New', '', '" ++ session ++ "');" },
+    }) == .ok);
+    try std.testing.expect(chatSessionsToKeep(&rig.app, std.testing.allocator) == null);
+
+    try std.testing.expect(rig.app.store.db.exec(&.{
+        .{ .sql = "UPDATE chat_conversation SET event_format = 27 WHERE id = 1;" },
+    }) == .ok);
+    const ids = chatSessionsToKeep(&rig.app, std.testing.allocator) orelse return error.TestUnexpectedResult;
+    defer freeSessionIds(std.testing.allocator, ids);
+    try std.testing.expectEqual(@as(usize, 1), ids.len);
+    try std.testing.expectEqualStrings(session, ids[0]);
 }
 
 test "a lock that waits for the page takes its save, then locks on lock.saved" {
