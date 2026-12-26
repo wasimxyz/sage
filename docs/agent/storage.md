@@ -254,7 +254,7 @@ On launch, a worker deletes the session files in `.eve/.workflow-data` that no s
 - The update to eve 1.0 forgot every chat’s session id, so no chat points to an old session file. The worker deletes them all, for the chats you kept too. Those chats stay in `app.db`, and nothing reads the files.
 - While a chat still waits to be [converted](#chats-saved-before-eve-10), Sage deletes none of them. A launch after the conversion does.
 - If one of the session folders is a symlink, Sage deletes none of them.
-- Locking Sage stops the worker, and the next launch goes on where it stopped.
+- Locking Sage stops the worker, and the next launch goes on where it stopped. A session with a folder that Sage could not delete waits for the next launch too.
 
 ## Waiting deletes
 

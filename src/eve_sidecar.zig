@@ -570,7 +570,11 @@ pub fn deleteSessionData(io: std.Io, data_dir: []const u8, session_id: []const u
 
     var root_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const root = std.fmt.bufPrint(&root_buf, "{s}/eve/.eve/.workflow-data", .{data_dir}) catch return;
+    _ = removeSession(io, root, session_id);
+}
 
+/// True when none of the session's words are left and its run file could go.
+fn removeSession(io: std.Io, root: []const u8, session_id: []const u8) bool {
     deleteMatchingNames(io, root, "steps", session_id, .run);
     deleteMatchingNames(io, root, "events", session_id, .run);
     deleteMatchingNames(io, root, "waits", session_id, .run);
@@ -581,8 +585,13 @@ pub fn deleteSessionData(io: std.Io, data_dir: []const u8, session_id: []const u
     deleteMatchingNames(io, root, ".locks/waits", session_id, .run);
     deleteMatchingNames(io, root, ".locks/attributes", session_id, .run);
     // Last, because the sweep finds a session by this file. If Sage quits
-    // partway, the next launch finds the session again.
+    // partway, or cannot delete a folder with the chat's words in it, the
+    // next launch finds the session again.
+    if (hasMatchingName(io, root, "steps", session_id, .run)) return false;
+    if (hasMatchingName(io, root, "events", session_id, .run)) return false;
+    if (hasMatchingName(io, root, "streams/chunks", session_id, .stream_chunk)) return false;
     deleteExactFile(io, root, "runs", session_id, ".json");
+    return true;
 }
 
 /// Stops a running sweep after the session it is on. The next launch goes on.
@@ -633,11 +642,14 @@ pub fn sweepOrphanedSessionsGrace(
         }
         dir.close(io);
         if (count == 0) return;
+        var removed: usize = 0;
         for (0..count) |index| {
             if (stop.load(.acquire)) return;
-            deleteSessionData(io, data_dir, names[index][0..lens[index]]);
+            if (removeSession(io, root, names[index][0..lens[index]])) removed += 1;
         }
-        if (count < names.len) return;
+        // The next pass lists the sessions that stayed again, so stop when
+        // all of them did.
+        if (removed == 0 or count < names.len) return;
     }
 }
 
@@ -885,6 +897,26 @@ fn deleteMatchingNames(
         }
         if (count < names.len) return;
     }
+}
+
+/// True when a matching name is left, or when Sage cannot tell.
+fn hasMatchingName(
+    io: std.Io,
+    root: []const u8,
+    rel_dir: []const u8,
+    session_id: []const u8,
+    kind: NameMatch,
+) bool {
+    var dir_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const dir_path = joinUnder(&dir_buf, root, rel_dir) orelse return true;
+    var dir = std.Io.Dir.openDirAbsolute(io, dir_path, .{ .iterate = true }) catch |err|
+        return err != error.FileNotFound;
+    defer dir.close(io);
+    var it = dir.iterate();
+    while (it.next(io) catch return true) |entry| {
+        if (nameMatches(entry.name, session_id, kind)) return true;
+    }
+    return false;
 }
 
 fn deleteSessionStreams(io: std.Io, root: []const u8, session_id: []const u8) void {
@@ -2066,6 +2098,47 @@ test "a stopped sweep leaves the rest for the next launch" {
     sweepOrphanedSessionsGrace(io, data_dir, &.{}, 0, &stop);
     try expectAbsMissing(io, root, "runs/" ++ gone ++ ".json");
     try expectAbsMissing(io, root, "hooks/id-index/" ++ gone_hook);
+}
+
+test "a session keeps its run file until its folders are gone" {
+    const io = std.testing.io;
+    const stuck = "wrun_01AAAAAAAAAAAAAAAAAAAAAAAA";
+    const gone = "wrun_01BBBBBBBBBBBBBBBBBBBBBBBB";
+    const stop: std.atomic.Value(bool) = .init(false);
+
+    // Each is a folder that holds words from the chat.
+    const folders = [_][]const u8{
+        "events/" ++ stuck,
+        "steps/" ++ stuck,
+        "streams/chunks/strm_01AAAAAAAAAAAAAAAAAAAAAAAA_user",
+    };
+    for (folders) |folder| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var data_dir_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const data_dir = try testTmpAbs(io, &tmp, &data_dir_buf);
+        var root_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const root = try std.fmt.bufPrint(&root_buf, "{s}/eve/.eve/.workflow-data", .{data_dir});
+        try testWriteDisposedRunTree(io, root, stuck, "hook_01AAAAAAAAAAAAAAAAAAAAAAAA", stuck ++ ":turn-control:0", "strm_01AAAAAAAAAAAAAAAAAAAAAAAA_user");
+        try testWriteDisposedRunTree(io, root, gone, "hook_01BBBBBBBBBBBBBBBBBBBBBBBB", gone ++ ":turn-control:0", "strm_01BBBBBBBBBBBBBBBBBBBBBBBB_user");
+        var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const words = try std.fmt.bufPrint(&path_buf, "{s}/{s}/words.json", .{ root, folder });
+        try testWriteAbs(io, words, "words from the chat");
+
+        // Nothing can be deleted from a folder with no write permission.
+        var root_dir = try std.Io.Dir.openDirAbsolute(io, root, .{});
+        defer root_dir.close(io);
+        try root_dir.setFilePermissions(io, folder, .fromMode(0o500), .{});
+        sweepOrphanedSessionsGrace(io, data_dir, &.{}, 0, &stop);
+        try root_dir.setFilePermissions(io, folder, .fromMode(0o700), .{});
+        try expectAbsExists(io, root, folder);
+        try expectAbsExists(io, root, "runs/" ++ stuck ++ ".json");
+        try expectAbsMissing(io, root, "runs/" ++ gone ++ ".json");
+
+        sweepOrphanedSessionsGrace(io, data_dir, &.{}, 0, &stop);
+        try expectAbsMissing(io, root, folder);
+        try expectAbsMissing(io, root, "runs/" ++ stuck ++ ".json");
+    }
 }
 
 test "sweepOrphanedSessions ignores a missing tree" {
