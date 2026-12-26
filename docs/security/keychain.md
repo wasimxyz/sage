@@ -90,10 +90,10 @@ A Keychain copy can hold the wrong key. An older Sage can write a login copy but
 For a key read from the Keychain, Sage decides in this order:
 
 1. A key that opens the key check opens the journal.
-2. Otherwise Sage tries the key on one stored encrypted field, such as an entry’s text.
-3. A key that opens that field opens the journal, and Sage writes the key check for it.
-4. A key that fails that field is refused, once Sage has checked every stored field against the data key, or when no key slot is left.
-5. Otherwise, a key is let through when there is no key check yet, and refused when it fails the check.
+2. Otherwise Sage tries the key on up to eight stored encrypted fields, such as an entry’s text. One field alone could be damaged.
+3. A key that opens any of them opens the journal, and Sage writes the key check for it.
+4. A key that opens none of them is refused.
+5. With no encrypted field to try, a key is let through when there is no key check yet, and refused when it fails the check.
 
 Step 3 covers two cases. A journal encrypted before the check existed gets one, and a check that an older Sage left behind for an earlier key is replaced. An older Sage knows nothing of `enc.key_check`, so turning encryption off and on there keeps the old check.
 
@@ -105,7 +105,7 @@ A refused copy is deleted, and Touch ID unlock answers as if there were none. Th
 - **Stored again** after an unlock with the recovery key, and before the password is removed. If the write fails after a recovery unlock, the journal still opens, and Sage warns that Touch ID will not work next time.
 - **Stored again** after an unlock with the password, when the copy is missing
 - **Moved** to the data protection keychain by a Touch ID unlock, in a build with a provisioning profile
-- **Deleted** from both keychains when you turn off Touch ID or turn off encryption
+- **Deleted** from both keychains when you turn off Touch ID or turn off encryption. If the password does not open the password slot when you turn off Touch ID, Sage stores that slot again first, because this copy may be the last one of the key.
 - **Deleted** at launch when Touch ID or encryption is off, in case an older Sage or a build without a provisioning profile left a copy it couldn’t reach
 - **Deleted**, one copy at a time, when its key doesn’t open the journal
 - **Left alone** when you change your password, because the data key does not change
@@ -114,7 +114,7 @@ Every store deletes both copies first, then writes one.
 
 If the read fails, Touch ID unlock answers “Could not read the journal key. Use your password.”
 
-With no password set, it answers “Could not read the journal key. Use your recovery key.” With no recovery key either, it answers “Could not read the journal key. Restore your journal from a backup.” Turning Touch ID off and on again stores a fresh copy.
+With no password slot, it answers “Could not read the journal key. Use your recovery key.” With no recovery key either, it answers “Could not read the journal key. Restore your journal from a backup.” Turning Touch ID off and on again stores a fresh copy.
 
 ## Older versions of Sage
 

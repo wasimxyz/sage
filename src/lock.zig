@@ -33,6 +33,9 @@ pub const StatusExtra = struct {
     file_vault: FileVault = .unknown,
     /// Which journal is open, from `journal.Store.pageId`.
     journal_id: []const u8 = "",
+    /// The password still opens the journal although its hash is missing, so
+    /// the lock screen has to ask for it.
+    password_slot_opens: bool = false,
 };
 
 /// What it takes to prove the owner is here before a change that weakens
@@ -99,9 +102,10 @@ pub const Lock = struct {
         return self.password_set or self.touch_id_enabled;
     }
 
-    /// Lock an active session without changing the configured lock methods.
-    pub fn lockSession(self: *Lock) bool {
-        if (!self.enabled() or !self.unlocked) return false;
+    /// Lock an active session without changing the configured lock methods. An
+    /// encrypted journal locks even with no lock method left in its settings.
+    pub fn lockSession(self: *Lock, encrypted: bool) bool {
+        if (!(self.enabled() or encrypted) or !self.unlocked) return false;
         self.unlocked = false;
         self.recovered = false;
         return true;
@@ -150,7 +154,7 @@ pub const Lock = struct {
         try writer.writeAll(extra.journal_id);
         try writer.writeAll("\"");
         try writer.writeAll(",\"passwordSet\":");
-        try writer.writeAll(boolStr(self.password_set));
+        try writer.writeAll(boolStr(self.password_set or extra.password_slot_opens));
         try writer.writeAll(",\"touchIdEnabled\":");
         try writer.writeAll(boolStr(self.touch_id_enabled));
         try writer.writeAll(",\"touchIdAvailable\":");
@@ -271,11 +275,7 @@ pub const Lock = struct {
         // up to three: the verify above, this hash, and the new password wrap.
         // Acceptable for a settings action.
         var hash_buf: [256]u8 = undefined;
-        const phc = try std.crypto.pwhash.argon2.strHash(next, .{
-            .allocator = self.allocator,
-            .params = vault_mod.kdf_params,
-            .mode = .argon2id,
-        }, &hash_buf, self.io);
+        const phc = try self.hashPassword(next, &hash_buf);
 
         if (vault) |v| {
             if (v.enabled) {
@@ -300,10 +300,29 @@ pub const Lock = struct {
             }
         }
 
+        try self.storeHash(phc);
+        return okJson(output);
+    }
+
+    /// Write the hash of a password again after its row went missing. The caller
+    /// has checked the password by opening the journal with it.
+    pub fn saveHash(self: *Lock, password: []const u8) !void {
+        var hash_buf: [256]u8 = undefined;
+        try self.storeHash(try self.hashPassword(password, &hash_buf));
+    }
+
+    fn hashPassword(self: *const Lock, password: []const u8, hash_buf: []u8) ![]const u8 {
+        return std.crypto.pwhash.argon2.strHash(password, .{
+            .allocator = self.allocator,
+            .params = vault_mod.kdf_params,
+            .mode = .argon2id,
+        }, hash_buf, self.io);
+    }
+
+    fn storeHash(self: *Lock, phc: []const u8) !void {
         try self.upsert(password_hash_key, phc);
         try self.replaceHash(phc);
         self.password_set = true;
-        return okJson(output);
     }
 
     /// Everything that has to hold before the password can go, with nothing
@@ -538,7 +557,7 @@ pub const Lock = struct {
     /// Check the `password` a change to the lock carries. The session is
     /// already unlocked, so this uses raw `verify` and skips the guess wait. A
     /// locked caller has to go through `verifyPassword`.
-    fn checkCurrentPassword(self: *const Lock, payload: []const u8) !void {
+    pub fn checkCurrentPassword(self: *const Lock, payload: []const u8) !void {
         var password_buf: [1024]u8 = undefined;
         var used: usize = 0;
         defer @memset(&password_buf, 0);
@@ -709,27 +728,31 @@ test "lock starts unlocked and disabled with no rows" {
     try std.testing.expectEqualStrings("{\"enabled\":false,\"encrypted\":false,\"recoveryKeySet\":false,\"recoveryKeyRotate\":false,\"recoveredSession\":false,\"fileVault\":\"unknown\",\"journalId\":\"\",\"passwordSet\":false,\"touchIdEnabled\":false,\"touchIdAvailable\":false,\"touchIdBiometrics\":false,\"touchIdHardware\":false,\"unlocked\":true,\"securing\":false,\"scrubbing\":false,\"idleTimeoutMs\":300000,\"waitRemainingMs\":0}", json);
 }
 
-test "lockSession only changes an enabled unlocked session" {
+test "lockSession only changes an unlocked session with a lock or encryption on" {
     var db = try testDb();
     defer db.deinit();
     var lock = try testLock(&db);
     defer lock.deinit();
 
-    try std.testing.expect(!lock.lockSession());
+    try std.testing.expect(!lock.lockSession(false));
     try std.testing.expect(lock.unlocked);
+    // An encrypted journal locks with no lock method left in its settings.
+    try std.testing.expect(lock.lockSession(true));
+    try std.testing.expect(!lock.unlocked);
+    lock.unlocked = true;
 
     var output: [256]u8 = undefined;
     _ = try lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
     _ = try lock.setTouchId("{\"enabled\":true,\"password\":\"correct horse\"}", false, &output);
-    try std.testing.expect(lock.lockSession());
+    try std.testing.expect(lock.lockSession(false));
     try std.testing.expect(!lock.unlocked);
-    try std.testing.expect(!lock.lockSession());
+    try std.testing.expect(!lock.lockSession(false));
 
     lock.unlockTouchId();
     try std.testing.expect(lock.unlocked);
-    try std.testing.expect(lock.lockSession());
+    try std.testing.expect(lock.lockSession(false));
     try std.testing.expect(!lock.unlocked);
-    try std.testing.expect(!lock.lockSession());
+    try std.testing.expect(!lock.lockSession(false));
 }
 
 test "idleDecision holds while dictating, even past the timeout" {
@@ -1532,7 +1555,7 @@ test "an unlock with the recovery key lasts until the session locks" {
     try std.testing.expect(lock.unlocked and lock.recovered);
     try std.testing.expectEqual(Proof.none, lock.proofRequired());
 
-    try std.testing.expect(lock.lockSession());
+    try std.testing.expect(lock.lockSession(false));
     try std.testing.expect(!lock.recovered);
     try std.testing.expectEqual(Proof.password, lock.proofRequired());
 }

@@ -339,7 +339,7 @@ pub const Vault = struct {
     }
 
     /// Say whether `key` opens a field stored in the encrypted form, such as
-    /// one from `Store.sampleEncryptedField`.
+    /// one from `Store.sampleEncryptedFields`.
     pub fn keyOpensField(self: *const Vault, key: *const [data_key_len]u8, aad: []const u8, stored: []const u8) bool {
         if (!isEncryptedField(stored)) return false;
         const plaintext = openField(self.allocator, key, aad, stored) catch return false;
@@ -558,8 +558,13 @@ pub const Vault = struct {
 
     /// Whether an unlocked Sage asked for the disable that is pending: the
     /// stored request opens with the data key in memory.
+    ///
+    /// `beginDisable` writes `enc.rewrite_pending` together with the request, so
+    /// a request on its own is an old one. Sage 0.6.9 and older do not know the
+    /// sealed value. They encrypt the rows again, clear that flag, and leave the
+    /// request behind.
     pub fn disableRequested(self: *const Vault) bool {
-        if (!self.disable_pending) return false;
+        if (!self.disable_pending or !self.rewrite_pending) return false;
         var key = self.key orelse return false;
         defer std.crypto.secureZero(u8, &key);
         return opensCheck(&self.disable_request, &key, aad_disable_request);
@@ -579,11 +584,17 @@ pub const Vault = struct {
     }
 
     /// Encryption is on although the flag does not say so. Put the flag back,
-    /// so an older Sage reads the journal the same way. If the write fails,
-    /// the next launch decides the same again.
+    /// so an older Sage reads the journal the same way. One may already have
+    /// shown ciphertext as text, and someone may have typed in it, so the next
+    /// unlock checks every field again. If the write fails, the next launch
+    /// decides the same again.
     pub fn keepEnabled(self: *Vault) void {
         self.enabled = true;
-        upsertFlag(self.db, enabled_key, true) catch {};
+        self.ciphertext_checked = false;
+        _ = self.db.exec(&.{
+            .{ .sql = upsert_sql, .params = &.{ .{ .text = enabled_key }, .{ .text = "true" } } },
+            .{ .sql = upsert_sql, .params = &.{ .{ .text = ciphertext_checked_key }, .{ .text = "false" } } },
+        });
     }
 
     pub fn setRewritePending(self: *Vault, on: bool) !void {
@@ -721,6 +732,34 @@ pub const Vault = struct {
             .{ params.m, params.t, params.p, salt_b64 },
         );
         return .{ .kdf_json = kdf_json, .wrapped_key = wrapped_key };
+    }
+
+    /// Say whether `password` opens the password slot.
+    pub fn passwordOpensSlot(self: *const Vault, password: []const u8) bool {
+        if (!self.hasPasswordSlot()) return false;
+        var data_key: [data_key_len]u8 = undefined;
+        defer std.crypto.secureZero(u8, &data_key);
+        self.unwrapWithSecret(self.kdf_json, self.wrapped_key, password, aad_wrapped_key, &data_key) catch return false;
+        return true;
+    }
+
+    /// Replace the password slot with a new wrap of the data key in memory. The
+    /// caller has checked the password against the lock. The file rebuild is
+    /// owed, as after a password change.
+    pub fn savePasswordSlot(self: *Vault, password: []const u8) !void {
+        if (!self.enabled) return error.EncryptionNotEnabled;
+        var data_key = self.key orelse return error.Locked;
+        defer std.crypto.secureZero(u8, &data_key);
+        var bundle = try self.wrapWithPassword(password, &data_key);
+        defer bundle.deinit(self.allocator);
+        const outcome = self.db.exec(&.{
+            .{ .sql = upsert_sql, .params = &.{ .{ .text = kdf_key }, .{ .text = bundle.kdf_json } } },
+            .{ .sql = upsert_sql, .params = &.{ .{ .text = wrapped_key_key }, .{ .text = bundle.wrapped_key } } },
+            .{ .sql = upsert_sql, .params = &.{ .{ .text = scrub_pending_key }, .{ .text = "true" } } },
+        });
+        if (outcome != .ok) return error.SqliteWriteFailed;
+        self.applyBundle(&bundle);
+        self.markScrubPending();
     }
 
     /// Take ownership of a fresh bundle after a password change. The caller

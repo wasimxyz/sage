@@ -30,7 +30,7 @@ If the `enc.kdf` or `enc.wrapped_key` rows are missing or damaged, your correct 
 - With Touch ID on: “Could not read the journal key. Use Touch ID, or restore your journal from a backup.” The Keychain copy may still open the journal. Then change your password in Settings > Security, which stores the key again.
 - With neither: “Could not read the journal key. Restore your journal from a backup.”
 
-The last message also shows when an encrypted journal has no password, no Touch ID, and no recovery key left in its settings.
+The last message also shows when an encrypted journal has no password, no Touch ID, and no recovery key left in its settings. If only the `lock.password_hash` row is missing, your password still opens the journal, and Sage writes the row again.
 
 To restore, quit Sage and put back the whole data folder, `~/Library/Application Support/com.wasimxyz.sage`, from a backup such as Time Machine. Keep a copy of the damaged folder until the old entries open.
 
@@ -38,7 +38,7 @@ If you have no backup, the only fix is editing the database file by hand. Sage h
 
 ## Touch ID cannot read the key
 
-If the Keychain copy is missing or unreadable, or holds a key that does not open the journal, Touch ID unlock answers “Could not read the journal key. Use your password.”
+If the Keychain copy is missing or unreadable, or holds a key that does not open the journal, Touch ID unlock answers “Could not read the journal key. Use your password.” If the key stored under your password is missing too, it points to the recovery key or a backup instead.
 
 Your password still unlocks everything, and Sage stores the copy again if it is missing. Turning Touch ID off and on again stores a fresh copy.
 
@@ -59,6 +59,8 @@ Sage sets `enc.recovery_rotate` when you unlock with the recovery key. If you qu
 A journal encrypted with Touch ID alone has only a recovery slot. Versions of Sage from before recovery keys look for the password slot, find none, and treat the journal as unencrypted. They show ciphertext as text and save new entries unencrypted.
 
 Open an encrypted journal only in this version or newer. If it already happened, quit the older version, open the journal here, and check your latest entries.
+
+If Sage quits while turning encryption off and you then open the journal in Sage 0.6.9 or older, that version encrypts the rows again. Encryption then stays on here too, until you turn it off once more in Settings > Security.
 
 ## Sage quits while turning encryption on
 

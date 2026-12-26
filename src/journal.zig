@@ -6687,48 +6687,34 @@ pub const Store = struct {
         return rows.rows.items.len > 0;
     }
 
-    /// One stored field in the encrypted form, so a key read from the
-    /// Keychain can be tried on real data. The row's `key` is the label the
-    /// field was sealed under, and its `value` is the stored text. Null when
-    /// the journal holds no such field. The caller frees both with the
-    /// store's allocator.
-    pub fn sampleEncryptedField(self: *Store) !?KvRows.Row {
-        const sql =
-            \\SELECT label AS key, stored AS value FROM (
-            \\  SELECT ?2 AS label, body AS stored FROM journal_entry
-            \\  WHERE substr(body, 1, length(?1)) = ?1
-            \\  UNION ALL
-            \\  SELECT ?3, title FROM journal_entry
-            \\  WHERE substr(title, 1, length(?1)) = ?1
-            \\  UNION ALL
-            \\  SELECT ?4, title FROM chat_conversation
-            \\  WHERE substr(title, 1, length(?1)) = ?1
-            \\  UNION ALL
-            \\  SELECT ?5, value FROM agent_instruction
-            \\  WHERE key = 'user' AND substr(value, 1, length(?1)) = ?1
-            \\) LIMIT 1;
-        ;
+    /// Whether the journal holds a field with the form of ciphertext. A field
+    /// that only starts with the prefix does not count, and does not hide one
+    /// that does.
+    pub fn hasEncryptedField(self: *Store) !bool {
+        const sql = "SELECT 'found' AS key, 'true' AS value WHERE EXISTS (" ++ encrypted_fields_sql ++ ");";
         var rows = KvRows.init(self.allocator);
         defer rows.deinit();
-        const outcome = self.db.query(
-            sql,
-            &.{
-                .{ .text = vault_mod.field_prefix },
-                .{ .text = vault_mod.aad_entry_body },
-                .{ .text = vault_mod.aad_entry_title },
-                .{ .text = vault_mod.aad_chat_title },
-                .{ .text = vault_mod.aad_agent_user },
-            },
-            &rows,
-            KvRows.collect,
-        );
+        const outcome = self.db.query(sql, &encrypted_fields_params, &rows, KvRows.collect);
         if (outcome != .ok) return error.SqliteQueryFailed;
         if (rows.failed) return error.SqlitePageFailed;
-        if (rows.rows.items.len == 0) return null;
-        const row = rows.rows.items[0];
-        // The caller owns this row now, so `rows.deinit` must not free it.
-        rows.rows.items[0] = .{};
-        return row;
+        return rows.rows.items.len > 0;
+    }
+
+    /// A few stored fields in the encrypted form, so a key read from the
+    /// Keychain can be tried on real data. A row's `key` is the label the field
+    /// was sealed under, and its `value` is the stored text. There are several,
+    /// because the right key does not open a damaged one. A long field is left
+    /// out, since it may not fit one query row. Empty when the journal holds no
+    /// such field. The caller calls `deinit`.
+    pub fn sampleEncryptedFields(self: *Store) !KvRows {
+        const sql = "SELECT label AS key, stored AS value FROM (" ++ encrypted_fields_sql ++
+            std.fmt.comptimePrint(") WHERE length(stored) <= {d} LIMIT 8;", .{stored_column_read_bytes});
+        var rows = KvRows.init(self.allocator);
+        errdefer rows.deinit();
+        const outcome = self.db.query(sql, &encrypted_fields_params, &rows, KvRows.collect);
+        if (outcome != .ok) return error.SqliteQueryFailed;
+        if (rows.failed) return error.SqlitePageFailed;
+        return rows;
     }
 
     /// Rewrite every stored field into (or out of) the encrypted form. The
@@ -7250,6 +7236,31 @@ pub const Store = struct {
         try self.db.write_db.exec("VACUUM;");
         try self.db.write_db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
     }
+};
+
+/// SQL that is true when `column` has the form `Vault.hasCiphertextEnvelope`
+/// checks: the prefix, then base64 that is long enough for a nonce and a tag.
+/// The prefix is 8 characters, so the whole text is a multiple of 4 long.
+fn ciphertextFormSql(comptime column: []const u8) []const u8 {
+    return "substr(" ++ column ++ ", 1, length(?1)) = ?1 AND length(" ++ column ++ ") >= 48 AND length(" ++ column ++ ") % 4 = 0" ++
+        " AND rtrim(substr(" ++ column ++ ", length(?1) + 1), '=') NOT GLOB '*[^A-Za-z0-9+/]*'";
+}
+
+/// Stored fields with the form of ciphertext, each with its label. Any journal
+/// with something in it has one of these: an entry, a chat, or Chat
+/// instructions.
+const encrypted_fields_sql =
+    "SELECT ?2 AS label, body AS stored FROM journal_entry WHERE " ++ ciphertextFormSql("body") ++
+    " UNION ALL SELECT ?3, title FROM journal_entry WHERE " ++ ciphertextFormSql("title") ++
+    " UNION ALL SELECT ?4, title FROM chat_conversation WHERE " ++ ciphertextFormSql("title") ++
+    " UNION ALL SELECT ?5, value FROM agent_instruction WHERE key = 'user' AND " ++ ciphertextFormSql("value");
+
+const encrypted_fields_params = [_]native_sdk.relational_store.Value{
+    .{ .text = vault_mod.field_prefix },
+    .{ .text = vault_mod.aad_entry_body },
+    .{ .text = vault_mod.aad_entry_title },
+    .{ .text = vault_mod.aad_chat_title },
+    .{ .text = vault_mod.aad_agent_user },
 };
 
 fn reopenReader(self: *Store) !void {

@@ -37,7 +37,7 @@ Whether Sage is unlocked lives only in memory, so quitting Sage always locks it.
 A running Sage also locks when any of these happen:
 
 - The Mac sleeps, the display sleeps, or the screen saver starts. With the lock off, these still stop dictation.
-- You choose **Sage > Lock**. If the lock is off, Sage asks you to turn it on in Settings > Security.
+- You choose **Sage > Lock**. If the lock is off, Sage asks you to turn it on in Settings > Security. An encrypted journal locks even when its password and Touch ID rows went missing.
 - You stop using Sage for the idle time set in Settings > Security: Never, 1, 5, 15, or 30 minutes. The default is 5 minutes.
 
 Idle time counts from the last keyboard, mouse, scroll, or gesture input Sage receives. Time spent in another app counts as idle. Idle time does not run while the microphone is on, as [Dictation and the lock](#dictation-and-the-lock) explains.

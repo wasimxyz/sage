@@ -920,7 +920,9 @@ function EncryptionGroup({
   refresh: () => Promise<void>;
   status: LockStatus;
 }) {
-  if (!(status.passwordSet || status.touchIdEnabled)) {
+  // An encrypted journal can have neither: its lock settings went missing, and
+  // the recovery key opened it.
+  if (!(status.passwordSet || status.touchIdEnabled || status.encrypted)) {
     return (
       <SettingsRow
         description="Turn on Touch ID or set a password to enable encryption."
