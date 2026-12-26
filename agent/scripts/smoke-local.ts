@@ -16,6 +16,7 @@ import {
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  dreamPollState,
   errorMessage,
   isDreamStartReady,
   isMatchingId,
@@ -32,7 +33,6 @@ import {
   callBridge,
   saveJournalEntry,
   waitForAutomation,
-  waitForDream,
 } from "./automation.ts";
 import { hasModel } from "./screenshots.ts";
 
@@ -45,10 +45,10 @@ export function isStage(value: string | undefined): value is Stage {
 }
 
 /**
- * Every command this script sends, besides `journal.save` and `dream.status`,
- * which automation.ts sends for it. None of them can show a Touch ID sheet or
- * a file dialog, write a Keychain item, start the microphone, download or
- * delete a model, or delete an entry or a chat.
+ * Every command this script sends, besides `journal.save`, which automation.ts
+ * sends for it. None of them can show a Touch ID sheet or a file dialog, write
+ * a Keychain item, start the microphone, download or delete a model, or delete
+ * an entry or a chat.
  */
 export const allowedBridgeCommands = [
   "chat.agent",
@@ -56,12 +56,14 @@ export const allowedBridgeCommands = [
   "chat.request",
   "dictation.status",
   "dream.start",
+  "dream.status",
   "embeddings.generate",
   "embeddings.status",
   "encryption.enable",
   "journal.get",
   "journal.list",
   "journal.search",
+  "lock.setIdleTimeout",
   "lock.setPassword",
   "lock.status",
   "lock.unlock",
@@ -82,11 +84,13 @@ export const repeatSafeCommands: ReadonlySet<AllowedCommand> = new Set([
   "chat.agent",
   "chat.list",
   "dictation.status",
+  "dream.status",
   "embeddings.generate",
   "embeddings.status",
   "journal.get",
   "journal.list",
   "journal.search",
+  "lock.setIdleTimeout",
   "lock.status",
   "ollama.models",
   "ollama.setupStatus",
@@ -114,6 +118,12 @@ const localAiWaitMs = 60_000;
 const chatWaitMs = 60_000;
 // The first message loads the model, which can take a while on a small Mac.
 const replyWaitMs = 10 * 60_000;
+// Sage locks after 5 idle minutes, which stops Chat, so a slow reply would
+// never arrive. Settings offers 30 minutes too, which outlasts the wait.
+const idleTimeoutMs = 30 * 60_000;
+// Dream lets the model think with no limit.
+const dreamWaitMs = 30 * 60_000;
+const dreamPollMs = 2000;
 const pollMs = 250;
 
 interface SmokeState {
@@ -240,6 +250,9 @@ function runLocked(ctx: Context, state: SmokeState): void {
   settle(ctx, "lock.unlock", { password: state.password }, "unlocked");
   checkEntry(ctx, state.entryId);
   pass(ctx, "the password opens the journal, and the entry is all there");
+  // Asking also makes Sage try again when the Ollama that a force quit left
+  // behind was slow to give up the port.
+  checkLocalAi(ctx);
   waitForChat(ctx);
   pass(ctx, "Chat starts after the unlock");
 }
@@ -331,7 +344,9 @@ function waitForChat(ctx: Context): void {
     if (status === "ready") {
       return true;
     }
-    if (status === "starting" || status === "down") {
+    // Sage tries again after each of these. The port is busy for a moment
+    // after a force quit, until the old Chat server ends.
+    if (status === "starting" || status === "down" || status === "port_busy") {
       return null;
     }
     throw new Error(`Chat could not start: ${String(status)}.`);
@@ -400,6 +415,10 @@ function checkDream(ctx: Context): void {
     skip(ctx, "Dream: the summary model is not on this Mac");
     return;
   }
+  if (!resultBoolean(bridge(ctx, "embeddings.status"), "modelPulled")) {
+    skip(ctx, "Dream: the embedding model is not on this Mac");
+    return;
+  }
   try {
     requireOk(
       send(ctx, "dream.start", {}, { ready: isDreamStartReady }),
@@ -411,7 +430,24 @@ function checkDream(ctx: Context): void {
       throw error;
     }
   }
-  waitForDream(ctx.automation);
+  let sawRunning = false;
+  until(
+    "Dream did not finish.",
+    dreamWaitMs,
+    () => {
+      const status = bridge(ctx, "dream.status");
+      const running = resultBoolean(status, "running");
+      sawRunning ||= running;
+      const state = dreamPollState(
+        running,
+        resultNumber(status, "done"),
+        resultNumber(status, "total"),
+        sawRunning
+      );
+      return state === "done" ? true : null;
+    },
+    dreamPollMs
+  );
   const written = sqliteCount(
     ctx.journal,
     "SELECT count(*) FROM entry_summary WHERE length(summary) > 0;"
@@ -444,10 +480,12 @@ function checkChatMessage(ctx: Context): void {
     skip(ctx, "a Chat message: add CHAT=1 to send one");
     return;
   }
-  if (!hasModel(installedModels(ctx), chatModel)) {
+  // Chat asks for this exact name, so another build of the model won't do.
+  if (!installedModels(ctx).includes(chatModel)) {
     skip(ctx, `a Chat message: ${chatModel} is not on this Mac`);
     return;
   }
+  bridge(ctx, "lock.setIdleTimeout", { idleTimeoutMs });
   const before = answeredChatCalls(ollamaLog(ctx));
   try {
     requireOk(
@@ -621,7 +659,8 @@ function timeoutFor(command: AllowedCommand): number {
 function until<T>(
   failure: string,
   timeoutMs: number,
-  probe: () => T | null
+  probe: () => T | null,
+  everyMs = pollMs
 ): T {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
@@ -632,7 +671,7 @@ function until<T>(
     if (Date.now() > deadline) {
       throw new Error(failure);
     }
-    sleep(pollMs);
+    sleep(everyMs);
   }
 }
 

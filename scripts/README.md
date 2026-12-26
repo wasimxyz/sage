@@ -162,33 +162,35 @@ A few things to know when you run more than one copy:
 
 It never opens a journal of yours, and it never downloads a model. Quit Sage Local first, because the copy uses its ports, 11437 and 2002.
 
-- **The app as built**: the first launch runs the Sage that `make package-local` built. It has no automation, so the script checks it from outside. A window shows for a few seconds.
-- **The automation core**: for the other launches, the script builds the core with automation on and swaps it into the copy. The page, the Chat agent, Node.js, Ollama, and the speech library stay the ones that were built. These launches show no window.
+- **The app as built**: the first launch runs the Sage that `make package-local` built. It has no automation, so the script checks it from outside.
+- **The automation core**: for the other launches, the script builds the core with automation on and swaps it into the copy. The page, the Chat agent, Node.js, Ollama, and the speech library stay the ones that were built.
+
+No launch shows a window or a Dock icon. An automation build hides its window when `SAGE_EVAL_HIDE_WINDOW=1` is set, and the app as built ignores that. So for the first launch, the script loads a small library into Sage, `smoke-local/hide-window.m`, that stops macOS from showing the window. The app’s own code stays as built. The script stops if the library did not load.
 
 1. It stops before the build if a port is in use. After the build, it checks the signature of the app that `make package-local` built.
-2. It copies the app to `zig-out/smoke-build`, changes the bundle id to `com.wasimxyz.sage-local.smoke`, and signs the copy again.
+2. It copies the app to `zig-out/smoke-build`, changes the bundle id to `com.wasimxyz.sage-local.smoke`, keeps the copy out of the Dock, and signs it again.
 3. **The app as built**: the page starts setup on a new journal. Ollama and Chat run from inside the app, Ollama has the version `fetch-ollama.sh` pins, and Chat answers its health check.
 4. **A new journal**: an entry saves, reads back, and turns up in search. Local AI and Chat are ready, the speech library loads, and local AI embeds the entry. Sage locks and unlocks with a password, and encryption turns on.
 5. **The same journal, opened again**: Sage starts locked, and the entry’s text is not readable in `app.db`. The password opens it, and Chat starts.
 6. **After a force quit**: the script ends Sage with SIGKILL, which leaves its Ollama running, and opens the journal once more. New Ollama and Chat servers replace the old ones, and the entry is still there.
 7. **A copy of the dev journal**: Sage opens it past setup and lists every entry and chat. The script skips this when there is no dev journal to copy, or when the dev journal has a lock, has no entries, was made with another `SAGE_MEMORY` setting, or was migrated by a newer Sage.
 
-After each launch, it checks that Sage logged no error. After each quit, it checks that both ports are free and that nothing from the copy still runs.
+After each launch, it checks that Sage logged no error. After each quit, it checks that Sage ended without a crash, that both ports are free, and that nothing from the copy still runs.
 
 Two steps use a model, so they run only when you ask:
 
 - `make smoke-local CHAT=1` sends one Chat message and waits for `qwen3.5:9b` to answer it. Automation can’t read the reply, so the script looks for the answered request in Ollama’s log.
 - `make smoke-local DREAM=1` runs Dream on the one entry and checks that it wrote a summary. Dream lets the model think with no limit, so this can take a few minutes.
 
-A step whose model isn’t on this Mac prints a `skip` line. So does the embedding check without the embedding model.
+A step whose model isn’t on this Mac prints a `skip` line. So does the embedding check without the embedding model, which Dream needs too. Chat needs `qwen3.5:9b` by that exact name.
 
-With `SAGE_SIGN_IDENTITY` set, the copy is signed with that Developer ID, so the run covers the hardened runtime. It has no provisioning profile, because no profile names its bundle id.
+With `SAGE_SIGN_IDENTITY` set, the copy is signed with that Developer ID, so the run covers the hardened runtime. It has no provisioning profile, because no profile names its bundle id. For the first launch only, the copy also allows macOS to load `hide-window.m`, which the hardened runtime would leave out. A release never allows that.
 
-When it ends, passed or failed, the script stops what the copy left running, then deletes its own build, the scratch folder, and the copy’s web storage. A failed run also prints the last lines of Sage’s log. `make package-local` leaves out the agent’s dev modules, so run `npm --prefix agent install` before `make check`.
+When it ends, passed or failed, the script stops the copy and what it left running, by force when Sage hangs, then deletes its own build, the scratch folder, and the copy’s web storage. A failed run also prints the last lines of Sage’s log. `make package-local` leaves out the agent’s dev modules, so run `npm --prefix agent install` before `make check`.
 
 It doesn’t cover typing and clicking in a window, what Chat says, dictation, Touch ID, the Keychain, or updates. Check those by hand.
 
-`agent/scripts/smoke-local.ts` makes the checks that go through the automation server. `make test` runs its tests, and `scripts/smoke-local.test.sh`, which checks that the script stops before it deletes anything when a port is taken. It also runs `security-tests/smoke-local-isolated.sh`, which checks what the script may open, delete, and stop.
+`agent/scripts/smoke-local.ts` makes the checks that go through the automation server. `make test` runs its tests, and `scripts/smoke-local.test.sh`, which checks that the script stops before it deletes anything when a port is taken, and that it notices a Sage that crashes or hangs on the way out. It also runs `security-tests/smoke-local-isolated.sh`, which checks what the script may open, delete, and stop.
 
 ## Releasing
 

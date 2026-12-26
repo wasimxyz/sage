@@ -6,6 +6,7 @@
 #
 # The first launch runs the app as built. The rest swap in a core with
 # automation on, because the app make package-local builds cannot be driven.
+# No launch shows a window.
 #
 # No journal of yours is opened. Every launch gets a SAGE_DATA_DIR inside a
 # fresh scratch folder, and the copy has a bundle id of its own, so its web
@@ -36,7 +37,7 @@ fail() {
 }
 
 [ "$(uname -s)" = Darwin ] || fail "make smoke-local runs on macOS only."
-for cmd in codesign curl lsof native node sqlite3; do
+for cmd in codesign curl lsof native node sqlite3 xcrun; do
   command -v "$cmd" >/dev/null 2>&1 || fail "Missing $cmd."
 done
 port_taken() {
@@ -59,6 +60,8 @@ ollama_version=$(sed -n 's/^OLLAMA_VERSION="\(.*\)"$/\1/p' "$root/scripts/fetch-
 work=""
 run_dir=""
 sage_pid=""
+# A library for start_sage to load into Sage. Only the first launch sets it.
+hide_library=""
 
 # The copy's web storage and caches, kept by macOS under its own bundle id.
 # Clearing them before and after each run keeps runs the same.
@@ -83,13 +86,28 @@ clear_copy_storage() {
 
 . "$root/scripts/stop-copy-processes.sh"
 
+# End the Sage that is still running, by force when it has not quit after 10
+# seconds. A Sage that hangs never answers the first signal.
+end_sage() {
+  [ -n "$sage_pid" ] || return 0
+  kill "$sage_pid" 2>/dev/null || true
+  waited=0
+  while kill -0 "$sage_pid" 2>/dev/null; do
+    waited=$((waited + 1))
+    if [ "$waited" -gt 50 ]; then
+      kill -KILL "$sage_pid" 2>/dev/null || true
+      break
+    fi
+    sleep 0.2
+  done
+  wait "$sage_pid" 2>/dev/null || true
+  sage_pid=""
+}
+
 cleanup() {
   status=$?
   trap - EXIT INT TERM
-  if [ -n "$sage_pid" ]; then
-    kill "$sage_pid" 2>/dev/null || true
-    wait "$sage_pid" 2>/dev/null || true
-  fi
+  end_sage
   stop_copy_processes "$app"
   if [ "$status" -ne 0 ] && [ -n "$run_dir" ] && [ -f "$run_dir/sage.log" ]; then
     echo "Sage log:" >&2
@@ -142,7 +160,8 @@ wait_for() {
 
 # Start the copy on the journal at $2, and keep its logs under the name $1.
 # The automation server uses the folder Sage starts in. An automation build
-# opens no window with SAGE_EVAL_HIDE_WINDOW, and the app as built ignores it.
+# opens no window with SAGE_EVAL_HIDE_WINDOW. The app as built ignores that, so
+# it gets $hide_library.
 start_sage() {
   run_dir="$work/$1"
   journal=$2
@@ -158,7 +177,7 @@ start_sage() {
       -u SAGE_EMBED_MODEL -u SAGE_SUMMARY_MODEL \
       -u SAGE_EVAL_OLLAMA_PORT -u SAGE_EVAL_DREAM_PROMPTS \
       SAGE_DATA_DIR="$journal" NATIVE_SDK_LOG_DIR="$run_dir/logs" \
-      SAGE_EVAL_HIDE_WINDOW=1 \
+      SAGE_EVAL_HIDE_WINDOW=1 ${hide_library:+"DYLD_INSERT_LIBRARIES=$hide_library"} \
       "$app/Contents/MacOS/Sage" >"$run_dir/sage.log" 2>&1
   ) &
   sage_pid=$!
@@ -219,7 +238,8 @@ check_log() {
   pass "Sage logged no error"
 }
 
-# Quit the way macOS does: SIGTERM reaches Sage as a normal quit.
+# Quit the way macOS does: SIGTERM reaches Sage as a normal quit, and Sage ends
+# with status 0. A crash on the way out gives another one.
 quit_sage() {
   kill "$sage_pid" 2>/dev/null || fail "Sage was no longer running when the test went to quit it."
   waited=0
@@ -228,8 +248,10 @@ quit_sage() {
     [ "$waited" -lt 150 ] || fail "Sage did not quit within 30 seconds."
     sleep 0.2
   done
-  wait "$sage_pid" 2>/dev/null || true
+  quit_status=0
+  wait "$sage_pid" 2>/dev/null || quit_status=$?
   sage_pid=""
+  [ "$quit_status" -eq 0 ] || fail "Sage did not quit cleanly. It ended with status $quit_status."
   waited=0
   until nothing_left; do
     waited=$((waited + 1))
@@ -252,9 +274,28 @@ clear_copy_storage
 cp -Rc "$local_app" "$app"
 # Set before sign-app.sh, because editing the plist after it breaks the seal.
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $smoke_bundle_id" "$app/Contents/Info.plist"
+# Without this, macOS puts each launch in the Dock until Sage says otherwise.
+plutil -replace LSUIElement -bool true "$app/Contents/Info.plist"
 sh "$root/scripts/sign-app.sh" "$app"
 
+hide_library="$work/hide-window.dylib"
+xcrun clang -fobjc-arc -dynamiclib -framework AppKit \
+  -o "$hide_library" "$root/scripts/smoke-local/hide-window.m"
+if [ -n "${SAGE_SIGN_IDENTITY:-}" ]; then
+  # The hardened runtime loads the library only when the app allows it and both
+  # have the same signer. Only this launch allows it: the copy is signed again
+  # below, with the entitlements a release has.
+  as_built_entitlements="$work/as-built.plist"
+  cp "$root/scripts/entitlements/sage.plist" "$as_built_entitlements"
+  /usr/libexec/PlistBuddy \
+    -c "Add :com.apple.security.cs.allow-dyld-environment-variables bool true" "$as_built_entitlements"
+  codesign --force --timestamp=none --sign "$SAGE_SIGN_IDENTITY" "$hide_library"
+  codesign --force --timestamp=none --options runtime \
+    --entitlements "$as_built_entitlements" --sign "$SAGE_SIGN_IDENTITY" "$app"
+fi
 start_sage as-built "$work/journal-as-built"
+wait_for 10 grep -Fqx "hide-window: on" "$run_dir/sage.log" ||
+  fail "macOS did not load hide-window.m into Sage, so its window may have shown."
 wait_for 60 page_started_setup || fail "The page did not load and reach Sage."
 pass "the page loads and starts setup on a new journal"
 [ "$(sqlite3 -readonly "$journal/app.db" "PRAGMA quick_check;")" = ok ] ||
@@ -268,6 +309,7 @@ wait_for 60 chat_answers || fail "Chat does not answer its health check."
 pass "Chat runs from inside the app and answers its health check"
 quit_sage
 check_log
+hide_library=""
 
 echo "Building the core with automation on"
 cd "$root"

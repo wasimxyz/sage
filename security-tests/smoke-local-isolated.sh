@@ -50,6 +50,29 @@ for name in NATIVE_SDK_MODE NATIVE_SDK_FRONTEND_URL SAGE_EMBED_MODEL SAGE_SUMMAR
   code_has "-u $name" || fail "scripts/smoke-local.sh does not unset $name."
 done
 
+# No launch shows a window. An automation build reads SAGE_EVAL_HIDE_WINDOW. The
+# app as built gets a library instead, the script checks that macOS loaded it,
+# and no later launch does.
+code_has 'SAGE_EVAL_HIDE_WINDOW=1 ${hide_library:+"DYLD_INSERT_LIBRARIES=$hide_library"}' ||
+  fail "start_sage does not hide Sage's window."
+before 'hide_library="$work/hide-window.dylib"' 'start_sage as-built' ||
+  fail "scripts/smoke-local.sh does not hide the window of the app as built."
+printf '%s\n' "$code" | grep -A 1 '^start_sage as-built ' |
+  grep -Fxq 'wait_for 10 grep -Fqx "hide-window: on" "$run_dir/sage.log" ||' ||
+  fail "scripts/smoke-local.sh does not check that the window is hidden."
+after_as_built=$(printf '%s\n' "$code" | sed -n '/^start_sage as-built /,/^start_sage first /p')
+printf '%s\n' "$after_as_built" | grep -Fxq 'hide_library=""' ||
+  fail "scripts/smoke-local.sh loads the window library into the automation build too."
+before 'plutil -replace LSUIElement -bool true "$app/Contents/Info.plist"' 'sh "$root/scripts/sign-app.sh" "$app"' ||
+  fail "scripts/smoke-local.sh does not keep the copy out of the Dock."
+# Only the copy may let macOS load a library into Sage. A release that did would
+# let any program on the Mac run code inside it.
+printf '%s\n' "$after_as_built" | grep -Fxq 'sh "$root/scripts/sign-app.sh" "$app"' ||
+  fail "scripts/smoke-local.sh does not sign the copy again after the first launch."
+if grep -rFq 'allow-dyld-environment-variables' "$root/scripts/entitlements" "$root/scripts/sign-app.sh"; then
+  fail "A signed Sage would let the launch environment load a library into it."
+fi
+
 # A bundle id of its own keeps the copy's web storage out of your app's and out
 # of Sage Local's. It is set before the copy is signed.
 code_has 'smoke_bundle_id="com.wasimxyz.sage-local.smoke"' ||
@@ -143,8 +166,8 @@ for forbidden in journal.delete journal.export journal.import app.export app.imp
     fail "agent/scripts/smoke-local.ts names $forbidden."
   fi
 done
-# Every command goes through send, which checks the list, except the two that
-# automation.ts sends for it.
+# Every command goes through send, which checks the list, except journal.save,
+# which automation.ts sends for it.
 [ "$(grep -c 'callBridge(' "$driver")" -eq 1 ] ||
   fail "agent/scripts/smoke-local.ts calls the bridge from more than one place."
 grep -Fq 'if (!(allowedBridgeCommands as readonly string[]).includes(command)) {' "$driver" ||

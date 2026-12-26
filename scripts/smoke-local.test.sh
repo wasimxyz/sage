@@ -1,9 +1,12 @@
 #!/bin/sh
 # smoke-local.sh stops before it builds, launches, or deletes anything when it
 # has no Sage Local to test or a port it needs is taken, and before it launches
-# anything when Sage Local's signature is broken. Every case runs a copy of the
-# script in a fake checkout with a fake HOME, and stubs for every tool it calls,
-# so no app opens and the test needs no Mac.
+# anything when Sage Local's signature is broken. Every such case runs a copy of
+# the script in a fake checkout with a fake HOME, and stubs for every tool it
+# calls, so no app opens and the test needs no Mac.
+#
+# It also runs the two functions that end Sage on stand-ins it starts itself: a
+# Sage that quits, one that crashes on the way out, and one that hangs.
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
@@ -31,7 +34,7 @@ for file in smoke-local.sh stop-copy-processes.sh fetch-ollama.sh; do
   cp "$root/scripts/$file" "$checkout/scripts/$file"
 done
 # Tools that must not run in these cases. Each leaves a line if it does.
-for tool in curl native node sqlite3; do
+for tool in curl native node sqlite3 xcrun; do
   printf '#!/bin/sh\necho "%s $*" >>"%s"\nexit 1\n' "$tool" "$calls" >"$stubs/$tool"
 done
 cat >"$stubs/uname" <<'STUB'
@@ -129,5 +132,53 @@ refuses ""
 says "The seal on Sage Local.app is broken."
 says "The Sage Local smoke test failed."
 [ -x "$sage" ] || fail "smoke-local.sh changed the Sage Local it was testing."
+
+# The functions that end Sage, with waits a tenth as long.
+parts="$work/parts.sh"
+for name in end_sage quit_sage; do
+  sed -n "/^$name() {/,/^}/p" "$root/scripts/smoke-local.sh" >"$work/part"
+  [ -s "$work/part" ] || fail "smoke-local.sh has no $name."
+  cat "$work/part"
+done >"$parts"
+cat >"$work/end.sh" <<'PART'
+# end.sh <function> <what the stand-in does on SIGTERM> <ready file>
+fail() { echo "failed: $1"; exit 1; }
+pass() { echo "passed: $1"; }
+nothing_left() { true; }
+sleep() { command sleep 0.02; }
+. "${0%/*}/parts.sh"
+rm -f "$3" "$3.gave-up"
+# The stand-in gives up after about 10 seconds, so a function that never stops
+# it fails this test instead of hanging it.
+sh -c '
+  trap "$1" TERM
+  : >"$2"
+  i=0
+  while [ "$i" -lt 400 ]; do
+    i=$((i + 1))
+    sleep 0.02
+  done
+  : >"$2.gave-up"
+' stand-in "$2" "$3" &
+sage_pid=$!
+started=$sage_pid
+until [ -e "$3" ]; do command sleep 0.02; done
+"$1"
+if kill -0 "$started" 2>/dev/null; then
+  kill -KILL "$started"
+  fail "the stand-in still runs"
+fi
+[ ! -e "$3.gave-up" ] || fail "nothing stopped the stand-in"
+echo done
+PART
+ends() {
+  out=$(sh "$work/end.sh" "$1" "$2" "$work/ready" 2>/dev/null) || true
+  says "$3"
+}
+ends quit_sage 'exit 0' "passed: Sage quits, and nothing it started keeps running"
+# SIGKILL stands in for a crash, because macOS writes no report about it.
+ends quit_sage 'kill -KILL $$' "failed: Sage did not quit cleanly. It ended with status 137."
+ends end_sage 'exit 0' "done"
+ends end_sage '' "done"
 
 echo "smoke-local tests passed"
