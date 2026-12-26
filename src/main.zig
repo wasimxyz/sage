@@ -953,6 +953,8 @@ fn finishSessionLock(self: *App) void {
     self.vault.lockMemory();
     // The topic names Dream matches against are plain text in memory.
     self.store.clearTopicNames();
+    // So are the chunks of an entry save or a chat save that has not finished.
+    self.store.clearPendingSaves();
     wipeRecoveryCandidate(self);
     if (self.agent.started) agent_server.setAvailable(&self.agent, false);
     // A reply that is still coming in stops here. Text the page has not read
@@ -7367,6 +7369,52 @@ test "after a recovery unlock encryption can be removed without a password or a 
     try std.testing.expect(std.mem.indexOf(u8, try handleList(@ptrCast(&rig.app), list, &output), "Morning walk") != null);
     // Touch ID is still the lock.
     try std.testing.expect(rig.app.lock.touch_id_enabled);
+}
+
+test "a session lock drops an entry save and a chat save that have not finished" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    defer rig.app.eve.clearWorldKey();
+    // The unload flag is global, so start and end with it clear.
+    ollama.unload_after_request.store(false, .release);
+    defer ollama.unload_after_request.store(false, .release);
+
+    var output: [8192]u8 = undefined;
+    _ = try rig.app.lock.setPassword("{\"next\":\"correct horse\"}", null, &output);
+
+    // The first chunk of each save arrives, and the last chunk never does.
+    const entry_part = testInvocation("t-entry-part", "journal.save", "{\"id\":null,\"title\":\"Long entry\",\"date\":\"2026-09-02\",\"wordCount\":1,\"format\":\"plain\",\"offset\":0,\"chunk\":\"secret\",\"done\":false}");
+    _ = try handleSave(@ptrCast(&rig.app), entry_part, &output);
+    const chat_part = testInvocation("t-chat-part", "chat.save", "{\"id\":null,\"title\":\"Chat\",\"eveSessionId\":null,\"streamIndex\":0,\"baseSeq\":0,\"offset\":0,\"chunk\":\"[{\\\"text\\\":\\\"secret\",\"done\":false}");
+    _ = try handleChatSave(@ptrCast(&rig.app), chat_part, &output);
+    const body = rig.app.store.save_body.items;
+    const events = rig.app.store.chat_save_events.items;
+    try std.testing.expectEqualStrings("secret", body);
+    try std.testing.expectEqualStrings("[{\"text\":\"secret", events);
+
+    sessionLock(&rig.app);
+    try std.testing.expect(!rig.app.lock.unlocked);
+
+    // Both saves are gone, and so is the text they held, where it was.
+    try std.testing.expect(!rig.app.store.save_active);
+    try std.testing.expect(!rig.app.store.chat_save_active);
+    try std.testing.expectEqual(@as(usize, 0), rig.app.store.save_body.items.len);
+    try std.testing.expectEqual(@as(usize, 0), rig.app.store.chat_save_events.items.len);
+    try std.testing.expect(std.mem.allEqual(u8, body.ptr[0..body.len], 0));
+    // A test build writes its "undefined" byte over a list it clears, so the
+    // chat bytes are not zeroes here. What matters is that the text is gone.
+    try std.testing.expect(std.mem.indexOf(u8, events.ptr[0..events.len], "secret") == null);
+
+    // After the unlock, the rest of the old entry save is refused, so text
+    // from before the lock is never written.
+    const unlock = testInvocation("t-unlock", "lock.unlock", "{\"password\":\"correct horse\"}");
+    _ = try handleLockUnlock(@ptrCast(&rig.app), unlock, &output);
+    try std.testing.expect(rig.app.lock.unlocked);
+    const entry_rest = testInvocation("t-entry-rest", "journal.save", "{\"id\":null,\"title\":\"Long entry\",\"date\":\"2026-09-02\",\"wordCount\":1,\"format\":\"plain\",\"offset\":6,\"chunk\":\" tail\",\"done\":true}");
+    try std.testing.expectError(error.InvalidSaveChunk, handleSave(@ptrCast(&rig.app), entry_rest, &output));
+    const list = testInvocation("t-list", "journal.list", "{}");
+    try std.testing.expect(std.mem.indexOf(u8, try handleList(@ptrCast(&rig.app), list, &output), "Long entry") == null);
 }
 
 test "a session lock forgets the recovery candidate and the recovered flag" {

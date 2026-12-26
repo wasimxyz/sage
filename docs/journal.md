@@ -100,7 +100,7 @@ Sage does not save what you type there, because it would land in the wrong entry
 
 ⌘N starts a new entry in the Journal tab and a new chat in the Chat tab, which holds Chat and Memories. It does nothing while Memories holds text you have not saved, or while a dialog, popover, or menu is open, Settings included. The rules live in `frontend/src/lib/new-shortcut.ts`.
 
-Long bodies travel to the core in 32 KiB chunks, as [Architecture](architecture.md#the-bridge) explains.
+Long bodies travel to the core in 32 KiB chunks, as [Architecture](architecture.md#the-bridge) explains. When the core refuses a body over 1 MiB, it drops the chunks it already holds.
 
 After you stop typing for 30 seconds, Sage embeds the entry through `embeddings.generate`. When Sage loads your entries, it also embeds any entry saved since its last embedding, and any summary whose vector is from an older recipe. If Ollama is down, Sage tries that pass again every 15 seconds.
 

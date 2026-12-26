@@ -79,6 +79,8 @@ A save with `convert: true` replaces every event of a chat with the same transcr
 
 The core keeps one chunked save at a time, so `bridge.ts` sends each save after the one before it ends. A reply’s save and a conversion never mix chunks.
 
+A lock drops a save that has not finished and zeroes its chunks, as [When Sage locks](../security/lock.md#when-sage-locks) explains.
+
 ## Opening a conversation
 
 `chat.get` reads by event position, not by bytes:

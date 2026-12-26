@@ -42,7 +42,7 @@ The `SAGE_EVAL_*` variables follow a rule of their own: only an automation build
 
 The frontend reaches the Zig core through bridge commands. The frontend calls `window.zero.invoke(command, payload)`, and `src/main.zig` passes each call to its handler. Every command is declared twice: `app.json` lists the command and the origins that may call it, and `src/main.zig` registers the handler.
 
-Large values travel in 32 KiB chunks. The frontend sends one chunk at a time with its byte offset, and the core joins them. Journal entries and imported files read back in slices the same way, while chat transcripts read back by event index, as [Chat storage](agent/storage.md) explains.
+Large values travel in 32 KiB chunks. The frontend sends one chunk at a time with its byte offset, and the core joins them. The core holds the chunks of a save in memory until the last one arrives, and drops them when Sage locks. Journal entries and imported files read back in slices the same way, while chat transcripts read back by event index, as [Chat storage](agent/storage.md) explains.
 
 Each feature page lists its own commands: [The journal](journal.md), [Dream](dream.md), [Dictation](dictation.md), [Models](models.md), [First-launch setup](onboarding.md), [Chat storage](agent/storage.md), and [Memories](agent/memories.md).
 
