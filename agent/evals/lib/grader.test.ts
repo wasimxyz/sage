@@ -627,10 +627,21 @@ test("a plan call's logged time leaves out its wait for a slot", async () => {
     runDir,
   });
   await Promise.all([1, 2, 3].map(() => grader.summary(factInput)));
-  const rows = loadJudgeCalls(sideFilesOf(results).judgeCalls);
-  assert.equal(rows.length, 3);
-  for (const row of rows) {
-    assert.ok((row.durationMs ?? 0) < 400, `logged ${row.durationMs} ms`);
+  const times = loadJudgeCalls(sideFilesOf(results).judgeCalls)
+    .map((row) => {
+      const start = Date.parse(row.startedAt);
+      return { end: start + row.durationMs, start };
+    })
+    .sort((a, b) => a.start - b.start);
+  assert.equal(times.length, 3);
+  // With one slot, a call starts only when the one before it has ended. A time
+  // that held the wait would overlap that call, however slow the machine is.
+  for (const [index, time] of times.slice(1).entries()) {
+    const before = times[index];
+    assert.ok(
+      before !== undefined && time.start >= before.end,
+      `the logged times overlap: ${JSON.stringify(times)}`
+    );
   }
 });
 

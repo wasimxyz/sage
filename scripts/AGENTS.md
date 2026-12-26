@@ -25,7 +25,7 @@ Read `scripts/README.md` first. For releases, read `docs/release.md`. Scripts he
 
 A bug in the `make screenshots` cleanup once sent SIGTERM to every process the user owned.
 
-- Signal only process ids the script started.
+- Signal only process ids the script started. To stop what a copied app left running, use `stop-copy-processes.sh`.
 - Pass an env var to the command that reads it, not to the command before it in a pipe.
 - Match on argv[0], refuse an empty pattern, and cap the count.
 - Test with fakes started by `bash -c 'exec -a "<path>" /bin/sleep 30'`, never against the live process table.
