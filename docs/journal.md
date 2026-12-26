@@ -48,6 +48,8 @@ An entry has two kinds of vector, and Chat’s search reads both:
 
 The editor is TipTap with Markdown support. Sage saves one second after you stop typing, through `journal.save`, and stores the body as Markdown. Older `plain` entries open as plain text.
 
+Sage also saves the open entry just before it locks, except when the Mac goes to sleep, as [Saving before a lock](security/lock.md#saving-before-a-lock) explains.
+
 There is no Underline button, and ⌘U and ⇧⌘U do nothing. Text underlined in an older entry stays underlined, and Sage saves it as `++text++`.
 
 Text you type after it is not underlined, and pasted underline is dropped. Plus signs with a space after them, as in `C++ and C++`, stay plain text. The rules live in `frontend/src/lib/legacy-underline.ts`.

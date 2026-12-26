@@ -14,7 +14,9 @@ import {
   getLockStatus,
   hasNativeBridge,
   type LockStatus,
+  lockSaved,
   onLockChanged,
+  onLockPending,
   onLockUnavailable,
   runEncryptionScrub,
   unlockWithPassword,
@@ -26,6 +28,7 @@ import { LockScreen } from "@/components/lock-screen";
 import { RecoveryKeyRotationPrompt } from "@/components/recovery-key-rotation";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { saveBeforeLock } from "@/lib/before-lock";
 import { handlerErrorMessage, isTooManyAttempts } from "@/lib/handler-errors";
 import {
   claimLaunchTouchIdPrompt,
@@ -114,6 +117,8 @@ export function LockProvider({ children }: { children: ReactNode }) {
   });
   const [scrubError, setScrubError] = useState<string | null>(null);
   const [scrubBusy, setScrubBusy] = useState(false);
+  // Counts the saves finished for a coming lock. See the effects below.
+  const [savedBeforeLock, setSavedBeforeLock] = useState(0);
 
   const refresh = useCallback(async (allowBrowserFallback = false) => {
     const ready = (await waitForNativeBridge()) && hasNativeBridge();
@@ -155,6 +160,28 @@ export function LockProvider({ children }: { children: ReactNode }) {
     () => onLockChanged(() => refresh().catch(() => undefined)),
     [refresh]
   );
+
+  // Sage is about to lock, and a locked Sage refuses every save. Save what is
+  // open, then answer: the core locks when it hears back, or after a moment
+  // with no answer.
+  useEffect(
+    () =>
+      onLockPending(() => {
+        saveBeforeLock()
+          .then(() => setSavedBeforeLock((count) => count + 1))
+          .catch(() => undefined);
+      }),
+    []
+  );
+
+  // The answer goes out from an effect, which runs after the effects of the
+  // screens below. So the page has already shown what the save changed, such
+  // as a new entry's address, and comes back to that entry after the unlock.
+  useEffect(() => {
+    if (savedBeforeLock > 0) {
+      lockSaved().catch(() => undefined);
+    }
+  }, [savedBeforeLock]);
 
   useEffect(
     () =>

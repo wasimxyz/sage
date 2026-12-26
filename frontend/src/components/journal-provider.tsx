@@ -41,6 +41,7 @@ import {
 import { useMemoryFeature } from "@/components/memory-feature-provider";
 import { useSettings } from "@/components/settings-context";
 import { useHiddenIds } from "@/hooks/use-hidden-ids";
+import { registerBeforeLock } from "@/lib/before-lock";
 import { createChatIndexQueue } from "@/lib/chat/chat-index-queue";
 import { onChatConverted } from "@/lib/chat/convert-stored-chats";
 import { deleteFailure } from "@/lib/delete-errors";
@@ -178,6 +179,16 @@ export function JournalProvider({ children }: { children: ReactNode }) {
   const dataWipePausedRef = useRef(false);
   const activeImportsRef = useRef(0);
   const importIdleWaitersRef = useRef<Array<() => void>>([]);
+  // False once Sage locks and this provider unmounts. The next one, after the
+  // unlock, embeds what is left, so this one must not go on beside it.
+  const mountedRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     selectionRef.current = selection;
@@ -320,7 +331,7 @@ export function JournalProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const scheduleStaleEmbeddingRetry = useCallback(() => {
-    if (staleEmbeddingRetryTimerRef.current !== null) {
+    if (!mountedRef.current || staleEmbeddingRetryTimerRef.current !== null) {
       return;
     }
     staleEmbeddingRetryTimerRef.current = window.setTimeout(() => {
@@ -333,7 +344,7 @@ export function JournalProvider({ children }: { children: ReactNode }) {
 
   const embedEntry = useCallback(
     async (id: number) => {
-      if (!pendingEmbedIdsRef.current.has(id)) {
+      if (!(mountedRef.current && pendingEmbedIdsRef.current.has(id))) {
         return;
       }
       pendingEmbedIdsRef.current.delete(id);
@@ -498,16 +509,21 @@ export function JournalProvider({ children }: { children: ReactNode }) {
     }, autosaveMs);
   }, [clearEmbedTimer]);
 
-  const flush = useCallback(async () => {
+  // Saves the open entry now, without waiting out the autosave timer.
+  const saveNow = useCallback(async () => {
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
-    clearEmbedTimer();
     persistChainRef.current = persistChainRef.current.then(() =>
       persistRef.current()
     );
     await persistChainRef.current;
+  }, []);
+
+  const flush = useCallback(async () => {
+    clearEmbedTimer();
+    await saveNow();
     clearEmbedTimer();
     const id = idRef.current;
     if (id !== null) {
@@ -515,7 +531,7 @@ export function JournalProvider({ children }: { children: ReactNode }) {
     }
     // A failed save leaves the entry dirty.
     return !dirtyRef.current;
-  }, [clearEmbedTimer, enqueueEmbed]);
+  }, [clearEmbedTimer, enqueueEmbed, saveNow]);
 
   const registerEditor = useCallback((adapter: EditorAdapter | null) => {
     adapterRef.current = adapter;
@@ -544,6 +560,18 @@ export function JournalProvider({ children }: { children: ReactNode }) {
   const leaveEntry = useCallback(
     (): boolean => beforeLeaveRef.current?.() ?? false,
     []
+  );
+
+  // Sage locks next, and by the time this provider unmounts the editor is gone
+  // and the core refuses the save. The entry is not embedded before the lock.
+  // After the next unlock, `embedStaleEntries` finds it.
+  useEffect(
+    () =>
+      registerBeforeLock(async () => {
+        leaveEntry();
+        await saveNow();
+      }),
+    [leaveEntry, saveNow]
   );
 
   const changeTitle = useCallback(
