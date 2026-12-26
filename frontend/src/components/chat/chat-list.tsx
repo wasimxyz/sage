@@ -60,7 +60,11 @@ export function ChatList({ onScreen }: { onScreen: boolean }) {
   const handleSelect = useCallback(
     (id: number) => {
       showChat()
-        .then(() => openConversation(id))
+        .then((shown) => {
+          if (shown) {
+            openConversation(id);
+          }
+        })
         .catch(() => undefined);
     },
     [openConversation, showChat]

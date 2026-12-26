@@ -196,6 +196,20 @@ pub fn msgVoidSelIdDelay(
     send(object, selector, sel_arg, arg, delay);
 }
 
+/// performSelector:withObject:afterDelay:inModes: — (SEL, id, NSTimeInterval, NSArray).
+pub fn msgVoidSelIdDelayModes(
+    api: Api,
+    object: ?*anyopaque,
+    selector: *anyopaque,
+    sel_arg: *anyopaque,
+    arg: ?*anyopaque,
+    delay: f64,
+    modes: ?*anyopaque,
+) void {
+    const send: *const fn (?*anyopaque, *anyopaque, *anyopaque, ?*anyopaque, f64, ?*anyopaque) callconv(.c) void = @ptrCast(api.msg_send);
+    send(object, selector, sel_arg, arg, delay, modes);
+}
+
 /// setMaterial: — object, selector, then (NSInteger).
 pub fn msgVoidInt(api: Api, object: ?*anyopaque, selector: *anyopaque, value: i64) void {
     const send: *const fn (?*anyopaque, *anyopaque, i64) callconv(.c) void = @ptrCast(api.msg_send);

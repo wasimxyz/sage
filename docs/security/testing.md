@@ -33,7 +33,7 @@ The Zig tests cover:
 - **Crashes and retries**: an enable or disable cut off mid-rewrite, with and without a key slot, a disable that meets a damaged field, one that an older Sage left half done, and a file rebuild that fails, then succeeds
 - **Whether encryption is on**: a missing or changed settings row, a journal with no key slot left, a damaged or edited field, a password hash that is missing or is not a hash, a request to turn encryption off that is old or that the data key does not open, and each kind of journal with encryption off, which still opens
 - **Locked refusals**: the commands that refuse while locked or while a rewrite is pending, the Chat token, and the packaged Chat server waiting for unlock
-- **Session locks and idle time**: clearing the journal key and world key, and the idle timeout values
+- **Session locks and idle time**: clearing the journal key and world key, dropping an entry save or a chat save that has not finished, the wait for the page to save, the lock at sleep that does not wait, and the idle timeout values
 - **The bundled Ollama**: finding the binary, its environment, the leftover-server check, each build’s ports, the start errors, and unloading models on lock
 - **Dictation**: a fake engine and microphone drive the audio ring, the window events, the stop reasons, the idle and display holds, the model state, the speech library lookup, and Tidy’s checks on the model’s reply
 - **The launch environment**: an app bundle and a release build ignore the variables `make dev` and `make eval` set, or refuse to start in dev mode
@@ -63,6 +63,7 @@ If one search of entries takes more than about 150 ms on the loop thread, the ne
 - **Chat’s port**: the web view can’t reach the port, and a packaged page never gets the token. Sage sends the page’s requests and its own session controls through one function, which checks that the Chat server it started holds the port before and after it connects. It sends each request once, and locking or quitting stops the replies. Each Chat server gets a token of its own. A message never waits for the server, and one that is too long for the bridge stays in the box (`chat-listener.test.ts`).
 - **Local models**: the Chat agent pins Ollama to `127.0.0.1` and to the port Sage sets, packaged Chat does not copy Sage’s environment, and the bundled Ollama server gets only its own `OLLAMA_*` settings (`ollama-env.test.ts`, `sidecar-env-passthrough.test.ts`).
 - **Ollama’s port**: every Ollama call in `src/ollama.zig` opens its connection in one function, which checks that Sage’s own server holds the port before and after it connects. Only `SAGE_EVAL_OLLAMA_PORT` in an automation build turns that off, and packaged Chat makes the same check (`ollama-listener.test.ts`).
+- **The save before a lock**: Sage waits at most one second for the page to save, and never without a clock that ends the wait. The clock starts before Sage asks the page. When the Mac goes to sleep, Sage does not ask or wait (`lock-save-wait.test.ts`).
 - **Context length**: a request cannot raise the context length above the picker maximum (`context-length-uncapped.test.ts`).
 - **Argon2 settings**: only a test build picks the cheap Argon2id settings. Sage wraps every new slot and hashes every new password with OWASP’s, and opens a slot or checks a password with the settings stored with it. Any other Argon2 call outside the tests fails the check (`argon2-shipping-settings.test.ts`).
 - **Web view**: the page allows no inline script and connects only to itself and the Vite server, and export writes only to the folder you picked (`csp.test.ts`, `export-dest.test.ts`).
@@ -112,10 +113,11 @@ With the lock on and Sage unlocked, check that a session lock works:
 
 ```sh
 native automate native-command app.lock
+sleep 2
 native automate bridge '{"id":"locked","command":"lock.status","payload":{}}'
 ```
 
-The status response should include `"unlocked":false`.
+The status response should include `"unlocked":false`. The `sleep` is there because Sage saves the open entry before it locks. When the page is slow to answer, the lock comes up to a second after `app.lock`.
 
 Automation builds also take `app.route:<route>`, which opens a screen such as `app.route:settings.models`, `app.appearance:light` or `app.appearance:dark`, and `app.zoom:<percent>`, which zooms the page, such as `app.zoom:110`. `make screenshots` uses them, as [Scripts](../../scripts/README.md#opening-a-screen) explains. Other builds ignore all three.
 

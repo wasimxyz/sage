@@ -36,6 +36,7 @@ import { useEntryDictation } from "@/hooks/use-entry-dictation";
 import { Dictation } from "@/lib/dictation-plugin";
 import {
   emptyDoc,
+  isBlankDoc,
   loadBlankContent,
   loadEntryContent,
 } from "@/lib/editor-content";
@@ -94,6 +95,7 @@ function EditorFrame({ children }: { children: ReactNode }) {
     registerEditor({
       getBody: () => editor.getMarkdown(),
       getText: () => editor.getText(),
+      isBlank: () => isBlankDoc(editor.state.doc),
       isReady: () => !editor.isDestroyed,
       loadDoc: (entry) => {
         if (editor.isDestroyed) {

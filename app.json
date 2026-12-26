@@ -60,6 +60,8 @@
             { "name": "lock.removePassword", "origins": ["zero://app"] },
             { "name": "lock.disable", "origins": ["zero://app"] },
             { "name": "lock.setTouchId", "origins": ["zero://app"] },
+            { "name": "lock.saved", "origins": ["zero://app"] },
+            { "name": "quit.saved", "origins": ["zero://app"] },
             { "name": "encryption.enable", "origins": ["zero://app"] },
             { "name": "encryption.disable", "origins": ["zero://app"] },
             { "name": "encryption.newRecoveryKey", "origins": ["zero://app"] },

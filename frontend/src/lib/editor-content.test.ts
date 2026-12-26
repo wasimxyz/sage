@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Markdown } from "@tiptap/markdown";
 import { redoDepth, undoDepth } from "@tiptap/pm/history";
-import { Editor } from "@tiptap/react";
+import { Editor, type JSONContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 
 import {
   emptyDoc,
+  isBlankDoc,
   loadBlankContent,
   loadEntryContent,
   parseStoredDoc,
@@ -143,4 +144,42 @@ test("each stored format opens as its text", () => {
 test("a tiptap entry with a broken body opens as plain text", () => {
   const doc = parseStoredDoc(entry(1, "not json", "tiptap"));
   assert.deepEqual(doc, plainTextToTiptap("not json"));
+});
+
+const emptyParagraph = { type: "paragraph" };
+
+function paragraph(...content: JSONContent[]): JSONContent {
+  return { content, type: "paragraph" };
+}
+
+function bullet(item: JSONContent): JSONContent {
+  return {
+    content: [{ content: [item], type: "listItem" }],
+    type: "bulletList",
+  };
+}
+
+function isBlank(...content: JSONContent[]): boolean {
+  const editor = makeEditor();
+  editor.commands.setContent({ content, type: "doc" });
+  // The editor took the content, and did not fall back to an empty page.
+  assert.equal(editor.state.doc.firstChild?.type.name, content[0].type);
+  return isBlankDoc(editor.state.doc);
+}
+
+test("a body with no words in it is blank", () => {
+  assert.equal(isBlank(emptyParagraph), true);
+  assert.equal(isBlank(emptyParagraph, emptyParagraph), true);
+  assert.equal(isBlank(paragraph({ text: "   ", type: "text" })), true);
+  assert.equal(isBlank(paragraph({ type: "hardBreak" })), true);
+  assert.equal(isBlank(bullet(emptyParagraph), emptyParagraph), true);
+  assert.equal(isBlank({ attrs: { level: 1 }, type: "heading" }), true);
+});
+
+test("a body with a word or a divider in it is not blank", () => {
+  const word = paragraph({ text: "a", type: "text" });
+  assert.equal(isBlank(word), false);
+  assert.equal(isBlank(emptyParagraph, word), false);
+  assert.equal(isBlank(bullet(word)), false);
+  assert.equal(isBlank({ type: "horizontalRule" }, emptyParagraph), false);
 });
