@@ -42,6 +42,8 @@ A running Sage also locks when any of these happen:
 
 Idle time counts from the last keyboard, mouse, scroll, or gesture input Sage receives. Time spent in another app counts as idle. Idle time does not run while the microphone is on, as [Dictation and the lock](#dictation-and-the-lock) explains.
 
+A lock also drops the decrypted topic names and the chunks of an entry save or a chat save that has not finished, which the core holds as plain text. Sage zeroes those chunks. A save that a lock cuts short is not written, and the next save starts again from its first chunk.
+
 ## Saving before a lock
 
 A locked Sage refuses every save, so a running Sage saves the open entry before it locks:

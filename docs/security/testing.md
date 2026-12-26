@@ -32,7 +32,7 @@ The Zig tests cover:
 - **The Keychain copy**: a fake keychain drives each path in `src/keychain.zig`, including both keychains, the read order, a wrong login copy beside a good stronger one, and each failed step of a move. The app tests cover the key check, a stale check from an older Sage, a missing or wrong copy at Touch ID unlock, a password unlock that stores a missing copy, and a launch that deletes a copy Touch ID being off rules out.
 - **Crashes and retries**: an enable or disable cut off mid-rewrite, and a file rebuild that fails, then succeeds
 - **Locked refusals**: the commands that refuse while locked or while a rewrite is pending, the Chat token, and the packaged Chat server waiting for unlock
-- **Session locks and idle time**: clearing the journal key and world key, the wait for the page to save, the lock at sleep that does not wait, and the idle timeout values
+- **Session locks and idle time**: clearing the journal key and world key, dropping an entry save or a chat save that has not finished, the wait for the page to save, the lock at sleep that does not wait, and the idle timeout values
 - **The bundled Ollama**: finding the binary, its environment, the leftover-server check, each build’s ports, the start errors, and unloading models on lock
 - **Dictation**: a fake engine and microphone drive the audio ring, the window events, the stop reasons, the idle and display holds, the model state, the speech library lookup, and Tidy’s checks on the model’s reply
 - **The launch environment**: an app bundle and a release build ignore the variables `make dev` and `make eval` set, or refuse to start in dev mode
