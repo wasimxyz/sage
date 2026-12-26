@@ -4609,12 +4609,7 @@ pub const Store = struct {
         mentioned_on: []const u8,
         names: []const topics_mod.FoundName,
     ) !MentionWrite {
-        const current = self.sourceUpdatedAt(source, source_id) catch |err| switch (err) {
-            error.NotFound => return .stale,
-            else => return err,
-        };
-        defer self.allocator.free(current);
-        if (!std.mem.eql(u8, current, expected_updated_at)) return .stale;
+        if (try self.sourceChangedSince(source, source_id, expected_updated_at)) return .stale;
 
         var arena = std.heap.ArenaAllocator.init(self.allocator);
         defer arena.deinit();
@@ -4880,12 +4875,7 @@ pub const Store = struct {
         expected_updated_at: []const u8,
         candidates: []const LineCandidate,
     ) !LineWrite {
-        const current = self.sourceUpdatedAt(source, source_id) catch |err| switch (err) {
-            error.NotFound => return .{ .outcome = .stale },
-            else => return err,
-        };
-        defer self.allocator.free(current);
-        if (!std.mem.eql(u8, current, expected_updated_at)) return .{ .outcome = .stale };
+        if (try self.sourceChangedSince(source, source_id, expected_updated_at)) return .{ .outcome = .stale };
 
         const source_name = source.sqlName();
         if (scope == .topic) {

@@ -1091,8 +1091,8 @@ fn writeItem(store: *journal.Store, job: *Job) !Written {
 
 /// Record which topics the source mentions. The write is dropped when the source
 /// has changed since its text was read, and the source then goes back to unread,
-/// since the dream mark above can be newer than the change. A write that fails
-/// does the same, so a source never keeps mentions from a text it no longer
+/// since the mark of an earlier Dream can be newer than the change. A write that
+/// fails does the same, so a source never keeps mentions from a text it no longer
 /// holds.
 fn writeNames(store: *journal.Store, job: *Job) !usize {
     if (!job.scan_names) return 0;
@@ -1112,8 +1112,8 @@ fn writeNames(store: *journal.Store, job: *Job) !usize {
 
 /// Write the lines the About you step found. As with names, the write is dropped
 /// when the source has changed since its text was read, and the source then goes
-/// back to unread, since a dream mark above is newer than the change. A write
-/// that fails does the same. Returns how many new lines it made.
+/// back to unread. A write that fails does the same. Returns how many new lines
+/// it made.
 fn writeAbout(store: *journal.Store, job: *Job) !usize {
     if (!job.scan_about) return 0;
     const candidates = try lineCandidates(store.allocator, job.found_lines, job.found_vectors);
