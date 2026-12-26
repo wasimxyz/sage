@@ -8,7 +8,6 @@ import {
   onStoredChatsPassChange,
   startStoredChatsPass,
   storedChatsPassConverting,
-  storedChatsPassDone,
   storedChatsPassRunning,
 } from "./convert-stored-chats.ts";
 import { installFakeChatCore } from "./fake-chat-core.ts";
@@ -90,25 +89,6 @@ test("each converted chat is announced, so it can be indexed again", async () =>
   assert.deepEqual(heard, [8]);
 });
 
-test("a message sent before the pass at launch ends waits for it", async () => {
-  addLegacyChat(10);
-  const gate: { open?: () => void } = {};
-  const listLoaded = new Promise<void>((resolve) => {
-    gate.open = resolve;
-  });
-  const pass = startStoredChatsPass(listLoaded);
-  let waited = false;
-  const send = storedChatsPassDone().then(() => {
-    waited = true;
-  });
-  await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.equal(waited, false);
-  gate.open?.();
-  await send;
-  assert.equal(core.chats.get(10)?.eventFormat, 27);
-  await pass;
-});
-
 test("the pass says it is converting only while it has old chats left", async () => {
   addLegacyChat(11);
   const heard: boolean[] = [];
@@ -138,6 +118,7 @@ test("a pass that fails on a chat still stops saying it converts", async () => {
 });
 
 test("the pass at launch is running from its start until it is done", async () => {
+  addLegacyChat(10);
   const gate: { open?: () => void } = {};
   const listLoaded = new Promise<void>((resolve) => {
     gate.open = resolve;
@@ -148,6 +129,7 @@ test("the pass at launch is running from its start until it is done", async () =
   assert.equal(storedChatsPassConverting(), false);
   gate.open?.();
   await pass;
+  assert.equal(core.chats.get(10)?.eventFormat, 27);
   assert.equal(storedChatsPassRunning(), false);
 });
 

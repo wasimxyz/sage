@@ -105,7 +105,6 @@ import {
   legacyEventFormat,
   onStoredChatsPassChange,
   storedChatsPassConverting,
-  storedChatsPassDone,
   storedChatsPassRunning,
 } from "@/lib/chat/convert-stored-chats";
 import {
@@ -119,6 +118,12 @@ import {
   type ChatLoadPromise,
   loadConversation,
 } from "@/lib/chat/load-conversation";
+import {
+  createMessageOnItsWay,
+  deliverMessage,
+  type MessageOnItsWay,
+  sendMessage,
+} from "@/lib/chat/message-send";
 import {
   normalizeChatModelId,
   prefsFromConversation,
@@ -361,12 +366,14 @@ function ChatTurn({
     contextLengthRef,
     idRef,
     lastSentRef,
+    messageOnItsWay: createMessageOnItsWay(),
     pendingResendRef,
     recoveringRef,
     selectedModelRef,
     sessionRef,
     thinkingEnabledRef,
   }));
+  const { messageOnItsWay } = turnRefs;
 
   useLayoutEffect(() => {
     if (conversation) {
@@ -406,15 +413,20 @@ function ChatTurn({
     [recordCreated, refreshList]
   );
 
-  // Settles when the save is done, or has failed and said so.
+  // Answers whether the save went through. One that failed says so in the open
+  // chat.
   const persistLater = useCallback(
-    (next: PersistPatch) =>
-      persist(next).catch((error: unknown) => {
-        if (!isPaneAlive(aliveRef) || isMissingRowError(error)) {
-          return;
+    async (next: PersistPatch) => {
+      try {
+        await persist(next);
+        return true;
+      } catch (error) {
+        if (isPaneAlive(aliveRef) && !isMissingRowError(error)) {
+          showError(formatChatSaveError(error));
         }
-        showError(formatChatSaveError(error));
-      }),
+        return false;
+      }
+    },
     [persist, showError]
   );
 
@@ -443,6 +455,7 @@ function ChatTurn({
           recoveringRef.current = false;
           recoveredRef.current.used = false;
           pendingResendRef.current = null;
+          messageOnItsWay.finish(false);
           if (unanswered !== null) {
             returnToBox(unanswered, lastSentRef, setText);
           }
@@ -453,7 +466,7 @@ function ChatTurn({
         });
       return true;
     },
-    [persist, setText, showError]
+    [messageOnItsWay, persist, setText, showError]
   );
 
   const downCopy =
@@ -480,12 +493,16 @@ function ChatTurn({
   );
 }
 
-/** The refs a turn shares with its pane. Their identity never changes. */
+/**
+ * What a turn shares with its pane, and keeps when a recovery starts a new
+ * session. Their identity never changes.
+ */
 interface TurnRefs {
   aliveRef: RefObject<boolean>;
   contextLengthRef: RefObject<number>;
   idRef: RefObject<number | null>;
   lastSentRef: RefObject<SentMessage | null>;
+  messageOnItsWay: MessageOnItsWay;
   pendingResendRef: RefObject<string | null>;
   recoveringRef: RefObject<boolean>;
   selectedModelRef: RefObject<string>;
@@ -510,7 +527,7 @@ function ChatTurnSession({
   initialEvents: SessionStreamEvent[];
   initialSession: ClientSessionState | undefined;
   persist: (next: PersistPatch) => Promise<void>;
-  persistLater: (next: PersistPatch) => Promise<void>;
+  persistLater: (next: PersistPatch) => Promise<boolean>;
   readOnly: boolean;
   recoverDeadSession: (unanswered: string | null) => boolean;
   refs: TurnRefs;
@@ -521,6 +538,7 @@ function ChatTurnSession({
     contextLengthRef,
     idRef,
     lastSentRef,
+    messageOnItsWay,
     pendingResendRef,
     recoveringRef,
     selectedModelRef,
@@ -590,14 +608,9 @@ function ChatTurnSession({
 
   // True until the server has taken a message, or the send has failed.
   const sendingRef = useRef<boolean>(false);
-  // True from Return until that send has settled, so a second Return in
-  // that time sends nothing.
-  const submittingRef = useRef<boolean>(false);
-  // Waits for the save of a chat's first session id. A message is part of its
-  // chat only once that id is saved, so the pane keeps its place until then.
-  const sessionSavedRef = useRef<((saved?: Promise<void>) => void) | null>(
-    null
-  );
+  // The save of the session id that the last send brought, or null when it
+  // brought none. eve gives a new id before it answers the send.
+  const sessionSaveRef = useRef<Promise<boolean> | null>(null);
 
   const agent = useEveAgent({
     baseUrl: eveHost(),
@@ -651,12 +664,10 @@ function ChatTurnSession({
       ) {
         return;
       }
-      const saved = persistLater({
+      sessionSaveRef.current = persistLater({
         eveSessionId: session?.sessionId ?? null,
         streamIndex: session?.streamIndex ?? 0,
       });
-      sessionSavedRef.current?.(saved);
-      sessionSavedRef.current = null;
     },
     prepareSend:
       historyContext === undefined
@@ -675,6 +686,7 @@ function ChatTurnSession({
   const sendTurn = useCallback(
     async (text: string) => {
       lastSentRef.current = { deliveryId: null, text };
+      sessionSaveRef.current = null;
       sendingRef.current = true;
       try {
         const { deliveryId } = await sendToAgent(text);
@@ -684,6 +696,18 @@ function ChatTurnSession({
       }
     },
     [lastSentRef, sendToAgent]
+  );
+  const sessionSaved = useCallback(
+    async () => (await sessionSaveRef.current) ?? true,
+    []
+  );
+  // Answers true when the message is about to be sent again.
+  const sendFailed = useCallback(
+    (error: unknown) => {
+      handleAgentErrorRef.current(error);
+      return pendingResendRef.current !== null;
+    },
+    [pendingResendRef]
   );
 
   // A turn that settled while no pane was open comes back when the chat
@@ -727,17 +751,24 @@ function ChatTurnSession({
         return;
       }
       pendingResendRef.current = null;
-      const send = async () => {
-        await sendTurn(next);
-      };
-      send().catch((error: unknown) => {
-        handleAgentErrorRef.current(error);
-      });
+      messageOnItsWay
+        .attempt(
+          () => deliverMessage({ send: () => sendTurn(next), sessionSaved }),
+          sendFailed
+        )
+        .catch(() => undefined);
     }, 0);
     return () => {
       window.clearTimeout(timer);
     };
-  }, [pendingResendRef, recoveringRef, sendTurn]);
+  }, [
+    messageOnItsWay,
+    pendingResendRef,
+    recoveringRef,
+    sendFailed,
+    sendTurn,
+    sessionSaved,
+  ]);
 
   const busy = agent.status === "busy";
   // A reply shows only the text after a stray `</think>`, while it streams
@@ -773,7 +804,7 @@ function ChatTurnSession({
         busy ||
         resuming ||
         readOnly ||
-        submittingRef.current ||
+        messageOnItsWay.isActive() ||
         // The pass at launch has not finished. The text stays in the box.
         storedChatsPassRunning() ||
         isChatComposerLocked({ agent: chatAgent, converting, dreaming, models })
@@ -791,46 +822,25 @@ function ChatTurnSession({
       // Sending ends dictation. Grey words that have not settled are not sent.
       leaveDictation("chat");
       setText("");
-      submittingRef.current = true;
-      let sessionSaved: Promise<void> = Promise.resolve();
-      const send = async () => {
-        // While Sage's Chat server is gone this fails, before a new chat is
-        // saved and before eve shows the message as part of the chat.
-        await chatTokenForRequest({ read: getChatAgentToken, waitMs: 0 });
-        // A turn could read chats the launch pass is still renumbering.
-        // Return does nothing while that pass runs, so this does not wait.
-        await storedChatsPassDone();
-        // The pane closed during the wait, as on a lock. A closed pane sends
-        // nothing: no chat would show the message or its reply.
-        if (!isPaneAlive(aliveRef)) {
-          return;
-        }
-        if (idRef.current === null) {
-          await persist({ events: [], title: clipTitle(next) });
-          if (!isPaneAlive(aliveRef)) {
-            return;
-          }
-        }
-        if (sessionRef.current === undefined) {
-          sessionSaved = new Promise<void>((resolve) => {
-            sessionSavedRef.current = resolve;
-          });
-        }
-        await sendTurn(next);
-      };
-      const sent = send()
-        .catch((error: unknown) => {
-          // No session id is coming, so nothing waits for its save.
-          sessionSavedRef.current?.();
-          sessionSavedRef.current = null;
-          handleAgentError(error);
-        })
-        .finally(() => {
-          submittingRef.current = false;
-        });
       // Until the message is part of this chat, New chat or another chat in
       // the pane would cut it off. They wait for this.
-      holdPane(sent.then(() => sessionSaved));
+      holdPane(messageOnItsWay.start());
+      messageOnItsWay
+        .attempt(
+          () =>
+            sendMessage({
+              checkServer: () =>
+                chatTokenForRequest({ read: getChatAgentToken, waitMs: 0 }),
+              isPaneOpen: () => isPaneAlive(aliveRef),
+              isSaved: () => idRef.current !== null,
+              saveNewChat: () =>
+                persist({ events: [], title: clipTitle(next) }),
+              send: () => sendTurn(next),
+              sessionSaved,
+            }),
+          sendFailed
+        )
+        .catch(() => undefined);
     },
     [
       aliveRef,
@@ -840,18 +850,19 @@ function ChatTurnSession({
       clearError,
       converting,
       dreaming,
-      handleAgentError,
       holdPane,
       idRef,
       lastSentRef,
       leaveDictation,
       lockContextLength,
+      messageOnItsWay,
       models,
       persist,
       readOnly,
       resuming,
+      sendFailed,
       sendTurn,
-      sessionRef,
+      sessionSaved,
       setText,
       showError,
     ]

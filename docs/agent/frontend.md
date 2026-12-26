@@ -42,7 +42,7 @@ Right-click a saved chat for Rename and Delete. With a chat focused, Return rena
 - **Rename** opens a dialog and calls `chat.rename`. The row stays where it is, and later Dream runs keep that title.
 - **Delete** hides the chat and shows a toast with its title and Undo for 5 seconds. When the toast closes, Sage calls `chat.delete`. If Sage locks or quits first, it saves the delete and runs it after the next unlock of the same journal, as [Waiting deletes](storage.md#waiting-deletes) explains. That removes the SQLite rows and the memories Dream took from the chat, and ends the chat’s eve session, so eve deletes what it stored for it, as [Chat storage](storage.md#eves-session-files) explains.
 
-Deleting the open chat shows a new chat at once. Undo brings the chat back and reopens it. Deleting chats from Settings clears the open chat the same way.
+Deleting the open chat shows a new chat, after waiting for any message that is [still on its way](#while-a-message-is-on-its-way). Undo brings the chat back and reopens it. Deleting chats from Settings clears the open chat the same way.
 
 The Chat tab also holds [Memories](memories.md#the-memories-screen). While Memories is open, the Chat tab stays current and the Memories row is highlighted. The Chat tab keeps what was last open in it, so it goes back to Memories if Memories was the last screen open there.
 
@@ -190,6 +190,25 @@ Chat reads both times from the chat’s saved events, so a reopened chat shows t
 
 The screen saves a chat only between streams, never in the middle of one. Reopening a chat resumes its last eve session and draws earlier sessions above it as history. [Chat storage](storage.md#when-chat-saves) covers when the screen saves, how a chat resumes, and how Chat recovers a session that ended.
 
+### While a message is on its way
+
+A message is part of its chat once the server has taken it and the chat has saved the id of the session it is in. Until then the chat keeps its place in the pane, for 2 seconds at most. **New chat**, ⌘N, opening another chat, and deleting the open chat all wait.
+
+Without the wait, the message could go to a session that no chat points to, and the text would be gone. A message that Chat sends again, because [its session ended](storage.md#recovering-a-session-that-ended), counts as still on its way.
+
+How the wait ends decides what happens next:
+
+- **The message is part of its chat**: what waited runs, in the order you asked for it.
+- **The send fails**: Chat drops **New chat** and opening another chat. You stay in the chat, with the text back in the message box and the reason above it.
+- **The session id can’t be saved**: Chat drops them too. The message and its reply show in the chat, with the reason above the message box.
+- **2 seconds pass**: Chat drops them too, since the message may still arrive. Ask again, and they run at once.
+
+Deleting the open chat always shows a new chat once the wait ends.
+
+The wait is a few hundredths of a second, and it grows with the number of saved chats. A second Return before the message is part of its chat sends nothing. A pane that closes before the message goes out, as on a lock, never sends it.
+
+`frontend/src/lib/chat/message-send.ts` has the steps of a send, and `pane-hold.ts` beside it holds the wait.
+
 ## The model picker
 
 The picker lists pulled chat models from `ollama.models`, without the embedding model or cloud models. It has three rows:
@@ -226,10 +245,6 @@ A packaged app asks `chat.agent` first on every check, and asks health only when
 A saved chat opens at once, and its session resumes when Sage’s server is there. It waits up to 30 seconds for the server, as [Who gets the token](../security/agent-server.md#who-gets-the-token) explains.
 
 A message never waits. If the server is gone when you send, the text goes back in the message box and Chat shows why above it.
-
-A message is part of its chat once the chat has saved the session id the server made for it. Until then the chat keeps its place in the pane: **New chat**, ⌘N, and opening another chat wait for that save, for 2 seconds at most. Without the wait, the message could go to a session that no chat points to, and the text would be gone.
-
-That wait is a few hundredths of a second, and it grows with the number of saved chats. A second Return in that time sends nothing, and a pane that has closed, as on a lock, sends nothing either. `frontend/src/lib/chat/pane-hold.ts` holds the wait.
 
 A `port_busy` status keeps Chat down with “Port 2001 is already in use, so Chat cannot start.” Sage Local names port 2002.
 

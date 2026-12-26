@@ -12,8 +12,8 @@ export const legacyEventFormat = 26;
 const converting = new Map<number, Promise<void>>();
 const convertedListeners = new Set<(id: number) => void>();
 const passListeners = new Set<() => void>();
-let launchPass: Promise<void> = Promise.resolve();
-let passRunning = false;
+// The pass at launch, until it is done.
+let launchPass: Promise<void> | null = null;
 let passConverting = false;
 
 function setPassConverting(next: boolean): void {
@@ -112,19 +112,17 @@ export async function convertStoredChats(): Promise<void> {
 }
 
 /**
- * Starts the pass at launch once `after` settles, and keeps it so a message
- * sent before the pass has read its list can wait for it. A conversion
- * renumbers a chat's events, and `search_chats` and `get_chat` name messages
- * by those numbers, so no turn should run while one is under way.
+ * Starts the pass at launch once `after` settles. A conversion renumbers a
+ * chat's events, and `search_chats` and `get_chat` name messages by those
+ * numbers, so no turn should run while one is under way.
  */
 export function startStoredChatsPass(after: Promise<void>): Promise<void> {
-  passRunning = true;
   const pass = after
     .then(() => convertStoredChats())
     .catch(() => undefined)
     .finally(() => {
       if (launchPass === pass) {
-        passRunning = false;
+        launchPass = null;
       }
     });
   launchPass = pass;
@@ -137,10 +135,5 @@ export function startStoredChatsPass(after: Promise<void>): Promise<void> {
  * message in that time: the text stays in the box.
  */
 export function storedChatsPassRunning(): boolean {
-  return passRunning;
-}
-
-/** Settles once the pass at launch is done, whether or not each chat was. */
-export function storedChatsPassDone(): Promise<void> {
-  return launchPass;
+  return launchPass !== null;
 }

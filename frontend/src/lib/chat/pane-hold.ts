@@ -3,12 +3,17 @@ export const paneHoldMs = 2000;
 
 export interface PaneHold {
   /**
-   * Runs `run` now, or once every hold has ended. Calls made while a pane
-   * holds run in the order they were made.
+   * Runs `change` now, or once every hold has ended. Changes that wait run in
+   * the order they were made, one right after the other. When the message was
+   * not kept, they are dropped, except those with `always`.
    */
-  after: (run: () => void) => void;
-  /** Keeps the pane until `until` settles, or for `ms` at most. */
-  hold: (until: Promise<unknown>) => void;
+  after: (change: () => void, options?: { always?: boolean }) => void;
+  /**
+   * Keeps the pane until `kept` settles, or for `ms` at most. `kept` is true
+   * when the message is part of its chat. Running out of time counts as not
+   * kept.
+   */
+  hold: (kept: Promise<boolean>) => void;
 }
 
 /**
@@ -20,6 +25,10 @@ export interface PaneHold {
  * may already hold a session that no chat points to. So New chat and opening
  * another chat wait here for the send. That is a few hundredths of a second,
  * and never longer than `ms`, so a send that hangs cannot hold the pane.
+ *
+ * When the send fails, its text is back in the box with the reason above it.
+ * Another chat in the pane would clear both, so what waited is dropped and the
+ * chat stays.
  */
 export function createPaneHold({
   ms = paneHoldMs,
@@ -31,30 +40,35 @@ export function createPaneHold({
   ms?: number;
   sleep?: (ms: number) => Promise<void>;
 } = {}): PaneHold {
-  const holds = new Set<Promise<void>>();
-  const after = (run: () => void): void => {
-    if (holds.size === 0) {
-      run();
+  let holds = 0;
+  let waiting: { always: boolean; change: () => void }[] = [];
+  const end = (kept: boolean): void => {
+    holds -= 1;
+    if (!kept) {
+      waiting = waiting.filter(({ always }) => always);
+    }
+    if (holds > 0) {
       return;
     }
-    // A hold that started meanwhile is waited for too.
-    Promise.all(holds)
-      .then(() => after(run))
-      .catch(() => undefined);
+    const ready = waiting;
+    waiting = [];
+    for (const { change } of ready) {
+      change();
+    }
   };
   return {
-    after,
-    hold(until) {
-      const settled = until.then(
-        () => undefined,
-        () => undefined
+    after(change, { always = false } = {}) {
+      if (holds === 0) {
+        change();
+        return;
+      }
+      waiting.push({ always, change });
+    },
+    hold(kept) {
+      holds += 1;
+      Promise.race([kept, sleep(ms).then(() => false)]).then(end, () =>
+        end(false)
       );
-      const held: Promise<void> = Promise.race([settled, sleep(ms)]).then(
-        () => {
-          holds.delete(held);
-        }
-      );
-      holds.add(held);
     },
   };
 }
