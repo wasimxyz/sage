@@ -3666,11 +3666,11 @@ pub const Store = struct {
         const id = jsonI64(payload, "id") orelse return error.InvalidRequest;
         const outcome = self.db.exec(&.{
             .{
-                .sql = "DELETE FROM entry_summary WHERE entry_id = ?1;",
+                .sql = delete_entry_summary_sql,
                 .params = &.{.{ .integer = id }},
             },
             .{
-                .sql = "DELETE FROM entry_embedding WHERE entry_id = ?1;",
+                .sql = delete_entry_chunks_sql,
                 .params = &.{.{ .integer = id }},
             },
             .{
@@ -4261,7 +4261,7 @@ pub const Store = struct {
                 const delete_params = try a.alloc(relational.Value, 1);
                 delete_params[0] = .{ .integer = entry_id };
                 try statements.append(a, .{
-                    .sql = "DELETE FROM entry_embedding WHERE entry_id = ?1;",
+                    .sql = delete_entry_chunks_sql,
                     .params = delete_params,
                 });
             }
@@ -4293,7 +4293,7 @@ pub const Store = struct {
     /// Remove an entry's chunk rows after a write that stopped partway.
     fn dropEntryEmbeddings(self: *Store, entry_id: i64) void {
         _ = self.db.exec(&.{.{
-            .sql = "DELETE FROM entry_embedding WHERE entry_id = ?1;",
+            .sql = delete_entry_chunks_sql,
             .params = &.{.{ .integer = entry_id }},
         }});
     }
@@ -4339,7 +4339,7 @@ pub const Store = struct {
 
         const outcome = self.db.exec(&.{
             .{
-                .sql = "DELETE FROM entry_summary WHERE entry_id = ?1;",
+                .sql = delete_entry_summary_sql,
                 .params = delete_params,
             },
             .{
@@ -6628,7 +6628,8 @@ pub const Store = struct {
         defer self.allocator.free(stored_title);
         const stored_body = try self.encryptForStorage(vault_mod.aad_entry_body, body);
         defer self.allocator.free(stored_body);
-        const outcome = self.db.exec(&.{
+        const entry_param = [_]native_sdk.relational_store.Value{.{ .integer = id }};
+        const statements = [_]native_sdk.relational_store.Statement{
             .{
                 .sql = "UPDATE journal_entry SET entry_date = ?1, title = ?2, body = ?3, word_count = ?4, body_format = ?5, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?6;",
                 .params = &.{
@@ -6640,6 +6641,23 @@ pub const Store = struct {
                     .{ .integer = id },
                 },
             },
+            .{ .sql = delete_entry_chunks_sql, .params = &entry_param },
+            .{ .sql = delete_entry_summary_sql, .params = &entry_param },
+        };
+        // An entry with no words has nothing to make a chunk or a summary from,
+        // so no later pass would replace the ones it has. They go in the same
+        // write as the text.
+        const used: usize = if (word_count == 0) statements.len else 1;
+        if (self.db.exec(statements[0..used]) != .ok) return error.SqliteWriteFailed;
+    }
+
+    /// Delete the chunks and the summary of an entry with no text. A save that
+    /// empties an entry does this itself, and versions up to 0.6.10 did not.
+    pub fn clearEntryIndex(self: *Store, entry_id: i64) !void {
+        const entry_param = [_]native_sdk.relational_store.Value{.{ .integer = entry_id }};
+        const outcome = self.db.exec(&.{
+            .{ .sql = delete_entry_chunks_sql, .params = &entry_param },
+            .{ .sql = delete_entry_summary_sql, .params = &entry_param },
         });
         if (outcome != .ok) return error.SqliteWriteFailed;
     }
@@ -8197,6 +8215,9 @@ const ChatEmbedRewriteRows = struct {
         }
     }
 };
+
+const delete_entry_chunks_sql = "DELETE FROM entry_embedding WHERE entry_id = ?1;";
+const delete_entry_summary_sql = "DELETE FROM entry_summary WHERE entry_id = ?1;";
 
 /// The condition for a source the names step has not read, or read before the
 /// current `topics.names_version`. A source with no `dream_state` row is
@@ -12325,6 +12346,29 @@ test "listPendingDream schedules stale chat indexes in every build" {
         }
     }
     try std.testing.expect(found_chat);
+}
+
+test "an entry saved with no words loses its chunks and summary, and other entries keep theirs" {
+    var store = try testStore();
+    defer store.deinit();
+    for ([_]i64{ 1, 2 }) |id| {
+        try store.replaceEmbeddings(id, &.{"The keeper told me a secret."}, &.{&.{ 1, 0, 0 }}, "nomic-embed-text:v1.5");
+        try store.replaceSummary(id, "A secret from the keeper.", &.{ 1, 0, 0 }, "qwen3:8b", "nomic-embed-text:v1.5");
+    }
+    var output: [512]u8 = undefined;
+
+    // An entry that still has words keeps both until they are made again.
+    _ = try store.save("{\"id\":1,\"title\":\"Entry\",\"date\":\"2026-09-01\",\"format\":\"markdown\",\"chunk\":\"I walked.\",\"done\":true,\"wordCount\":2}", &output);
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM entry_embedding WHERE entry_id = 1;"));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM entry_summary WHERE entry_id = 1;"));
+
+    // The title can stay. Only the text is searched by meaning.
+    _ = try store.save("{\"id\":1,\"title\":\"Entry\",\"date\":\"2026-09-01\",\"format\":\"markdown\",\"chunk\":\"\",\"done\":true,\"wordCount\":0}", &output);
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM entry_embedding WHERE entry_id = 1;"));
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM entry_summary WHERE entry_id = 1;"));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM entry_embedding WHERE entry_id = 2;"));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM entry_summary WHERE entry_id = 2;"));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM journal_entry WHERE id = 1 AND title = 'Entry' AND body = '';"));
 }
 
 test "listPendingDream skips index-only entries without text" {

@@ -3129,17 +3129,17 @@ fn startGenerateJob(self: *App, invocation: native_sdk.bridge.Invocation, respon
     }
     const text = try ollama.extractPlainText(allocator, loaded.body, loaded.format);
     defer allocator.free(text);
+    if (std.mem.trim(u8, text, " \t\r\n").len == 0) {
+        try self.store.clearEntryIndex(id);
+        try responder.success(invocation.request.id, "{\"chunks\":0,\"dimensions\":0,\"model\":\"\"}");
+        return;
+    }
     const chunks = try ollama.chunkText(allocator, text);
     var chunks_owned = true;
     defer if (chunks_owned) {
         for (chunks) |chunk| allocator.free(chunk);
         allocator.free(chunks);
     };
-
-    if (chunks.len == 0) {
-        try responder.success(invocation.request.id, "{\"chunks\":0,\"dimensions\":0,\"model\":\"\"}");
-        return;
-    }
 
     const job = try allocator.create(EmbedJob);
     errdefer allocator.destroy(job);
@@ -9568,6 +9568,32 @@ test "embeddings.generate writes no chunks for an entry saved while it was being
             try std.testing.expect(!try rig.app.store.entryEmbeddingsStale(1));
         }
     }
+}
+
+test "embeddings.generate clears the chunks and summary an older version left for an emptied entry" {
+    var rig: EmbedTestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    const store = &rig.app.store;
+    for ([_]i64{ 1, 2 }) |id| {
+        try store.replaceEmbeddings(id, &.{"The keeper told me a secret."}, &.{&.{ 1, 0, 0 }}, "nomic-embed-text:v1.5");
+        try store.replaceSummary(id, "A secret from the keeper.", &.{ 1, 0, 0 }, "qwen3:8b", "nomic-embed-text:v1.5");
+    }
+    // A Dream has marked the entry done, so only the pass at launch finds it.
+    try std.testing.expect(store.db.exec(&.{.{ .sql = "UPDATE journal_entry SET body = '', word_count = 0, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now','+1 second') WHERE id = 1;" }}) == .ok);
+    var output: [512]u8 = undefined;
+    try std.testing.expect(std.mem.indexOf(u8, try store.listPendingEmbeddings("{}", &output), "\"ids\":[1") != null);
+
+    const invocation = native_sdk.bridge.Invocation{
+        .request = .{ .id = "t-emptied", .command = "embeddings.generate", .payload = "{\"id\":1}" },
+        .source = .{},
+    };
+    try handleEmbeddingsGenerate(@ptrCast(&rig.app), invocation, rig.responder());
+    try std.testing.expect(std.mem.indexOf(u8, rig.capture.body(), "\"chunks\":0") != null);
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM entry_embedding WHERE entry_id = 1;"));
+    try std.testing.expectEqual(@as(i64, 0), try store.countDataRows("SELECT count(*) AS n FROM entry_summary WHERE entry_id = 1;"));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM entry_embedding WHERE entry_id = 2;"));
+    try std.testing.expectEqual(@as(i64, 1), try store.countDataRows("SELECT count(*) AS n FROM entry_summary WHERE entry_id = 2;"));
 }
 
 /// A finished `generate_summary` job, as the worker leaves it for the loop

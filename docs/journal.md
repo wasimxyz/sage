@@ -110,6 +110,8 @@ For `nomic-embed-text`, Sage puts `search_document: ` in front of each chunk and
 
 Saving also marks the entry for the next [Dream](dream.md), which refreshes its summary.
 
+When you delete all of an entry’s text, the save also deletes its chunks and its summary, so search by meaning can’t find the old text. The title stays searchable. Versions up to 0.6.10 kept both, and the pass that runs when Sage loads your entries deletes what they left.
+
 ## How dates read
 
 The headings in the sidebar’s Entries and Conversations lists read by day for the last week: Today, Yesterday, or 3 days ago. Older rows group by week up to a month, such as 2 weeks ago, then by month up to a year, such as 3 months ago, then by year, such as 2 years ago. Each counts back from today, so 1 week ago covers 7 to 13 days back.
@@ -180,4 +182,4 @@ While Sage is locked, every command below answers “Sage is locked.”
 - `quit.saved`: the page’s answer to `quit:pending`, as [Saving before a quit](#saving-before-a-quit) explains. It answers while Sage is locked too.
 - `embeddings.status`: whether Ollama is running and the embedding model is pulled
 - `embeddings.pending`: lists what needs embedding as `ids` (entries), `chatIds`, and `summaryIds` (entries whose summary vector is from an older recipe). Each of the entry and summary lists holds at most 4,096 ids. `moreEntries` and `moreSummaries` say another page follows, and `{ "entryAfter", "summaryAfter" }` asks for it.
-- `embeddings.generate`: embeds one entry, or the next messages of one chat with `{ "chatId" }`, or one entry’s stored summary again with `{ "summaryId" }`. An entry call writes nothing when the entry was saved after the call read it, and answers `chunks` 0. A summary call makes no summary and writes only when the summary is still the one it read, so a newer summary from Dream is never overwritten. Its answer says `updated`.
+- `embeddings.generate`: embeds one entry, or the next messages of one chat with `{ "chatId" }`, or one entry’s stored summary again with `{ "summaryId" }`. An entry call writes nothing when the entry was saved after the call read it, and answers `chunks` 0. For an entry with no text, it deletes the chunks and the summary, and answers `chunks` 0 too. A summary call makes no summary and writes only when the summary is still the one it read, so a newer summary from Dream is never overwritten. Its answer says `updated`.
