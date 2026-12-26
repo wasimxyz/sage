@@ -321,22 +321,26 @@ function SearchForm() {
         setOpen(false);
         return;
       }
+      // Each of these stays put when the open entry did not save. The dialog
+      // closes either way, so the entry and its toast are in view.
       if (hit.kind === "conversation") {
-        await showChat();
-        openConversation(
-          hit.result.conversationId,
-          hit.result.seq === null
-            ? undefined
-            : { seq: hit.result.seq, text: hit.result.excerpt }
-        );
+        if (await showChat()) {
+          openConversation(
+            hit.result.conversationId,
+            hit.result.seq === null
+              ? undefined
+              : { seq: hit.result.seq, text: hit.result.excerpt }
+          );
+        }
         setOpen(false);
         return;
       }
       if (!memoryEnabled) {
         return;
       }
-      await showMemories();
-      openSearchHit(hit.result);
+      if (await showMemories()) {
+        openSearchHit(hit.result);
+      }
       setOpen(false);
     },
     [

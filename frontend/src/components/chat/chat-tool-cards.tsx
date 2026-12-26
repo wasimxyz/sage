@@ -53,8 +53,10 @@ function PastChatRow({ date, id, seq, text, title }: ChatToolHit) {
   const openConversation = useOpenConversation();
   const open = useCallback(() => {
     showChat()
-      .then(() => {
-        openConversation(id, seq === null ? undefined : focusOf(seq, text));
+      .then((shown) => {
+        if (shown) {
+          openConversation(id, seq === null ? undefined : focusOf(seq, text));
+        }
       })
       .catch(() => {
         // showChat flushes the editor; openers toast their own errors.
