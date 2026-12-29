@@ -10,6 +10,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -18,7 +19,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
-import { cachedDreamEntry } from "../../evals/lib/cache.ts";
+import { cachedDreamEntry, unfinishedDreamDir } from "../../evals/lib/cache.ts";
 import { contentRootIn } from "../../evals/lib/content.ts";
 import {
   aboutOf,
@@ -33,6 +34,7 @@ import {
   readTranscripts,
   setupPassFiles,
 } from "./collect.ts";
+import { dreamKeyFor } from "./dream.ts";
 import { readMemoryReadings, readSwapReading } from "./memory-pressure.ts";
 import { OLLAMA_HOST } from "./ollama.ts";
 import { JobPool } from "./passes.ts";
@@ -1017,6 +1019,98 @@ test("a cached Dream snapshot skips both stages and the rewrite", async (t) => {
   assert.equal(events.length, 3, "the second unit only restored the snapshot");
   const sages = readCalls(rig.calls).filter((call) => call.kind === "sage");
   assert.equal(sages.length, 3, "two for the first unit, one for the second");
+});
+
+/** Puts the journal of a stopped Dream run aside for the unit's key, holding `n`. */
+async function putUnfinished(rig: Rig, n: number): Promise<string> {
+  const person = rig.ctx.people.get("sam");
+  assert.ok(person);
+  const { key } = await dreamKeyFor(
+    {
+      dreamPrompt: rig.group.dreamPrompt,
+      embedModel: rig.group.embedModel,
+      memory: rig.group.memory,
+      person,
+      summaryModel: rig.group.summaryModel,
+    },
+    rig.ctx.digests
+  );
+  const dir = unfinishedDreamDir(key, rig.cacheDir);
+  mkdirSync(dir, { recursive: true });
+  const db = new DatabaseSync(join(dir, "app.db"));
+  db.exec(`CREATE TABLE memory (n INTEGER); INSERT INTO memory VALUES (${n});`);
+  db.close();
+  writeFileSync(
+    join(dir, "manifest.json"),
+    '{"cases":{"sam":{"chatIds":[31,32],"journalIds":[1]}}}\n'
+  );
+  return key;
+}
+
+for (const chats of [[], PAST_CHATS]) {
+  test(`a stopped Dream run goes on from its journal with ${chats.length} past chats: only the dream stage runs, and the finished snapshot is saved`, async (t) => {
+    const rig = await makeRig(t, {
+      person: makePerson("sam", { chats, entries: 1 }),
+    });
+    const events: string[] = [];
+    const { hooks, rewrites } = chatHooks(rig, events);
+    const { seed } = hooks;
+    hooks.seed = async (options) => {
+      await seed?.(options);
+      // Dream goes on in the journal that was put aside.
+      const db = new DatabaseSync(join(options.dataDir, "app.db"));
+      db.exec("INSERT INTO memory VALUES (8);");
+      db.close();
+    };
+    rig.ctx.hooks = hooks;
+    const key = await putUnfinished(rig, 7);
+    await runPersonUnit(rig.ctx, rig.group, "sam");
+    await rig.ctx.pool.drain();
+    assert.deepEqual(rig.ctx.failures, []);
+    assert.deepEqual(events, ["seed dream with 1 Sage start"]);
+    assert.equal(rewrites.length, 0, "the chats already have their days");
+
+    const saved = cachedDreamEntry(key, rig.cacheDir);
+    assert.ok(saved);
+    const db = new DatabaseSync(join(saved, "app.db"), { readOnly: true });
+    const rows = db.prepare("SELECT n FROM memory ORDER BY n").all();
+    db.close();
+    assert.deepEqual(
+      rows.map((row) => row.n),
+      [7, 8]
+    );
+
+    // The next unit uses the finished snapshot, not the stopped run's journal.
+    forgetProgress(rig);
+    await runPersonUnit(rig.ctx, rig.group, "sam");
+    await rig.ctx.pool.drain();
+    assert.equal(events.length, 1);
+  });
+}
+
+test("a stopped Dream run is left alone when the cache is off or its key is another one", async (t) => {
+  const rig = await makeRig(t);
+  const events: string[] = [];
+  rig.ctx.hooks = chatHooks(rig, events).hooks;
+  const key = await putUnfinished(rig, 7);
+  process.env.SAGE_EVAL_CACHE = "0";
+  await runPersonUnit(rig.ctx, rig.group, "sam");
+  await rig.ctx.pool.drain();
+  assert.deepEqual(events, ["seed all with 1 Sage start"]);
+
+  delete process.env.SAGE_EVAL_CACHE;
+  renameSync(
+    unfinishedDreamDir(key, rig.cacheDir),
+    unfinishedDreamDir("another-key", rig.cacheDir)
+  );
+  forgetProgress(rig);
+  await runPersonUnit(rig.ctx, rig.group, "sam");
+  await rig.ctx.pool.drain();
+  assert.deepEqual(rig.ctx.failures, []);
+  assert.deepEqual(events, [
+    "seed all with 1 Sage start",
+    "seed all with 2 Sage start",
+  ]);
 });
 
 test("a failing rewrite is a recorded failure for the unit, and no second stage runs", async (t) => {

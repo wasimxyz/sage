@@ -45,6 +45,7 @@ import {
   dreamKeyFor,
   needsDream,
   restoreSnapshot,
+  restoreUnfinished,
   type SeedOptions,
   seededChatDays,
   seedPerson,
@@ -482,13 +483,7 @@ async function runWithSage(unit: Unit): Promise<void> {
   const dreamKey = await dreamKeyOf(unit);
   unit.dreamKey = dreamKey?.key ?? null;
   // The snapshot goes in before Sage starts, so Sage opens the restored file.
-  const restored =
-    dreamKey !== null &&
-    restoreSnapshot({
-      dataDir: unit.dataDir,
-      key: dreamKey.key,
-      manifestPath: unit.manifestPath,
-    });
+  const restored = restoreJournal(unit, dreamKey);
 
   log(`${label}: starting Sage`);
   const running: RunningSage = { sage: await startUnitSage(unit, binary) };
@@ -514,6 +509,30 @@ async function runWithSage(unit: Unit): Promise<void> {
     await stopSage(unit, running.sage);
   }
   log(`${label}: done with ${person.id}`);
+}
+
+/**
+ * What the data directory holds before Sage starts: a finished Dream snapshot,
+ * the journal of a Dream run that was stopped, or nothing.
+ */
+type RestoredJournal = "finished" | "none" | "unfinished";
+
+function restoreJournal(
+  unit: Unit,
+  dreamKey: DreamKey | null
+): RestoredJournal {
+  if (dreamKey === null) {
+    return "none";
+  }
+  const options = {
+    dataDir: unit.dataDir,
+    key: dreamKey.key,
+    manifestPath: unit.manifestPath,
+  };
+  if (restoreSnapshot(options)) {
+    return "finished";
+  }
+  return restoreUnfinished(options) ? "unfinished" : "none";
 }
 
 /**
@@ -704,21 +723,31 @@ async function seedOrRestore(
   running: RunningSage,
   binary: string,
   dreamKey: DreamKey | null,
-  restored: boolean
+  restored: RestoredJournal
 ): Promise<void> {
   const { ctx, group, label, person } = unit;
-  if (restored && dreamKey !== null) {
+  if (restored === "finished" && dreamKey !== null) {
     log(
       `${label}: using cached Dream artifacts (${dreamKey.key.slice(0, 12)})`
     );
     return;
   }
-  log(
-    `${label}: ${needsDream(person) ? "seeding and running Dream" : "seeding an empty journal"}`
-  );
+  if (restored === "unfinished") {
+    log(`${label}: going on with an unfinished Dream`);
+  } else {
+    log(
+      `${label}: ${needsDream(person) ? "seeding and running Dream" : "seeding an empty journal"}`
+    );
+  }
   const limitedBefore = limitedCalls(ctx);
   try {
-    if (seedsInStages(person)) {
+    if (restored === "unfinished") {
+      // The journal already holds the entries and chats, and the first stage
+      // would wipe it.
+      await (ctx.hooks?.seed ?? seedPerson)(
+        seedOptionsFor(unit, running.sage, "dream")
+      );
+    } else if (seedsInStages(person)) {
       await seedWithChats(unit, running, binary);
     } else {
       await (ctx.hooks?.seed ?? seedPerson)(seedOptionsFor(unit, running.sage));
