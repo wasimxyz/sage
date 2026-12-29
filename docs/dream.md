@@ -51,7 +51,7 @@ In a memory build, Dream lists the names in each changed entry or chat. A name i
 
 - **What it reads**: only your own words, which are an entry whole or the User messages of a chat. Sage cuts the text into windows of about 8 KiB at paragraph breaks, asks about each, and joins the answers. A source of more than 32 windows is read up to there.
 - **The shape of the answer**: Sage sends a JSON schema in the request’s `format`. The prompt shows the same schema and three examples, one of them empty. A window lists at most 24 names, each with a kind and up to 3 other names the text gives it.
-- **Steady settings**: temperature 0 and a fixed seed. The reply has no length cap, because a model that thinks needs room to think. Sage adds the labels `Text:` and `JSON:` around the window, so a prompt file cannot leave them out.
+- **Steady settings**: temperature 0 and a fixed seed, with the cap on the reply that [Thinking and limits](#thinking-and-limits) explains. Sage adds the labels `Text:` and `JSON:` around the window, so a prompt file cannot leave them out.
 - **What Sage keeps**: a name only when its window holds it as a whole word. A name that starts with a capital must match the capitals, so Will is not the verb in “I will go”. A possessive such as “Mom’s” holds the name Mom.
 - **Words without spaces**: Han characters and kana each count as a word, as they do in search, so a Chinese or Japanese name needs no spaces around it. A space in a name matches a line break or several spaces too.
 - **What Sage drops**: an other name that its window does not hold, and the names I, me, Sage, and User. A reply that holds no names, or none the text holds, ends with no topics.
@@ -78,7 +78,7 @@ A line is one of your own sentences. The model only picks sentences, by quoting 
 4. Code turns each quote into a line, as [From quote to line](#from-quote-to-line) explains.
 5. Sage embeds each line that passes, as a stored passage, and one write merges them into the page.
 
-Each request has the same settings as the names step: a JSON schema in `format`, temperature 0, a fixed seed, and no cap on the reply. The schema is `{ "quotes": [string] }`, with at most 3 quotes. The prompt shows the schema and three examples, one of them empty and one that skips a sentence about a single moment.
+Each request has the same settings as the names step: a JSON schema in `format`, temperature 0, a fixed seed, and the same cap on the reply. The schema is `{ "quotes": [string] }`, with at most 3 quotes. The prompt shows the schema and three examples, one of them empty and one that skips a sentence about a single moment.
 
 The prompt says to copy each quote exactly, and that an empty list is a fine answer. Sage adds the `The text is dated`, `Topic:`, `Text:`, and `JSON:` labels, so a prompt file cannot leave them out.
 
@@ -181,7 +181,7 @@ Sage lists at most 4,096 sources at a time, and at most 4,096 mentions at a time
 
 The summary model is the one picked in Settings > Dream, or `qwen3.5:9b` when none is. `SAGE_SUMMARY_MODEL` wins over both. Each item reads the choice when it starts, so a change in Settings reaches the next item, even in a run that is going.
 
-## Thinking and time limits
+## Thinking and limits
 
 Dream thinks whenever the summary model can. Before each item, Sage asks Ollama’s `/api/show` what the model takes for `think`:
 
@@ -191,7 +191,13 @@ Dream thinks whenever the summary model can. Before each item, Sage asks Ollama�
 
 The thinking comes back apart from the answer, and Sage keeps only the answer. A `<think>` block left in a summary is cut off.
 
-Thinking takes time, so Dream’s model calls have no time limit and no cap on the reply. Only the status check keeps its 10 seconds, and an embedding its 2 minutes. A call ends when you stop Dream, when Sage locks, or when you delete data in Settings > Data.
+Thinking takes time, so Dream’s model calls have no time limit. Only the status check keeps its 10 seconds, and an embedding its 2 minutes. A call ends when you stop Dream, when Sage locks, or when you delete data in Settings > Data.
+
+Each reply has a cap of 12,288 tokens, with the thinking counted, because a model can think in circles and never answer. When a reply reaches the cap:
+
+1. Sage drops it.
+2. If Dream sent `"think": true`, Sage asks once more with `"think": false`.
+3. If that reply reaches the cap too, or Dream sent a level or no `think` field, the call fails. A chat keeps its old title. Any other call fails its item, which stays pending for the next Dream.
 
 ## Stopping Dream
 
