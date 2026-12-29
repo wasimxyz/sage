@@ -6,8 +6,9 @@ const topics = @import("topics.zig");
 
 const status_timeout_ms = 10_000;
 /// Each embedding call's limit. Embedding never thinks, so a call that takes
-/// this long is stuck. The summary model's calls have no limit: they think
-/// first, and only a stop ends them.
+/// this long is stuck. The summary model's calls have no time limit, because
+/// they think first and a slow Mac takes longer. `ollama.zig` caps the length of
+/// their replies instead, and a stop ends them.
 const embed_timeout_ms = 120_000;
 /// An entry's chunks go to Ollama this many at a time, so a long entry's many
 /// chunks do not race one time limit.

@@ -366,6 +366,11 @@ pub const max_title_input_bytes: usize = 8 * 1024;
 pub const title_limit: usize = 60;
 
 const generate_context_tokens = 16_384;
+/// The most tokens one of Dream's replies may hold, its thinking included. Three
+/// quarters of the context leaves the rest for the prompt. On made-up entries
+/// (2026-12-28), qwen3.5:9b used up to 5,390 tokens for one names reply, and
+/// inkling-2-mini sometimes thought in circles and never stopped.
+const dream_reply_tokens: u32 = generate_context_tokens / 4 * 3;
 
 const summary_prompt_prefix =
     "Write a summary of the journal entry using one sentence per distinct topic, event, or feeling. " ++
@@ -423,8 +428,7 @@ const names_schema =
     "},\"required\":[\"name\",\"kind\",\"also\"]}}},\"required\":[\"names\"]}";
 
 /// Naming is as repeatable as the model allows: no randomness and a fixed seed.
-/// The reply has no cap, because Dream thinks first and a thinking model needs
-/// room. Each call sets `think` from the model.
+/// Each call sets `think` from the model, and `dreamText` caps the reply.
 const names_options: GenerateOptions = .{
     .format = names_schema,
     .temperature = 0,
@@ -467,8 +471,7 @@ const quotes_schema =
     std.fmt.comptimePrint("{d}", .{quotes_per_call}) ++
     ",\"items\":{\"type\":\"string\"}}},\"required\":[\"quotes\"]}";
 
-/// Picking sentences is as repeatable as the model allows, like naming, and has
-/// no cap on the reply either.
+/// Picking sentences is as repeatable as the model allows, like naming.
 const quotes_options: GenerateOptions = .{
     .format = quotes_schema,
     .temperature = 0,
@@ -1672,7 +1675,7 @@ pub fn titleChat(
     try prompt.appendSlice(a, dream_prompts.chat_title);
     try prompt.appendSlice(a, input);
 
-    const cleaned = try generateText(io, a, prompt.items, model_name, .{ .think = think }, abort);
+    const cleaned = try dreamText(io, a, prompt.items, model_name, .{ .think = think }, abort);
     return clipChatTitle(allocator, cleaned);
 }
 
@@ -1965,7 +1968,7 @@ fn summarizeWithPrefix(
     try prompt.appendSlice(a, prefix);
     try prompt.appendSlice(a, input);
 
-    const cleaned = try generateText(io, a, prompt.items, model_name, .{ .think = think }, abort);
+    const cleaned = try dreamText(io, a, prompt.items, model_name, .{ .think = think }, abort);
     if (cleaned.len == 0) return error.EmptySummary;
     return try allocator.dupe(u8, cleaned);
 }
@@ -1995,7 +1998,7 @@ pub fn listNames(
     const prompt = try buildNamesPrompt(a, dream_prompts.names, trimmed);
     var options = names_options;
     options.think = think;
-    const reply = try generateText(io, a, prompt, model_name, options, abort);
+    const reply = try dreamText(io, a, prompt, model_name, options, abort);
     return try allocator.dupe(u8, reply);
 }
 
@@ -2025,7 +2028,7 @@ pub fn listTopicLines(
     const prompt = try buildLinesPrompt(a, dream_prompts.lines, topic, source_date, trimmed);
     var options = quotes_options;
     options.think = think;
-    const reply = try generateText(io, a, prompt, model_name, options, abort);
+    const reply = try dreamText(io, a, prompt, model_name, options, abort);
     return try allocator.dupe(u8, reply);
 }
 
@@ -2051,7 +2054,7 @@ pub fn listAboutLines(
     const prompt = try buildLinesPrompt(a, dream_prompts.about, "", source_date, trimmed);
     var options = quotes_options;
     options.think = think;
-    const reply = try generateText(io, a, prompt, model_name, options, abort);
+    const reply = try dreamText(io, a, prompt, model_name, options, abort);
     return try allocator.dupe(u8, reply);
 }
 
@@ -2599,7 +2602,8 @@ pub const GenerateOptions = struct {
     format: ?[]const u8 = null,
     temperature: ?f32 = null,
     seed: ?i64 = null,
-    /// The most tokens the reply may hold.
+    /// The most tokens the reply may hold, its thinking included. A reply that
+    /// reaches it is `error.ReplyTooLong`.
     num_predict: ?u32 = null,
     /// Whether the model thinks before it answers. Ollama keeps the thinking
     /// out of `response`.
@@ -2722,13 +2726,63 @@ fn generateText(
     if (!statusIs2xx(response.items)) return error.OllamaRequestFailed;
     const body = httpBody(response.items, a) orelse return error.InvalidResponse;
 
-    var parsed = try std.json.parseFromSlice(std.json.Value, a, body, .{ .allocate = .alloc_always });
-    defer parsed.deinit();
-    const root = parsed.value;
+    return replyText(a, body, options.num_predict != null);
+}
+
+/// The cleaned `response` text of a `/api/generate` body, allocated in the arena
+/// `a`. With `capped`, a reply that Ollama cut at `num_predict` is
+/// `error.ReplyTooLong`: its answer is missing or cut short.
+fn replyText(a: std.mem.Allocator, body: []const u8, capped: bool) ![]const u8 {
+    const root = try std.json.parseFromSliceLeaky(std.json.Value, a, body, .{ .allocate = .alloc_always });
     if (root != .object) return error.InvalidResponse;
     const raw = root.object.get("response") orelse return error.InvalidResponse;
     if (raw != .string) return error.InvalidResponse;
+    if (capped) {
+        if (root.object.get("done_reason")) |reason| {
+            if (reason == .string and std.mem.eql(u8, reason.string, "length")) return error.ReplyTooLong;
+        }
+    }
     return stripThink(raw.string);
+}
+
+/// One of Dream's calls: `generateText` with a cap on the reply. A model can
+/// think in circles and never reach its answer, and at temperature 0 the next
+/// Dream would do the same. So a model sent `think: true` that hits the cap is
+/// asked once more with `think: false`. `error.ReplyTooLong` means the second
+/// reply was too long as well, or the call did not send `think: true`. `abort`
+/// ends either call.
+fn dreamText(
+    io: std.Io,
+    a: std.mem.Allocator,
+    prompt: []const u8,
+    model_name: []const u8,
+    options: GenerateOptions,
+    abort: ?*Abort,
+) ![]const u8 {
+    return dreamTextWith(options, DreamCaller{ .io = io, .a = a, .prompt = prompt, .model_name = model_name, .abort = abort });
+}
+
+const DreamCaller = struct {
+    io: std.Io,
+    a: std.mem.Allocator,
+    prompt: []const u8,
+    model_name: []const u8,
+    abort: ?*Abort,
+
+    fn call(self: DreamCaller, options: GenerateOptions) ![]const u8 {
+        return generateText(self.io, self.a, self.prompt, self.model_name, options, self.abort);
+    }
+};
+
+/// `dreamText` with the model call given as `caller.call(options)`.
+fn dreamTextWith(options: GenerateOptions, caller: anytype) ![]const u8 {
+    var capped = options;
+    capped.num_predict = dream_reply_tokens;
+    return caller.call(capped) catch |err| {
+        if (err != error.ReplyTooLong or options.think != .on) return err;
+        capped.think = .off;
+        return caller.call(capped);
+    };
 }
 
 pub fn salvageJsonObject(raw: []const u8) ?[]const u8 {
@@ -2898,7 +2952,7 @@ fn jsonNumber(value: std.json.Value) f64 {
     };
 }
 
-test "naming asks for its schema, no randomness, a fixed seed, and no cap on the reply" {
+test "naming asks for its schema, no randomness, and a fixed seed" {
     const allocator = std.testing.allocator;
     const body = try buildGenerateRequestBody(allocator, "qwen3.5:9b", "prompt", names_options);
     defer allocator.free(body);
@@ -2920,8 +2974,6 @@ test "naming asks for its schema, no randomness, a fixed seed, and no cap on the
     const options = root.get("options").?.object;
     try std.testing.expectEqual(@as(f64, 0), jsonNumber(options.get("temperature").?));
     try std.testing.expectEqual(@as(i64, 42), options.get("seed").?.integer);
-    // A thinking model needs room to think, so Dream caps no reply.
-    try std.testing.expect(options.get("num_predict") == null);
 }
 
 test "the built-in names prompt shows the schema it sends and an empty example" {
@@ -2943,7 +2995,7 @@ test "a names prompt labels the text and cues the reply, even with a prompt file
     try std.testing.expectEqualStrings("Custom prompt.\n\nText: Lunch with Priya.\nJSON: ", overridden);
 }
 
-test "listing lines asks for its schema, no randomness, a fixed seed, and no cap on the reply" {
+test "listing lines asks for its schema, no randomness, and a fixed seed" {
     const allocator = std.testing.allocator;
     const body = try buildGenerateRequestBody(allocator, "qwen3.5:9b", "prompt", quotes_options);
     defer allocator.free(body);
@@ -2965,7 +3017,71 @@ test "listing lines asks for its schema, no randomness, a fixed seed, and no cap
     const options = root.get("options").?.object;
     try std.testing.expectEqual(@as(f64, 0), jsonNumber(options.get("temperature").?));
     try std.testing.expectEqual(@as(i64, 42), options.get("seed").?.integer);
-    try std.testing.expect(options.get("num_predict") == null);
+}
+
+test "a reply cut at the cap is an error, and only when the call had a cap" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // Thinking used up the cap, so there is no answer.
+    const no_answer = "{\"response\":\"\",\"thinking\":\"But the text says\",\"done\":true,\"done_reason\":\"length\"}";
+    try std.testing.expectError(error.ReplyTooLong, replyText(a, no_answer, true));
+    // An answer that was cut short is not a whole answer.
+    const cut = "{\"response\":\"{\\\"names\\\":[\",\"done\":true,\"done_reason\":\"length\"}";
+    try std.testing.expectError(error.ReplyTooLong, replyText(a, cut, true));
+    try std.testing.expectEqualStrings("{\"names\":[", try replyText(a, cut, false));
+
+    const whole = "{\"response\":\"<think>Hm.</think>A calm day.\",\"done\":true,\"done_reason\":\"stop\"}";
+    try std.testing.expectEqualStrings("A calm day.", try replyText(a, whole, true));
+    // A server that gives no reason is taken at its word.
+    try std.testing.expectEqualStrings("Hi.", try replyText(a, "{\"response\":\"Hi.\"}", true));
+    try std.testing.expectError(error.InvalidResponse, replyText(a, "{\"done_reason\":\"length\"}", true));
+}
+
+test "every Dream call has a cap, and a thinking model that hits it is asked once more without thinking" {
+    const Reply = anyerror![]const u8;
+    const FakeModel = struct {
+        replies: []const Reply,
+        thinks: [3]Think = undefined,
+        calls: usize = 0,
+
+        fn call(self: *@This(), options: GenerateOptions) Reply {
+            try std.testing.expectEqual(@as(?u32, dream_reply_tokens), options.num_predict);
+            // The rest of the request stays the same on the second try.
+            try std.testing.expectEqual(@as(?i64, 42), options.seed);
+            self.thinks[self.calls] = options.think;
+            self.calls += 1;
+            return self.replies[self.calls - 1];
+        }
+    };
+    const medium: Think = .{ .level = Level.init("medium") };
+    const Case = struct { think: Think, replies: []const Reply, want: Reply, calls: usize };
+    const cases = [_]Case{
+        .{ .think = .on, .replies = &.{"first"}, .want = "first", .calls = 1 },
+        .{ .think = .on, .replies = &.{ error.ReplyTooLong, "second" }, .want = "second", .calls = 2 },
+        .{ .think = .on, .replies = &.{ error.ReplyTooLong, error.ReplyTooLong }, .want = error.ReplyTooLong, .calls = 2 },
+        // A stop or a failed request is not asked again.
+        .{ .think = .on, .replies = &.{error.OllamaTimeout}, .want = error.OllamaTimeout, .calls = 1 },
+        // These have no thinking to turn off.
+        .{ .think = .off, .replies = &.{error.ReplyTooLong}, .want = error.ReplyTooLong, .calls = 1 },
+        .{ .think = .model_default, .replies = &.{error.ReplyTooLong}, .want = error.ReplyTooLong, .calls = 1 },
+        .{ .think = medium, .replies = &.{error.ReplyTooLong}, .want = error.ReplyTooLong, .calls = 1 },
+    };
+    for (cases) |case| {
+        var model: FakeModel = .{ .replies = case.replies };
+        var options = names_options;
+        options.think = case.think;
+        const got = dreamTextWith(options, &model);
+        if (case.want) |want| {
+            try std.testing.expectEqualStrings(want, try got);
+        } else |want| {
+            try std.testing.expectError(want, got);
+        }
+        try std.testing.expectEqual(case.calls, model.calls);
+        try std.testing.expectEqual(case.think, model.thinks[0]);
+        if (case.calls == 2) try std.testing.expect(model.thinks[1] == .off);
+    }
 }
 
 test "a request sends think as the mode says, and leaves it out for the model's default" {

@@ -335,8 +335,49 @@ export function restoreDreamCache(options: {
   if (dir === null) {
     return false;
   }
-  copyFileSync(join(dir, "app.db"), join(options.dataDir, "app.db"));
-  copyFileSync(join(dir, "manifest.json"), options.manifestPath);
+  copyJournal(dir, options);
+  return true;
+}
+
+/** Copies a saved database and manifest into a data directory. */
+function copyJournal(
+  from: string,
+  to: { dataDir: string; manifestPath: string }
+): void {
+  copyFileSync(join(from, "app.db"), join(to.dataDir, "app.db"));
+  copyFileSync(join(from, "manifest.json"), to.manifestPath);
+}
+
+/**
+ * Where the journal of a stopped Dream run waits, under the key its finished
+ * snapshot will have. The runner only reads it. Someone who stops a long Dream
+ * run puts `app.db` and `manifest.json` there by hand.
+ */
+export function unfinishedDreamDir(
+  key: string,
+  cacheDir = evalCacheDir()
+): string {
+  return join(cacheDir, "unfinished", key);
+}
+
+/**
+ * Copies the journal of a stopped Dream run into a data directory. Returns
+ * false when there is none for the key. Dream reads only what is still pending,
+ * so it goes on from there. Run it before Sage starts.
+ */
+export function restoreUnfinishedDream(options: {
+  cacheDir?: string;
+  dataDir: string;
+  key: string;
+  manifestPath: string;
+}): boolean {
+  const dir = unfinishedDreamDir(options.key, options.cacheDir);
+  if (
+    !(existsSync(join(dir, "app.db")) && existsSync(join(dir, "manifest.json")))
+  ) {
+    return false;
+  }
+  copyJournal(dir, options);
   return true;
 }
 

@@ -20,6 +20,7 @@ import {
   loadCacheKeyParts,
   repoRoot,
   restoreDreamCache,
+  restoreUnfinishedDream,
   snapshotDreamRun,
 } from "../../evals/lib/cache.ts";
 import {
@@ -233,6 +234,22 @@ export function restoreSnapshot(options: {
     return false;
   }
   return restoreDreamCache({ ...options, cacheDir: evalCacheDir() });
+}
+
+/**
+ * Copies the journal of a stopped Dream run into the data directory, when one
+ * was put aside for this key. Run it before Sage starts, after `restoreSnapshot`
+ * finds nothing.
+ */
+export function restoreUnfinished(options: {
+  dataDir: string;
+  key: string;
+  manifestPath: string;
+}): boolean {
+  if (!evalCacheEnabled()) {
+    return false;
+  }
+  return restoreUnfinishedDream({ ...options, cacheDir: evalCacheDir() });
 }
 
 /** Environment for `seed-dataset.ts`. It carries no credentials. */

@@ -104,7 +104,7 @@ Every Ollama call follows the same rules:
 - Chat and Dream call the native `/api` routes: `POST /api/chat`, `POST /api/generate`, and `POST /api/embed`.
 - Each call goes only to the Ollama that Sage started, as [Checking who holds the port](#checking-who-holds-the-port) explains.
 - Sage skips any model Ollama marks as cloud-hosted (`remote_host` or `remote_model` in `/api/tags`), so every model runs on this Mac.
-- Each call runs on a worker thread with a watchdog that closes the socket if the call runs past its timeout. Dream’s model calls have no time limit, so theirs closes the socket when Dream stops, as [Dream](dream.md#thinking-and-time-limits) explains.
+- Each call runs on a worker thread with a watchdog that closes the socket if the call runs past its timeout. Dream’s model calls have no time limit, so theirs closes the socket when Dream stops, as [Dream](dream.md#thinking-and-limits) explains.
 
 The client is `src/ollama.zig`, the server process is `src/ollama_server.zig`, and Dream is in `src/dream.zig`, with its names, lines, and About you steps in `src/topics.zig`. [Dream](dream.md) covers what each Dream step sends.
 
