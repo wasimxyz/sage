@@ -8,11 +8,11 @@ The runner works in stages and prints a heading for each one:
 
 1. **Plan.** It reads the sweep file and every person, and checks the data, such as an entry dated after 2026-11-15 or a reference that matches no entry. It picks the people the sweep covers and counts the Sage starts, Chat server starts, and model loads. A sweep that runs conversations also checks [the simulated user](chat.md#the-simulated-user).
 2. **Chat prompts and grade target.** It builds one app root for each Chat prompt and a stub grade target, and checks each with `eve info --json`.
-3. **Models and estimate.** It starts a temporary Ollama on `127.0.0.1:11436` and asks it about each model. When the sweep names a [cloud model](running.md#cloud-models), it starts the cloud stand-in in front of that Ollama and asks the stand-in instead. It stops on a chat model that cannot call tools, or a summary or embedding model that cannot do its job. A chat model that cannot think runs with Thinking off. Then it prints [the estimate](running.md#the-estimate-and-the-spending-cap). `--dry-run` ends here.
+3. **Models and estimate.** It starts a temporary Ollama on `127.0.0.1:11436` and asks it about each model. When the sweep names a [cloud model](running.md#cloud-models), that Ollama takes a free port, and the runner starts the cloud stand-in in front of it and asks the stand-in instead. It stops on a chat model that cannot call tools, or a summary or embedding model that cannot do its job. A chat model that cannot think runs with Thinking off. Then it prints [the estimate](running.md#the-estimate-and-the-spending-cap). `--dry-run` ends here.
 4. **Sign-in and question.** On the Claude plan, the run stops with exit code 2 when Claude Code isn’t signed in to a plan. On AI Gateway, it stops without a gateway key. Then it asks “Continue? [y/N]”, unless you passed `--yes`.
 5. **Judge check.** It runs [the judge check](judge.md#the-judge-check). A failure stops the sweep before anything is pulled, built, or seeded.
 6. **Pull.** It pulls each missing model, then stops the temporary server so Sage can use the port. With a cloud model, the server and the stand-in keep running until the sweep ends, and Sage uses the stand-in.
-7. **Build.** It builds Sage with automation once for each memory value, under `zig-out/eval-mem0` and `zig-out/eval-mem1`. `zig-out/bin/Sage` stays the `make build` binary, and the runner deletes both builds on exit.
+7. **Build.** It builds Sage with automation once for each memory value, under `zig-out/eval-mem0-<pid>` and `zig-out/eval-mem1-<pid>`, where `<pid>` is the runner’s process id. `zig-out/bin/Sage` stays the `make build` binary, and the runner deletes both builds on exit. The next run deletes what a killed one left.
 8. **Run.** It runs one unit for each person, as the next list explains. On the Claude plan, it waits out the plan’s usage limit, as [The estimate and the spending cap](running.md#the-estimate-and-the-spending-cap) explains.
 9. **Reports.** It writes the reports, prints the ranking and the real hours and cost, and asks about an upload.
 
@@ -45,7 +45,7 @@ For each Chat prompt of a unit, the runner:
 2. Waits on `GET /eve/v1/health`, which needs no token.
 3. Reads `token` from that file and gives it to the chat pass as `EVE_EVAL_AUTH_TOKEN`.
 
-The person and grade passes never send Chat a message. They point at a stub app built in `agent/.eval-roots/_target/` with a mock model, which carries no token. The person pass reads Sage’s local agent server directly, through the same discovery file.
+The person and grade passes never send Chat a message. They point at a stub app built in `agent/.eval-roots/run-<pid>/_target/` with a mock model, which carries no token. The person pass reads Sage’s local agent server directly, through the same discovery file.
 
 The runner never prints the token and never reads it from `agent/.env`, and it replaces it with `[redacted]` in logs. A bare `npm --prefix agent run eval` runs a local `eve eval` with no token, so its Chat turns get 401.
 
@@ -79,13 +79,13 @@ The Dream snapshot stays as Dream left it, so each unit adds the lines again, an
 
 ## Chat prompts
 
-A Chat prompt is the `instructions.md` that Chat runs with. The runner never edits `agent/agent/`. Instead, it builds `agent/.eval-roots/<prompt>/` for each prompt in the sweep, a copy of the agent with `instructions.md` replaced:
+A Chat prompt is the `instructions.md` that Chat runs with. The runner never edits `agent/agent/`. Instead, it builds `agent/.eval-roots/run-<pid>/<prompt>/` for each prompt in the sweep, a copy of the agent with `instructions.md` replaced:
 
 - `baseline` copies the live `instructions.md`, so every prompt runs under the same conditions.
 - Any other name is a file at `agent/evals/content/prompts/<name>.md`. `prompts/README.md` in the eval content describes them.
 - The `instructions/` folder stays as it is, and `eve info --json` must report every tool the live agent has.
 
-Git ignores `agent/.eval-roots/`.
+The runner deletes its `run-<pid>` folder on exit, and git ignores `agent/.eval-roots/`.
 
 ## Past chats
 

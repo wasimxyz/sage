@@ -6,11 +6,17 @@
 // this module runs a short-lived server on the same port, pulls and checks
 // models through it, and stops it, so the first Sage can bind the port.
 //
+// A sweep that names a cloud model keeps that server up behind the cloud
+// stand-in, and its Sage starts no Ollama. Nothing in it needs 11436, so its
+// server takes a free port (`freeOllamaHost`) and the sweep can run beside
+// `make dev` or another sweep.
+//
 // Docs: https://docs.ollama.com/api/show, /api/ps, /api/generate (an empty
 // prompt loads a model, `keep_alive: 0` unloads it).
 
 import { type ChildProcess, spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -21,6 +27,20 @@ export const OLLAMA_HOST = "127.0.0.1:11436";
 
 const requestTimeoutMs = 10_000;
 const loadTimeoutMs = 10 * 60 * 1000;
+
+/** A free port on 127.0.0.1, for a server that no Sage starts itself. */
+export function freeOllamaHost(): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const probe = createServer();
+    probe.once("error", reject);
+    probe.listen(0, "127.0.0.1", () => {
+      const address = probe.address();
+      const port =
+        address !== null && typeof address === "object" ? address.port : 0;
+      probe.close(() => resolve(`127.0.0.1:${port}`));
+    });
+  });
+}
 
 export function ollamaUrl(host: string, path: string): string {
   return `http://${host}${path}`;

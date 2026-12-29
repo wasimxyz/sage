@@ -94,7 +94,7 @@ native build -Dautomation=true
 ./zig-out/bin/Sage
 ```
 
-That replaces `zig-out/bin/Sage` with an automation build, so run `make build` afterward for a normal binary. `make eval`, `make seed-dev`, `make screenshots`, and `make smoke-local` avoid this. Each installs its own automation build, under `zig-out/eval-mem0` and `zig-out/eval-mem1` (one for each memory value), `zig-out/seed`, `zig-out/screenshots-build`, and `zig-out/smoke-build`, as [How a run works](../evals/runs.md#what-a-run-does) and [Scripts](../../scripts/README.md#seeding-the-dev-app) explain.
+That replaces `zig-out/bin/Sage` with an automation build, so run `make build` afterward for a normal binary. `make eval`, `make seed-dev`, `make screenshots`, and `make smoke-local` avoid this. Each installs its own automation build, under `zig-out/eval-mem0-<pid>` and `zig-out/eval-mem1-<pid>` (one for each memory value, named for the runner’s process), `zig-out/seed`, `zig-out/screenshots-build`, and `zig-out/smoke-build`, as [How a run works](../evals/runs.md#what-a-run-does) and [Scripts](../../scripts/README.md#seeding-the-dev-app) explain.
 
 `native build` makes a ReleaseFast binary, so Safari’s Develop menu can’t attach to it. Add `-Dwebview-inspect=true` to inspect the page while you drive it, as [Safari’s Web Inspector](README.md#safaris-web-inspector) explains.
 

@@ -1,7 +1,8 @@
 // The throwaway Sage that each person gets.
 //
-// The runner builds Sage once per memory value, under its own install prefix,
-// so `zig-out/bin/Sage` stays the `make build` binary. Each person then gets a
+// The runner builds Sage once per memory value, under install prefixes of its
+// own, so `zig-out/bin/Sage` stays the `make build` binary and sweeps can run
+// side by side. Each person then gets a
 // fresh data directory (a stub frontend and a link to `app.json`) and a Sage
 // started from that directory. The eval Sage is an automation build outside an
 // app bundle, so it runs the Ollama named by `SAGE_OLLAMA_PATH` on the dev port
@@ -39,13 +40,21 @@ import {
   succeeded,
   waitFor,
 } from "./proc.ts";
+import { removeLeftovers } from "./run-folders.ts";
 
 const stubIndexHtml =
   '<!doctype html><html><head><meta charset="utf-8"><title>Sage eval</title></head><body></body></html>\n';
 
-/** Where the automation build for a memory value is installed. */
-export function installPrefix(root: string, memory: Memory): string {
-  return join(root, "zig-out", memory === "on" ? "eval-mem1" : "eval-mem0");
+const BUILD_PREFIX = "eval-mem";
+
+/** Where this run's automation build for a memory value is installed. */
+export function installPrefix(
+  root: string,
+  memory: Memory,
+  pid = process.pid
+): string {
+  const name = `${BUILD_PREFIX}${memory === "on" ? "1" : "0"}-${pid}`;
+  return join(root, "zig-out", name);
 }
 
 export function sageBinary(root: string, memory: Memory): string {
@@ -93,11 +102,16 @@ export async function buildSage(options: {
   return binary;
 }
 
-/** Deletes both automation installs. Safe to call twice. */
+/** Deletes both of this run's automation installs. Safe to call twice. */
 export function removeBuilds(root: string): void {
   for (const memory of ["on", "off"] as const) {
     rmSync(installPrefix(root, memory), { force: true, recursive: true });
   }
+}
+
+/** Deletes the automation installs of runs that were killed. */
+export function removeLeftoverBuilds(root: string): void {
+  removeLeftovers(join(root, "zig-out"), BUILD_PREFIX);
 }
 
 /** A fresh data directory with the stub frontend and a link to `app.json`. */

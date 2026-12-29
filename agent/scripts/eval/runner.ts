@@ -122,6 +122,7 @@ import { readSwapReading } from "./memory-pressure.ts";
 import {
   checkModels,
   fetchPinnedOllama,
+  freeOllamaHost,
   type ModelCheck,
   OLLAMA_HOST,
   ollamaApiBase,
@@ -134,6 +135,8 @@ import {
   buildTargetRoot,
   liveToolNames,
   type Overlay,
+  removeLeftoverOverlayRoots,
+  removeOverlayRoots,
   sha12,
   verifyRoot,
 } from "./overlay.ts";
@@ -179,7 +182,7 @@ import {
   sweepHash,
   writePlanFile,
 } from "./resume.ts";
-import { buildSage, removeBuilds } from "./sage.ts";
+import { buildSage, removeBuilds, removeLeftoverBuilds } from "./sage.ts";
 import {
   estimateCalibration,
   estimateHeadToHead,
@@ -189,9 +192,9 @@ import {
   unwrittenReason,
 } from "./standalone.ts";
 import {
+  claimRunDir,
   type LoadedSweep,
   loadSweep,
-  makeSweepId,
   resolvedSweepJson,
 } from "./sweep.ts";
 import { type RunContext, runPersonUnit } from "./unit.ts";
@@ -497,7 +500,7 @@ export interface OllamaCheck {
   bin: string;
   check: ModelCheck;
   digests: DigestLookup;
-  /** Where the checks went: the cloud stand-in when there is one. Defaults to `OLLAMA_HOST`. */
+  /** Where the checks went: the cloud stand-in when there is one, or else `OLLAMA_HOST`. */
   host?: string;
 }
 
@@ -513,6 +516,7 @@ function cloudModelsOf(setups: readonly Setup[], chat: boolean): string[] {
  */
 async function startStandIn(
   models: readonly string[],
+  backendHost: string,
   run: { runDir: string; sweep: SweepFile; sweepId: string }
 ): Promise<CloudStandIn> {
   const book = await loadPriceBook(
@@ -523,7 +527,7 @@ async function startStandIn(
     priceCacheFile(run.runDir)
   );
   return await startCloudStandIn({
-    backendHost: OLLAMA_HOST,
+    backendHost,
     capUsd: run.sweep.spendingCapUsd,
     cloud: run.sweep.cloud,
     ...(run.sweep.cloud === "gateway"
@@ -556,15 +560,19 @@ async function inspectModels(
   run: { runDir: string; sweep: SweepFile; sweepId: string }
 ): Promise<OllamaCheck> {
   const bin = await fetchPinnedOllama(root);
-  cleanup.pull = await startPullServer({ bin, host: OLLAMA_HOST });
   const cloudModels = cloudModelsOf(setups, chat);
+  // With the stand-in, no Sage has to bind the port after this server, so a
+  // free one keeps the sweep clear of `make dev` and of other sweeps.
+  const pullHost =
+    cloudModels.length > 0 ? await freeOllamaHost() : OLLAMA_HOST;
+  cleanup.pull = await startPullServer({ bin, host: pullHost });
   if (cloudModels.length > 0) {
-    cleanup.standIn = await startStandIn(cloudModels, run);
+    cleanup.standIn = await startStandIn(cloudModels, pullHost, run);
     log(
       `Cloud stand-in for ${cloudModels.join(", ")} is up at ${cleanup.standIn.host}`
     );
   }
-  const host = cleanup.standIn?.host ?? OLLAMA_HOST;
+  const host = cleanup.standIn?.host ?? pullHost;
   const roles = modelRoles(setups, chat);
   const check = await checkModels(host, roles);
   statusLine("Not pulled yet", check.missing);
@@ -1166,7 +1174,7 @@ function openRun(
   recorded: PlanFile | null
 ): OpenedRun {
   const { loaded } = planned;
-  const sweepId = options.resume ?? makeSweepId(loaded.name);
+  const sweepId = options.resume ?? claimRunDir(runsDir, loaded.name);
   const runDir = join(runsDir, sweepId);
   let planFile: PlanFile;
   try {
@@ -1436,7 +1444,7 @@ async function startStandalone(
   loaded: LoadedSweep,
   cleanup: Cleanup
 ): Promise<StandaloneRoots> {
-  const sweepId = makeSweepId(loaded.name);
+  const sweepId = claimRunDir(runsDir, loaded.name);
   const runDir = join(runsDir, sweepId);
   mkdirSync(join(runDir, "logs"), { recursive: true });
   const sweepFile = join(runDir, "sweep.json");
@@ -1742,6 +1750,7 @@ async function runSweep(options: CliOptions): Promise<number> {
     if (abort.aborted) {
       killAllTracked();
       removeBuilds(root);
+      removeOverlayRoots(agentDir);
       process.exit(130);
     }
     abort.aborted = true;
@@ -1757,9 +1766,12 @@ async function runSweep(options: CliOptions): Promise<number> {
   process.on("exit", () => {
     killAllTracked();
     removeBuilds(root);
+    removeOverlayRoots(agentDir);
   });
 
   try {
+    removeLeftoverBuilds(root);
+    removeLeftoverOverlayRoots(agentDir);
     return await sweepBody(options, cleanup, abort);
   } catch (error) {
     if (error instanceof Stop) {
@@ -1777,6 +1789,7 @@ async function runSweep(options: CliOptions): Promise<number> {
     await cleanup.pull?.stop();
     killAllTracked();
     removeBuilds(root);
+    removeOverlayRoots(agentDir);
   }
 }
 

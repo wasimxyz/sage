@@ -1,6 +1,6 @@
 // The runner never edits agent/agent/, and shipped code never reads a prompt
 // setting or an eval variable. Chat prompts are swapped by copying the app into
-// agent/.eval-roots/<prompt>/ (see agent/scripts/eval/overlay.ts), and the
+// agent/.eval-roots/run-<pid>/<prompt>/ (see agent/scripts/eval/overlay.ts), and the
 // cloud judge lives under agent/evals/. A packaged Chat must not be able to
 // reach either.
 

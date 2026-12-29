@@ -18,8 +18,10 @@ import {
   infoProblems,
   liveToolNames,
   overlayRoot,
+  overlayRootsDir,
   promptPath,
   readPrompt,
+  removeOverlayRoots,
   sha12,
   TARGET_ROOT_NAME,
   verifyRoot,
@@ -154,6 +156,22 @@ test("rebuilding keeps the .eve build cache and drops files the app no longer ha
     "cached"
   );
   assert.equal(existsSync(join(first.root, "agent", "old.ts")), false);
+});
+
+test("each run has app roots of its own, and deletes only those", (t) => {
+  const agentDir = fakeAgentDir(t);
+  const { root } = buildOverlay(agentDir, "baseline");
+  assert.equal(
+    root,
+    join(agentDir, ".eval-roots", `run-${process.pid}`, "baseline")
+  );
+  const otherRun = overlayRootsDir(agentDir, process.ppid);
+  mkdirSync(otherRun, { recursive: true });
+  removeOverlayRoots(agentDir);
+  assert.equal(existsSync(root), false);
+  assert.ok(existsSync(otherRun));
+  // Safe to call twice.
+  removeOverlayRoots(agentDir);
 });
 
 test("a prompt with no file names the ones there are", (t) => {

@@ -10,7 +10,11 @@
 import { apiPriceId } from "./prices.ts";
 
 /** The names a sweep lists, as Claude Code names the models. */
-export const CLOUD_MODELS: readonly string[] = ["claude-haiku-5-5"];
+export const CLOUD_MODELS: readonly string[] = [
+  "claude-haiku-5-5",
+  "claude-sonnet-5-6",
+  "claude-opus-5-6",
+];
 
 /** True when `model` is a cloud model the stand-in answers for. */
 export function isCloudModel(model: string): boolean {
