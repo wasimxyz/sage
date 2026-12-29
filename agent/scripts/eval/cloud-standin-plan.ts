@@ -83,7 +83,11 @@ function answerRules(tools: readonly PlanTool[]): string {
   if (tools.length === 0) {
     return lines.join("\n");
   }
+  // Claude Code refuses a direct call with "No such tool available". Without
+  // these lines, Haiku 5.5 often made one, and told the user search was down.
   lines.push(
+    "",
+    'The chat runs the tools below for you, after you answer. You can\'t run them yourself while you write this answer: they are not functions you can call here, and trying gives a "No such tool available" error. That error doesn\'t mean the tool is missing or broken, so never tell the user it is. When you need a tool, answer with the call in "toolCalls".',
     "",
     'To call tools, list the calls in "toolCalls", each with the tool\'s "name" and its "arguments". You may leave "reply" empty, or give a short note before the calls. The results come back in the next transcript, each in a tool_result tag, and you then write the next turn.',
     "",

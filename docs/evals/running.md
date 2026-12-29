@@ -185,6 +185,7 @@ How a run reaches it:
 On the Claude plan:
 
 - `claude -p` runs with its tools off, so Chat’s tool calls are written as JSON. Chat’s instructions and its tools go in the system prompt, and the conversation goes in as one transcript. The model answers with a reply, the tools to call, or both.
+- The instructions also say that a tool can’t be called directly. Without that, Haiku 5.5 often tried to, got an error, and told the user that search wasn’t available.
 - So Chat’s scores can differ from AI Gateway’s, where the model calls the tools itself.
 - Thinking can’t be turned off, so Thinking off runs at low effort. Thinking counts toward the output cap, so Chat’s and Dream’s caps are dropped.
 - A call takes a `claude` slot ahead of the judge’s calls, because Sage and Chat wait on it with time limits of their own.
