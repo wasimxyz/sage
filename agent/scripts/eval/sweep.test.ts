@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { skipWithoutContent } from "../../evals/lib/content.ts";
@@ -7,6 +7,7 @@ import { setupId } from "../../evals/lib/schema.ts";
 import {
   applyModelOverrides,
   availableSweeps,
+  claimRunDir,
   defaultSweepsDir,
   loadSweep,
   makeSweepId,
@@ -175,6 +176,19 @@ test("sweep ids start with the UTC date and are safe in a file name", () => {
   assert.equal(id, "2026-11-10T031500Z-smoke");
   assert.ok(!id.includes("__"));
   assert.ok(!id.includes(":"));
+});
+
+test("two runs of one sweep that start in the same second get a folder each", (t) => {
+  const dir = join(tempDir(t), "runs");
+  const now = new Date("2026-11-10T03:15:59.789Z");
+  const ids = [1, 2, 3].map(() => claimRunDir(dir, "smoke", now));
+  assert.deepEqual(ids, [
+    "2026-11-10T031559Z-smoke",
+    "2026-11-10T031600Z-smoke",
+    "2026-11-10T031601Z-smoke",
+  ]);
+  assert.deepEqual(readdirSync(dir).sort(), ids);
+  assert.equal(claimRunDir(dir, "quick", now), "2026-11-10T031559Z-quick");
 });
 
 test("the resolved sweep JSON parses back into the same setups", async (t) => {

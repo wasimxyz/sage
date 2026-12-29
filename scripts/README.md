@@ -228,7 +228,7 @@ It doesn’t search other branches, tags, commits a remote already has, symlink 
 
 ## Eval
 
-`make eval` is not a shell script. It runs the TypeScript runner, `agent/scripts/eval/run.ts`, with a sweep file. The runner gets the pinned Ollama from `fetch-ollama.sh`, and it stops if port 11436 is in use, which `make dev` also uses.
+`make eval` is not a shell script. It runs the TypeScript runner, `agent/scripts/eval/run.ts`, with a sweep file. The runner gets the pinned Ollama from `fetch-ollama.sh`, and it stops if port 11436 is in use, which `make dev` also uses. A sweep that names a cloud model uses a free port instead.
 
 Only you run it: in an agent’s shell it exits with code 2 before doing anything. It grades Dream and Chat with a cloud judge, writes reports under `agent/evals/reports/`, and then runs `eval-upload.sh` to ask whether to upload them. [Running evals](../docs/evals/running.md) has the options, and [Eval suite internals](../agent/evals/README.md) has the sequence.
 

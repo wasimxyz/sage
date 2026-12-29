@@ -6,7 +6,7 @@ This page explains how to run `make eval`: what you need, your first run, the co
 
 - The eval content, as [The eval content](#the-eval-content) explains
 - Node.js 24 and the Native SDK CLI, the same tools `make dev` uses
-- Port 11436 free. The runner uses the pinned Ollama that `scripts/fetch-ollama.sh` downloads, on the port `make dev` uses, so stop `make dev` first.
+- Port 11436 free, unless the sweep names a [cloud model](#cloud-models). The runner uses the pinned Ollama that `scripts/fetch-ollama.sh` downloads, on the port `make dev` uses, so stop `make dev` first.
 - The models the sweep names. The shipped sweeps use `qwen3.5:9b` and `nomic-embed-text`, and the runner pulls any that are missing after you confirm.
 - For the judge and the simulated user, Claude Code signed in to your Claude plan, or an AI Gateway credential with `CLOUD=gateway`, as [The cloud judge](judge.md) explains, and a network connection
 
@@ -97,11 +97,11 @@ Every key is optional. An unknown key or a value of the wrong type stops the run
 
 | Key | Default | What it sets |
 | --- | --- | --- |
-| `summaryModels` | `[qwen3.5:9b]` | Dream’s summary model. `claude-haiku-5-5` runs where the judge does, as [Cloud models](#cloud-models) explains. |
+| `summaryModels` | `[qwen3.5:9b]` | Dream’s summary model. `claude-haiku-5-5`, `claude-sonnet-5-6`, and `claude-opus-5-6` run where the judge does, as [Cloud models](#cloud-models) explains. |
 | `embedModels` | `[nomic-embed-text]` | Embedding models |
 | `dreamPrompts` | `[baseline]` | Dream prompts. `baseline` is the built-in prompts, and any other value is a folder in `agent/evals/content/dream-prompts/`. |
 | `prompts` | `[baseline]` | Chat prompts, as [Chat prompts](runs.md#chat-prompts) explains |
-| `chatModels` | `[qwen3.5:9b]` | Chat models. `claude-haiku-5-5` runs where the judge does, as [Cloud models](#cloud-models) explains. |
+| `chatModels` | `[qwen3.5:9b]` | Chat models. `claude-haiku-5-5`, `claude-sonnet-5-6`, and `claude-opus-5-6` run where the judge does, as [Cloud models](#cloud-models) explains. |
 | `thinking` | `[on]` | `off` or `on`. A new chat in Sage starts with Thinking on. A chat model that cannot think runs with `off`. The runner refuses levels such as `high`. |
 | `contextLengths` | `[32768]` | Context lengths in tokens |
 | `memory` | `[off]` | `off` or `on`, as [Memory off and on](runs.md#memory-off-and-on) explains |
@@ -167,7 +167,7 @@ On the Claude plan, a `claude` process gets only `HOME`, `PATH`, `USER`, `LOGNAM
 
 ## Cloud models
 
-A sweep can name `claude-haiku-5-5` as a chat model, a summary model, or both, next to local models. It shows how far a larger model gets with the same prompts, tools, and checks. Sage itself never runs a cloud model.
+A sweep can name `claude-haiku-5-5`, `claude-sonnet-5-6`, or `claude-opus-5-6` as a chat model, a summary model, or both, next to local models. It shows how far a larger model gets with the same prompts, tools, and checks. Sage itself never runs a cloud model.
 
 ```sh
 SAGE_SUMMARY_MODELS=claude-haiku-5-5 SAGE_CHAT_MODELS=claude-haiku-5-5 make eval SWEEP=quick
@@ -178,7 +178,7 @@ The model runs where the judge does. On the Claude plan, the default, each call 
 How a run reaches it:
 
 1. The runner sees a cloud model and starts a stand-in inside its own process, on a free port on 127.0.0.1.
-2. The stand-in answers like Ollama. It sends a call for a cloud model where `cloud` says, and passes every other call to the pinned Ollama on 11436.
+2. The stand-in answers like Ollama. It sends a call for a cloud model where `cloud` says, and passes every other call to the pinned Ollama, which the runner starts on a free port.
 3. The runner starts Sage with `SAGE_EVAL_OLLAMA_PORT` set to the stand-in’s port, and Chat with the stand-in’s address in `OLLAMA_BASE_URL`.
 4. Sage finds the port taken, so it starts no Ollama of its own. The variable also tells Sage to send its calls to a server it did not start. Only a build made with `-Dautomation=true` reads the variable, and the runner drops it from your shell.
 
@@ -198,12 +198,25 @@ On AI Gateway:
 
 On both:
 
-- Dream’s calls drop `temperature` and `seed`. Haiku 5.5 refuses them, and `claude -p` has no such setting. Dream’s names and lines can change from run to run, and the Dream cache keeps the first snapshot.
+- Dream’s calls drop `temperature` and `seed`. These models refuse `temperature`, and `claude -p` has no such settings. Dream’s names and lines can change from run to run, and the Dream cache keeps the first snapshot.
 - First-word waits measure the network, so a cloud chat model skips the speed and swap limits, and has no model size.
-- Haiku 5.5 hides its thinking, so a turn’s reasoning in the transcript is blank.
+- These models hide their thinking, so a turn’s reasoning in the transcript is blank.
 - `cloud-standin.log` in the run folder lists each call’s model, tokens, cost, and time, and no prompt or reply text.
 
 Only the made-up eval cases reach the model, as with the judge.
+
+### Side by side
+
+Sweeps that name a cloud model can run at the same time, one in each Terminal tab:
+
+```sh
+SAGE_SUMMARY_MODELS=claude-haiku-5-5 SAGE_CHAT_MODELS=claude-haiku-5-5 make eval
+SAGE_SUMMARY_MODELS=claude-sonnet-5-6 SAGE_CHAT_MODELS=claude-sonnet-5-6 make eval
+```
+
+- Each run has its own Ollama port, Sage builds, Chat app roots, run folder, and reports.
+- On the Claude plan, each run starts up to four `claude` processes, and they all count toward one usage limit. Each run waits for the reset by itself.
+- Only one sweep without a cloud model can run at a time, because its Sage starts Ollama on 11436. A sweep with a cloud model can run beside it, but its embedding calls share the GPU, so the local model may slow down.
 
 ## The estimate and the spending cap
 

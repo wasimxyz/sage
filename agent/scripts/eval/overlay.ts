@@ -2,11 +2,12 @@
 //
 // The runner never edits `agent/agent/`, and shipped code never reads a prompt
 // setting. To compare Chat prompts, it builds one app root per prompt under
-// `agent/.eval-roots/<prompt>/`: a copy of `agent/package.json`,
+// `agent/.eval-roots/run-<pid>/<prompt>/`: a copy of `agent/package.json`,
 // `tsconfig.json`, and `agent/agent/`, with `instructions.md` swapped for the
 // prompt file. Node still finds `agent/node_modules` by walking up. `baseline`
 // copies the live `instructions.md`, so every prompt runs under the same
-// conditions.
+// conditions. Each run has roots of its own, because an `eve dev` serves from
+// them for as long as the run takes.
 //
 // `_target` is a stub eve app named `sage-agent` with a mock model. The
 // person and grade passes never send a message, but `eve eval --url` insists
@@ -30,13 +31,36 @@ import { BASELINE_PROMPT } from "../../evals/lib/schema.ts";
 import { withoutSecrets } from "./env.ts";
 import { eveBin } from "./eve.ts";
 import { captureCommand } from "./proc.ts";
+import { removeLeftovers } from "./run-folders.ts";
 
 export const TARGET_ROOT_NAME = "_target";
 
 const textFiles = ["package.json", "tsconfig.json"] as const;
 
-export function overlayRootsDir(agentDir: string): string {
-  return join(agentDir, ".eval-roots");
+const ROOTS_DIR = ".eval-roots";
+const RUN_PREFIX = "run-";
+
+/** Where this run's app roots go. */
+export function overlayRootsDir(agentDir: string, pid = process.pid): string {
+  return join(agentDir, ROOTS_DIR, `${RUN_PREFIX}${pid}`);
+}
+
+/**
+ * Deletes this run's app roots. Safe to call twice. A server that is still
+ * stopping can write into its root, so a delete that fails is left for the next
+ * run (`removeLeftoverOverlayRoots`).
+ */
+export function removeOverlayRoots(agentDir: string): void {
+  try {
+    rmSync(overlayRootsDir(agentDir), { force: true, recursive: true });
+  } catch {
+    // The next run deletes it.
+  }
+}
+
+/** Deletes the app roots of runs that were killed. */
+export function removeLeftoverOverlayRoots(agentDir: string): void {
+  removeLeftovers(join(agentDir, ROOTS_DIR), RUN_PREFIX);
 }
 
 export function overlayRoot(agentDir: string, name: string): string {
@@ -97,8 +121,8 @@ export interface Overlay {
 }
 
 /**
- * Builds or refreshes `agent/.eval-roots/<prompt>/`. The `.eve` build cache
- * inside it is kept, so later people and later runs reuse the build.
+ * Builds or refreshes this run's app root for a prompt. The `.eve` build cache
+ * inside it is kept, so later people reuse the build.
  */
 export function buildOverlay(agentDir: string, prompt: string): Overlay {
   const text = readPrompt(agentDir, prompt);

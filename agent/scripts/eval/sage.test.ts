@@ -39,10 +39,13 @@ const pattern1 = /Sage eval/u;
 const pattern2 = /agent-server\.json[\s\S]*no window server/u;
 const pattern3 = /automation did not become ready/u;
 
-test("builds install under one prefix per memory value", () => {
-  assert.equal(installPrefix("/repo", "on"), "/repo/zig-out/eval-mem1");
-  assert.equal(installPrefix("/repo", "off"), "/repo/zig-out/eval-mem0");
-  assert.equal(sageBinary("/repo", "on"), "/repo/zig-out/eval-mem1/bin/Sage");
+test("builds install under one prefix per memory value and run", () => {
+  assert.equal(installPrefix("/repo", "on", 42), "/repo/zig-out/eval-mem1-42");
+  assert.equal(installPrefix("/repo", "off", 42), "/repo/zig-out/eval-mem0-42");
+  assert.equal(
+    sageBinary("/repo", "on"),
+    `/repo/zig-out/eval-mem1-${process.pid}/bin/Sage`
+  );
   assert.deepEqual(nativeBuildArgs("/repo/zig-out/eval-mem1", "on"), [
     "build",
     "-Dinstall-prefix=/repo/zig-out/eval-mem1",
@@ -52,14 +55,17 @@ test("builds install under one prefix per memory value", () => {
   assert.equal(nativeBuildArgs("/p", "off").at(-1), "-Dmemory=false");
 });
 
-test("removeBuilds clears both installs", (t) => {
+test("removeBuilds clears both of this run's installs, and no other run's", (t) => {
   const root = tempDir(t);
+  const otherRun = installPrefix(root, "on", process.ppid);
+  mkdirSync(join(otherRun, "bin"), { recursive: true });
   for (const memory of ["on", "off"] as const) {
     mkdirSync(join(installPrefix(root, memory), "bin"), { recursive: true });
   }
   removeBuilds(root);
   assert.equal(existsSync(installPrefix(root, "on")), false);
   assert.equal(existsSync(installPrefix(root, "off")), false);
+  assert.ok(existsSync(otherRun));
 });
 
 test("a data directory holds a stub frontend and a link to app.json", (t) => {

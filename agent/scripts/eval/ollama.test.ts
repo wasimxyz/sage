@@ -8,8 +8,10 @@ import {
   canThink,
   checkModels,
   fetchPinnedOllama,
+  freeOllamaHost,
   type ModelInfo,
   modelProblems,
+  OLLAMA_HOST,
   ollamaApiBase,
   ollamaUp,
   parseModelInfo,
@@ -33,6 +35,14 @@ const pattern7 = /already in use/u;
 const pattern8 = /did not start[\s\S]*cannot bind/u;
 const pattern9 = /Could not pull bad/u;
 const pattern10 = /still answering/u;
+const freeHostPattern = /^127\.0\.0\.1:[1-9]\d+$/u;
+
+test("a free Ollama host is on 127.0.0.1, and nothing answers there", async () => {
+  const host = await freeOllamaHost();
+  assert.match(host, freeHostPattern);
+  assert.notEqual(host, OLLAMA_HOST);
+  assert.equal(await ollamaUp(host), false);
+});
 
 interface Seen {
   generate: Record<string, unknown>[];

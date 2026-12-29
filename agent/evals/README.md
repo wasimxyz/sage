@@ -15,16 +15,16 @@ These modules in `agent/scripts/eval/` do each stage, in order:
 3. `sweep.ts`: reads the sweep file, applies the model lists from the environment, expands the setups, and makes the sweep id.
 4. `people.ts`: loads and checks the people, and picks the ones the sweep covers (`selectPeople`). It adds `new-user` when a covered person has an `alsoEmpty` item.
 5. `plan.ts`: maps `tests` to eval ids and counts Sage starts, Chat servers, and model loads. `facts` and `openers` share one grade pass, so each reply is graded once. `memory` maps to `person/memory`, and `chatRounds` orders each group’s Chat servers: the `about: none` setups, then the `about: all` ones.
-6. `overlay.ts`: builds `agent/.eval-roots/<prompt>/` for each Chat prompt, and the stub `_target`.
+6. `overlay.ts`: builds `agent/.eval-roots/run-<pid>/<prompt>/` for each Chat prompt, and the stub `_target`.
 7. `eve.ts`: starts `eve dev` on a root and waits for its health check.
 8. `ollama.ts`: gets the pinned Ollama, checks each model with `/api/show`, and later pulls the missing ones.
 9. `estimate.ts`: prints the hours and dollars, with prices from `cloud.ts`.
 10. `judge-check.ts`: runs the judge check before anything is pulled, built, or seeded. A test in `runner.test.ts` keeps it in that place.
-11. `sage.ts`: builds Sage once for each memory value, with `native build -Dinstall-prefix=zig-out/eval-mem<0|1> -Dautomation=true -Dmemory=<false|true>`.
+11. `sage.ts`: builds Sage once for each memory value, with `native build -Dinstall-prefix=zig-out/eval-mem<0|1>-<pid> -Dautomation=true -Dmemory=<false|true>`.
 12. `unit.ts`: runs one unit for each memory value, Dream snapshot, and person, as [A unit](#a-unit) explains.
 13. `report.ts` and `collect.ts`: read the rows the passes recorded and write the setup reports, the details files, and the sweep summary.
 
-On the way out, the runner stops every process it started and deletes both Sage builds. It leaves `agent/evals/.runs/<sweep id>/` behind, so you can read the logs after a failure.
+On the way out, the runner stops every process it started and deletes its two Sage builds and its app roots. It leaves `agent/evals/.runs/<sweep id>/` behind, so you can read the logs after a failure.
 
 ### A unit
 
@@ -62,6 +62,7 @@ A unit is one person under one Dream snapshot. `unit.ts`:
 - `recall-proxy.ts`: the proxy between a memory-on Chat server and Sage. It passes every request through and writes down each recall, as [What memory added](../../docs/evals/runs.md#what-memory-added) explains.
 - `about.ts`: reads the About you suggestions from `app.db` read-only, adds them through the `memory.topicSave` bridge command in chunks of 60, and writes `about-pins.json`, as [Adding About you](../../docs/evals/runs.md#adding-about-you) explains.
 - `calibration-sample.ts`: picks the replies to grade, the same way for the same seed. `npm --prefix agent run calibration-sample -- <sweep id>` runs it.
+- `run-folders.ts`: deletes the builds and app roots that killed runs left, which it finds by the process id in the folder name
 - `proc.ts`: starts child processes in their own process groups, so an interrupt can stop them, and writes their logs with secrets replaced
 - `dream.ts`: the Dream cache key, the snapshots, the Dream prompt folder checks, and the seed script’s environment
 - `memory-pressure.ts`: the swap and loaded-model samples behind `fits-in-memory`. The probes are passed in, so tests answer for them.

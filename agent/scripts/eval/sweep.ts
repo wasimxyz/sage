@@ -5,7 +5,7 @@
 // a parsed `SweepFile` with every default filled in, the setups it expands to,
 // and an id for the run.
 
-import { readdirSync } from "node:fs";
+import { mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { loadYaml } from "eve/evals/loaders";
@@ -213,6 +213,29 @@ export function makeSweepId(name: string, now = new Date()): string {
     .replaceAll(":", "")
     .replace(fractionPattern, "Z");
   return `${stamp}-${name}`;
+}
+
+/**
+ * Makes a new run's folder and returns its id. An id counts whole seconds, so
+ * when another run of the same sweep took this one, the run takes the next.
+ */
+export function claimRunDir(
+  runsDir: string,
+  name: string,
+  now = new Date()
+): string {
+  mkdirSync(runsDir, { recursive: true });
+  for (let time = now.getTime(); ; time += 1000) {
+    const sweepId = makeSweepId(name, new Date(time));
+    try {
+      mkdirSync(join(runsDir, sweepId));
+      return sweepId;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+        throw error;
+      }
+    }
+  }
 }
 
 /** The sweep as JSON, with every default filled in. Eval files read this file. */

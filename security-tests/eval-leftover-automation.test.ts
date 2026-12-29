@@ -1,8 +1,10 @@
 // make eval must not leave an automation-enabled binary at zig-out/bin/Sage.
-// The runner builds with `-Dautomation=true` under its own install prefixes
-// (zig-out/eval-mem1 and zig-out/eval-mem0) and deletes them on the way out.
+// Each run builds with `-Dautomation=true` under install prefixes of its own
+// (zig-out/eval-mem1-<pid> and zig-out/eval-mem0-<pid>) and deletes them on the
+// way out. The next run deletes what a killed one left.
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -19,6 +21,7 @@ import {
   installPrefix,
   nativeBuildArgs,
   removeBuilds,
+  removeLeftoverBuilds,
   sageBinary,
 } from "../agent/scripts/eval/sage.ts";
 
@@ -56,6 +59,25 @@ test("removeBuilds deletes both automation installs and leaves zig-out/bin/Sage"
   assert.equal(readFileSync(shipped, "utf8"), "the make build binary\n");
   // Safe to call twice.
   removeBuilds(root);
+});
+
+test("the next run deletes what a killed run left, and nothing a live run uses", () => {
+  const root = mkdtempSync(join(tmpdir(), "sage-eval-killed-"));
+  // A process that has ended, so no runner has its id.
+  const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+  const left = installPrefix(root, "on", gone);
+  const live = installPrefix(root, "on", process.ppid);
+  const others = ["bin", "eval-mem1", "seed", `package-${gone}`];
+  for (const dir of [left, live, ...others.map((n) => join(root, "zig-out", n))]) {
+    mkdirSync(dir, { recursive: true });
+  }
+  removeLeftoverBuilds(root);
+  assert.equal(existsSync(left), false);
+  assert.ok(existsSync(live));
+  for (const name of others) {
+    assert.ok(existsSync(join(root, "zig-out", name)), `${name} is left alone`);
+  }
+  assert.ok(read("agent/scripts/eval/runner.ts").includes("removeLeftoverBuilds(root)"));
 });
 
 test("the runner deletes the installs on the way out", () => {
