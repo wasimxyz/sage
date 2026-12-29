@@ -25,6 +25,7 @@ test("without tools, the answer is a reply, and the rules name no tools", () => 
   );
   assert.ok(prompt.system.startsWith("First.\n\nSecond.\n\n# How to answer"));
   assert.equal(prompt.system.includes("## Tools"), false);
+  assert.equal(prompt.system.includes("No such tool available"), false);
   assert.deepEqual(prompt.schema.required, ["reply"]);
   assert.deepEqual(prompt.toolNames, []);
   assert.equal(
@@ -60,6 +61,9 @@ test("a tool's description and schema go in the rules, and only its name may be 
   );
   assert.deepEqual(prompt.toolNames, ["search_journal"]);
   assert.deepEqual(prompt.schema.required, []);
+  // Haiku 5.5 calls a tool directly without this, and then says it is broken.
+  assert.ok(prompt.system.includes("not functions you can call here"));
+  assert.ok(prompt.system.includes('"No such tool available"'));
 });
 
 test("the answer keeps the reply and the calls to offered tools", () => {
