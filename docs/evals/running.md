@@ -270,13 +270,15 @@ Calibration and head-to-head runs take minutes, so run them again instead of res
 
 ## Uploading reports
 
-After a run, `make eval` asks whether to upload `agent/evals/reports/` to a [Vercel Blob](https://vercel.com/docs/vercel-blob) store. The default is no. To upload reports from earlier runs:
+After a run, `make eval` checks which reports in `agent/evals/reports/` are new or changed since their upload to a [Vercel Blob](https://vercel.com/docs/vercel-blob) store. It lists only those, then asks whether to upload them. The default is no. To upload reports from earlier runs:
 
 ```sh
 make eval-upload
 ```
 
-The command is safe to repeat. Each file is stored as `sage-evals/<filename>`, and a file whose name already exists is skipped. A file that changed after its upload replaces the stored copy, as a resumed sweep’s reports do.
+The command is safe to repeat. Each file is stored as `sage-evals/<filename>`, and a file whose name already exists is skipped. A file that changed after its upload replaces the stored copy, as a resumed sweep’s reports do. With nothing to upload, the command says so and doesn’t ask.
+
+The check reads the list of stored reports and sends no report. Without the Blob settings or a network, the command says why it stopped.
 
 Set `BLOB_READ_WRITE_TOKEN` in the shell, `agent/.env`, or `agent/.env.local`. A linked Vercel project can use `BLOB_STORE_ID` and `VERCEL_OIDC_TOKEN` instead. Reports are private unless you set `SAGE_EVAL_BLOB_ACCESS=public`.
 

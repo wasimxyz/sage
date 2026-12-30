@@ -10,23 +10,12 @@ import { basename, dirname, join } from "node:path";
 
 import {
   defaultBlobPrefix,
+  type ListReports,
   type LocalReport,
   type StoredReport,
 } from "./upload.ts";
 
 const trailingSlashesPattern = /\/+$/u;
-
-/** A stored report, as `list` gives it. */
-export interface ListedReport extends StoredReport {
-  pathname: string;
-}
-
-/** One page of `list`. */
-export interface ListPage {
-  blobs: ListedReport[];
-  cursor?: string;
-  hasMore: boolean;
-}
 
 export interface DownloadOptions {
   /** The folder the reports go to. */
@@ -34,7 +23,7 @@ export interface DownloadOptions {
   /** Reads one stored report. Throws when it can't. */
   fetchReport: (pathname: string) => Promise<Uint8Array>;
   /** Lists one page of stored reports, like `list` from `@vercel/blob`. */
-  listPage: (options: { cursor?: string; prefix: string }) => Promise<ListPage>;
+  listPage: ListReports;
   log?: (line: string) => void;
   prefix?: string;
 }

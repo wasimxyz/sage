@@ -1,18 +1,16 @@
-import { readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
-import { BlobNotFoundError, head, put } from "@vercel/blob";
+import { list, put } from "@vercel/blob";
 
 import {
-  blobPathname,
   contentTypeFor,
   defaultBlobPrefix,
   isBlobVariable,
-  listReportFiles,
+  type PlannedUpload,
   requireBlobCredentials,
-  type StoredReport,
-  uploadAction,
+  uploadReports,
 } from "../evals/lib/upload.ts";
 import { loadEvalEnv } from "./eval/env.ts";
 
@@ -25,70 +23,56 @@ loadEvalEnv(
   isBlobVariable
 );
 
+// @vercel/blob retries a failed request 10 times, which takes 17 minutes or
+// more with no network. The check runs before the question, so give up sooner.
+process.env.VERCEL_BLOB_RETRIES ??= "3";
+
 const reportsDir =
   process.env.SAGE_EVAL_REPORTS ??
-  join(fileURLToPath(new URL("../evals/reports", import.meta.url)));
+  fileURLToPath(new URL("../evals/reports", import.meta.url));
 const prefix = process.env.SAGE_EVAL_BLOB_PREFIX ?? defaultBlobPrefix;
 const access: "private" | "public" =
   process.env.SAGE_EVAL_BLOB_ACCESS === "public" ? "public" : "private";
 
-async function main(): Promise<void> {
-  const files = listReportFiles(reportsDir);
-  if (files.length === 0) {
-    console.log("No eval reports to upload.");
-    return;
-  }
-
-  requireBlobCredentials(process.env);
-
-  let uploaded = 0;
-  let replaced = 0;
-  let skipped = 0;
-  for (const filePath of files) {
-    const pathname = blobPathname(filePath, prefix);
-    const action = uploadAction(
-      statSync(filePath),
-      // biome-ignore lint/performance/noAwaitInLoops: one report at a time keeps the log in order and the uploads gentle.
-      await storedReport(pathname)
-    );
-    if (action === "skip") {
-      console.log(`skip ${pathname}`);
-      skipped += 1;
-      continue;
-    }
-    const body = readFileSync(filePath);
-    const result = await put(pathname, body, {
-      access,
-      addRandomSuffix: false,
-      allowOverwrite: action === "replace",
-      contentType: contentTypeFor(filePath),
-      multipart: body.length > 4 * 1024 * 1024,
+/** Asks on the terminal. No answer, such as Ctrl-D, counts as no. */
+function confirm(question: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const lines = createInterface({
+      input: process.stdin,
+      output: process.stdout,
+      terminal: false,
     });
-    if (action === "replace") {
-      console.log(`replaced ${result.pathname}`);
-      replaced += 1;
-    } else {
-      console.log(`uploaded ${result.pathname}`);
-      uploaded += 1;
-    }
-  }
-  console.log(
-    `Done. uploaded=${uploaded} replaced=${replaced} skipped=${skipped}`
-  );
+    lines.once("close", () => resolve(false));
+    lines.question(question, (answer) => {
+      resolve(["y", "yes"].includes(answer.trim().toLowerCase()));
+      lines.close();
+    });
+  });
 }
 
-/** The stored copy of a report, or undefined when there is none. */
-async function storedReport(
-  pathname: string
-): Promise<StoredReport | undefined> {
-  try {
-    return await head(pathname);
-  } catch (error) {
-    if (error instanceof BlobNotFoundError) {
-      return;
-    }
-    throw error;
-  }
+async function putReport(report: PlannedUpload): Promise<void> {
+  const body = readFileSync(report.filePath);
+  await put(report.pathname, body, {
+    access,
+    addRandomSuffix: false,
+    allowOverwrite: report.action === "replace",
+    contentType: contentTypeFor(report.filePath),
+    multipart: body.length > 4 * 1024 * 1024,
+  });
 }
 
-await main();
+try {
+  requireBlobCredentials(process.env);
+  await uploadReports({
+    confirm,
+    dir: reportsDir,
+    listPage: list,
+    prefix,
+    putReport,
+  });
+} catch (error) {
+  const reason = error instanceof Error ? error.message : String(error);
+  console.error(`The Vercel Blob upload stopped: ${reason}`);
+  console.error("Run make eval-upload to try again.");
+  process.exitCode = 1;
+}
