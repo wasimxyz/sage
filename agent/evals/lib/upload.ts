@@ -1,5 +1,5 @@
 import { readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 const trailingSlashesPattern = /\/+$/u;
 
@@ -44,9 +44,46 @@ export interface LocalReport {
   mtimeMs: number;
 }
 
-/** The copy already in Blob, from `head`. */
+/** The copy already in Blob. */
 export interface StoredReport {
   uploadedAt: Date;
+}
+
+/** A stored report, as `list` gives it. */
+export interface ListedReport extends StoredReport {
+  pathname: string;
+}
+
+/** One page of `list`. */
+export interface ListPage {
+  blobs: ListedReport[];
+  cursor?: string;
+  hasMore: boolean;
+}
+
+/** Lists one page of stored reports, like `list` from `@vercel/blob`. */
+export type ListReports = (options: {
+  cursor?: string;
+  prefix: string;
+}) => Promise<ListPage>;
+
+/** A report the upload sends. */
+export interface PlannedUpload {
+  action: "replace" | "upload";
+  filePath: string;
+  pathname: string;
+}
+
+export interface UploadOptions {
+  /** Asks the question and says whether the answer was yes. */
+  confirm: (question: string) => Promise<boolean>;
+  /** The folder the reports are in. */
+  dir: string;
+  listPage: ListReports;
+  log?: (line: string) => void;
+  prefix?: string;
+  /** Sends one report. Throws when it can't. */
+  putReport: (report: PlannedUpload) => Promise<void>;
 }
 
 /**
@@ -63,6 +100,105 @@ export function uploadAction(
     return "upload";
   }
   return local.mtimeMs > stored.uploadedAt.getTime() ? "replace" : "skip";
+}
+
+/**
+ * The files that are new or changed since their upload. It compares every file
+ * with one list of what is stored, instead of asking about each file.
+ */
+async function planUpload(
+  files: readonly string[],
+  listPage: ListReports,
+  prefix = defaultBlobPrefix
+): Promise<PlannedUpload[]> {
+  const stored = await listStoredReports(listPage, prefix);
+  const planned: PlannedUpload[] = [];
+  for (const filePath of files) {
+    const pathname = blobPathname(filePath, prefix);
+    const action = uploadAction(statSync(filePath), stored.get(pathname));
+    if (action !== "skip") {
+      planned.push({ action, filePath, pathname });
+    }
+  }
+  return planned;
+}
+
+/** Every stored report under the prefix, by its pathname. */
+async function listStoredReports(
+  listPage: ListReports,
+  prefix: string
+): Promise<Map<string, StoredReport>> {
+  const folder = `${prefix.replace(trailingSlashesPattern, "")}/`;
+  const stored = new Map<string, StoredReport>();
+  let cursor: string | undefined;
+  do {
+    // biome-ignore lint/performance/noAwaitInLoops: each list page needs the previous cursor.
+    const page = await listPage({ cursor, prefix: folder });
+    for (const report of page.blobs) {
+      stored.set(report.pathname, report);
+    }
+    cursor = page.hasMore ? page.cursor : undefined;
+  } while (cursor !== undefined);
+  return stored;
+}
+
+/**
+ * Shows the reports that are new or changed, asks, then sends them. With
+ * nothing to send, it says so and doesn't ask.
+ */
+export async function uploadReports(options: UploadOptions): Promise<void> {
+  const { dir, listPage, prefix } = options;
+  const log = options.log ?? console.log;
+  const files = listReportFiles(dir);
+  if (files.length === 0) {
+    log("No eval reports to upload.");
+    return;
+  }
+
+  const shown = await planUpload(files, listPage, prefix);
+  if (shown.length === 0) {
+    log(`Nothing to upload. Vercel Blob has all ${files.length} eval reports.`);
+    return;
+  }
+  log(`Eval reports to upload from ${dir}:`);
+  for (const { action, filePath } of shown) {
+    log(
+      `  ${action === "upload" ? "new    " : "changed"}  ${basename(filePath)}`
+    );
+  }
+  const added = shown.filter(({ action }) => action === "upload").length;
+  log(
+    `${added} new, ${shown.length - added} changed, ${files.length - shown.length} already uploaded.`
+  );
+  if (!(await options.confirm("Upload them to Vercel Blob? [y/N] "))) {
+    log("Skipping upload.");
+    return;
+  }
+
+  // The question can wait for hours after a long run, and another run may
+  // upload some of these reports meanwhile. So compare them again, and send
+  // only what still needs it.
+  const planned = await planUpload(
+    shown.map(({ filePath }) => filePath),
+    listPage,
+    prefix
+  );
+  let uploaded = 0;
+  let replaced = 0;
+  for (const report of planned) {
+    // biome-ignore lint/performance/noAwaitInLoops: one report at a time keeps the log in order and the uploads gentle.
+    await options.putReport(report);
+    if (report.action === "replace") {
+      log(`replaced ${report.pathname}`);
+      replaced += 1;
+    } else {
+      log(`uploaded ${report.pathname}`);
+      uploaded += 1;
+    }
+  }
+  log(
+    `Done. uploaded=${uploaded} replaced=${replaced} skipped=${files.length - planned.length}`
+  );
 }
 
 /**

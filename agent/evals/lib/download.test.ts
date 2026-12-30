@@ -11,13 +11,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import {
-  downloadAction,
-  downloadReports,
-  type ListPage,
-  reportFileName,
-} from "./download.ts";
-import { uploadAction } from "./upload.ts";
+import { downloadAction, downloadReports, reportFileName } from "./download.ts";
+import { type ListPage, uploadAction } from "./upload.ts";
 
 const offlineError = /offline/u;
 
