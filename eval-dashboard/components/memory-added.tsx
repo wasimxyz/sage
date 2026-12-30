@@ -36,19 +36,21 @@ export function MemoryAdded({ memory }: { memory: MemoryAddedView }) {
       : "Memory added nothing before this reply.";
   }
   return (
-    <section className="border-line flex flex-col gap-3 rounded-lg border p-4">
+    <section className="flex flex-col gap-3">
       <h3 className="font-semibold">Memory added</h3>
-      {empty.length > 0 ? (
-        <p className="text-muted-foreground">{empty}</p>
-      ) : (
-        <ul>
-          {memory.records.map((record) => (
-            <li key={record.id}>
-              <RecordRow record={record} />
-            </li>
-          ))}
-        </ul>
-      )}
+      <div className="border-line rounded-sm border p-4">
+        {empty.length > 0 ? (
+          <p className="text-muted-foreground">{empty}</p>
+        ) : (
+          <ul>
+            {memory.records.map((record) => (
+              <li key={record.id}>
+                <RecordRow record={record} />
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
     </section>
   );
 }

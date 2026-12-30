@@ -18,7 +18,7 @@ function Card({ card }: { card: GradeCard }) {
   return (
     <div
       className={cn(
-        "flex flex-col gap-2 rounded-lg border p-3",
+        "flex flex-col gap-2 rounded-sm border p-3",
         notGraded && "border-warn-line",
         !notGraded && card.tier === "hard" && "border-fail-line"
       )}

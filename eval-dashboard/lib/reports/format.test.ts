@@ -10,7 +10,6 @@ import {
   formatRate,
   formatScore,
   formatSpread,
-  formatStamp,
   formatTime,
   formatUsd,
   passRate,
@@ -54,12 +53,4 @@ test("formatDay and formatDayTime print the UTC day and time", () => {
     "Dec 1, 8:37 AM UTC"
   );
   assert.equal(formatDayTime("nope"), "nope");
-});
-
-test("formatStamp prints the UTC day and time without a zone", () => {
-  assert.equal(
-    formatStamp("2026-12-01T08:37:24Z").replace(/\s/gu, " "),
-    "Dec 1, 8:37 AM"
-  );
-  assert.equal(formatStamp("nope"), "nope");
 });

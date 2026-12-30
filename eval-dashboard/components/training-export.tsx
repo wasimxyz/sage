@@ -44,7 +44,7 @@ function FormatCard({
     // biome-ignore lint/a11y/noLabelWithoutControl: the radio is a component inside the label
     <label
       className={cn(
-        "flex cursor-pointer items-start gap-2 rounded-lg border p-3",
+        "flex cursor-pointer items-start gap-2 rounded-sm border p-3",
         selected ? "border-foreground" : "border-border"
       )}
     >

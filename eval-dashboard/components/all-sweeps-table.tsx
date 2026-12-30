@@ -1,4 +1,6 @@
+import { CheckIcon, MinusIcon, XIcon } from "lucide-react";
 import Link from "next/link";
+
 import { Chip } from "@/components/chip";
 import {
   DataTable,
@@ -10,6 +12,7 @@ import {
   Tr,
 } from "@/components/data-table";
 import { HoverTip } from "@/components/hover-tip";
+import { InfoHead } from "@/components/info-tip";
 import { Panel } from "@/components/panel";
 import { RowBar } from "@/components/row-bar";
 import {
@@ -22,9 +25,8 @@ import {
   PaginationPrevious,
 } from "@/components/ui/pagination";
 import {
-  formatDate,
+  formatDay,
   formatDayTime,
-  formatHours,
   formatPerItem,
   formatScore,
   formatUsd,
@@ -32,52 +34,108 @@ import {
 import { type ListedSweep, unmeasuredText } from "@/lib/reports/must-pass.ts";
 import {
   pageNumbers,
-  pageOf,
   passedText,
+  type SweepHeadline,
   sweepHeadline,
-  topSetupParts,
 } from "@/lib/reports/overview-view.ts";
 import {
   sweepHref,
   sweepListName,
   sweepModels,
 } from "@/lib/reports/sweep-view.ts";
+import { cn } from "@/lib/utils";
 
-function whenOf(item: ListedSweep): string {
-  if (item.startedAt !== undefined) {
-    return formatDayTime(item.startedAt);
-  }
-  return item.date === undefined ? "Date unknown" : formatDate(item.date);
+/** What hovering a row says: when the sweep ran, and the must-pass checks it did not measure. */
+function rowTitle(item: ListedSweep): string {
+  return [
+    item.startedAt === undefined ? "" : formatDayTime(item.startedAt),
+    unmeasuredText(item.unmeasured),
+  ]
+    .filter((part) => part.length > 0)
+    .join(" · ");
 }
 
-function SweepCell({ item }: { item: ListedSweep }) {
-  const model = sweepModels(item);
-  const type = sweepListName(item);
-  const name = model.length > 0 ? model : type;
+/** The type and the day, such as "Memory · Dec 29". */
+function TypeAndDay({ item, type }: { item: ListedSweep; type?: string }) {
+  const day = item.date === undefined ? "Date unknown" : formatDay(item.date);
   return (
     <>
-      <Link
-        className="font-semibold underline-offset-4 after:absolute after:inset-0 hover:underline"
-        href={sweepHref(item.id)}
-      >
-        {name}
-      </Link>
-      <div className="text-muted-foreground text-sm">
-        {model.length > 0 ? `${type}, ${whenOf(item)}` : whenOf(item)}
-      </div>
+      {type}
+      <span className="text-muted-foreground">
+        {type === undefined ? day : ` · ${day}`}
+      </span>
     </>
   );
 }
 
-function SweepRow({ item }: { item: ListedSweep }) {
+/** The first two cells: the models, or the type when the summary names none, and how many setups ran. */
+function NameCells({ item, setups }: { item: ListedSweep; setups: number }) {
+  const model = sweepModels(item);
+  const type = sweepListName(item);
+  const named = model.length > 0;
+  const name = named ? model : type;
+  return (
+    <>
+      <Td>
+        <Link
+          className="font-semibold after:absolute after:inset-0"
+          href={sweepHref(item.id)}
+          // The link covers the row, so its title shows wherever you hover.
+          title={rowTitle(item) || undefined}
+        >
+          {name}
+        </Link>
+        {setups > 1 ? (
+          <span className="text-muted-foreground"> · {setups} setups</span>
+        ) : null}
+      </Td>
+      <Td>
+        <TypeAndDay item={item} type={named ? type : undefined} />
+      </Td>
+    </>
+  );
+}
+
+/** How many setups passed: a green tick when all did, a red cross when none did, and "—" when nothing was measured. */
+function MustPassCell({
+  headline,
+  item,
+}: {
+  headline: SweepHeadline;
+  item: ListedSweep;
+}) {
+  const { passedHard, setups } = headline;
+  const text = passedText(headline, item.unmeasured);
+  const missing = unmeasuredText(item.unmeasured);
+  if (setups === 0 || text === "—") {
+    return "—";
+  }
+  const all = passedHard === setups;
+  const none = passedHard === 0;
+  return (
+    <span
+      className={cn(
+        "flex items-center gap-1 whitespace-nowrap tabular-nums",
+        all && "text-pass",
+        none && "text-fail-strong"
+      )}
+    >
+      {all ? <CheckIcon aria-hidden="true" className="size-4" /> : null}
+      {none ? <XIcon aria-hidden="true" className="size-4" /> : null}
+      {all || none ? null : <MinusIcon aria-hidden="true" className="size-4" />}
+      {text}
+      {missing.length > 0 ? <span className="sr-only">, {missing}</span> : null}
+    </span>
+  );
+}
+
+function SweepRow({ item, scale }: { item: ListedSweep; scale: number }) {
   const { outcome } = item;
   if (outcome.kind !== "ok") {
     return (
       <Tr className="relative">
-        <Td>
-          <SweepCell item={item} />
-        </Td>
-        <Td colSpan={7}>
+        <NameCells item={item} setups={0} />
+        <Td colSpan={4}>
           <Chip tone="fail">
             {outcome.kind === "unsupported"
               ? "Unsupported report"
@@ -89,46 +147,25 @@ function SweepRow({ item }: { item: ListedSweep }) {
     );
   }
   const headline = sweepHeadline(outcome.value);
-  const best = topSetupParts(item);
   return (
     <Tr className="relative">
+      <NameCells item={item} setups={headline.setups} />
       <Td>
-        <SweepCell item={item} />
+        <MustPassCell headline={headline} item={item} />
       </Td>
-      <Td className={numberCell}>{headline.setups}</Td>
       <Td>
-        {best === undefined ? (
-          <span className="text-muted-foreground">No setups ranked</span>
+        {headline.bestCounted === null ? (
+          "—"
         ) : (
-          <>
-            {best.name}
-            {best.detail.length > 0 ? (
-              <div className="text-muted-foreground text-sm">{best.detail}</div>
-            ) : null}
-          </>
+          <div className="flex items-center gap-2">
+            <span className="w-8 flex-none tabular-nums">
+              {formatPerItem(headline.bestCounted)}
+            </span>
+            <RowBar max={scale} tone="rate" value={headline.bestCounted} />
+          </div>
         )}
       </Td>
-      <Td>
-        <div className="flex items-center gap-2">
-          <span className="w-16 flex-none whitespace-nowrap tabular-nums">
-            {passedText(headline, item.unmeasured)}
-          </span>
-          {item.unmeasured.length === 0 ? (
-            <RowBar max={headline.setups} value={headline.passedHard} />
-          ) : (
-            <span className="text-muted-foreground text-sm">
-              {unmeasuredText(item.unmeasured)}
-            </span>
-          )}
-        </div>
-      </Td>
-      <Td className={numberCell}>
-        {headline.bestCounted === null
-          ? "—"
-          : formatPerItem(headline.bestCounted)}
-      </Td>
       <Td className={numberCell}>{formatScore(headline.bestRubric)}</Td>
-      <Td className={numberCell}>{formatHours(headline.hours)}</Td>
       <Td className={numberCell}>
         {outcome.value.cloud === "claude" ? (
           <HoverTip content="At API prices">
@@ -142,10 +179,62 @@ function SweepRow({ item }: { item: ListedSweep }) {
   );
 }
 
-const tableTip =
-  "Failures per item and the quality score are the best setup's own. A setup can rank first and still fail a must-pass check, and a sweep that sends no chat does not measure every one. Cost is what the judge and the simulated user cost. A sweep that ran on a Claude plan shows it at API prices, which you did not pay unless usage credits are on.";
+/** What a full bar stands for: the most failures per item among the rows, rounded up to the next 0.05. */
+function barScale(items: readonly ListedSweep[]): number {
+  const most = Math.max(
+    0,
+    ...items.map((item) =>
+      item.outcome.kind === "ok"
+        ? (sweepHeadline(item.outcome.value).bestCounted ?? 0)
+        : 0
+    )
+  );
+  return Math.max(0.05, Math.ceil(most * 20 - 1e-9) / 20);
+}
 
-const sweepsPerPage = 5;
+interface SweepColumn {
+  /** A column of numbers, against its right edge. */
+  end?: boolean;
+  /** What hovering the heading says. */
+  help: string;
+  name: string;
+  width: string;
+}
+
+const columns: readonly SweepColumn[] = [
+  {
+    help: "The chat models it ran.",
+    name: "Model",
+    width: "30%",
+  },
+  {
+    help: "Its sweep file, and the day it ran.",
+    name: "Sweep",
+    width: "17%",
+  },
+  {
+    help: "Setups that passed every must-pass check that was measured.",
+    name: "Must-pass",
+    width: "14%",
+  },
+  {
+    help: "For the best setup. Lower is better.",
+    name: "Failures per item",
+    width: "19%",
+  },
+  {
+    end: true,
+    help: "The best setup's rubric score, 0 to 1. Higher is better.",
+    name: "Quality",
+    width: "11%",
+  },
+  {
+    end: true,
+    help: "The judge and the simulated user, at API prices.",
+    name: "Cost",
+    width: "9%",
+  },
+];
 
 /** What an arrow with no page to go to looks like. */
 const noPage = {
@@ -154,23 +243,11 @@ const noPage = {
   tabIndex: -1,
 } as const;
 
-function TablePages({
-  page,
-  pages,
-  query,
-}: {
-  page: number;
-  pages: number;
-  query: Record<string, string>;
-}) {
-  const hrefOf = (number: number) => {
-    const params = new URLSearchParams(query);
-    if (number > 1) {
-      params.set("page", String(number));
-    }
-    const text = params.toString();
-    return text.length === 0 ? "/" : `/?${text}`;
-  };
+function hrefOf(page: number): string {
+  return page > 1 ? `/?page=${page}` : "/";
+}
+
+function TablePages({ page, pages }: { page: number; pages: number }) {
   return (
     <Pagination aria-label="Pages of sweeps">
       <PaginationContent>
@@ -209,86 +286,59 @@ function TablePages({
   );
 }
 
-/** Which sweeps the table shows, such as "1–5 of 17". Nothing when it shows them all. */
-function shownNote(
-  start: number,
-  shown: number,
-  matching: number,
-  total: number
-): string | undefined {
-  if (shown === total) {
-    return;
-  }
-  const range =
-    shown === matching ? `${shown}` : `${start + 1}–${start + shown}`;
-  return matching === total || shown === matching
-    ? `${range} of ${total}`
-    : `${range} of ${matching} that match`;
-}
-
-/** Every sweep the filters leave, newest first, one row each and five to a page. */
+/** One page of the sweeps in a card, one row each, with links to the other pages below it. */
 export function AllSweepsTable({
-  items,
-  page: asked,
-  query,
-  total,
+  count,
+  page,
+  pages,
+  rows,
 }: {
-  items: readonly ListedSweep[];
-  /** The page in the address. */
-  page?: string;
-  /** The rest of the address, which a page link keeps. */
-  query: Record<string, string>;
-  /** How many sweeps there are before the filters. */
-  total: number;
+  /** Which rows are shown, such as "1–10 of 19". Missing when there is one page. */
+  count?: string;
+  page: number;
+  pages: number;
+  rows: readonly ListedSweep[];
 }) {
-  const {
-    items: rows,
-    page,
-    pages,
-    start,
-  } = pageOf(items, asked, sweepsPerPage);
+  const scale = barScale(rows);
   return (
-    <Panel
-      note={shownNote(start, rows.length, items.length, total)}
-      tip={{ content: tableTip, label: "About this table" }}
-      title="All sweeps"
-    >
-      {items.length === 0 ? (
-        <p className="text-muted-foreground">No sweep matches these filters.</p>
-      ) : (
-        <DataTable minWidth={960}>
+    <>
+      <Panel
+        right={
+          count === undefined ? undefined : (
+            <span className="text-muted-foreground">{count}</span>
+          )
+        }
+        title="All sweeps"
+      >
+        <DataTable
+          aria-label="Sweeps"
+          className="table-fixed [&_td]:h-11"
+          minWidth={880}
+        >
           <THead>
             <Tr className="hover:bg-transparent">
-              <Th scope="col">Sweep</Th>
-              <Th className="text-right" scope="col">
-                Setups
-              </Th>
-              <Th scope="col">Best setup</Th>
-              <Th scope="col">Pass every must-pass check</Th>
-              <Th className="text-right" scope="col">
-                Failures per item
-              </Th>
-              <Th className="text-right" scope="col">
-                Quality score
-              </Th>
-              <Th className="text-right" scope="col">
-                Run time
-              </Th>
-              <Th className="text-right" scope="col">
-                Cost
-              </Th>
+              {columns.map((column) => (
+                <Th
+                  className="p-0"
+                  key={column.name}
+                  scope="col"
+                  style={{ width: column.width }}
+                >
+                  <InfoHead content={column.help} end={column.end}>
+                    {column.name}
+                  </InfoHead>
+                </Th>
+              ))}
             </Tr>
           </THead>
           <TBody>
             {rows.map((item) => (
-              <SweepRow item={item} key={item.id} />
+              <SweepRow item={item} key={item.id} scale={scale} />
             ))}
           </TBody>
         </DataTable>
-      )}
-      {pages > 1 ? (
-        <TablePages page={page} pages={pages} query={query} />
-      ) : null}
-    </Panel>
+      </Panel>
+      {pages > 1 ? <TablePages page={page} pages={pages} /> : null}
+    </>
   );
 }

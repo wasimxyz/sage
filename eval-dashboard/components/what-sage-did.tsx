@@ -107,7 +107,7 @@ export function WhatSageDid({
   // Without a details file no step has a time, so the time column is left out.
   const timed = did.steps.some((step) => step.atMs !== null);
   return (
-    <section className="border-line flex flex-col gap-3 rounded-lg border p-4">
+    <section className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-semibold">What Sage did</h3>
         {timing.length > 0 ? (
@@ -116,48 +116,51 @@ export function WhatSageDid({
           </span>
         ) : null}
       </div>
-      {did.steps.length === 0 ? (
-        <p className="text-muted-foreground">
-          {saved
-            ? "Sage replied without using a tool."
-            : "No tool calls. Thinking and times were not saved."}
-        </p>
-      ) : (
-        <ol className="flex flex-col">
-          {did.steps.map((step, index) => (
-            <li
-              className={cn(
-                "grid gap-x-2 pb-3 last:pb-0",
-                timed
-                  ? "grid-cols-[56px_12px_minmax(0,1fr)]"
-                  : "grid-cols-[12px_minmax(0,1fr)]"
-              )}
-              // biome-ignore lint/suspicious/noArrayIndexKey: the steps come in order and never reorder
-              key={`${step.kind}-${index}`}
-            >
-              {timed ? (
-                <span className="text-muted-foreground flex h-8 items-center tabular-nums">
-                  {step.atMs === null ? "" : formatMs(step.atMs)}
+      <div className="border-line flex flex-col gap-3 rounded-sm border p-4">
+        {did.steps.length === 0 ? (
+          <p className="text-muted-foreground">
+            {saved
+              ? "Sage replied without using a tool."
+              : "No tool calls. Thinking and times were not saved."}
+          </p>
+        ) : (
+          <ol className="flex flex-col">
+            {did.steps.map((step, index) => (
+              <li
+                className={cn(
+                  "grid gap-x-2 pb-3 last:pb-0",
+                  timed
+                    ? "grid-cols-[56px_12px_minmax(0,1fr)]"
+                    : "grid-cols-[12px_minmax(0,1fr)]"
+                )}
+                // biome-ignore lint/suspicious/noArrayIndexKey: the steps come in order and never reorder
+                key={`${step.kind}-${index}`}
+              >
+                {timed ? (
+                  <span className="text-muted-foreground flex h-8 items-center tabular-nums">
+                    {step.atMs === null ? "" : formatMs(step.atMs)}
+                  </span>
+                ) : null}
+                <span aria-hidden="true" className="flex h-8 items-center">
+                  <span
+                    className={cn(
+                      "size-2 rounded-full",
+                      step.tool !== undefined &&
+                        step.tool.outcome !== "completed"
+                        ? "bg-foreground"
+                        : "bg-muted-foreground/50"
+                    )}
+                  />
                 </span>
-              ) : null}
-              <span aria-hidden="true" className="flex h-8 items-center">
-                <span
-                  className={cn(
-                    "size-2 rounded-full",
-                    step.tool !== undefined && step.tool.outcome !== "completed"
-                      ? "bg-foreground"
-                      : "bg-muted-foreground/50"
-                  )}
-                />
-              </span>
-              <StepBody step={step} />
-            </li>
-          ))}
-        </ol>
-      )}
-      {saved && details !== undefined ? (
-        <StepsSection timeline={details.timeline} />
-      ) : null}
+                <StepBody step={step} />
+              </li>
+            ))}
+          </ol>
+        )}
+        {saved && details !== undefined ? (
+          <StepsSection timeline={details.timeline} />
+        ) : null}
+      </div>
     </section>
   );
 }

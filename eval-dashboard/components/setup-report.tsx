@@ -1,10 +1,9 @@
 import { CheckIcon, CircleAlertIcon, MinusIcon, XIcon } from "lucide-react";
 import Link from "next/link";
 import { Folded } from "@/components/folded";
-import { InfoTip } from "@/components/info-tip";
 import { MustPassIcon, mustPassText } from "@/components/must-pass-icon";
 import { PageHeader } from "@/components/page-header";
-import { PanelRow } from "@/components/panel";
+import { Panel, PanelRow } from "@/components/panel";
 import { QualityPanel } from "@/components/quality-panel";
 import { ReportProblem } from "@/components/report-problem";
 import { SetupFailures } from "@/components/setup-failures";
@@ -318,68 +317,66 @@ function LeadCard({
     .join(" ");
   const links = failedReplyLinks(checks);
   return (
-    <Card aria-labelledby="verdict" role="region">
-      <CardContent className="flex flex-col gap-4">
-        <div className="flex flex-col gap-1">
-          <div className="flex items-start gap-2">
-            <MustPassIcon className="size-6" result={result} />
-            <div className={`text-base ${mustPassText[mustPassState(result)]}`}>
-              <h2 className="inline font-semibold" id="verdict">
-                {mustPassVerdict(result)}
-              </h2>
-              <InfoTip label="About the must-pass checks">
-                {checks
-                  .map((check) => `${check.label}: ${check.help}`)
-                  .join(" ")}
-              </InfoTip>
-            </div>
-          </div>
-          {text.length === 0 && links.length === 0 ? null : (
-            <p>
-              {text}
-              {links.map((link, index) => (
-                <span key={link.check}>
-                  {index === 0 ? " " : " · "}
-                  <Link
-                    className="underline underline-offset-4"
-                    href={failuresHref(setupPage, {
-                      check: link.check,
-                      tab: "hard-counted",
-                    })}
-                  >
-                    {link.text}
-                  </Link>
-                </span>
-              ))}
-            </p>
-          )}
-        </div>
-        <StatRow wide>
-          <Stat
-            label="Failures per item"
-            value={formatPerItem(report.summary.countedRate)}
-          />
-          {report.summary.rubricMean === null ? null : (
-            <Stat
-              label="Quality score"
-              value={formatScore(report.summary.rubricMean)}
-            />
-          )}
-          {report.summary.firstWordMedianMs === null ? null : (
-            <Stat
-              label="Wait for first word"
-              value={formatMs(report.summary.firstWordMedianMs)}
-            />
-          )}
-          <Stat label="Cost" value={formatUsd(report.summary.costUsd)} />
-        </StatRow>
-        <ul className="border-line grid grid-cols-[repeat(auto-fit,minmax(min(200px,100%),1fr))] gap-4 border-t pt-4">
-          {checks.map((check) => (
-            <CheckResult check={check} key={check.id} />
+    <Panel
+      tip={{
+        content: checks
+          .map((check) => `${check.label}: ${check.help}`)
+          .join(" "),
+        label: "About the must-pass checks",
+      }}
+      title={
+        <span
+          className={`flex items-center gap-2 ${mustPassText[mustPassState(result)]}`}
+        >
+          <MustPassIcon className="size-5" result={result} />
+          {mustPassVerdict(result)}
+        </span>
+      }
+    >
+      {text.length === 0 && links.length === 0 ? null : (
+        <p>
+          {text}
+          {links.map((link, index) => (
+            <span key={link.check}>
+              {index === 0 ? " " : " · "}
+              <Link
+                className="underline underline-offset-4"
+                href={failuresHref(setupPage, {
+                  check: link.check,
+                  tab: "hard-counted",
+                })}
+              >
+                {link.text}
+              </Link>
+            </span>
           ))}
-        </ul>
-      </CardContent>
-    </Card>
+        </p>
+      )}
+      <StatRow wide>
+        <Stat
+          label="Failures per item"
+          value={formatPerItem(report.summary.countedRate)}
+        />
+        {report.summary.rubricMean === null ? null : (
+          <Stat
+            label="Quality score"
+            value={formatScore(report.summary.rubricMean)}
+          />
+        )}
+        {report.summary.firstWordMedianMs === null ? null : (
+          <Stat
+            label="Wait for first word"
+            value={formatMs(report.summary.firstWordMedianMs)}
+          />
+        )}
+        <Stat label="Cost" value={formatUsd(report.summary.costUsd)} />
+      </StatRow>
+      <ul className="border-line grid grid-cols-[repeat(auto-fit,minmax(min(200px,100%),1fr))] gap-4 border-t pt-4">
+        {checks.map((check) => (
+          <CheckResult check={check} key={check.id} />
+        ))}
+      </ul>
+    </Panel>
   );
 }
 
@@ -509,9 +506,9 @@ function Fact({ label, value }: { label: string; value: string | number }) {
 function MoreNumbers({ report }: { report: SetupReport }) {
   const { summary } = report;
   return (
-    <Card>
-      <CardContent>
-        <Folded summary={<span className="text-base">More numbers</span>}>
+    <Folded summary={<span className="text-base">More numbers</span>}>
+      <Card>
+        <CardContent>
           <dl className="grid grid-cols-[repeat(auto-fill,minmax(min(200px,100%),1fr))] gap-4">
             <Fact
               label="Failures per item"
@@ -582,8 +579,8 @@ function MoreNumbers({ report }: { report: SetupReport }) {
               value={report.people.length > 0 ? report.people.join(", ") : "—"}
             />
           </dl>
-        </Folded>
-      </CardContent>
-    </Card>
+        </CardContent>
+      </Card>
+    </Folded>
   );
 }

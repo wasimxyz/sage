@@ -1,6 +1,6 @@
 "use client";
 
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { useCallback } from "react";
 
 import { ChoiceSelect } from "@/components/choice-select";
@@ -13,19 +13,15 @@ export function EmbedFilter({
   value: string;
 }) {
   const router = useRouter();
-  const search = useSearchParams();
   const items = options.map((option) => ({
     label: option,
     value: option,
   }));
   const handleChange = useCallback(
     (next: string) => {
-      // Keep the rest of the address, such as the sweep filters.
-      const query = new URLSearchParams(search.toString());
-      query.set("embed", next);
-      router.push(`/?${query.toString()}`);
+      router.push(`/runs?${new URLSearchParams({ embed: next })}`);
     },
-    [router, search]
+    [router]
   );
 
   return (

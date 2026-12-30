@@ -22,17 +22,13 @@ import type {
   DetailsData,
   ParseOutcome,
   SetupData,
-  SetupReport,
   SweepData,
-  SweepListItem,
   SweepSummary,
 } from "./reports/sweep-types.ts";
 import {
   compareSweepsNewestFirst,
-  setupLabel,
   sweepDateIso,
   sweepStartedAt,
-  varyingDimensions,
 } from "./reports/sweep-view.ts";
 import type { EvalReport, ReportFiles, RunSummary } from "./reports/types.ts";
 
@@ -172,15 +168,13 @@ async function listItemOf(
     parseSweepSummary,
     "sweep summary"
   );
-  const best =
-    outcome.kind === "ok" ? await topSetup(outcome.value, files) : undefined;
   return {
     date: sweepDateIso(id, files.summaryTime),
     id,
     outcome,
     startedAt: sweepStartedAt(id),
-    top: best?.top,
-    unmeasured: best?.unmeasured ?? [],
+    unmeasured:
+      outcome.kind === "ok" ? await bestUnmeasured(outcome.value, files) : [],
   };
 }
 
@@ -326,35 +320,21 @@ async function readOutcome<T>(
   return parse(raw);
 }
 
-/** The first setup in a sweep's ranking, named by the dimensions that differ, and the must-pass checks it has no result for. */
-async function topSetup(
+/** The must-pass checks the first setup in a sweep's ranking has no result for. */
+async function bestUnmeasured(
   summary: SweepSummary,
   files: SweepFileIndex
-): Promise<
-  | { top: SweepListItem["top"]; unmeasured: ListedSweep["unmeasured"] }
-  | undefined
-> {
+): Promise<ListedSweep["unmeasured"]> {
   const entry = summary.ranking.at(0);
   if (entry === undefined) {
-    return;
+    return [];
   }
   const path = files.setups.get(entry.setupId);
-  const outcome: ParseOutcome<SetupReport> | undefined =
+  const outcome =
     path === undefined
       ? undefined
       : await readOutcome(path, parseSetupReport, "setup report");
-  const label =
-    outcome?.kind === "ok"
-      ? setupLabel(outcome.value.setup, varyingDimensions(summary.axes))
-      : entry.setupId;
-  return {
-    top: {
-      entry,
-      label,
-      setup: outcome?.kind === "ok" ? outcome.value.setup : undefined,
-    },
-    unmeasured: unmeasuredOf(entry, outcome, summary),
-  };
+  return unmeasuredOf(entry, outcome, summary);
 }
 
 const listIndexedFiles = cache(async (): Promise<ReportIndex> => {

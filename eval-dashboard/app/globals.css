@@ -10,11 +10,12 @@
  *
  * Text: 14 for everything, except 24 for a page title or a key number, and 16
  * for a section title or the serif text of a message, an entry, or a summary.
- * 12 is only for text inside a mark, such as a chip or a chart's axis. Tell a
- * label from its value by colour or weight, not by size. Weights: 400 and 600,
- * and 500 in the sidebar.
+ * 12 is only for a tooltip, and text inside a mark, such as a chip or a chart's
+ * axis. Tell a label from its value by colour or weight, not by size. Weights:
+ * 400 and 600, and 500 in the sidebar.
  * Spacing: 4, 8, 12, 16, 24, and 32, as p-1, p-2, p-3, p-4, p-6, and p-8.
- * Corners: 4 for a bar or a cell, 8 for a control, 12 for a card.
+ * Corners: 4 for a card, a bordered box, a bar, or a cell, and 8 for a control
+ * or a message.
  */
 @theme {
   --text-*: initial;
@@ -127,9 +128,9 @@
   --radius-sm: calc(var(--radius) * 0.5);
   --radius-md: var(--radius);
   --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) * 1.5);
-  --radius-2xl: calc(var(--radius) * 1.5);
-  --radius-3xl: calc(var(--radius) * 1.5);
+  --radius-xl: calc(var(--radius) * 0.5);
+  --radius-2xl: calc(var(--radius) * 0.5);
+  --radius-3xl: calc(var(--radius) * 0.5);
   --radius-4xl: 9999px;
 }
 

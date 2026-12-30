@@ -15,13 +15,21 @@ import { cn } from "@/lib/utils";
 // `numberCell`. The shadcn table sits in a box that scrolls sideways, so a wide
 // table never pushes the page wider than a phone.
 
-/** A table that scrolls sideways below `minWidth`. */
+/**
+ * A table that scrolls sideways below `minWidth`. It reaches 12px past the
+ * text around it on both sides, the padding of a cell, so its own text lines up
+ * with the title above it.
+ */
 export function DataTable({
   minWidth,
   style,
   ...props
 }: ComponentProps<"table"> & { minWidth: number }) {
-  return <Table style={{ minWidth, ...style }} {...props} />;
+  return (
+    <div className="-mx-3" data-slot="data-table">
+      <Table style={{ minWidth, ...style }} {...props} />
+    </div>
+  );
 }
 
 /** The heading rows. */

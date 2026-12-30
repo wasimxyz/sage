@@ -8,6 +8,7 @@ import {
   Th,
   Tr,
 } from "@/components/data-table";
+import { Panel } from "@/components/panel";
 import { PassRate } from "@/components/pass-rate";
 import { formatClockTime } from "@/lib/reports/format.ts";
 import { groupRunsByDate } from "@/lib/reports/matrix.ts";
@@ -16,11 +17,10 @@ import type { RunSummary } from "@/lib/reports/types.ts";
 export function RecentRuns({ runs }: { runs: RunSummary[] }) {
   const groups = groupRunsByDate(runs);
   return (
-    <section className="flex flex-col gap-4">
-      <h3 className="text-sm font-semibold">Recent runs</h3>
+    <Panel title="Recent runs">
       {groups.map((group) => (
         <div className="flex flex-col gap-2" key={group.key}>
-          <h4 className="text-muted-foreground text-sm">{group.label}</h4>
+          <h3 className="text-muted-foreground text-sm">{group.label}</h3>
           <DataTable className="table-fixed" minWidth={720}>
             <THead>
               <Tr className="hover:bg-transparent">
@@ -42,7 +42,7 @@ export function RecentRuns({ runs }: { runs: RunSummary[] }) {
           </DataTable>
         </div>
       ))}
-    </section>
+    </Panel>
   );
 }
 

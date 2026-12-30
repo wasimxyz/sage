@@ -64,21 +64,6 @@ export function formatDayTime(iso: string): string {
   })} UTC`;
 }
 
-/** The month, day, and time without a zone, such as "Dec 1, 8:37 AM". The time is UTC, like `formatDayTime`. */
-export function formatStamp(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) {
-    return iso;
-  }
-  return date.toLocaleString("en-US", {
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    month: "short",
-    timeZone: "UTC",
-  });
-}
-
 export function formatClock(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) {

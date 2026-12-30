@@ -507,7 +507,7 @@ function ItemForm({
           )}
           <div className="flex flex-col gap-1">
             <p className="text-muted-foreground text-sm">Person</p>
-            <p className="bg-muted rounded-xl px-4 py-3 font-serif text-base whitespace-pre-wrap">
+            <p className="bg-muted rounded-lg px-4 py-3 font-serif text-base whitespace-pre-wrap">
               {item.message.length > 0 ? item.message : "(no message)"}
             </p>
           </div>

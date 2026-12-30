@@ -975,6 +975,26 @@ export interface HeatMap {
   rows: HeatRow[];
 }
 
+/** One setup's result on one check. */
+export function heatCellOf(
+  report: SetupReport | undefined,
+  checkId: string,
+  levelOf: (rate: number) => HeatCell["level"] = heatLevel
+): HeatCell {
+  const check = report?.summary.countedByCheck.find(
+    (candidate) => candidate.id === checkId
+  );
+  if (check === undefined || check.graded === 0) {
+    return { failures: 0, graded: 0, level: 0, rate: null };
+  }
+  return {
+    failures: check.failures,
+    graded: check.graded,
+    level: levelOf(check.rate),
+    rate: check.rate,
+  };
+}
+
 /**
  * The first setups of the ranking against the counted checks that a setup of the
  * sweep failed, the most failed first. With no failure there is no column.
@@ -1015,20 +1035,7 @@ export function heatMap(
     )
     .map((id) => ({ id, label: checkLabel(id) }));
   const rows = picked.map(({ entry, rank, report }) => ({
-    cells: columns.map((column): HeatCell => {
-      const check = report?.summary.countedByCheck.find(
-        (candidate) => candidate.id === column.id
-      );
-      if (check === undefined || check.graded === 0) {
-        return { failures: 0, graded: 0, level: 0, rate: null };
-      }
-      return {
-        failures: check.failures,
-        graded: check.graded,
-        level: heatLevel(check.rate),
-        rate: check.rate,
-      };
-    }),
+    cells: columns.map((column) => heatCellOf(report, column.id)),
     label: [
       rank,
       ...(report === undefined

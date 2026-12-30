@@ -127,7 +127,7 @@ export function CompareItems({
       bsweep: query.bsweep,
     });
   return (
-    <Panel>
+    <section aria-label="Items" className="flex min-w-0 flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <SegmentedLinks
           active={outcome}
@@ -198,37 +198,39 @@ export function CompareItems({
           )}
         </div>
       </div>
-      {pairs.length === 0 ? (
-        <p className="text-muted-foreground">
-          {filtered ? "No item matches these filters." : emptyText[outcome]}
-        </p>
-      ) : (
-        <div>
-          <div className="text-muted-foreground flex h-8 items-center gap-2 text-sm">
-            <span className="w-4 flex-none" />
-            <span className={rowClass}>
-              <span>Item</span>
-              <span className="hidden sm:block">Person</span>
-              <span>{outcomeColumnHead[outcome]}</span>
-            </span>
+      <Panel>
+        {pairs.length === 0 ? (
+          <p className="text-muted-foreground">
+            {filtered ? "No item matches these filters." : emptyText[outcome]}
+          </p>
+        ) : (
+          <div>
+            <div className="text-muted-foreground flex h-8 items-center gap-2 text-sm">
+              <span className="w-4 flex-none" />
+              <span className={rowClass}>
+                <span>Item</span>
+                <span className="hidden sm:block">Person</span>
+                <span>{outcomeColumnHead[outcome]}</span>
+              </span>
+            </div>
+            <ShortList
+              // Another tab or filter starts short again.
+              key={`${outcome}|${query.person ?? ""}|${query.kind ?? ""}|${query.expect ?? ""}`}
+              limit={shortTab}
+              rows={worstFirst(pairs).map((pair) => (
+                <Row
+                  a={a}
+                  b={b}
+                  key={pair.key}
+                  outcome={outcome}
+                  pair={pair}
+                  training={training}
+                />
+              ))}
+            />
           </div>
-          <ShortList
-            // Another tab or filter starts short again.
-            key={`${outcome}|${query.person ?? ""}|${query.kind ?? ""}|${query.expect ?? ""}`}
-            limit={shortTab}
-            rows={worstFirst(pairs).map((pair) => (
-              <Row
-                a={a}
-                b={b}
-                key={pair.key}
-                outcome={outcome}
-                pair={pair}
-                training={training}
-              />
-            ))}
-          />
-        </div>
-      )}
-    </Panel>
+        )}
+      </Panel>
+    </section>
   );
 }

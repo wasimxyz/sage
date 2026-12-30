@@ -160,13 +160,13 @@ function PointCard({ dot }: { dot: ActiveDot }) {
   const { above, height, point, x, y } = dot;
   return (
     <div
-      className="bg-foreground text-background pointer-events-none absolute z-10 flex w-56 flex-col gap-1 rounded-lg p-3 text-sm"
+      className="bg-foreground text-background pointer-events-none absolute z-10 flex w-56 flex-col gap-1 rounded-lg px-3 py-2 text-xs"
       style={{
         left: `clamp(0px, ${x - 112}px, calc(100% - 224px))`,
         ...(above ? { bottom: height - y + 20 } : { top: y + 20 }),
       }}
     >
-      <p className="text-sm font-semibold">
+      <p className="font-semibold">
         #{point.rank} {point.title}
       </p>
       <p className="tabular-nums">
@@ -228,22 +228,17 @@ export function QualitySpeedPanel({
     [hide, href]
   );
   return (
-    <Panel
-      contentClassName="flex-1"
-      right={
-        <div className="text-muted-foreground flex flex-wrap gap-x-4 gap-y-1 text-sm">
-          <LegendDot
-            className="bg-foreground"
-            label={whole ? "Passes" : "Passes the checks measured"}
-          />
-          <LegendDot
-            className="border-fail border-2"
-            label="Fails a must-pass check"
-          />
-        </div>
-      }
-      title="Quality and speed"
-    >
+    <Panel contentClassName="flex-1" title="Quality and speed">
+      <div className="text-muted-foreground flex flex-wrap gap-x-4 gap-y-1 text-sm">
+        <LegendDot
+          className="bg-foreground"
+          label={whole ? "Passes" : "Passes the checks measured"}
+        />
+        <LegendDot
+          className="border-fail border-2"
+          label="Fails a must-pass check"
+        />
+      </div>
       <div className="relative min-h-48 flex-1">
         <ChartContainer
           aria-label="Quality score against the wait for the first word, one dot for each setup"

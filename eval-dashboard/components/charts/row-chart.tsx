@@ -324,7 +324,7 @@ function RowTooltip({
     return null;
   }
   return (
-    <div className="border-border/50 bg-background grid max-w-72 min-w-32 gap-1 rounded-lg border p-3 text-sm shadow-xl">
+    <div className="border-border/50 bg-background grid max-w-60 min-w-32 gap-1 rounded-lg border px-3 py-2 text-xs shadow-xl">
       <div className="font-semibold">{row.tip.title}</div>
       {row.tip.lines.map((line) => (
         <div className="text-muted-foreground tabular-nums" key={line}>

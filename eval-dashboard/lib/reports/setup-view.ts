@@ -20,22 +20,15 @@ import { runsInCloud, unmeasuredChecks } from "./must-pass.ts";
 import type {
   CheckResult,
   DimensionKey,
-  RankingEntry,
   ReportItem,
   ReportTurn,
   RubricResult,
   SetupDimensions,
   SetupReport,
   SweepLimits,
-  SweepListItem,
   SweepSummary,
 } from "./sweep-types.ts";
-import {
-  compareSweepsNewestFirst,
-  dimensionValueLabel,
-  itemHref,
-  sweepLabels,
-} from "./sweep-view.ts";
+import { dimensionValueLabel, itemHref } from "./sweep-view.ts";
 
 // What the setup page needs, worked out from one setup report: how often each
 // check failed, how the rubric items scored, how the kinds of message and the
@@ -1014,56 +1007,4 @@ export function failedReplyLinks(
       text: failed.length === 1 ? what : `${what} for ${check.label}`,
     };
   });
-}
-
-// --- one setup across sweeps -------------------------------------------------
-
-/** One sweep's result for a setup. */
-export interface SetupHistoryPoint {
-  date?: string;
-  entry: RankingEntry;
-  /** The sweep's short name, such as "qwen3.5:9b · Screen, Dec 1". */
-  label: string;
-  of: number;
-  /** The setup's place in that sweep's ranking, from 1. */
-  rank: number;
-  startedAt?: string;
-  sweepId: string;
-}
-
-/**
- * The setup's ranking row in each sweep that lists it, oldest first, for a
- * line chart from left to right. A sweep whose summary cannot be read, or whose
- * ranking leaves the setup out, adds no point.
- */
-export function setupHistoryPoints(
-  setupId: string,
-  sweeps: readonly SweepListItem[]
-): SetupHistoryPoint[] {
-  const labels = sweepLabels(sweeps);
-  return [...sweeps]
-    .sort((a, b) => compareSweepsNewestFirst(b, a))
-    .flatMap((sweep) => {
-      if (sweep.outcome.kind !== "ok") {
-        return [];
-      }
-      const place = setupRank(sweep.outcome.value, setupId);
-      const entry = sweep.outcome.value.ranking.find(
-        (candidate) => candidate.setupId === setupId
-      );
-      if (place === undefined || entry === undefined) {
-        return [];
-      }
-      return [
-        {
-          date: sweep.date,
-          entry,
-          label: labels.get(sweep.id) ?? sweep.id,
-          of: place.of,
-          rank: place.rank,
-          startedAt: sweep.startedAt,
-          sweepId: sweep.id,
-        },
-      ];
-    });
 }

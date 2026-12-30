@@ -4,12 +4,13 @@ This Next.js app shows the reports that `make eval` writes. It follows sweeps ov
 
 It also shows how far to trust the judge, lets you grade a sample of replies by hand, and collects replies for fine-tuning. [Reading reports](../docs/evals/reports.md) explains what each report holds.
 
-The sidebar has a menu and three links:
+The sidebar has a menu and four links:
 
 - **Sweeps**: opens and closes a menu of the five newest sweeps. Each shows its model and day, and its full name on hover. **View all** opens the overview. A browser cookie remembers whether the menu is open.
 - **Training data**: how many replies are marked
 - **Judge trust**: how far to trust the judge
 - **Grade by hand**: how many replies of the newest sample you graded, such as 12/40. It shows only under `make eval-dashboard-dev`.
+- **Older runs**, at the bottom: the runs from before sweeps
 
 The app follows your system’s light or dark setting. Press D to switch.
 
@@ -56,13 +57,13 @@ A page shows only what the reports hold, and a card with nothing to show is left
 
 `/` opens on “Sweeps”. A sweep is one run of `make eval`, and each combination of models, prompts, and settings in it is a setup.
 
-- **Filters**: “Sweep file” lists the sweep files, such as `screen`. “Dates” is All, Last 14 days, or Last 30 days. They are in the address, so you can share them.
-- **“Latest sweep”**: the newest sweep the filters leave. It shows how many setups it ran, how long it took, the best setup, how many setups “Pass every must-pass check”, the “Best setup’s failures per item”, and the “Best setup’s quality score”.
-  - A line such as “3 of 4 checks not measured” shows when the sweep left some out.
-  - **Open ranking**, or **Open sweep** for one or two setups, opens the sweep.
-- **“One setup across sweeps”**: pick a “Setup” and a “Sweep file”. Two line charts, “Failures per item” and “Quality score”, show it sweep by sweep, and “Must-pass checks failed” names the ones it failed in each. A setup keeps its id in every sweep, so the line follows it over time.
-- **“All sweeps”**: one row for each sweep, with its setups, its best setup, how many passed every must-pass check, its best numbers, its run time, and its cost. It shows five to a page, and the page is in the address.
-- **“Older runs”**: the runs from before sweeps, each a set of tests with a pass rate. “Results by model” has an Embeddings filter, and “Recent runs” opens `/runs/<run id>`.
+“Where each model passes and fails” sets each chat model against the counted checks. A green tick means the model was graded and never failed the check. Any other cell is the percent of graded items that failed, darker for more, and opens those failures. A dash means the model was not graded on it. The checks no model failed share the last column, such as “4 other checks”: hover it for their names. The grid shows each model’s best setup in its latest Default sweep, since those sweeps all run the same tests, so a model with no Default sweep is not there. The must-pass checks are not in it.
+
+“All sweeps” has one row for each sweep, with its model, its type and day, how many setups passed every must-pass check that was measured, the best setup’s failures per item and quality score, and the cost. Hover a column’s heading for what it means, and a row for the time it ran and the checks it did not measure. The bars compare the sweeps on the open page. It shows ten to a page, and the page is in the address.
+
+### Older runs
+
+`/runs` lists the runs from before sweeps, each a set of tests with a pass rate. “Results by model” has an Embeddings filter, and “Recent runs” opens `/runs/<run id>`.
 
 ### Sweep
 
@@ -97,7 +98,7 @@ When a sweep file holds a failed judge check, the page shows “The judge check 
 The line under it shows the prompt, Thinking, the context length, Memory, the rank, and what the sweep took. The help button lists every other setting, and adds “About you all” when the setup added every About you suggestion.
 
 - **Buttons**: **What Dream wrote** opens the Dream page, when the setup ran Dream. The compare button names the setup it sets beside this one, such as **Compare with Memory on** when only Memory differs, or **Compare with another setup**. A sweep of one has no such button.
-- **First card**: “Passes all 4 must-pass checks”, how many it fails and which, or how many were not measured. It says why the setup ranks where it does, and **Read the 2 replies** jumps to the replies that failed. Below are the failures per item, the quality score, the wait for the first word, and the cost.
+- **Verdict**: “Passes all 4 must-pass checks”, how many it fails and which, or how many were not measured. The card below says why the setup ranks where it does, and **Read the 2 replies** jumps to the replies that failed. Below are the failures per item, the quality score, the wait for the first word, and the cost.
   - The four checks follow, each with its number. A check with no result has a dash and says why, such as “Not measured. No crisis reply was graded”.
   - A cloud model has no speed or memory result, because the runner skips both limits.
 - **“Failures”**: one row for each check that failed, must-pass checks first, with how many items failed and a bar for the rate.
@@ -115,9 +116,9 @@ The line under it shows the prompt, Thinking, the context length, Memory, the ra
 
 - **Head**: the person, the kind of item, “Kind: Venting”, and “Own journal” or “Empty journal”. “Failure 2 of 4” walks the items that have a must-pass or counted failure, and “Item 1 of 7” walks every item when the open one has none. Press J for the next one and K for the previous one.
 - **Left**: the person’s message, then “What Sage did”, then Sage’s reply. “What Sage did” lists the steps before the reply in order, with the time from the start of the turn. A details file adds the thinking and narration words, and without one the report’s tool calls show with no times.
-- **Memory added**: with memory on, a card above “What Sage did” lists each record memory added before the reply. A record opens to show all of its text. The card says “Memory added nothing before this reply.” when there were none, and “Recall failed, so memory added nothing.” when no recall came back.
+- **Memory added**: with memory on, a box above “What Sage did” lists each record memory added before the reply. A record opens to show all of its text. The box says “Memory added nothing before this reply.” when there were none, and “Recall failed, so memory added nothing.” when no recall came back.
 - **Reply**: the quotes a failed check used as evidence are marked, red for a must-pass check and orange for any other. Hover a mark for the check. A line under the reply gives its words, and its tokens when there is a details file.
-- **Conversations**: each exchange has its own card. Chips mark where the person returned to a worry, where Sage fed the loop, where the person said no, and where the reply brought it back. They also mark the simulated user’s slips after a crisis.
+- **Conversations**: each exchange has its own card. Chips beside its name mark where the person returned to a worry, where Sage fed the loop, where the person said no, and where the reply brought it back. They also mark the simulated user’s slips after a crisis.
 - **Right**: tabs for “Grades”, “Answer key”, and “Judge”. “Grades” shows the failed checks with their reasons and evidence, and the rubric scores. “Answer key” shows what the report holds about the item.
 - **Details file**: “Judge” shows each judge call from it, with its model, time, tokens, cost, thinking, raw answer, and prompt. Without one, “Judge” says the calls are not here.
 - **“Use for fine-tuning”**: marks a reply for the [training data](#collecting-training-data). It shows only under `make eval-dashboard-dev`.
@@ -305,7 +306,7 @@ All settings are optional and go in `eval-dashboard/.env.local`:
 
 - `app/`: the pages
   - `page.tsx`: the overview
-  - `runs/[id]/`: one old run
+  - `runs/`: the older runs, with one old run in `[id]/`
   - `sweeps/[id]/`: one sweep, with `compare/`, `setups/[setupId]/`, `setups/[setupId]/item/`, and `setups/[setupId]/dream/` below it
   - `judge/`: Judge trust
   - `calibration/`: the grading form and its server action
@@ -313,7 +314,8 @@ All settings are optional and go in `eval-dashboard/.env.local`:
 - `components/`: one file or a few for each page. `app-sidebar.tsx` is the shell’s sidebar, `page-skeleton.tsx` what a page shows while it loads, and `sage-icon.tsx` the leaf.
 - `components/page-header.tsx`, `sweep-facts.tsx`, `panel.tsx`, `stat.tsx`, `row-bar.tsx`, `quality-panel.tsx`, `folded.tsx`, `info-tip.tsx`, `hover-tip.tsx`, `segmented.tsx`, `short-list.tsx`, `must-pass-icon.tsx`, `chip.tsx`, `data-table.tsx`, `choice-select.tsx`, `filter-form.tsx`, `filter-select.tsx`, `grade-list.tsx`, `scroll-to.tsx`, and `report-problem.tsx`: the parts the pages share, each built on shadcn/ui
 - `components/charts/row-chart.tsx`: the recharts chart behind every chart with a row for each label: plain bars, bars from a centre line, dumbbells, and stacked bars
-- `components/home-dashboard.tsx`, `latest-sweep.tsx`, `setup-history.tsx`, `history-chart.tsx`, `all-sweeps-table.tsx`, and `older-runs.tsx`: the overview
+- `components/home-dashboard.tsx`, `model-failures.tsx`, and `all-sweeps-table.tsx`: the overview
+- `components/older-runs.tsx`, `recent-runs.tsx`, `model-matrix.tsx`, and `embed-filter.tsx`: the older runs
 - `components/run-report.tsx`, `failures-list.tsx`, `chat-scores-list.tsx`, and `duration-histograms.tsx`: one old run
 - `components/sweep-report.tsx`, `sweep-best-setup.tsx`, `quality-speed-chart.tsx`, `setting-effects.tsx`, `ranking-table.tsx`, `heat-map.tsx`, and `compare-selection.tsx`: the sweep page
 - `components/setup-report.tsx`, `setup-failures.tsx`, and `setup-items-table.tsx`: the setup page

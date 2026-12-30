@@ -50,7 +50,7 @@ export function RunReport({
   return (
     <>
       <PageHeader
-        crumbs={[{ href: "/", label: "Sweeps" }, { label: "Older run" }]}
+        crumbs={[{ href: "/runs", label: "Older runs" }]}
         facts={[
           `Dream ${models.dreamModel}`,
           `embeddings ${models.embedModel}`,

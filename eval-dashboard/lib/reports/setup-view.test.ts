@@ -25,22 +25,19 @@ import {
   rubricVersus,
   scoreDomain,
   scoreRows,
-  setupHistoryPoints,
   setupRank,
   sweepCheckMedians,
   tabOfCheck,
   viewOf,
 } from "./setup-view.ts";
-import { parseSweepSummary } from "./sweep-parse.ts";
 import {
   olderSweepId,
-  sampleFiles,
   sampleOlderFiles,
   sampleSetupIds,
   sampleSweepFiles,
   sampleSweepId,
 } from "./sweep-samples.ts";
-import type { SetupReport, SweepListItem } from "./sweep-types.ts";
+import type { SetupReport } from "./sweep-types.ts";
 import { parsedSweep, reportOf } from "./test-support.ts";
 
 const onClaudePlan = /Judge claude-sonnet-5-5 on a Claude plan\./u;
@@ -461,59 +458,6 @@ test("mustPassChecks says what was graded for made-up claims", () => {
     mustPassChecks({ ...best, items }, limits)[3]?.text;
   assert.equal(textOf([reply]), "1 of 1 reply failed. Dream not checked");
   assert.equal(textOf([dream, reply]), "2 of 2 replies and Dream items failed");
-});
-
-// --- one setup across sweeps -------------------------------------------------
-
-function listItems(): SweepListItem[] {
-  const files = sampleFiles();
-  const items: SweepListItem[] = [];
-  for (const id of [sampleSweepId, olderSweepId]) {
-    const text = files[`${id}.sweep.json`];
-    assert.ok(text);
-    const outcome = parseSweepSummary(text);
-    assert.equal(outcome.kind, "ok");
-    items.push({
-      date: `${id.slice(0, 10)}T00:00:00Z`,
-      id,
-      outcome,
-    });
-  }
-  return items;
-}
-
-test("setupHistoryPoints gives the setup's ranking row in each sweep, oldest first", () => {
-  const points = setupHistoryPoints(sampleSetupIds.best, listItems());
-  assert.deepEqual(
-    points.map((point) => [
-      point.sweepId,
-      point.rank,
-      point.of,
-      point.entry.countedRate,
-    ]),
-    [
-      [olderSweepId, 1, 2, 0.07],
-      [sampleSweepId, 1, 3, 0.04],
-    ]
-  );
-  assert.equal(points[0]?.label, "qwen3:14b and qwen3.5:9b · Quick, Nov 2");
-  assert.equal(points[1]?.label, "qwen3:14b and 2 more · Screen, Nov 9");
-  // The slow setup is only in the newer sweep.
-  assert.deepEqual(
-    setupHistoryPoints(sampleSetupIds.slow, listItems()).map(
-      (point) => point.sweepId
-    ),
-    [sampleSweepId]
-  );
-  assert.deepEqual(setupHistoryPoints("ffffffffff", listItems()), []);
-});
-
-test("setupHistoryPoints skips a sweep whose summary cannot be read", () => {
-  const items: SweepListItem[] = [
-    ...listItems(),
-    { id: "2026-11-20-broken", outcome: { kind: "invalid", message: "x" } },
-  ];
-  assert.equal(setupHistoryPoints(sampleSetupIds.best, items).length, 2);
 });
 
 test("the older sweep's files hold two setups of the screen sweep", () => {

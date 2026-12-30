@@ -54,7 +54,7 @@ export function ReasonTip({
         {children}
       </TooltipTrigger>
       <TooltipContent
-        className="block w-[264px] max-w-[264px] rounded-lg p-3 text-left text-sm font-normal tracking-normal whitespace-normal"
+        className="block max-w-60 text-left font-normal tracking-normal whitespace-normal"
         side="bottom"
         sideOffset={8}
       >

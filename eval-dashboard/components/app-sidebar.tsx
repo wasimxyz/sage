@@ -3,6 +3,7 @@
 import {
   ChevronRightIcon,
   DatabaseIcon,
+  HistoryIcon,
   PencilIcon,
   ScaleIcon,
   TextAlignStartIcon,
@@ -20,6 +21,7 @@ import {
 import {
   Sidebar,
   SidebarContent,
+  SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
   SidebarHeader,
@@ -71,7 +73,7 @@ function SweepsMenu({
   pathname: string;
   sweeps: readonly SweepLink[];
 }) {
-  const onOverview = pathname === "/" || isUnder(pathname, "/runs");
+  const onOverview = pathname === "/";
   return (
     <Collapsible
       onOpenChange={onOpenChange}
@@ -154,7 +156,7 @@ function NavItem({
   );
 }
 
-/** shadcn's app sidebar: Sage's leaf and name, the pages, and the newest sweeps. The toggle hides it completely. */
+/** shadcn's app sidebar: Sage's leaf and name, the pages, the newest sweeps, and the older runs at the bottom. The toggle hides it completely. */
 export function AppSidebar({
   defaultSweepsOpen,
   gradeProgress,
@@ -233,6 +235,16 @@ export function AppSidebar({
           </SidebarGroupContent>
         </SidebarGroup>
       </SidebarContent>
+      <SidebarFooter>
+        <SidebarMenu aria-label="More">
+          <NavItem
+            active={isUnder(pathname, "/runs")}
+            href="/runs"
+            icon={<HistoryIcon aria-hidden="true" />}
+            label="Older runs"
+          />
+        </SidebarMenu>
+      </SidebarFooter>
       <SidebarRail />
     </Sidebar>
   );

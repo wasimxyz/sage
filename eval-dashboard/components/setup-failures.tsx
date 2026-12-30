@@ -219,7 +219,8 @@ export function SetupFailures({
       ) : null}
       {showItems && !empty ? <SetupItemsTable rows={items} /> : null}
       {showItems || empty ? null : (
-        <ul>
+        // The rows bring their own space, so the first and last sit nearer the card's edge.
+        <ul className="-mt-4 -mb-3">
           {groups.map((group) => (
             // The key holds the open state, so a link to another check opens it.
             <CheckGroup

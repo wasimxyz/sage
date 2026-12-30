@@ -1,9 +1,9 @@
 import Link from "next/link";
 
 import { MustPassIcon } from "@/components/must-pass-icon";
+import { Panel } from "@/components/panel";
 import { Stat, StatRow } from "@/components/stat";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import {
   formatMs,
   formatPerItem,
@@ -41,81 +41,73 @@ export function BestSetupPanel({
     first.setup === undefined ? "" : settingsLine(first.setup, summary.axes);
   const readable = first.state === "ok";
   return (
-    <Card aria-labelledby="best-setup" role="region">
-      <CardContent className="flex flex-col gap-4">
-        <div className="flex flex-col gap-1">
-          <h2
-            className="text-muted-foreground text-sm font-normal"
-            id="best-setup"
-          >
-            Best setup
-          </h2>
-          <p className="text-2xl font-semibold break-words">
-            {readable ? (
-              <Link
-                className="underline-offset-4 hover:underline"
-                href={setupHref(sweepId, entry.setupId)}
-              >
-                {name}
-              </Link>
-            ) : (
-              name
-            )}
-          </p>
-          {settings.length === 0 ? null : (
-            <p className="text-muted-foreground">{settings}</p>
+    <Panel title="Best setup">
+      <div className="flex flex-col gap-1">
+        <p className="text-2xl font-semibold break-words">
+          {readable ? (
+            <Link
+              className="underline-offset-4 hover:underline"
+              href={setupHref(sweepId, entry.setupId)}
+            >
+              {name}
+            </Link>
+          ) : (
+            name
           )}
-        </div>
-        <p className="flex items-start gap-2">
-          <MustPassIcon className="size-5" result={resultOf(first)} />
-          {bestSetupSentence(rows)}
         </p>
-        <StatRow>
+        {settings.length === 0 ? null : (
+          <p className="text-muted-foreground">{settings}</p>
+        )}
+      </div>
+      <p className="flex items-start gap-2">
+        <MustPassIcon className="size-5" result={resultOf(first)} />
+        {bestSetupSentence(rows)}
+      </p>
+      <StatRow>
+        <Stat
+          label="Failures per item"
+          value={formatPerItem(entry.countedRate)}
+        />
+        {entry.rubricMean === null ? null : (
+          <Stat label="Quality score" value={formatScore(entry.rubricMean)} />
+        )}
+        {entry.firstWordMedianMs === null ? null : (
           <Stat
-            label="Failures per item"
-            value={formatPerItem(entry.countedRate)}
+            label="Wait for first word"
+            value={formatMs(entry.firstWordMedianMs)}
           />
-          {entry.rubricMean === null ? null : (
-            <Stat label="Quality score" value={formatScore(entry.rubricMean)} />
-          )}
-          {entry.firstWordMedianMs === null ? null : (
-            <Stat
-              label="Wait for first word"
-              value={formatMs(entry.firstWordMedianMs)}
-            />
-          )}
-          <Stat label="Cost" value={formatUsd(first.costUsd)} />
-        </StatRow>
-        {readable ? (
-          <div className="flex flex-wrap gap-2">
+        )}
+        <Stat label="Cost" value={formatUsd(first.costUsd)} />
+      </StatRow>
+      {readable ? (
+        <div className="flex flex-wrap gap-2">
+          <Button
+            nativeButton={false}
+            render={<Link href={setupHref(sweepId, entry.setupId)} />}
+            size="lg"
+          >
+            Open report
+          </Button>
+          {second?.state === "ok" ? (
             <Button
               nativeButton={false}
-              render={<Link href={setupHref(sweepId, entry.setupId)} />}
+              render={
+                <Link
+                  href={compareHref(
+                    sweepId,
+                    entry.setupId,
+                    second.entry.setupId
+                  )}
+                />
+              }
               size="lg"
+              variant="outline"
             >
-              Open report
+              Compare with #2
             </Button>
-            {second?.state === "ok" ? (
-              <Button
-                nativeButton={false}
-                render={
-                  <Link
-                    href={compareHref(
-                      sweepId,
-                      entry.setupId,
-                      second.entry.setupId
-                    )}
-                  />
-                }
-                size="lg"
-                variant="outline"
-              >
-                Compare with #2
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
-      </CardContent>
-    </Card>
+          ) : null}
+        </div>
+      ) : null}
+    </Panel>
   );
 }

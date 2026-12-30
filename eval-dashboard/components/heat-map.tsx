@@ -11,7 +11,7 @@ import {
 import { cn } from "@/lib/utils";
 
 /** The colour of each step, and of the number on it. */
-const levelClass = [
+export const levelClass = [
   "bg-heat-0 text-heat-ink-low",
   "bg-heat-1 text-heat-ink-low",
   "bg-heat-2 text-heat-ink-low",
@@ -21,7 +21,8 @@ const levelClass = [
   "bg-heat-6 text-heat-ink-high",
 ] as const;
 
-function cellTitle(label: string, cell: HeatCell): string {
+/** What hovering a cell says. */
+export function cellTitle(label: string, cell: HeatCell): string {
   if (cell.rate === null) {
     return `${label}: not graded for this setup`;
   }
@@ -29,19 +30,23 @@ function cellTitle(label: string, cell: HeatCell): string {
 }
 
 /** The share as a whole number. Under half a percent still says that something failed. */
-function cellText(rate: number): string {
-  return rate < 0.005 ? "<1%" : `${Math.round(rate * 100)}%`;
+function cellText(rate: number, unit: string): string {
+  return `${rate < 0.005 ? "<1" : Math.round(rate * 100)}${unit}`;
 }
 
-function Cell({
+/** One share on its colour, which opens the failures. No failure is an empty cell. */
+export function Cell({
   cell,
   href,
   title,
+  unit = "%",
 }: {
   cell: HeatCell;
   /** The setup's failures of this check. */
   href: string;
   title: string;
+  /** What follows the number. Empty when the legend already says it. */
+  unit?: "" | "%";
 }) {
   const className = cn(
     "flex h-full min-h-7 items-center justify-center rounded-sm text-sm tabular-nums",
@@ -70,7 +75,7 @@ function Cell({
       href={href}
       title={title}
     >
-      {cellText(cell.rate)}
+      {cellText(cell.rate, unit)}
     </Link>
   );
 }

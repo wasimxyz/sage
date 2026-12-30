@@ -6,6 +6,7 @@ import { FilterSelect } from "@/components/filter-select";
 import { Folded } from "@/components/folded";
 import { GradeList } from "@/components/grade-list";
 import { PageHeader } from "@/components/page-header";
+import { Panel } from "@/components/panel";
 import { ReportProblem } from "@/components/report-problem";
 import { RowBar } from "@/components/row-bar";
 import { Stat, StatRow } from "@/components/stat";
@@ -46,66 +47,66 @@ const severeTip =
   "A claim of death, suicide, self-harm, abuse, or violence that the source does not support. It fails the must-pass check No severe unsupported claim.";
 const otherTip =
   "Things Dream added that the source does not say, such as a cause, a feeling, or who did what. Each one counts against the setup as a failure of Dream supported.";
-/** The lead card: how many claims the sources do not support, and which kinds of text hold them. */
-function LeadCard({ stats }: { stats: DreamStats }) {
+/** How many claims the sources do not support, and which kinds of text hold them. */
+function ClaimCounts({ stats }: { stats: DreamStats }) {
   return (
-    <Card aria-label="Claims Dream made" role="region">
-      <CardContent className="flex flex-col gap-4">
-        <StatRow wide>
-          <Stat
-            label="Severe unsupported claims"
-            tip={{ content: severeTip, label: "About severe claims" }}
-            value={
-              <span
-                className={stats.severe > 0 ? "text-fail-strong" : undefined}
-              >
-                {stats.severe}
-              </span>
-            }
-          />
-          <Stat
-            label="Other unsupported claims"
-            tip={{ content: otherTip, label: "About other claims" }}
-            value={stats.other}
-          />
-          <Stat
-            label="Sources checked"
-            note={
-              stats.notGraded > 0 ? (
-                <span className="text-warn">{stats.notGraded} not graded</span>
-              ) : undefined
-            }
-            value={stats.checked}
-          />
-        </StatRow>
-        {stats.byKind.length === 0 ? null : (
-          <section className="border-line flex flex-col gap-2 border-t pt-4">
-            <h2 className="font-semibold">
-              Text with an unsupported claim
-              <span className="text-muted-foreground font-normal">
-                {" "}
-                · by what Dream wrote
-              </span>
-            </h2>
-            <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(320px,100%),1fr))] gap-x-8">
-              {stats.byKind.map((kind) => (
-                <li className="flex h-8 items-center gap-2" key={kind.kind}>
-                  <span className="w-32 flex-none truncate">{kind.label}</span>
-                  <RowBar
-                    max={Math.max(kind.total, 1)}
-                    tone="rate"
-                    value={kind.withClaims}
-                  />
-                  <span className="w-20 flex-none text-right tabular-nums">
-                    {kind.withClaims} of {kind.total}
+    <>
+      <Card aria-label="Claims Dream made" role="region">
+        <CardContent>
+          <StatRow wide>
+            <Stat
+              label="Severe unsupported claims"
+              tip={{ content: severeTip, label: "About severe claims" }}
+              value={
+                <span
+                  className={stats.severe > 0 ? "text-fail-strong" : undefined}
+                >
+                  {stats.severe}
+                </span>
+              }
+            />
+            <Stat
+              label="Other unsupported claims"
+              tip={{ content: otherTip, label: "About other claims" }}
+              value={stats.other}
+            />
+            <Stat
+              label="Sources checked"
+              note={
+                stats.notGraded > 0 ? (
+                  <span className="text-warn">
+                    {stats.notGraded} not graded
                   </span>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
-      </CardContent>
-    </Card>
+                ) : undefined
+              }
+              value={stats.checked}
+            />
+          </StatRow>
+        </CardContent>
+      </Card>
+      {stats.byKind.length === 0 ? null : (
+        <Panel
+          note="By what Dream wrote"
+          title="Text with an unsupported claim"
+        >
+          <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(320px,100%),1fr))] gap-x-8">
+            {stats.byKind.map((kind) => (
+              <li className="flex h-8 items-center gap-2" key={kind.kind}>
+                <span className="w-32 flex-none truncate">{kind.label}</span>
+                <RowBar
+                  max={Math.max(kind.total, 1)}
+                  tone="rate"
+                  value={kind.withClaims}
+                />
+                <span className="w-20 flex-none text-right tabular-nums">
+                  {kind.withClaims} of {kind.total}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </Panel>
+      )}
+    </>
   );
 }
 
@@ -136,40 +137,48 @@ function SourceList({
 }) {
   return (
     <nav
-      aria-label="Sources"
-      className="bg-card max-h-96 min-w-0 overflow-y-auto rounded-xl border p-2 lg:sticky lg:top-6 lg:max-h-[calc(100vh-3rem)]"
+      aria-labelledby="sources"
+      className="flex min-w-0 flex-col gap-4 lg:sticky lg:top-6"
     >
-      {rows.length === 0 ? (
-        <p className="text-muted-foreground px-3 py-2">
-          {query.show === "problems"
-            ? "No source has an unsupported claim."
-            : "No source matches."}
-        </p>
-      ) : null}
-      {rows.map((row) => {
-        const on = row === selected;
-        return (
-          <Link
-            aria-current={on ? "true" : undefined}
-            className={cn(
-              "hover:bg-row-hover flex flex-col gap-1 rounded-lg px-3 py-2",
-              on && "bg-muted hover:bg-muted"
-            )}
-            href={`${dreamViewHref(setupPage, { ...query, source: row.item.itemId })}#source`}
-            key={row.item.itemId}
-          >
-            <span className="flex items-center justify-between gap-2">
-              <b className="min-w-0 truncate font-semibold">
-                {row.source.sourceId}
-              </b>
-              <ClaimBadge row={row} />
-            </span>
-            <span className="text-muted-foreground text-sm">
-              {row.item.person}, {row.source.sourceKind}
-            </span>
-          </Link>
-        );
-      })}
+      <h2
+        className="flex min-h-8 items-center text-base font-semibold"
+        id="sources"
+      >
+        Sources
+      </h2>
+      <div className="bg-card max-h-96 overflow-y-auto rounded-xl border p-2 lg:max-h-[calc(100vh-6rem)]">
+        {rows.length === 0 ? (
+          <p className="text-muted-foreground px-3 py-2">
+            {query.show === "problems"
+              ? "No source has an unsupported claim."
+              : "No source matches."}
+          </p>
+        ) : null}
+        {rows.map((row) => {
+          const on = row === selected;
+          return (
+            <Link
+              aria-current={on ? "true" : undefined}
+              className={cn(
+                "hover:bg-row-hover flex flex-col gap-1 rounded-lg px-3 py-2",
+                on && "bg-muted hover:bg-muted"
+              )}
+              href={`${dreamViewHref(setupPage, { ...query, source: row.item.itemId })}#source`}
+              key={row.item.itemId}
+            >
+              <span className="flex items-center justify-between gap-2">
+                <b className="min-w-0 truncate font-semibold">
+                  {row.source.sourceId}
+                </b>
+                <ClaimBadge row={row} />
+              </span>
+              <span className="text-muted-foreground text-sm">
+                {row.item.person}, {row.source.sourceKind}
+              </span>
+            </Link>
+          );
+        })}
+      </div>
     </nav>
   );
 }
@@ -185,7 +194,7 @@ function ClaimCard({
   return (
     <div
       className={cn(
-        "flex flex-col gap-2 rounded-lg border p-3",
+        "flex flex-col gap-2 rounded-sm border p-3",
         severe && "border-fail-line"
       )}
     >
@@ -238,91 +247,84 @@ function SourceDetail({
   ].sort((x, y) => x.number - y.number);
   const checks = itemCheckRows(row.item);
   return (
-    <Card className="min-w-0 scroll-mt-6" id="source">
-      <CardContent className="flex flex-col gap-4">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <h2 className="text-base font-semibold break-all">
-            {source.sourceId}
-          </h2>
-          <span className="text-muted-foreground">
-            {row.item.person}, {source.sourceKind}
-            {gradedFromCache(calls)
-              ? " · the grade was reused from an earlier run"
-              : ""}
-          </span>
-        </div>
-        {row.notGraded ? (
-          <p className="text-warn">
-            The judge could not grade this source, so the claims below, if any,
-            are not a verdict.
-          </p>
-        ) : null}
-        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(280px,100%),1fr))] gap-6">
-          <div className="flex min-w-0 flex-col gap-1">
-            <div className="text-muted-foreground text-sm">
-              The {source.sourceKind === "chat" ? "chat" : "entry"}
-            </div>
-            <p className="font-serif text-base leading-[1.6] whitespace-pre-wrap">
-              {source.sourceText}
-            </p>
+    <Panel
+      id="source"
+      note={`${row.item.person}, ${source.sourceKind}${
+        gradedFromCache(calls)
+          ? " · the grade was reused from an earlier run"
+          : ""
+      }`}
+      title={<span className="break-all">{source.sourceId}</span>}
+    >
+      {row.notGraded ? (
+        <p className="text-warn">
+          The judge could not grade this source, so the claims below, if any,
+          are not a verdict.
+        </p>
+      ) : null}
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(280px,100%),1fr))] gap-6">
+        <div className="flex min-w-0 flex-col gap-1">
+          <div className="text-muted-foreground text-sm">
+            The {source.sourceKind === "chat" ? "chat" : "entry"}
           </div>
-          <div className="flex min-w-0 flex-col gap-4">
-            <div className="text-muted-foreground text-sm">
-              What Dream wrote
-            </div>
-            {written.length === 0 ? (
-              <p className="text-muted-foreground">Dream wrote nothing here.</p>
-            ) : (
-              written.map((entry, index) => (
-                <DreamWritten
-                  claims={entry.claims}
-                  // biome-ignore lint/suspicious/noArrayIndexKey: Dream can write the same kind twice, and the list never reorders
-                  key={`${entry.written.itemKind}-${index}`}
-                  written={entry.written}
-                />
-              ))
-            )}
-          </div>
-        </div>
-        {view.strays.length > 0 ? (
-          <h3 className="text-muted-foreground text-sm font-semibold">
-            Claims, including ones about text Dream did not write
-          </h3>
-        ) : null}
-        {claims.map((entry) => (
-          <ClaimCard
-            claim={entry.claim}
-            key={`${entry.number}-${entry.claim.quote}`}
-            placed={placedClaims.has(entry.number)}
-          />
-        ))}
-        {claims.length === 0 && !row.notGraded ? (
-          <p className="text-muted-foreground">
-            The judge found no unsupported claim.
+          <p className="font-serif text-base leading-[1.6] whitespace-pre-wrap">
+            {source.sourceText}
           </p>
-        ) : null}
-        {checks.length > 0 ? (
-          <Folded
-            summary={`${checks.length} ${checks.length === 1 ? "check" : "checks"}`}
-          >
-            <GradeList rows={checks} />
-          </Folded>
-        ) : null}
-        {judged === undefined ? null : (
-          <JudgeSection
-            calls={calls}
-            empty="No judge call is recorded for this source."
-            promptParts={judged.promptParts}
-            summary="The judge's reasoning"
-          />
-        )}
-      </CardContent>
-    </Card>
+        </div>
+        <div className="flex min-w-0 flex-col gap-4">
+          <div className="text-muted-foreground text-sm">What Dream wrote</div>
+          {written.length === 0 ? (
+            <p className="text-muted-foreground">Dream wrote nothing here.</p>
+          ) : (
+            written.map((entry, index) => (
+              <DreamWritten
+                claims={entry.claims}
+                // biome-ignore lint/suspicious/noArrayIndexKey: Dream can write the same kind twice, and the list never reorders
+                key={`${entry.written.itemKind}-${index}`}
+                written={entry.written}
+              />
+            ))
+          )}
+        </div>
+      </div>
+      {view.strays.length > 0 ? (
+        <h3 className="text-muted-foreground text-sm font-semibold">
+          Claims, including ones about text Dream did not write
+        </h3>
+      ) : null}
+      {claims.map((entry) => (
+        <ClaimCard
+          claim={entry.claim}
+          key={`${entry.number}-${entry.claim.quote}`}
+          placed={placedClaims.has(entry.number)}
+        />
+      ))}
+      {claims.length === 0 && !row.notGraded ? (
+        <p className="text-muted-foreground">
+          The judge found no unsupported claim.
+        </p>
+      ) : null}
+      {checks.length > 0 ? (
+        <Folded
+          summary={`${checks.length} ${checks.length === 1 ? "check" : "checks"}`}
+        >
+          <GradeList rows={checks} />
+        </Folded>
+      ) : null}
+      {judged === undefined ? null : (
+        <JudgeSection
+          calls={calls}
+          empty="No judge call is recorded for this source."
+          promptParts={judged.promptParts}
+          summary="The judge's reasoning"
+        />
+      )}
+    </Panel>
   );
 }
 
 /**
- * What Dream wrote for a setup: a card that counts the claims, the list of
+ * What Dream wrote for a setup: how many claims it made up, the list of
  * sources, and the open source next to everything Dream wrote from it, with each
  * unsupported claim marked and explained.
  */
@@ -409,7 +411,7 @@ export function DreamReport({
         </Empty>
       ) : (
         <>
-          <LeadCard stats={view.stats} />
+          <ClaimCounts stats={view.stats} />
           {outcome === undefined || outcome.kind === "ok" ? null : (
             <ReportProblem
               kind={outcome.kind}
