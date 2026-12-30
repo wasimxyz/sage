@@ -18,7 +18,7 @@ Chat uses these tables:
 
 Each conversation row has:
 
-- `id`: the conversation id. Saved tool output and the model’s own history name chats by it (`chat-12`), so Sage never gives an id to a second chat. `chat_id_counter` holds the highest id given out, and a new chat takes the next one. Deleting a chat, or all of them, does not lower it.
+- `id`: the conversation id. Saved tool output and the model’s own history name chats by it (`chat-12`), so Sage never gives an id to a second chat.
 - `title`: encrypted when encryption is on. The frontend sets it from the first message, Dream may replace it, and `chat.rename` changes it.
 - `title_locked`: `1` after a rename, otherwise `0`. Dream writes a title only when this is `0`.
 - `eve_session_id`: the eve session to resume, readable on purpose
@@ -31,6 +31,8 @@ Each conversation row has:
 - `event_format`: the eve stream version of the chat’s events. `26` marks a chat saved before eve 1.0 that Chat has not converted yet, and `27` every other chat.
 - `unstamped_until`: the last moment an event with no `saved_at` could have been saved. `0020` sets it to the chat’s `updated_at` when the chat has such events, or to the earliest `saved_at` if a later save has already moved `updated_at`. It stays empty for a chat with none.
 
+`chat_id_counter` holds the highest chat id given out, and a new chat takes the next one. Deleting a chat, or all of them, does not lower it.
+
 Reopening a chat, renaming it, a Dream title, and saving only the session or the model all leave `updated_at` alone.
 
 Each event row has:
@@ -39,21 +41,23 @@ Each event row has:
 - `event`: the eve stream event, encrypted per row. Since eve 1.0 it is a stream version 27 event, with its place in eve’s stream in `meta.position`.
 - `saved_at`: when a save added the event. Events from before `0019` have none, so a search by time places them between the chat’s `created_at` and `unstamped_until`.
 
-One event can be at most 128 KiB. Reads fetch rows in 256 KiB pages, so a save with a larger event fails instead of storing a row that reads cannot return.
+One event can be at most 128 KiB. Encryption makes a stored event about a third larger, and the store cannot return a row over 256 KiB. So a save with a larger event fails instead of storing a row that reads cannot return.
 
 ## When Chat saves
 
 The Chat screen saves at these points, never in the middle of a stream:
 
-1. `onSessionChange` saves a new eve session id, at stream index 0, before any of its events. eve moves the cursor on every line it stores, so a cursor move alone saves nothing.
-2. `onFinish` saves the events added since the last successful save, with the stream index, when a turn completes.
-3. When a reopened chat has resumed and the session is idle, the screen saves any events the resume brought in. eve calls `onFinish` only for a turn it sees finish, so a reply that finished while the chat was closed, or after the app quit, is saved here.
-4. The first save of a new conversation also sets the title from the first message, cut to 60 characters.
+1. When you send the first message of a new chat, the screen saves the chat with its title and no events. The title is that message, cut to 60 characters. The screen first checks that Chat’s server is there, so a message that cannot go out saves no chat.
+2. `onSessionChange` saves a new eve session id, at stream index 0, before any of its events. eve moves the cursor on every line it stores, so a cursor move alone saves nothing. Until that id is saved, opening another chat waits, as [While a message is on its way](frontend.md#while-a-message-is-on-its-way) explains.
+3. `onFinish` saves the events added since the last successful save, with the stream index, when a turn completes.
+4. When a reopened chat has resumed and the session is idle, the screen saves any events the resume brought in. eve calls `onFinish` only for a turn it sees finish. So a reply that finished while the chat was closed, or after the app quit, is saved here.
 5. After a save that adds events, the screen calls `embeddings.generate` with the chat’s id until Sage has indexed every new message for `search_chats`. It does not wait, so the next save is not held up. [The message index](#the-message-index) covers what happens when that fails.
 
 Later saves leave the title alone. [Dream](../dream.md) may replace it with a generated title unless you renamed the chat. The chat list reloads when Dream finishes.
 
-The same callbacks run when a reopened conversation resumes. The screen skips the write when the title, session, stream index, and events match what is stored, so opening a row does not move it to the top of the list. Saves run one after another through a promise chain, so a save never overtakes the one before it.
+The same callbacks run when a reopened conversation resumes. The screen skips the write when the title, session, stream index, and events match what is stored. So opening a row does not move it to the top of the list.
+
+Saves run one after another through a promise chain, so a save never overtakes the one before it.
 
 Each reply’s finished text, its `content.completed` value, is saved as Chat shows it, without the draft before a stray `</think>`. The streamed deltas are saved as they came, so the `.json` export still holds the draft. [Streaming a turn](frontend.md#streaming-a-turn) explains the draft.
 
@@ -86,7 +90,7 @@ A lock drops a save that has not finished and zeroes its chunks, as [When Sage l
 `chat.get` reads by event position, not by bytes:
 
 1. The frontend calls `chat.get` with `offset` set to the next `seq`.
-2. The core returns a JSON array of events, plus `nextSeq` and `done`.
+2. The core returns a JSON array of events, plus `nextSeq` and `done`. One page holds at most 32 events, and stops at about 512 KiB of them.
 3. The frontend joins pages until `done` is true.
 
 Each row is small, so the core does not slice columns or keep a decrypted copy of the transcript.
@@ -98,7 +102,9 @@ Opening a chat reads its events with `chat.get` and remounts `ChatTurn` with the
 - **History**: the sessions before the last one. Chat draws them with eve’s `conversationOf`, as they were saved. Each message id names its session, such as `history-0:turn_0:assistant`, because eve’s ids repeat from one session to the next.
 - **The live session**: the last session, when the row has a session id. Its events become `initialEvents` on the `useEveAgent` hook, and its session id and stream index become `initialSession`, so the next message continues where the last one ended.
 
-A row with no session id is all history, and the next message starts a new session. So is a row whose stream index is 0, because its session id was saved before any of its events. eve never saves `clientContext` in the session, so while a pane shows history, every message it sends carries the history’s transcript. `frontend/src/lib/chat/chat-log.ts` splits the log.
+A row with no session id is all history, and the next message starts a new session. A row whose stream index is 0 is all history too, because its session id was saved before any of its events. `frontend/src/lib/chat/chat-log.ts` splits the log.
+
+eve never saves `clientContext` in the session. So while a pane shows history, every message it sends carries the history’s transcript.
 
 The model, Thinking, and context length columns set the picker. [The model picker](frontend.md#the-model-picker) covers what it uses when an older row is missing a column.
 
@@ -115,13 +121,15 @@ The refusal is one of these:
 - `409 session_not_active`: the session ended.
 - `409 session_stranded`: an older eve version built it.
 - `410 session_expired`: eve deleted its history after the session ended.
-- `404 Session not found.`: the workflow files are gone, or in `make dev`, `eve dev` stopped, and its sessions with it. eve’s client would retry this one for about 38 seconds, and Chat takes no message while it resumes. The Chat server on this Mac saves a session before it answers with its id, so a missing one is gone for good. `frontend/src/lib/chat/gone-session.ts` turns the answer into `410 session_expired`, and Chat recovers at once.
+- `404 Session not found.`: the workflow files are gone. In `make dev`, it means that `eve dev` stopped, and its sessions with it.
+
+eve’s client would retry the `404` for about 38 seconds, and Chat takes no message while it resumes. The Chat server on this Mac saves a session before it answers with its id, so a missing one is gone for good. So `frontend/src/lib/chat/gone-session.ts` turns the answer into `410 session_expired`, and Chat recovers at once.
 
 Chat recovers once per open conversation:
 
 1. Chat clears the stored session id.
 2. It remounts without resuming. If your last message has no answer yet, it sends it again.
-3. Each message in the new session includes the saved transcript as eve `clientContext`, so the model can read the earlier conversation.
+3. Each message in the new session includes the saved transcript as eve `clientContext`, up to 12 KiB of it, so the model can read the earlier conversation.
 
 A message that Chat is about to send again stays out of the message box. It goes back in the box, with the error above it, if Chat can’t save the change in step 1 or the new session doesn’t take the message.
 
@@ -129,17 +137,22 @@ eve runs a session only on the exact version that started it, so every eve upgra
 
 If the new session ends too, Chat does not recover again. It shows “Could not send the message.” and refuses every message until you open another chat and come back.
 
-A message has its answer once eve settles it with a `delivery.settled` event, when the reply finishes or you stop it. eve settles a message whose reply failed too, but it reports the error first. So Chat still counts that message as unanswered.
+A message has its answer once eve settles it with a `delivery.settled` event. That happens when the reply finishes or you stop it. eve settles a message whose reply failed too, but it reports the error first, so Chat still counts that message as unanswered.
 
 Other errors follow the same rule: only a message with no answer goes back in the message box. From then on it is a draft: a later error does not send it, or write it over what you typed since.
 
 The saved log then holds two sessions, each from its `session.started`. Chat draws the earlier one as history above the new one, as [Resuming a conversation](#resuming-a-conversation) explains.
 
-The transcript sent as context is eve’s `transcriptOf` for each saved session: what you sent and Sage’s replies, without thinking, tool calls, the text before a tool call, or the draft before a stray `</think>`. `frontend/src/lib/chat/session-recovery.ts` has the details.
+The transcript sent as context is eve’s `transcriptOf` for each saved session: what you sent and Sage’s replies. It leaves out thinking, tool calls, the text before a tool call, and the draft before a stray `</think>`.
+
+A transcript over 12 KiB keeps its newest messages, and a line in front says that earlier ones were left out. The newest message always stays whole, even when it is longer than that on its own. `frontend/src/lib/chat/session-recovery.ts` has the details.
 
 ## Searching transcripts
 
-`chat.search` looks through conversation titles and the User and Sage text of each chat. What you sent is the first text part of a `delivery.consumed` event, and Sage’s text is each `content.completed` event with `kind` `text`, for both the reply and the text before a tool call.
+`chat.search` looks through conversation titles and the User and Sage text of each chat:
+
+- **What you sent**: the first text part of a `delivery.consumed` event
+- **Sage’s text**: each `content.completed` event with `kind` `text`, for both the reply and the text before a tool call
 
 In a chat not converted yet, the same text is in `message.received` and `message.completed`. Search skips reasoning, tool payloads, streaming deltas, and empty messages. Hits are newest first, with at most 3 message hits per conversation and 25 overall.
 
@@ -153,7 +166,9 @@ Chat’s `search_chats` tool ranks User and Sage messages by meaning and by word
 - `chunk_text`: the message text, cut at 8,000 bytes and encrypted with the label `chat_embedding:<conversation_id>:<seq>`
 - `embedding` and `model`: the vector and the embedding model that made it
 
-A message is cut, never split, so a long message still has one row, keyed by its `seq`. The search by words reads `chunk_text`, so a word past the cut is not found, and a message that has no row yet is not found by words either. Sage embeds each one as a document, with the prefix its model expects, as [Dream](../dream.md#embedding-prefixes) explains. Migration `0027_embed_prefixes.sql` cleared every row and every chat’s index state once, so each chat is indexed again.
+A message is cut, never split, so a long message still has one row, keyed by its `seq`. The search by words reads `chunk_text`. So it does not find a word past the cut, or a message that has no row yet.
+
+Sage embeds each message as a document, with the prefix its model expects, as [Dream](../dream.md#embedding-prefixes) explains. Migration `0027_embed_prefixes.sql` cleared every row and every chat’s index state once, so each chat is indexed again.
 
 The row does not say whether the user or Sage sent the message. Search reads that from the message’s own event, and only for the hits it keeps.
 
@@ -162,8 +177,15 @@ The row does not say whether the user or Sage sent the message. Search reads tha
 Messages get their rows at three points:
 
 1. **After a reply**: when a turn finishes and its events save, the Chat screen calls `embeddings.generate` with the chat’s id. Sage embeds the messages that have no row, up to 32 at a time, and answers `more` until none are left.
-2. **When Sage loads your entries**: the same pass that embeds stale entries also indexes chats that need it, such as one saved while Ollama was down. Entries go first, and the pass does not wait for the chats. It lists at most 4,096 chats, and the rest wait for the next pass or Dream. If Ollama is down, it tries again every 15 seconds. A delete in Settings > Data can cut off a chat’s batch, and that chat is tried again right away, up to 3 times. A chat that fails for another reason, such as one deleted during the pass, is skipped without a retry.
+2. **When Sage loads your entries**: the same pass that embeds stale entries also indexes chats that need it, such as one saved while Ollama was down. Entries go first, and the pass does not wait for the chats.
 3. **During Dream**: Dream indexes up to 1,024 messages of each chat that needs it, in every build.
+
+The pass that runs when Sage loads your entries follows these rules:
+
+- It lists at most 4,096 chats, and the rest wait for the next pass or Dream.
+- If Ollama is down, it tries again every 15 seconds.
+- A delete in Settings > Data can cut off a chat’s batch. That chat is tried again right away, 3 tries in all.
+- A chat that fails for another reason, such as one deleted during the pass, is skipped without a retry.
 
 Rows are only removed from the end of a chat or all at once, so every message after the newest row is new. When a save replaces events from `baseSeq` on, it deletes their rows in the same write. A chat saved while its messages were being embedded drops that batch, and the next pass reads the new transcript.
 
@@ -237,23 +259,28 @@ The agent sets `experimental.workflow.retention` to `0`. When a session ends, th
 
 Every session’s title is “Sage chat”, set in `agent/agent/channels/eve.ts`, so the record holds nothing you wrote. A session ends when you delete its chat, or after 30 idle days.
 
-A refused session is not always an ended one. A session from an older eve version keeps its data until something ends it. So in a packaged app, a save that moves a chat off its session adds the old id to `chat_session_end` in the same write, and the agent ends it as it does for a deleted chat.
+A refused session is not always an ended one, because a session from an older eve version keeps its data until something ends it. So in a packaged app, a save that moves a chat off its session adds the old id to `chat_session_end` in the same write. The agent then ends it as it does for a deleted chat.
 
-When eve compacts a long session, it moves the session to a new run, but the session’s stream stays with its first run, which keeps running until the session ends. So nothing is deleted while the chat can still resume, and ending the session deletes both runs’ data.
+When eve compacts a long session, it moves the session to a new run. The session’s stream stays with its first run, which keeps running until the session ends. So nothing is deleted while the chat can still resume, and ending the session deletes both runs’ data.
 
-Deleting a chat also ends its eve session, found by its `eve_session_id`. Sage does this when the undo toast closes, not when you choose Delete. It takes these steps:
+Deleting a chat also ends its eve session, found by its `eve_session_id`. Sage does this when the undo toast closes, not when you choose Delete:
 
-- The id is a workflow run id (`wrun_…`). Sage ignores an id that does not have that shape, so a stored value cannot reach outside the workflow folder.
-- In a packaged app, the same write that deletes the chat adds the session id to `chat_session_end`.
-- It deletes the session’s files from eve releases before 1.0, which kept a folder of files per session.
-- A worker asks the agent to cancel the current turn, then to end the session. Each request can wait up to a second, so the window never waits on them.
-- The session leaves `chat_session_end` once the agent answers that it ended it, or that the session is already gone (`404`, `409`, or `410`).
-- If the agent is down or refuses, as right after unlock when a delete held over a lock runs before the agent listens, the session stays. Sage tries again after the next delete, or on Chat’s next health check at least 10 seconds after the last try.
-- Deleting still succeeds if the files are already gone or the agent is down.
+1. In a packaged app, the same write that deletes the chat adds the session id to `chat_session_end`.
+2. Sage deletes the session’s files from eve releases before 1.0, which kept a folder of files per session.
+3. A worker asks the agent to cancel the current turn, then to end the session. Each request can wait up to a second, so the window never waits on them.
+4. The id leaves `chat_session_end` once the agent answers that it ended the session, or that the session is already gone (`404`, `409`, or `410`).
+
+These rules keep the delete safe:
+
+- **The agent is down or refuses**: the id stays, and the chat is deleted anyway. Sage tries again after the next delete, or on Chat’s next health check at least 10 seconds after the last try. This can happen right after unlock, when a delete held over a lock runs before the agent listens.
+- **The files are already gone**: the delete still succeeds.
+- **The id is not a workflow run id** (`wrun_…`): Sage ignores it, so a stored value cannot reach outside the workflow folder.
 
 `make dev` starts the agent on its own, so Sage does not end a session there when you delete its chat.
 
-On launch, a worker deletes the session files in `.eve/.workflow-data` that no saved chat points to and that are more than an hour old. Since eve 1.0, the only such files are the ones earlier releases left. `src/eve_sidecar.zig` lists every kind of file it removes. These rules decide what goes:
+On launch, a worker deletes the session files in `.eve/.workflow-data` that no saved chat points to and that are more than an hour old. Since eve 1.0, the only such files are the ones earlier releases left. `src/eve_sidecar.zig` lists every kind of file it removes.
+
+These rules decide what goes:
 
 - The update to eve 1.0 forgot every chat’s session id, so no chat points to an old session file. The worker deletes them all, for the chats you kept too. Those chats stay in `app.db`, and nothing reads the files.
 - While a chat still waits to be [converted](#chats-saved-before-eve-10), Sage deletes none of them. A launch after the conversion does.
@@ -282,26 +309,64 @@ Deleting all journal entries forgets the open journal’s waiting deletes. Delet
 
 ## Deleting data
 
-Settings > Data counts journal entries, conversations, index rows, and visible memories. Topics that are not hidden, lines that are not hidden, and notes count as memories, and so does each old fact or event that is not hidden and has not moved yet. Each action stays off until the counts load, and a count of zero turns that action off. Every action asks you to type `delete` in lowercase.
+Settings > Data counts journal entries, conversations, index rows, and visible memories. The Memories row shows only in a memory build. These count as memories:
+
+- Topics and lines that are not hidden
+- Notes
+- Each old fact or event that is not hidden and has not moved yet
+
+Every action but Delete all data stays off until the counts load, and while its count is zero. Every action asks you to type `delete` in lowercase.
 
 | Action | Command | Deletes | Keeps |
 | --- | --- | --- | --- |
-| Journal entries | `data.deleteEntries` | Every entry, its embeddings and summary, the topic mentions and support for lines that Dream wrote from it, each Dream line no chat supports, and any old fact or event from it that has not moved yet, pinned and hidden ones included | Old facts and events you added, topics you pinned, hid, or made, lines you wrote, pinned, or hid, notes, and all conversations |
-| Conversations | `data.deleteConversations` | Every conversation, its transcript, embeddings, and summary, the topic mentions and support for lines that Dream wrote from it, each Dream line no entry supports, and any old fact or event from it that has not moved yet | Old facts and events you added, topics you pinned, hid, or made, lines you wrote, pinned, or hid, notes, and journal entries |
-| Embeddings | `data.deleteEmbeddings` | `entry_embedding`, `entry_summary`, `chat_embedding`, and `chat_summary` | Entries, conversations, memories, and memory embeddings |
+| Journal entries | `data.deleteEntries` | Every entry with its embeddings, summary, and Dream time, and what Dream wrote from it | All conversations, and the memories you made or kept |
+| Conversations | `data.deleteConversations` | Every conversation with its transcript, embeddings, summary, and Dream time, and what Dream wrote from it | Journal entries, and the memories you made or kept |
+| Embeddings | `data.deleteEmbeddings` | `entry_embedding`, `entry_summary`, `chat_embedding`, `chat_summary`, and `chat_index_state` | Entries, conversations, memories, and memory embeddings |
 | Memories | `data.deleteMemories` | Every topic with its other names, mentions, lines, support, and notes, and About you, including rows you added and hidden rows, plus Dream times, and any old fact or event that has not moved into your notes yet | Entries and conversations |
-| Delete all data | `data.deleteAll` | Every entry, conversation, embedding, summary, memory, topic, line, and note | The lock password, Touch ID, encryption settings, Chat instructions, and the models picked in Settings |
+| Delete all data | `data.deleteAll` | Every entry, conversation, embedding, summary, memory, topic, line, and note | The lock password, Touch ID, encryption settings, Chat instructions, and the models and new-chat defaults picked in Settings |
+
+For the first two actions, what Dream wrote from the entries or the conversations is:
+
+- The topic mentions and the support for lines
+- Each Dream line that no source supports any more, unless you pinned or hid it
+- Each Dream topic that nothing mentions any more, unless you pinned or hid it, or it has a note or a line that stays
+- Any old fact or event from them that has not moved yet, pinned and hidden ones included
+
+The memories you made or kept are the topics you pinned, hid, or made, the lines you wrote, pinned, or hid, your notes, and old facts and events you added.
 
 After the Embeddings wipe, Sage embeds entries and indexes chat messages again, and the next Dream rebuilds summaries. The confirmation closes once the entries are embedded, and the chats are indexed in the background after them.
 
-Dream times stay, so Dream does not read the names and lines of every source again. If Ollama is down, Sage embeds the entries and indexes the chats once Ollama is back.
+That wipe keeps Dream times, so Dream does not read the names and lines of every source again. If Ollama is down, Sage embeds the entries and indexes the chats once Ollama is back.
 
 The Memories count includes visible rows only. If only hidden rows remain, the count is zero and the action stays off.
 
-The tables behind a page are `topic_line` for the lines, `topic_line_source` for the sources that say each one, and `topic_note` for your notes, where topic id 0 is About you. A line with no topic is an About you line. `topic_mention.lines_at` and `dream_state.about_version` record what Dream has read. [Memories](memories.md#topic-pages-and-about-you) explains what they hold.
+These tables hold what the actions call memories:
+
+- `topic`: one row per topic
+- `topic_alias`: the other names of each topic
+- `topic_mention`: which entry or chat names which topic, and on which day
+- `topic_line`: the lines. A line with no topic is an About you line.
+- `topic_line_source`: the sources that say each line
+- `topic_note`: your notes, where topic id 0 is About you
+- `semantic_fact` and `episodic_event`: old facts and events that have not moved yet
+
+`topic_mention.lines_at` and `dream_state.about_version` record what Dream has read. [Memories](memories.md#topic-pages-and-about-you) explains what the tables hold.
 
 No action lowers the highest topic id, so an id that Chat has seen never names a new topic. `topic_id_counter` holds it.
 
+`agent_instruction` holds your extra Chat instructions from Settings > Agent, encrypted when encryption is on. No action deletes them.
+
 All five actions refuse while Sage is locked or while a rewrite or file rebuild is running. Each one cancels a running Dream and marks older Dream work as stale, so it cannot write deleted rows back. Each one then rebuilds the SQLite file, and a failed rebuild still reports success because the rows are already gone.
 
-The Conversations and Delete all data actions also remove eve session files and restart Chat. The other actions refresh the open screens in place. Only Delete all data clears local storage and reloads the window. The new-chat defaults live in the core, so they stay.
+The Conversations and Delete all data actions also remove eve session files and restart Chat. The other actions refresh the open screens in place.
+
+Only Delete all data clears local storage and reloads the window. Local storage holds the [waiting deletes](#waiting-deletes) of every journal, and the text size, which goes back to 100%. The new-chat defaults live in the core, so they stay.
+
+## Bridge commands
+
+While Sage is locked, every command below fails with `Locked`. While a rewrite or file rebuild is running, it fails with `Securing`.
+
+- `data.counts`: the counts Settings > Data shows, as `{ entries, conversations, embeddings, memories }`. `embeddings` counts the rows of `entry_embedding`, `entry_summary`, `chat_embedding`, and `chat_summary`.
+- `data.deleteEntries`, `data.deleteConversations`, `data.deleteEmbeddings`, `data.deleteMemories`, and `data.deleteAll`: the actions in [Deleting data](#deleting-data). Each takes no fields and answers `{ ok }`.
+
+[The Chat frontend](frontend.md#bridge-commands) lists the `chat.*` commands, and [The journal](../journal.md#bridge-commands) lists `journal.export`.

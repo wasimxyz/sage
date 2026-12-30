@@ -53,7 +53,9 @@ A locked Sage refuses every save, so a running Sage saves the open entry before 
 3. The page answers with `lock.saved`.
 4. The core locks and sends `lock:changed`.
 
-The core waits up to one second for that answer and then locks without it, so a page that has crashed or cannot answer delays the lock by a second at most. The clock starts before `lock:pending` goes out, and with no clock Sage locks at once. If the save fails, Sage still locks, and the words typed since the last save are lost.
+The core waits up to one second for that answer and then locks without it. So a page that has crashed or cannot answer delays the lock by a second at most. The clock starts before `lock:pending` goes out, and with no clock Sage locks at once.
+
+If the save fails, Sage still locks, and the words typed since the last save are lost.
 
 The Mac going to sleep is the exception. It could be asleep before the page answers, with the journal still unlocked, so Sage locks at once and the words typed since the last save are lost. If Sage is already waiting for the page, that ends the wait.
 
@@ -63,9 +65,15 @@ A quit saves the open entry the same way, as [Saving before a quit](../journal.m
 
 ## Touch ID
 
-Touch ID uses Apple’s LocalAuthentication framework, the same system prompt other Mac apps use. `lock.status` reports two things: `touchIdBiometrics` is true when Touch ID works right now, and `touchIdHardware` is true when the Mac has a sensor with a finger enrolled, even if macOS can’t use it at the moment, as with a closed lid over an external display.
+Touch ID uses Apple’s LocalAuthentication framework, the same system prompt other Mac apps use. `lock.status` reports what this Mac can do:
 
-The prompt falls back to the Mac login password in that case, so a Touch ID lock still opens. The `lock.touch_id` row in `app_setting` records whether you turned it on. With encryption on, Touch ID also needs the data key, which lives in the Keychain, as [The Touch ID Keychain mirror](keychain.md) explains.
+- `touchIdBiometrics`: Touch ID works right now.
+- `touchIdHardware`: the Mac has a sensor with a finger enrolled, even if macOS can’t use it at the moment, as with a closed lid over an external display.
+- `touchIdAvailable`: macOS can show the prompt, with Touch ID or the Mac login password.
+
+When Touch ID can’t be used, the prompt falls back to the Mac login password, so a Touch ID lock still opens.
+
+The `lock.touch_id` row in `app_setting` records whether you turned it on. With encryption on, Touch ID also needs the data key, which lives in the Keychain, as [The Touch ID Keychain mirror](keychain.md) explains.
 
 Turning Touch ID on adds a way to unlock Sage, so with a password set it needs that password. Sage checks it before it writes the Keychain copy or the row. With no password, turning Touch ID on needs no proof.
 
@@ -77,16 +85,22 @@ A wrong password or a cancelled prompt changes nothing. The check runs in the Zi
 
 ## What a locked Sage refuses
 
-While locked, these commands answer “Sage is locked.” and return nothing:
+A locked Sage refuses every bridge command in `src/main.zig` except these:
 
-- Every journal, embeddings, Dream, and memory command, including `journal.tidy`
-- Every dictation command except `dictation.stop`, which always answers
-- Every Ollama command, the hardware info, and the Chat agent status
-- The model settings, `settings.models` and `settings.saveModels`
-- The Chat commands `chat.agentToken` and `chat.request`. `chat.requestCancel` always answers, because it only stops a request.
-- Changing the password, turning the lock off, turning Touch ID on or off, and turning encryption on or off
+- `lock.status`, which the lock screen reads
+- `lock.unlock`, `lock.unlockTouchId`, and `lock.unlockRecoveryKey`
+- `lock.saved` and `quit.saved`, which only end a wait the core started
+- `dictation.stop` and `chat.requestCancel`, which only stop something
+- `encryption.scrub`, when only the file rebuild is left. It refuses while there are rows to encrypt or decrypt.
+- `window.drag` and `window.alignTitlebar`, which only move the window and its buttons
 
-While encryption is on, you cannot turn the lock off or remove the last way to unlock. Encryption needs a password or Touch ID to open the data key, so clearing both would strand your entries. Settings explains this when you click Turn off, and the backend refuses with `EncryptionEnabled` or `LastUnlockMethod`.
+A refused command returns no data. Most fail with the error name `Locked`, and these answer “Sage is locked.” instead:
+
+- `embeddings.status`, `embeddings.generate`, `dream.start`, and `journal.tidy`
+- `ollama.models`, `ollama.modelInfo`, `ollama.start`, `ollama.delete`, and `ollama.setupStatus`
+- `lock.disable` and `lock.setTouchId`
+
+While encryption is on, you cannot turn the lock off or remove the last way to unlock. Encryption needs a password or Touch ID to open the data key, so clearing both would strand your entries. Settings explains this when you click **Turn off**, and the backend refuses with `EncryptionEnabled` or `LastUnlockMethod`.
 
 ## Local AI and the lock
 
@@ -94,7 +108,13 @@ Sage starts its Ollama server at launch, before you unlock, and the lock does no
 
 Any program on this Mac can reach it while Sage runs, because the server does not check the lock. The Ollama commands in Sage still refuse while the lock is on, as the list above says.
 
-When the lock turns on, Sage stops a running Dream, drops the decrypted topic names it keeps for matching, and asks the server to unload every model it has loaded, so no model keeps the last prompt in memory. A Dream or search request that was already running finishes and then unloads its model.
+When Sage locks, it clears what local AI holds:
+
+- It stops a running Dream, and cuts off a call to the summary model that is still going.
+- It drops the decrypted topic names it keeps for matching.
+- It asks the server to unload every model it has loaded, so no model keeps the last prompt in memory.
+
+An embedding step that a Dream or a search had already started finishes its batches and unloads its model after each one. Sage drops the vectors.
 
 Unlocking clears this, so the next request loads its model as usual. A download keeps running while the lock is on.
 
@@ -127,3 +147,28 @@ The first time you dictate, macOS shows a permission prompt and may wait forever
 While the mic is on, Sage also keeps the display from sleeping, as [The display stays awake](../dictation.md#the-display-stays-awake) explains. So a mic left on keeps Sage unlocked and writing whatever it hears into the entry or the message box.
 
 If you walk away, neither the idle lock nor display sleep fires, though a closed lid and the screen saver still lock Sage. Press ⌘D or Esc before you leave your desk.
+
+## Bridge commands
+
+While Sage is locked, `lock.setIdleTimeout`, `lock.setPassword`, and `lock.removePassword` fail with `Locked`. `lock.disable` and `lock.setTouchId` answer “Sage is locked.” The other five still answer.
+
+- `lock.status`: whether the lock and encryption are on, which ways to unlock are set, and whether Sage is unlocked or still securing the journal. It also has the idle time, the milliseconds left of a wrong-guess wait, and the FileVault state.
+- `lock.unlock`: unlocks with `{ password }`.
+- `lock.unlockTouchId`: shows the Touch ID prompt, and answers when it closes.
+- `lock.unlockRecoveryKey`: unlocks an encrypted journal with `{ recoveryKey }`. It answers `touchIdKeyMissing` when the journal opened but Sage could not store the copy Touch ID needs.
+- `lock.saved`: the page’s answer to `lock:pending`.
+- `lock.setPassword`: sets or changes the password, with `{ current, next }`.
+- `lock.removePassword`: leaves Touch ID as the only way in, with `{ password, recoveryKey }`. `recoveryKey` is the new key you typed back. An encrypted journal with no recovery key yet refuses without it, with `RecoveryKeyRequired`.
+- `lock.setTouchId`: turns Touch ID on or off, with `{ enabled, password }`.
+- `lock.setIdleTimeout`: saves one of the idle times in [When Sage locks](#when-sage-locks), as `{ idleTimeoutMs }`. Any other value fails with `InvalidIdleTimeout`.
+- `lock.disable`: turns the lock off, with `{ password }`.
+
+The password, or `current`, is null when no password is set or Sage does not ask for it. [Encryption at rest](encryption.md#bridge-commands) lists the `encryption.*` commands.
+
+## Window events
+
+The core sends three lock events to the web view, each with an empty payload:
+
+- `lock:pending`: a lock is coming, so the page saves the open entry and answers with `lock.saved`. The Mac going to sleep sends none.
+- `lock:changed`: Sage locked. The page reads `lock.status` again.
+- `lock:unavailable`: something asked for a lock while the lock is off. The page says “Turn on the lock in Settings > Security to use Lock.”

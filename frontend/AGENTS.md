@@ -9,7 +9,7 @@ React 19, Vite 8, TypeScript 5.9, Tailwind 4, and shadcn (`base-nova`, on Base U
 
 ## Rules
 
-- The Native SDK rejects with the code `handler_failed` and puts the error name in the message. Read it with `handlerErrorMessage` from `src/bridge.ts`, and match names exactly.
+- The Native SDK rejects with the code `handler_failed` and puts the error name in the message. Read it with `handlerErrorMessage` from `src/lib/handler-errors.ts`, and match names exactly.
 - Saves and imports send one chunked save at a time. Chat never saves while a reply streams.
 - Opening or switching an entry is not an undoable edit, and never saves one entry's text into another.
 - Every `@tiptap/*` package is pinned to one exact version. Bump them together.
@@ -17,7 +17,8 @@ React 19, Vite 8, TypeScript 5.9, Tailwind 4, and shadcn (`base-nova`, on Base U
 - A lazy chunk gets an error boundary, so a failed load can't blank the window.
 - Keep context values stable, and measure re-renders when you change a provider.
 - Date logic uses the local day. Test midnight, waking from sleep, time zones, and daylight saving time.
-- The CSP in `index.html` allows no inline script. It leaves out Chat's port on purpose: a packaged page reaches Chat only through `src/lib/chat/chat-relay.ts` and `src/chat_relay.zig`, because WebKit can send a waiting message again to another program on that port. Never add the port to `connect-src`.
+- The CSP in `index.html` allows no inline script.
+- The CSP leaves out Chat's port on purpose: a packaged page reaches Chat only through `src/lib/chat/chat-relay.ts` and `src/chat_relay.zig`, because WebKit can send a waiting message again to another program on that port. Never add the port to `connect-src`.
 - The web view uses no audio APIs: no `getUserMedia`, `MediaRecorder`, or `AudioContext`.
 - `eve` and `ai` move together with `agent/`. Read `agent/AGENTS.md` before you upgrade them.
 

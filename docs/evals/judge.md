@@ -1,6 +1,6 @@
 # The cloud judge
 
-This page explains the cloud model that grades Sage, what it sees in a memory call, the judge check that starts every sweep, calibration against your own grades, and head-to-head judging.
+This page explains the cloud model that grades Sage, and what it sees in a memory call. It also covers the judge check, calibration against your own grades, and head-to-head judging.
 
 ## The cloud judge
 
@@ -11,9 +11,13 @@ The sweep’s `cloud` key picks where the judge and the simulated user run:
 
 `make eval CLOUD=gateway` or `CLOUD=claude` switches one run, and wins over the sweep file. Each backend has its own block under `judge` and `simulatedUser`, as [Keys](running.md#keys) explains, so a switch always finds a model it can use.
 
-The judge and the simulated user see only the made-up people under `agent/evals/content/data/`. A judge call carries the person’s `about` text, fact sheet, and full journal, plus the reference and the output being graded. Never put a real entry, chat, or memory in that folder.
+The judge and the simulated user see only the made-up people under `agent/evals/content/data/`. Never put a real entry, chat, or memory in that folder.
 
-Each call is one structured request with at most 8,192 output tokens. A judge error marks the item “not graded”, and never counts as a failure. Sage, `eve dev`, and Ollama never reach the cloud, and Chat never reaches a cloud model.
+Most judge calls carry the person’s `about` text, fact sheet, and full journal, plus the reference and the output being graded. Dream accuracy calls and [memory calls](#memory-calls) carry the fact sheet and no journal.
+
+Each judge call is one structured request with at most 8,192 output tokens, and a simulated user’s call has at most 2,048. A judge error marks the item “not graded”, and never counts as a failure.
+
+Sage, `eve dev`, and Ollama never call the cloud themselves. Chat and Dream use a cloud model only when the sweep names one, as [Cloud models](running.md#cloud-models) explains.
 
 Each call’s prompt is kept, with the judge’s thinking when the model reasons and its raw answer when the answer is in the wrong format. [The details file](reports.md#the-details-file) explains where they go. `claude -p` doesn’t return its thinking, so a call on the Claude plan keeps none.
 
@@ -38,7 +42,9 @@ Each `claude` process:
 - Ends its system prompt with a line that tells the model to go by the prompt’s own dates and facts. Claude Code still adds today’s real date, your account email, and its own environment to each call, and no setting turns that off. The rubric hash covers the line, but not what Claude Code adds.
 - Gets only `HOME`, `PATH`, `USER`, `LOGNAME`, `SHELL`, the locale, the temp folder, and the proxy and certificate variables from your shell. No API key, token, or Claude Code setting reaches it, so it signs in with your plan and nothing else.
 
-At most four `claude` processes run at once, so they don’t push Ollama into swap. Calls take a free slot in the order they asked, so the simulated user never waits behind a stream of judge calls. A [cloud model](running.md#cloud-models)’s calls go first, because Sage and Chat wait on them with time limits.
+One run starts at most four `claude` processes at once, so they don’t push Ollama into swap. Runs that go [side by side](running.md#side-by-side) have four each.
+
+Calls take a free slot in the order they asked, so the simulated user never waits behind a stream of judge calls. A [cloud model](running.md#cloud-models)’s calls go first, because Sage and Chat wait on them with time limits.
 
 `claude -p` has no temperature setting, so plan grades vary a little more between runs than gateway grades.
 
@@ -61,7 +67,7 @@ With neither, the runner prints “No AI_GATEWAY_API_KEY or VERCEL_OIDC_TOKEN is
 
 The runner hands these keys only to the `eve eval` processes that call the judge or the simulated user. Sage, `eve dev`, and Ollama never get them.
 
-Each call runs at temperature 0, tagged `sage-eval` and the sweep id, and counts against `spendingCapUsd`.
+Judge calls run at temperature 0, and the simulated user’s run at 0.8. Each call is tagged `sage-eval` and the sweep id, and counts against `spendingCapUsd`.
 
 ## Memory calls
 
@@ -71,7 +77,9 @@ The [memory test](memory.md) makes three kinds of judge call. Each one starts wi
 - **Topic page** (`topicPage`), one for each cast member with a page: the topic, the member’s relation and note, their facts, and up to 80 lines. The judge lists each line off the topic, and names the line that states each fact.
 - **Other topics** (`otherTopics`), one per person: each topic outside the cast, with its kind, other names, and first 3 lines. The judge labels each one a person, pet, place, project, or noise.
 
-A fact can also give an older state, shown on its own line under the fact as “Out of date (no longer true)”, and a line that states only that older state doesn’t cover the fact. The facts ride in the same call as the lines, so they add no calls. The estimate counts two calls per person and one for each cast member, at about 4,000 tokens in and 1,500 out.
+A fact can also give an older state, shown on its own line under the fact as “Out of date (no longer true)”. A line that states only that older state doesn’t cover the fact.
+
+The facts ride in the same call as the lines, so they add no calls. The estimate counts two calls per person and one for each cast member, at about 4,000 tokens in and 1,500 out.
 
 ## The judge check
 
@@ -97,7 +105,9 @@ The runner prints each miss with its check, its kind (`missed` or `false-alarm`)
 
 The check’s rows are kept in `agent/evals/.runs/<sweep id>/judge-check/`, and no setup report includes them. [Eval suite internals](../../agent/evals/README.md#the-judge-check) explains how to add an item.
 
-The dashboard’s [Judge trust](../../eval-dashboard/README.md#judge-trust) page shows the result for the last six sweeps, a tick or a cross for each, and lists the misses. The sweep files hold only passes and misses, so it cannot say how many planted problems the judge caught.
+The dashboard’s [Judge trust](../../eval-dashboard/README.md#judge-trust) page shows a tick for each of the last six sweeps. The sweep files hold only passes and misses, so it cannot say how many planted problems the judge caught.
+
+A sweep that fails the check writes no report, so it never shows there. Its misses are in the terminal and in the run folder.
 
 ## Calibrating the judge
 
@@ -133,9 +143,19 @@ A rubric item is 1 to 5, or `null`. A later line for the same reply replaces an 
 - **kappa**: quadratic-weighted kappa. 1 is perfect agreement, 0 is no better than chance, and below 0 is worse. A one-point miss costs little, and a four-point miss costs a lot. The dashboard calls a kappa under 0.4 poor, under 0.6 fair, and 0.6 or more good.
 - **mean difference**: the judge’s mean minus yours. Above 0 means the judge scores higher than you.
 
-For each check, it counts the **hits** (you both failed it), the **misses** (you failed it and the judge passed it), and the **false alarms** (you passed it and the judge failed it). It also lists each disagreement with the id of the reply.
+For each check, it counts:
 
-The Judge trust page shows the same numbers. “Agreement with your rubric scores” is a bar of kappa for each rubric item, “Agreement on checks” lists each check’s agreements, misses, and false alarms, and “Where you disagree” links each disagreement to its reply in the reader, when its sample and its sweep are at hand.
+- **hits**: you both failed it
+- **misses**: you failed it and the judge passed it
+- **false alarms**: you passed it and the judge failed it
+
+It also lists each disagreement with the id of the reply.
+
+The Judge trust page shows the same numbers:
+
+- “Agreement with your rubric scores” has a bar of kappa for each rubric item.
+- “Agreement on checks” lists each check’s agreements, misses, and false alarms.
+- “Where you disagree” links each disagreement to its reply in the reader, when its sample and its sweep are at hand.
 
 To try another judge, change `judge` in `calibration.yaml` and run it again with the same grades. The sweep runs no Sage, skips the judge check, and has a $10 cap. [The calibration report](reports.md#the-calibration-report) explains the file.
 

@@ -162,7 +162,7 @@ export function GradePanel({
         <p className="text-muted-foreground max-w-[60ch] text-[13px]">
           {progress === undefined
             ? "No calibration sample yet. Make one with npm --prefix agent run calibration-sample, then grade it here."
-            : "Grade a sample of replies yourself. The judge check and the agreement check compare the judge with these grades."}
+            : "Grade a sample of replies yourself. The calibration sweep compares the judge with these grades."}
         </p>
         {canGrade && progress !== undefined ? (
           <Button

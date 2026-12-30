@@ -12,6 +12,7 @@ import {
   listedRows,
   lockRoute,
   lockShotName,
+  missingModelsMessage,
   newChatShot,
   pageZoomPercent,
   repeatSafeCommands,
@@ -179,6 +180,16 @@ test("a model counts as installed the way the Local AI step counts it", () => {
   assert.equal(hasModel(["qwen3.5:4b"], "qwen3.5:9b"), false);
   assert.equal(hasModel(["qwen3.5"], "qwen3.5:9b"), false);
   assert.equal(hasModel([], "qwen3.5:9b"), false);
+});
+
+test("a missing model is named with the Settings tab that downloads it", () => {
+  assert.equal(
+    missingModelsMessage([
+      { name: "nomic-embed-text", tab: "Dream" },
+      { name: "qwen3.5:9b", tab: "Models" },
+    ]),
+    "This Mac does not have nomic-embed-text or qwen3.5:9b. In Sage, download nomic-embed-text under Settings › Dream and qwen3.5:9b under Settings › Models. Quit Sage, then run make screenshots again."
+  );
 });
 
 test("the sync command is one Sage does nothing with", () => {

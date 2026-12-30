@@ -32,7 +32,9 @@ A unit is one person under one Dream snapshot. `unit.ts`:
 
 1. Lists the evals each pass would run (`eve eval <ids> --list --json`), and skips the unit when none match.
 2. Makes a data directory with `prepareDataDir`, and restores the Dream snapshot when `dream.ts` finds one.
-3. Starts Sage with `sageEnv`. It keeps `HOME` and `PATH`, drops every `SAGE_`, `NATIVE_SDK_`, and credential variable, and sets only what Sage needs. It sets `SAGE_EVAL_HIDE_WINDOW`, so Sage starts with no window on screen and no Dock icon. `withoutSageOnly` in `env.ts` keeps `SAGE_EVAL_DREAM_PROMPTS`, `SAGE_EVAL_OLLAMA_PORT`, and `SAGE_EVAL_HIDE_WINDOW` away from every other process.
+3. Starts Sage with `sageEnv`. It keeps `HOME` and `PATH`, drops every `SAGE_`, `NATIVE_SDK_`, and credential variable, and sets only what Sage needs.
+   - It sets `SAGE_EVAL_HIDE_WINDOW`, so Sage starts with no window on screen and no Dock icon.
+   - `withoutSageOnly` in `env.ts` keeps `SAGE_EVAL_DREAM_PROMPTS`, `SAGE_EVAL_OLLAMA_PORT`, and `SAGE_EVAL_HIDE_WINDOW` away from every other process.
 4. On a cache miss, runs `agent/scripts/seed-dataset.ts`, then saves the snapshot. A person with past chats (`seedsInStages`) is seeded in two stages, with `rewriteChatTimes` from `chat-times.ts` run on `app.db` between them. When `restoreUnfinished` finds the journal of a Dream run that did not finish for the key, only the `dream` stage runs.
 5. Runs the person pass, with `SAGE_EVAL_DREAM_KEY` for the grade caches of Dream accuracy and the memory test.
 6. Starts a Chat server for each round of `chatRounds` with `startEveServer`. For each setup, it warms the chat model and runs the chat pass inside `measureMemory`, then submits the grade pass to the pool in `passes.ts`. With memory on, it starts the recall proxy first and gives the chat pass its log as `SAGE_EVAL_RECALL_LOG`.
@@ -48,13 +50,18 @@ A unit is one person under one Dream snapshot. `unit.ts`:
 - A `Step` is `judge-check`, `person`, `chat`, or `grade`. `markDone` writes `done/<kind>/.../<name>.json`, and nothing marks a pass that crashed or was stopped.
 - `resetStep` deletes what an unfinished step left before it runs again. A chat step also takes the grades of the same setup and person, because the grade eval would read stale rows.
 - `pendingWork` says what a unit has left. With only grading left, `runGradeOnly` runs with no Sage, from the manifest `runWithSage` saved.
-- `stepsCutShortByPlanLimit` finds the finished steps that the Claude plan’s usage limit cut short: a check “not graded: Claude usage limit” in a pass’s results, or a conversation that the simulated user ended at the limit. A chat step brings its grade step. `openRun` counts them as left, and the runner resets them after you confirm, so a resume you turn down deletes nothing. `runRounds` in `runner.ts` resets them too, once it has waited for the limit to reset.
+- `stepsCutShortByPlanLimit` finds the finished steps that the Claude plan’s usage limit cut short.
+  - It looks for a check “not graded: Claude usage limit” in a pass’s results, or a conversation that the simulated user ended at the limit. A chat step brings its grade step.
+  - `openRun` counts them as left, and the runner resets them after you confirm, so a resume you turn down deletes nothing.
+  - `runRounds` in `runner.ts` resets them too, once it has waited for the limit to reset.
 
 ### Sweeps with no Sage
 
 `calibration` and `head-to-head` need no Sage, Ollama, or build.
 
-`runStandaloneSweep` in `runner.ts` reads their inputs first, so a missing sample or an unfinished sweep stops the run before anything starts. Then it starts the stub target, prints an estimate (`standalone.ts`), asks, and runs one grade pass. `calibration-run.ts` and `head-to-head-run.ts` turn the rows into their reports.
+`runStandaloneSweep` in `runner.ts` reads their inputs first, so a missing sample or an unfinished sweep stops the run before anything starts. Then it starts the stub target, prints an estimate (`standalone.ts`), and asks. `head-to-head` runs the judge check next, and `calibration` skips it.
+
+Last, it runs one grade pass, and `calibration-run.ts` or `head-to-head-run.ts` turns the rows into the report.
 
 ### The other modules
 
@@ -137,7 +144,8 @@ Eval files never call `send` themselves. `sendTurn` in `lib/turn.ts` passes the 
 
 - `record.ts` and `recorder.ts`: how eval files write results, and the eve reporter that appends them, as [The results convention](#the-results-convention) explains
 - `details.ts`: the side files beside each results file (`*.turn-details.jsonl`, `*.judge-calls.jsonl`, and `*.prompt-parts.jsonl`), which `report.ts` joins into the details files, as [The results convention](#the-results-convention) explains
-- `pass.ts`, `skip.ts`, and `upload.ts`: the shared start-up, a skipped placeholder, and the Vercel Blob names
+- `pass.ts` and `skip.ts`: the shared start-up, and a skipped placeholder
+- `upload.ts`: which reports `make eval-upload` sends, and the question it asks. It also holds the Blob names and settings that `download.ts` and its script share.
 - `download.ts`: which stored reports `make eval-download` saves, and how. The runner doesn’t use it: only `agent/scripts/download-eval-reports.ts` does.
 - `sweep-fixtures.ts`: made-up finished sweeps and a fake judge for tests
 
@@ -188,7 +196,7 @@ With no `SAGE_EVAL_SWEEP_FILE`, a bare `eve eval` builds its setup from the envi
 
 Eval files record results with `lib/record.ts` and nothing else, so the runner can read them:
 
-- An eval’s `metadata` is `{ itemId, kind, person, repeat, setupId }`, and the item id reads `<person>/<kind>/<number>`.
+- An eval’s `metadata` is `{ itemId, kind, person, repeat, setupId }`, and the item id reads `<person>/<kind>/<key>`. The key is a number for a fact question, summary, or retrieval query, and an id for an opener or conversation. [What a setup report holds](../../docs/evals/reports.md#what-a-setup-report-holds) lists the others.
 - Each check is one `t.score` labeled `<tier>:<checkId>`. The tier is `hard`, `counted`, `rubric`, `slip`, `search`, or `memory`, or `soft` for a score with no check id. `CHECK_TIERS` in `schema.ts` lists them.
 - A hard check gates, so one miss fails the eve eval. A counted check is soft with a bar of 1, and everything else is soft with no bar.
 - A judge error is recorded with `notGraded: true` and never gates. A skip whose reason starts “not graded” counts the same way, and any other skip means “does not apply”.
@@ -196,7 +204,9 @@ Eval files record results with `lib/record.ts` and nothing else, so the runner c
 - A judged check also holds `judgeModel`, `rubric`, `judgeCallId`, and `judgeCostUsd`, so the report counts each call’s cost once.
 - `report.ts` turns the rows into items. A soft score whose id is not in `CHECK_TIERS` goes into the item’s `note`.
 - The judge check, calibration, and head-to-head rows go to their own folders under `.runs/`, and no setup report holds them.
-- A pass with a results file writes side files beside it (`details.ts`). The chat pass writes `*.turn-details.jsonl`, one row for each Sage turn, and a pass that calls the judge or the simulated user writes `*.judge-calls.jsonl`, one row for each call, and `*.prompt-parts.jsonl`, each prompt part once per file. `report.ts` joins them into one `<sweep id>__<setup id>__<person>.details.json` for each setup and person.
+- A pass with a results file writes side files beside it (`details.ts`). `report.ts` joins them into one `<sweep id>__<setup id>__<person>.details.json` for each setup and person.
+  - The chat pass writes `*.turn-details.jsonl`, one row for each Sage turn.
+  - A pass that calls the judge or the simulated user writes `*.judge-calls.jsonl`, one row for each call, and `*.prompt-parts.jsonl`, each prompt part once per file.
 
 To add a check, add its id to `CHECK_TIERS`, record it with `recordCheck`, add a test, and add an entry to `eval-dashboard/lib/reports/check-info.ts`.
 

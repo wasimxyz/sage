@@ -1,6 +1,6 @@
 # Releasing Sage
 
-This page explains how to publish a Sage release and how installed copies find it. You push a version tag, GitHub Actions packages, signs, and notarizes the app, and the release carries a disk image for new installs and a signed update feed for copies that are already installed.
+This page explains how to publish a Sage release and how installed copies find it. You push a version tag, and GitHub Actions packages, signs, notarizes, and publishes the app. The release carries a disk image for new installs and a signed update feed for copies that are already installed.
 
 ## What a release contains
 
@@ -13,7 +13,9 @@ A release has four files, all built from the same commit. The version in a file 
 
 Builds are for Apple silicon only. Release builds are signed with a Developer ID and notarized by Apple, as [Signing and notarization](#signing-and-notarization) explains. They leave Memories off, because `SAGE_MEMORY` keeps its default of `false`.
 
-The app carries `Contents/Frameworks/libSageSpeech.dylib`, the speech engine for [dictation](dictation.md#the-speech-library). It is built with the macOS 26 SDK, so the release workflow runs on `macos-26`. The app itself still runs on macOS 11 and later, and dictation needs macOS 26.
+The app carries `Contents/Frameworks/libSageSpeech.dylib`, the speech engine for [dictation](dictation.md#the-speech-library). It is built with the macOS 26 SDK, so the release workflow runs on `macos-26`.
+
+The app itself opens on macOS 11 and later, and dictation needs macOS 26. The bundled Ollama is built for macOS 14 and later, and Node.js for macOS 13.5 and later. So on an older Mac, expect the journal to work without local AI or Chat.
 
 ## The update key
 
@@ -35,7 +37,7 @@ Copies built with the old key do not update to builds signed with the new one.
 
 ## Signing and notarization
 
-macOS opens a downloaded app without a warning only when Apple has notarized it. Releases up to 0.6.3 were signed ad hoc, so macOS blocked them with **“Sage” Not Opened** and offered only **Move to Trash** and **Done**.
+macOS opens a downloaded app without a warning only when Apple has notarized it. Releases up to 0.6.4 were signed ad hoc, so macOS blocked them with **“Sage” Not Opened** and offered only **Move to Trash** and **Done**.
 
 The release workflow signs Sage with a Developer ID Application certificate. Then it sends the app and the DMG to Apple’s notary service and staples each ticket to it, so Gatekeeper can check Sage even without a network connection. [Scripts](../scripts/README.md#signing-and-notarizing) explains what each script signs.
 
@@ -86,7 +88,9 @@ A signed copy of Sage accepts an update only when the same team signed it. So ev
 
 ### The provisioning profiles
 
-Touch ID keeps its copy of the journal key in the data protection keychain only when the app carries a provisioning profile that allows Sage’s Keychain entitlements, as [The Touch ID Keychain mirror](security/keychain.md#the-data-protection-keychain) explains. `scripts/profiles/` holds one Developer ID profile for each bundle id: `com.wasimxyz.sage.provisionprofile` and `com.wasimxyz.sage-local.provisionprofile`. They aren’t secret, because every release carries one at `Contents/embedded.provisionprofile`.
+Touch ID can keep its copy of the journal key in the data protection keychain. It does that only when the app carries a provisioning profile that allows Sage’s Keychain entitlements, as [The Touch ID Keychain mirror](security/keychain.md#the-data-protection-keychain) explains.
+
+`scripts/profiles/` holds one Developer ID profile for each bundle id: `com.wasimxyz.sage.provisionprofile` and `com.wasimxyz.sage-local.provisionprofile`. They aren’t secret, because every release carries one at `Contents/embedded.provisionprofile`.
 
 macOS checks the profile when Sage is installed and at every launch:
 
@@ -128,22 +132,34 @@ The packaged app carries a pinned Ollama. `scripts/fetch-ollama.sh` holds its ve
 
 1. Open the [Ollama releases page](https://github.com/ollama/ollama/releases) and find the new release. Take the SHA-256 of `ollama-darwin.tgz` from that release’s `sha256sum.txt`, and the SHA-256 of `LICENSE` at its tag.
 2. Change `OLLAMA_VERSION`, `expected_sha`, and `license_sha` in `scripts/fetch-ollama.sh`.
-3. Run `make package`, then check that `Sage.app/Contents/Resources/ollama/ollama --version` prints the new version and that `lipo -archs` on that file still says `arm64`.
-4. If `make package` stops with “is a program Sage does not know how to sign”, add that program to `scripts/sign-app.sh`.
-5. Send the change as a small PR of its own.
+3. Change the version in [Scripts](../scripts/README.md#packaging), and the version and sizes under [How installed copies update](#how-installed-copies-update).
+4. Quit Sage Local, then run `make smoke-local`. It builds Sage Local and checks that the app’s own Ollama starts and answers with the version `scripts/fetch-ollama.sh` pins.
+5. If the build stops with “is a program Sage does not know how to sign”, add that program to `scripts/sign-app.sh` and run `make smoke-local` again.
+6. Check that `lipo -archs "zig-out/local/Sage Local.app/Contents/Resources/ollama/ollama"` still says `arm64`.
+7. Send the change as a small PR of its own.
 
 ## Cut a release
 
 A release starts with a version bump and ends with a tag on `main`.
 
-1. Set the new version everywhere. It must be three numbers, such as `0.1.1`, because the updater rejects anything else. The files are `app.json`, `build.zig.zon`, `frontend/package.json`, `agent/package.json`, `agent/packages/world-encrypted-local/package.json`, and `eval-dashboard/package.json`, plus the matching entries in each `package-lock.json`. `make check` runs `scripts/release-version.sh`, which lists every file that disagrees with `app.json`.
-2. Merge the change to `main`.
-3. Tag the merge commit and push the tag:
+1. Set the new version in every file listed below. It must be three numbers, such as `0.1.1`, because the updater rejects anything else.
+2. Run `make check`. It runs `scripts/release-version.sh`, which lists every file that disagrees with `app.json`.
+3. Merge the change to `main`.
+4. Wait for CI to pass on the merge commit.
+5. Tag the merge commit and push the tag:
 
 ```sh
 git tag v0.1.1
 git push origin v0.1.1
 ```
+
+The version is in these files:
+
+- `app.json` and `build.zig.zon`
+- `frontend/package.json`, `agent/package.json`, `agent/packages/world-encrypted-local/package.json`, and `eval-dashboard/package.json`
+- `package-lock.json` in `frontend/`, `agent/`, and `eval-dashboard/`, in Sage’s own entries
+
+In each `package-lock.json`, change only Sage’s own `version` fields. Other packages in the same file can share the number, so a search and replace would change them too.
 
 To rehearse a release, push a tag such as `v0.1.1-rc.1`. An `rc` tag builds the version in `app.json` and publishes a GitHub prerelease. The feed URL and the `Sage.dmg` link point at the latest full release, so installed copies and new downloads never see a prerelease.
 
@@ -168,7 +184,7 @@ The `sign` job:
 
 8. Downloads the tar and unpacks it with `scripts/unpack-app.sh`, which stops if the tar holds anything but `Sage.app` or a link in the app points outside it.
 9. Puts the certificate in a temporary keychain with `scripts/import-signing-certificate.sh`.
-10. Runs `make release-archive`, which signs and notarizes the app and the DMG, builds the update ZIP from the notarized app, and checks that Gatekeeper accepts all three and that both apps carry the [provisioning profile](#the-provisioning-profiles).
+10. Runs `make release-archive`, which signs and notarizes the app and the DMG, and builds the update ZIP from the notarized app. Then it checks that the app and the DMG pass Gatekeeper, that the app in the ZIP carries its ticket, and that both apps carry the [provisioning profile](#the-provisioning-profiles).
 11. Deletes the temporary keychain and the `.p8`, even when an earlier step failed.
 12. Uploads the DMG and the update ZIP.
 
@@ -186,26 +202,79 @@ GitHub writes the release notes. The feed’s own notes are empty, so the update
 
 ## If the workflow fails
 
-A failure before step 15 publishes nothing. If Apple rejects a submission in step 10, the notary log printed above the error says why. Fix the cause, delete the tag, and push it again:
+A failure before step 15 publishes nothing. If Apple rejects a submission in step 10, the notary log printed above the error says why.
+
+Fix the cause, and merge the fix to `main` when it changes a file. What comes next depends on the tag:
+
+- **A failed `rc` tag** stays. Tag the fix with the next number, such as `v0.1.1-rc.2`.
+- **A failed final tag** is deleted and pushed again on the fixed merge commit:
 
 ```sh
 git tag -d v0.1.1
 git push origin :refs/tags/v0.1.1
+git tag v0.1.1
+git push origin v0.1.1
 ```
 
 A failure during step 15 can leave a draft release. Delete the draft on GitHub first, since creating a release fails when one already exists for the tag.
+
+## If GitHub has no free Mac
+
+The `build`, `sign`, and `publish` jobs each need a Mac, and GitHub cancels a job that waits about 15 minutes for one. You can run the same steps on your own Mac instead. It needs Apple silicon, Xcode 26 for the macOS 26 SDK, the update key, the Developer ID certificate in your keychain, and a [notary profile](#sign-a-build-on-your-mac).
+
+1. Bump the version, merge it, and wait for CI, as [Cut a release](#cut-a-release) explains. Don’t push the tag yet.
+2. Check out the merge commit in a new worktree inside your checkout. Never build a release under `/private/tmp`: eve writes the build folder’s path into Chat’s bundle, and any program can make a folder there.
+3. Use Node.js 24 and the pinned Native SDK CLI, as the workflow does, and install the dependencies with `npm ci` in `frontend/`, `agent/`, and `eval-dashboard/`.
+4. Check the version, then run the checks and tests:
+
+```sh
+sh scripts/release-version.sh v0.1.1
+native validate app.json
+make check
+make test
+```
+
+5. Build the app, then sign, notarize, and archive it:
+
+```sh
+make package
+SAGE_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" SAGE_NOTARY_PROFILE=sage-notary make release-archive
+```
+
+6. Sign the update feed, with the path of your update key in place of `UPDATE_KEY`:
+
+```sh
+native update sign \
+  --archive zig-out/package/Sage-0.1.1-macos-update.zip \
+  --url https://github.com/wasimxyz/sage/releases/download/v0.1.1/Sage-0.1.1-macos-update.zip \
+  --target macos-aarch64 \
+  --private-key UPDATE_KEY \
+  --output zig-out/package/native-update.json
+```
+
+7. Tag the merge commit and push the tag. That also starts the workflow, so cancel its run on GitHub at once, or its publish step fails on the release you make next.
+8. Create the draft release with the four files, then publish it:
+
+```sh
+cd zig-out/package
+cp Sage-0.1.1-macos.dmg Sage.dmg
+gh release create v0.1.1 --draft --verify-tag --generate-notes --title "Sage 0.1.1" Sage-0.1.1-macos.dmg Sage.dmg Sage-0.1.1-macos-update.zip native-update.json
+gh release edit v0.1.1 --draft=false --latest
+```
 
 ## Install a release
 
 Open the DMG, drag Sage to Applications, and open it. macOS asks once to confirm, because Sage came from the internet.
 
-Releases up to 0.6.3 are signed ad hoc, and macOS blocks their first launch. On macOS 15 and later, go to System Settings > Privacy & Security and choose **Open Anyway** next to the message about Sage. On earlier versions, Control-click Sage and choose **Open**.
+Releases up to 0.6.4 are signed ad hoc, and macOS blocks their first launch. On macOS 15 and later, go to System Settings > Privacy & Security and choose **Open Anyway** next to the message about Sage. On earlier versions, Control-click Sage and choose **Open**.
 
 Updates replace the app in place, so keep Sage in a folder you can write to.
 
 ## How installed copies update
 
-Sage fetches the feed from `https://github.com/wasimxyz/sage/releases/latest/download/native-update.json` when it starts, and stays quiet unless a newer version exists. A Sage that starts locked waits until you unlock it, as [The app lock](security/lock.md#updates-and-the-lock) explains. You can also choose **Check for updates** in the Sage menu. Sage Local, the build that `make package-local` makes, has no update feed, so it checks nothing and has no **Check for updates** item.
+Sage fetches the feed from `https://github.com/wasimxyz/sage/releases/latest/download/native-update.json` when it starts, and stays quiet unless a newer version exists. A Sage that starts locked waits until you unlock it, as [The app lock](security/lock.md#updates-and-the-lock) explains.
+
+You can also choose **Check for updates** in the Sage menu. Sage Local, the build that `make package-local` makes, has no update feed, so it checks nothing and has no **Check for updates** item.
 
 When a newer version exists, Sage offers **Install Update**. It checks the feed signature against the public key in the app, downloads the ZIP, and checks the ZIP’s size and SHA-256 against the signed feed.
 
@@ -224,6 +293,14 @@ If the swap fails, it puts the old app back.
 Some limits to know:
 
 - The folder that holds Sage must be writable. Otherwise Sage asks you to move it or update by hand.
-- Every update downloads the full app. There are no delta updates, channels, or staged rollouts. Measured with Ollama 0.40.19 in Sage 0.6.1, the installed app is 755 MB, the DMG is 314 MB, and the update ZIP is 230 MB. The bundled Ollama accounts for 500 MB of the app, 178 MB of the DMG, and 150 MB of the ZIP. The speech library adds about 150 KB to each.
+- Every update downloads the full app. There are no delta updates, channels, or staged rollouts. The table below has the sizes.
 - Updates run only from a packaged `.app`, not from `make dev`.
 - macOS remembers microphone access by how the app is signed. An ad hoc build looks like a new app after each update, so macOS asks again. Signed releases share one Developer ID, so macOS asks once more after the first signed update and then keeps the access.
+
+These sizes were measured with Ollama 0.40.19 in Sage 0.6.1. The speech library adds about 150 KB to each file.
+
+| | Whole file | Ollama’s part |
+| --- | --- | --- |
+| Installed app | 755 MB | 500 MB |
+| DMG | 314 MB | 178 MB |
+| Update ZIP | 230 MB | 150 MB |

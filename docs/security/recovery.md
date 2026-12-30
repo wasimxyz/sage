@@ -12,13 +12,26 @@ The key opens a second wrapped copy of the data key, as [Encryption at rest](enc
 
 ## You forget your password
 
-With a recovery key, choose **Use recovery key** on the lock screen. Sage unlocks, then asks you to make a new recovery key, since the one you typed is no longer secret. In that session you can set a new password without the old one.
+What you can do depends on whether encryption is on, and on what else still opens Sage.
 
-Without a recovery key, your entries cannot be recovered. The data key is wrapped with a key made from your password, and Sage has no other copy. Settings warns about this when you turn encryption on, and offers to make a recovery key afterward.
+**With a recovery key**, you can set a new password without the old one:
+
+1. Enter any password on the lock screen. **Use recovery key** shows after an unlock fails.
+2. Choose **Use recovery key** and type the key. Sage unlocks.
+3. Make a new recovery key when Sage asks, since the one you typed is no longer secret.
+4. Set a new password in Settings > Security before Sage locks again.
+
+**With Touch ID on**, Touch ID still opens Sage, with or without encryption. You can read, write, and export as before. Sage still asks for the password you forgot when you change or remove it, turn off Touch ID, the lock, or encryption, or make a new recovery key.
+
+**With encryption on and neither of them**, your entries cannot be recovered. The data key is wrapped with a key made from your password, and Sage has no other copy. Settings warns about this when you turn encryption on, and offers to make a recovery key afterward.
+
+**With encryption off and no Touch ID**, Sage cannot open the journal either. Recovery keys exist only with encryption on, and Sage has no way to reset a password. The text is not lost, because the entries and chats in `app.db` stay readable with encryption off, as [The app lock](lock.md) explains.
 
 ## You lose the recovery key
 
-If your password or Touch ID still works, unlock and choose **Make a new recovery key**. Do this as soon as you notice the key is lost.
+Unlock Sage and choose **Make a new recovery key** in Settings > Security. Do this as soon as you notice the key is lost.
+
+With a password set, Sage asks for that password, even when you unlocked with Touch ID. With no password, it asks for a fresh Touch ID prompt. If you forgot the password too, Touch ID still opens the journal, but you cannot make a new key.
 
 If you have no password, or forgot it, and Touch ID cannot read the Keychain copy, the journal cannot be opened.
 
@@ -27,7 +40,7 @@ If you have no password, or forgot it, and Touch ID cannot read the Keychain cop
 If the `enc.kdf` or `enc.wrapped_key` rows are missing or damaged, your correct password still passes the password check, but opening the data key fails. Sage stays locked, and the lock screen says what to try:
 
 - With a recovery key: “Could not read the journal key. Use your recovery key.” It is stored in separate rows, so it may still open the journal.
-- With Touch ID on: “Could not read the journal key. Use Touch ID, or restore your journal from a backup.” The Keychain copy may still open the journal. Then change your password in Settings > Security, which stores the key again.
+- With Touch ID on: “Could not read the journal key. Use Touch ID, or restore your journal from a backup.” The Keychain copy may still open the journal, and then changing your password in Settings > Security stores the key again.
 - With neither: “Could not read the journal key. Restore your journal from a backup.”
 
 The last message also shows when an encrypted journal has no password, no Touch ID, and no recovery key left in its settings. If only the `lock.password_hash` row is missing or is not a hash, your password still opens the journal, and Sage writes the row again.
@@ -58,11 +71,7 @@ Sage sets `enc.recovery_rotate` when you unlock with the recovery key. If you qu
 
 ## You open the journal in an older Sage
 
-A journal encrypted with Touch ID alone has only a recovery slot. Versions of Sage from before recovery keys look for the password slot, find none, and treat the journal as unencrypted. They show ciphertext as text and save new entries unencrypted.
-
-Open an encrypted journal only in this version or newer. If it already happened, quit the older version, open the journal here, and check your latest entries.
-
-Sage 0.6.9 and older do not open a journal that this version has opened. They quit at launch, because the journal has a migration they do not know.
+Sage 0.6.9 and older do not open a journal that this version has opened. They quit at launch, because the journal has a migration they do not know. Open the journal in this version or newer.
 
 ## Sage quits while turning encryption on
 
@@ -74,15 +83,22 @@ Sage sets `enc.disable_pending` and `enc.rewrite_pending` before it decrypts row
 
 If Sage 0.6.9 or older was turning encryption off when it quit, a newer Sage keeps encryption on and encrypts the rows again. Turn encryption off once more in Settings > Security.
 
-Sage 0.6.5 and older stored nothing to check a Touch ID key with. If one of them quit after it decrypted the last field, Touch ID answers “Could not read the journal key. Use your password.”, or points to the recovery key when no password is set. Unlock that way once, and Touch ID works again.
+Sage 0.6.5 and older stored nothing to check a Touch ID key with. If one of them quit after it decrypted the last field, Touch ID does not open the journal:
 
-A field that looks like ciphertext but fails its authentication tag stops the walk. Sage keeps the key and encrypts every row again, the damaged text as it is, so everything else still opens. It says “Encryption is still on. Part of your journal is damaged, so Sage could not decrypt all of it.”
+- With a password set, it answers “Could not read the journal key. Use your password.”
+- With no password, it points to the recovery key.
 
-The damaged field then shows its `sage:v1:` text. Restore it from a backup before you turn encryption off again, because the next walk finishes, and Sage deletes the key.
+Unlock that way once, and Touch ID works again.
+
+A field that looks like ciphertext but fails its authentication tag stops the walk. Sage keeps the key and encrypts every row again, the damaged text as it is, so everything else still opens.
+
+Sage then says “Encryption is still on. Part of your journal is damaged, so Sage could not decrypt all of it.”
+
+The damaged field shows its `sage:v1:` text. Restore it from a backup before you turn encryption off again, because the next walk finishes, and Sage deletes the key.
 
 ## Encryption is on but a field is plaintext
 
-At launch, with encryption on and no disable pending, Sage scans the protected fields. If it finds plaintext, or an older vault has not finished its ciphertext check, Sage sets `enc.rewrite_pending`.
+At launch, with encryption on and no disable pending, Sage scans the protected fields. If it finds plaintext, or if a journal that an older Sage encrypted has not had its ciphertext check, Sage sets `enc.rewrite_pending`.
 
 After unlock, the rewrite checks each prefixed field and encrypts any plaintext, even plaintext that starts with `sage:v1:`. Journal commands, export, and Chat wait until the rewrite and the file rebuild finish.
 

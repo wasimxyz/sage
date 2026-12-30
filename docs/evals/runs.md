@@ -1,18 +1,31 @@
 # How a run works
 
-This page explains what the runner does after you start a sweep: its stages, the throwaway Sage it starts for each person, the Chat servers and their token, what memory added before each reply, adding About you, the Dream cache, and the memory readings. [Running evals](running.md) covers the commands.
+This page explains what the runner does after you start a sweep: its stages, the throwaway Sage it starts for each person, and the Chat servers and their token. It also covers what memory added before each reply, adding About you, Chat prompts, past chats, the Dream cache, and the memory readings. [Running evals](running.md) covers the commands.
 
 ## What a run does
 
-The runner works in stages and prints a heading for each one:
+The runner works in stages and prints a heading for most of them:
 
-1. **Plan.** It reads the sweep file and every person, and checks the data, such as an entry dated after 2026-11-15 or a reference that matches no entry. It picks the people the sweep covers and counts the Sage starts, Chat server starts, and model loads. A sweep that runs conversations also checks [the simulated user](chat.md#the-simulated-user).
-2. **Chat prompts and grade target.** It builds one app root for each Chat prompt and a stub grade target, and checks each with `eve info --json`.
-3. **Models and estimate.** It starts a temporary Ollama on `127.0.0.1:11436` and asks it about each model. When the sweep names a [cloud model](running.md#cloud-models), that Ollama takes a free port, and the runner starts the cloud stand-in in front of it and asks the stand-in instead. It stops on a chat model that cannot call tools, or a summary or embedding model that cannot do its job. A chat model that cannot think runs with Thinking off. Then it prints [the estimate](running.md#the-estimate-and-the-spending-cap). `--dry-run` ends here.
-4. **Sign-in and question.** On the Claude plan, the run stops with exit code 2 when Claude Code isn’t signed in to a plan. On AI Gateway, it stops without a gateway key. Then it asks “Continue? [y/N]”, unless you passed `--yes`.
+1. **Plan.** It reads the sweep file and every person.
+   - It checks the data, such as an entry dated after 2026-11-15 or a reference that matches no entry.
+   - It picks the people the sweep covers and counts the Sage starts, Chat server starts, and model loads.
+   - A sweep that runs conversations also checks [the simulated user](chat.md#the-simulated-user).
+2. **Chat prompts and grade target.** It builds these, and checks each with `eve info --json`:
+   - An app root for each Chat prompt: a copy of the Chat agent with that prompt, as [Chat prompts](#chat-prompts) explains
+   - The grade target: a stub app that the person and grade passes point at
+3. **Models and estimate.** It checks the models, then prints [the estimate](running.md#the-estimate-and-the-spending-cap). `--dry-run` ends here.
+   - It starts a temporary Ollama on `127.0.0.1:11436` and asks it about each model.
+   - When the sweep names a [cloud model](running.md#cloud-models), that Ollama takes a free port. The runner starts the cloud stand-in, which answers in Ollama’s place, and asks that instead.
+   - It stops on a chat model that cannot call tools, or a summary or embedding model that cannot do its job.
+   - A chat model that cannot think runs with Thinking off.
+4. **Sign-in and question.** It checks that the judge can run, then asks “Continue? [y/N]”, unless you passed `--yes`.
+   - On the Claude plan, the run stops with exit code 2 when Claude Code isn’t signed in to a plan.
+   - On AI Gateway, it stops with exit code 2 without a gateway key.
 5. **Judge check.** It runs [the judge check](judge.md#the-judge-check). A failure stops the sweep before anything is pulled, built, or seeded.
 6. **Pull.** It pulls each missing model, then stops the temporary server so Sage can use the port. With a cloud model, the server and the stand-in keep running until the sweep ends, and Sage uses the stand-in.
-7. **Build.** It builds Sage with automation once for each memory value, under `zig-out/eval-mem0-<pid>` and `zig-out/eval-mem1-<pid>`, where `<pid>` is the runner’s process id. `zig-out/bin/Sage` stays the `make build` binary, and the runner deletes both builds on exit. The next run deletes what a killed one left.
+7. **Build.** It builds Sage with automation once for each memory value, under `zig-out/eval-mem0-<pid>` and `zig-out/eval-mem1-<pid>`, where `<pid>` is the runner’s process id.
+   - `zig-out/bin/Sage` stays the `make build` binary.
+   - The runner deletes both builds on exit, and the next run deletes what a killed one left.
 8. **Run.** It runs one unit for each person, as the next list explains. On the Claude plan, it waits out the plan’s usage limit, as [The estimate and the spending cap](running.md#the-estimate-and-the-spending-cap) explains.
 9. **Reports.** It writes the reports, prints the ranking and the real hours and cost, and asks about an upload.
 
@@ -29,7 +42,7 @@ The `new-user` unit also sends everyone’s `alsoEmpty` openers and conversation
 
 Each Sage starts with no window on screen and no Dock icon, so a run doesn’t take your focus. The runner drives Sage through the bridge, so the window would only show a blank page. The runner sets `SAGE_EVAL_HIDE_WINDOW` for this, and only an automation build reads it.
 
-Each person gets a new Sage and a new Ollama, so a model loads again for each person. Person and chat evals run one at a time, because local models cannot share the GPU well. Grade evals run four at a time, so grading one setup overlaps with generating the next.
+Each person gets a new Sage and a new Ollama, so a model loads again for each person. Person and chat evals run one at a time, because local models cannot share the GPU well. Grade evals run four at a time in each of up to two processes, so grading one setup overlaps with generating the next.
 
 A unit that fails does not stop the sweep. The runner lists the problems at the end and exits with code 1, as it does when an eval fails. Press Ctrl-C once to stop the processes the runner started, and again to quit at once.
 
@@ -51,7 +64,7 @@ The runner never prints the token and never reads it from `agent/.env`, and it r
 
 ## What memory added
 
-With memory on, Chat’s recall asks Sage for the topic pages, About you, and the entries and chats close to each message. eve adds them to the model’s context before the reply, but not to the session stream an eval reads. So the runner writes them down itself, for memory-on setups only:
+With memory on, Chat’s recall asks Sage for the topic pages, About you, and the entries and chats close to each message. Then eve adds them to the model’s context before the reply, but not to the session stream an eval reads. So the runner writes them down itself, for memory-on setups only:
 
 1. Before it starts the Chat server, it starts the recall proxy in `agent/scripts/eval/recall-proxy.ts`. The proxy listens on a socket of its own.
 2. The proxy writes `agent-server.recall.json` beside `agent-server.json`. The copy keeps every field and the token, and names the proxy’s socket.
@@ -110,6 +123,7 @@ The key is a hash of these inputs:
 - The Dream prompt text, or a marker for the built-in prompts
 - The memory value
 - The Dream and seeding source files that `dreamSourceFiles` and `seedSourceFiles` list in `agent/evals/lib/cache.ts`
+- Every `.sql` file in `src/schema/`, so a new migration runs Dream again for every person
 
 A cloud model’s digest is a hash of `cloud`, its AI Gateway id, and the stand-in’s source, with `agent/evals/lib/claude-cli.ts` on the Claude plan. So an edit to the stand-in runs Dream again only for the cloud models, not for every local one.
 
@@ -129,7 +143,7 @@ The person still counts as failed in the first run, so pick the sweep up with `-
 
 ## Memory off and on
 
-Packaged builds leave memory off, so the runner builds Sage once for each `memory` value in the sweep. `default.yaml` runs both, and `deep-memory-on.yaml` runs memory on.
+Packaged builds leave memory off, so the runner builds Sage once for each `memory` value in the sweep. `default.yaml`, `dream.yaml`, and `memory-ab.yaml` run both. `memory.yaml` and `deep-memory-on.yaml` run memory on, and the other shipped sweeps that start Sage run memory off.
 
 - With memory off, Dream writes no names or lines, and Chat has no `facts__search_memories` tool.
 - With memory on, the runner records what memory added before each reply, as [What memory added](#what-memory-added) explains. The memory test and `about: all` need memory on.

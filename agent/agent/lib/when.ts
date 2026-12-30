@@ -43,6 +43,7 @@ const leadingWordsPattern =
 const theLastPattern = /^the\s+last\s+(?=(?:day|week|month|year)s?$)/u;
 const leadingArticlePattern = /^the\s+/u;
 const couplePattern = /\b(?:a\s+)?couple(?:\s+of)?\b/gu;
+const aFewPattern = /\ba\s+few\b/gu;
 const pastPattern =
   /^(?:this\s+)?past\s+(?:(\S+)\s+)?(day|week|month|year)s?$/u;
 const lastCountPattern = /^last\s+(\S+)\s+(day|week|month|year)s?$/u;
@@ -243,7 +244,8 @@ function normalize(text: string): string {
     .replace(leadingWordsPattern, "")
     .replace(theLastPattern, "past ")
     .replace(leadingArticlePattern, "")
-    .replace(couplePattern, "2");
+    .replace(couplePattern, "2")
+    .replace(aFewPattern, "few");
 }
 
 // The days of a span that have come, or null when none has.

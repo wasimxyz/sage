@@ -25,7 +25,7 @@ Three builds can run side by side, because each has its own app id, data folder,
 
 ### The launch environment
 
-`make dev` and `make eval` start Sage with variables that change what it trusts. `src/launch.zig` decides which builds follow these:
+`make dev`, `make seed-dev`, and `make eval` start Sage with variables that change what it trusts. `src/launch.zig` decides which builds follow these:
 
 - **`NATIVE_SDK_MODE=dev`**: Sage uses the dev app id, loads the page `NATIVE_SDK_FRONTEND_URL` names, and lets the Vite origin call the bridge. It starts no Chat agent.
 - **`SAGE_DATA_DIR`**: any build opens the journal in that folder. A development build also expects a Chat agent it did not start, as [Local agent server](security/agent-server.md#the-token) explains.
@@ -42,25 +42,70 @@ The `SAGE_EVAL_*` variables follow a rule of their own: only an automation build
 
 The frontend reaches the Zig core through bridge commands. The frontend calls `window.zero.invoke(command, payload)`, and `src/main.zig` passes each call to its handler. Every command is declared twice: `app.json` lists the command and the origins that may call it, and `src/main.zig` registers the handler.
 
-Large values travel in 32 KiB chunks. The frontend sends one chunk at a time with its byte offset, and the core joins them. The core holds the chunks of a save in memory until the last one arrives, and drops them when Sage locks. Journal entries and imported files read back in slices the same way, while chat transcripts read back by event index, as [Chat storage](agent/storage.md) explains.
+A failed command gives the page an error name, such as `Locked`, or a sentence, such as “Sage is locked.” `handlerErrorMessage` in `frontend/src/lib/handler-errors.ts` reads either one. Each page’s list says what its commands answer while Sage is locked.
 
-Each feature page lists its own commands: [The journal](journal.md), [Dream](dream.md), [Dictation](dictation.md), [Models](models.md), [First-launch setup](onboarding.md), [Chat storage](agent/storage.md), and [Memories](agent/memories.md).
+### Large values
+
+A save travels in 32 KiB chunks. The frontend sends one chunk at a time with its byte offset, and the core joins them. The core holds them in memory until the last one arrives, and drops them when Sage locks.
+
+Reads come back in parts too:
+
+- **An entry**: `journal.get` answers with up to 128 KiB of the body at a time.
+- **An imported file**: `journal.readFile` answers with up to 8 KiB at a time.
+- **A chat transcript**: it reads back by event index, as [Chat storage](agent/storage.md) explains.
+
+### Where each command is listed
+
+These pages list the commands of their feature under “Bridge commands”:
+
+- [The journal](journal.md#bridge-commands): `journal.*`, `embeddings.*`, and `quit.saved`
+- [Dream](dream.md#bridge-commands): `dream.*`
+- [Dictation](dictation.md#bridge-commands): `dictation.*`
+- [Models](models.md#bridge-commands): `ollama.*`, `settings.*`, and `system.hardware`
+- [First-launch setup](onboarding.md#bridge-commands): `onboarding.*`
+- [The Chat frontend](agent/frontend.md#bridge-commands): `chat.*` and `agent.instructions.*`
+- [Chat storage](agent/storage.md#bridge-commands): `data.*`
+- [Memories](agent/memories.md#bridge-commands): `memory.*`
+- [The app lock](security/lock.md#bridge-commands): `lock.*`
+- [Encryption at rest](security/encryption.md#bridge-commands): `encryption.*`
+
+Three commands belong to no feature:
+
+- `features.get`: which optional features the build has. It answers `{ memory }`, which is true in a memory build. While Sage is locked, it fails with `Locked`.
+- `window.drag`: moves the window with the mouse. The page calls it when you press the mouse on an empty part of a title bar row. A double-click zooms the window instead.
+- `window.alignTitlebar`: lines the traffic lights up with the page’s title bar row. It takes `{ height, leading }` in CSS pixels and answers `{ ok, fullscreen }`. The page calls it again after a resize or a change between light and dark, because macOS puts the lights back.
+
+The two window commands answer while Sage is locked too. The code is `src/window.zig`.
 
 ## Storage
 
 Journal entries, chats, and memories live in one SQLite file named `app.db`. The Native SDK RelationalStore opens it in the app data directory, `~/Library/Application Support/<app id>` for the build’s app id in [Builds](#builds). When `SAGE_DATA_DIR` is set, any build uses that folder instead.
 
-The app that `make package` makes opens the real journal. So do the app that `zig build package` makes and `zig-out/bin/Sage` run by hand, since all three have the id `com.wasimxyz.sage`. Use `make package-local` to try a change in a packaged app.
+### What opens the real journal
 
-SQLite may also write `app.db-wal` and `app.db-shm` next to it. Migrations are append-only files under `src/schema/`. `src/journal.zig` owns every read and write through its `Store` type.
+These have the id `com.wasimxyz.sage`, so they open the real journal unless `SAGE_DATA_DIR` is set:
 
-The data directory also holds three things that are not the journal:
+- the app that `make package` makes
+- the app that `zig build package` makes
+- any `zig-out/bin/Sage` you run by hand, a Debug or automation build included
 
-- `agent-server.json`: the socket path and token, written only in `make dev` and `make eval` and deleted on quit
+To try a change in a packaged app, use `make package-local`. Before you run `zig-out/bin/Sage` by hand, set `SAGE_DATA_DIR` to a scratch folder.
+
+### The data folder
+
+SQLite may also write `app.db-wal` and `app.db-shm` next to `app.db`. Migrations are append-only files under `src/schema/`. `src/journal.zig` owns every read and write through its `Store` type.
+
+The data directory also holds five things that are not the journal:
+
+- `.memory-feature-mode`: whether the last build had memory on
+- `State/windows.zon`: the window’s size and position, which the Native SDK saves
+- `agent-server.json`: the socket path and token, written only in `make dev`, `make seed-dev`, and `make eval`, and deleted on quit
 - `eve/`: the packaged Chat working directory, including session files under `.eve/.workflow-data`
 - `ollama/`: `serve.log`, the output of Sage’s Ollama server, replaced at each start, and `serve.pid`, the process id of the running server
 
-Sage does not open a second SQLite file. The Native SDK stores window size and position in `windows.zon` in its own state directory. `src/lock.zig`, `src/vault.zig`, and `src/keychain.zig` protect `app.db`, and [Security at a glance](security/README.md) covers them.
+**When you copy a journal, copy `.memory-feature-mode` along with `app.db`.** Without it, a build with memory off, which every release is, deletes the saved chats and memories at the first unlock, or at launch when the lock is off. [Memories](agent/memories.md#turning-memory-on) explains that reset.
+
+Sage does not open a second SQLite file. `src/lock.zig`, `src/vault.zig`, and `src/keychain.zig` protect `app.db`, and [Security at a glance](security/README.md) covers them.
 
 ## Threads
 
@@ -85,7 +130,9 @@ Chat searches entries and past chats by meaning and by words. The agent server t
 3. The same thread reads the text it searches, counts the query’s words in it, and scores each entry or message with BM25. An entry’s text is its title and body, and a message’s text is the one stored in its index row. Both are decrypted in memory when encryption is on.
 4. `src/search.zig` merges the rankings with Reciprocal Rank Fusion, and the loop thread writes the answer.
 
-Word search keeps nothing. Sage builds no keyword index, writes no table or file for it, and forgets the counts when the search ends. A search with a date range reads only the entries and messages inside it, so the scan stays as small as the question. If Ollama cannot embed the query, steps 2 and 4 run on the word ranking alone and the answer says `keywordOnly`.
+If Ollama cannot embed the query, Sage skips step 2 and ranks by words alone, and the answer says `keywordOnly`.
+
+Word search keeps nothing. Sage builds no keyword index, writes no table or file for it, and forgets the counts when the search ends. A search with a date range reads only the entries and messages inside it, so the scan stays as small as the question.
 
 [Encryption at rest](security/encryption.md#searching-encrypted-entries) covers what the scan reads and how long it takes.
 
@@ -104,7 +151,7 @@ Every Ollama call follows the same rules:
 - Chat and Dream call the native `/api` routes: `POST /api/chat`, `POST /api/generate`, and `POST /api/embed`.
 - Each call goes only to the Ollama that Sage started, as [Checking who holds the port](#checking-who-holds-the-port) explains.
 - Sage skips any model Ollama marks as cloud-hosted (`remote_host` or `remote_model` in `/api/tags`), so every model runs on this Mac.
-- Each call runs on a worker thread with a watchdog that closes the socket if the call runs past its timeout. Dream’s model calls have no time limit, so theirs closes the socket when Dream stops, as [Dream](dream.md#thinking-and-limits) explains.
+- Each call runs on a worker thread with a watchdog that closes the socket if the call runs past its timeout. Dream’s calls to the summary model have no time limit, so theirs closes the socket when Dream stops, as [Dream](dream.md#thinking-and-limits) explains. Its embedding calls keep a 2-minute limit and don’t watch for a stop.
 
 The client is `src/ollama.zig`, the server process is `src/ollama_server.zig`, and Dream is in `src/dream.zig`, with its names, lines, and About you steps in `src/topics.zig`. [Dream](dream.md) covers what each Dream step sends.
 
@@ -112,12 +159,14 @@ The client is `src/ollama.zig`, the server process is `src/ollama_server.zig`, a
 
 Sage starts the server at launch, before you unlock, and stops it on quit. Locking does not stop it, but it unloads the models, as [The app lock](security/lock.md#local-ai-and-the-lock) explains. Its details are:
 
-- **Binary**: `Contents/Resources/ollama/ollama` in the app, with its libraries beside it. Only a [development build](#the-launch-environment) runs the copy that `SAGE_OLLAMA_PATH` names, which `make dev`, `make seed-dev`, and `make eval` set to the pinned build in `third_party/ollama/`. With no copy, Sage shows “Sage’s local AI files are missing. Reinstall Sage.”
+- **Binary**: `Contents/Resources/ollama/ollama` in the app, with its libraries beside it.
+  - Only a [development build](#the-launch-environment) runs the copy that `SAGE_OLLAMA_PATH` names. `make dev`, `make seed-dev`, and `make eval` set it to the pinned build in `third_party/ollama/`.
+  - With no copy, Sage shows “Sage’s local AI files are missing. Reinstall Sage.”
 - **Restart**: when the server exits, the next status check (`embeddings.status`, or `ollama.setupStatus` during setup) or start brings it back, at most once every 10s. The status checks run only while Sage is unlocked.
 - **Leftover servers**: `ollama/serve.pid` names a server that a crashed Sage left running. Sage stops that server when it runs the same binary, then starts its own. After an update or a move the binary differs, so Sage stops it only when it is also called `ollama`, its Sage is gone, and it holds Sage’s port.
 - **Port in use**: if another app holds the port, Sage sends it nothing. Starting local AI then shows “Port 11435 is in use by another app.” Sage Local names port 11437.
 - **Environment**: the server starts with the same allowlist as Chat (`HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG`, `LC_ALL`, `LC_CTYPE`, and `TZ`), plus `PATH=/usr/bin:/bin`, `OLLAMA_HOST=127.0.0.1:<port>`, `OLLAMA_NO_CLOUD=1`, and `OLLAMA_NOPRUNE=1`. It gets `OLLAMA_MODELS` only when Sage’s own environment sets it. No other `OLLAMA_*` setting reaches it.
-- **Log**: `ollama/serve.log` in the data folder. Sage empties it at each start and cuts it back once it passes about 1 MB, so the cap is approximate. The last line appears in the “did not start in time” and “port in use” errors.
+- **Log**: `ollama/serve.log` in the data folder. Sage empties it at each start, and again at the first check after it passes 1 MB, so the cap is approximate. The last line appears in the “did not start in time” and “port in use” errors.
 
 ### Checking who holds the port
 
@@ -161,7 +210,7 @@ export PATH="$HOME/.native/toolchains/zig-0.16.0:$PATH"
 
 Dictation’s speech engine is Swift, so `build.zig` also compiles `src/speech/SageSpeech.swift` into `libSageSpeech.dylib` with `xcrun swiftc`, for macOS 26. Sage loads that library at run time and never links it, because the executable still runs on macOS 11.
 
-Building it needs the macOS 26 SDK, and `-Dspeech=false` skips it. [Dictation](dictation.md#the-speech-library) explains how Sage finds it in dev and in a packaged app.
+Building it needs the macOS 26 SDK. [Scripts](../scripts/README.md#packaging) has the command that skips it on an older one. [Dictation](dictation.md#the-speech-library) explains how Sage finds it in dev and in a packaged app.
 
 `scripts/fetch-ollama.sh` downloads the pinned Ollama archive, checks its SHA-256, and keeps an extracted copy in `third_party/ollama/`. `make dev`, `make seed-dev`, and `make eval` use that copy.
 

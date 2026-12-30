@@ -337,6 +337,20 @@ function checkNoPassword(ctx: Context): void {
   }
 }
 
+/** A model this Mac lacks, and the Settings tab that downloads it. */
+export interface MissingModel {
+  name: string;
+  tab: "Dream" | "Models";
+}
+
+export function missingModelsMessage(missing: readonly MissingModel[]): string {
+  const names = missing.map(({ name }) => name).join(" or ");
+  const places = missing
+    .map(({ name, tab }) => `${name} under Settings › ${tab}`)
+    .join(" and ");
+  return `This Mac does not have ${names}. In Sage, download ${places}. Quit Sage, then run make screenshots again.`;
+}
+
 /**
  * The Local AI step downloads any model Sage needs that this Mac lacks, the
  * moment it opens. That download goes into the ~/.ollama your own Sage uses,
@@ -356,15 +370,16 @@ function checkModels(ctx: Context): void {
     sleep(1000);
     setup = bridge(ctx, "ollama.setupStatus", {});
   }
-  const missing: string[] = [];
+  const missing: MissingModel[] = [];
   const embedModel = resultField(setup, "embedModel");
   const summaryModel = resultField(setup, "summaryModel");
   if (
     resultField(bridge(ctx, "embeddings.status", {}), "modelPulled") !== true
   ) {
-    missing.push(
-      typeof embedModel === "string" ? embedModel : "nomic-embed-text"
-    );
+    missing.push({
+      name: typeof embedModel === "string" ? embedModel : "nomic-embed-text",
+      tab: "Dream",
+    });
   }
   const installed = resultField(bridge(ctx, "ollama.models", {}), "models");
   if (
@@ -375,14 +390,13 @@ function checkModels(ctx: Context): void {
       summaryModel
     )
   ) {
-    missing.push(
-      typeof summaryModel === "string" ? summaryModel : "qwen3.5:9b"
-    );
+    missing.push({
+      name: typeof summaryModel === "string" ? summaryModel : "qwen3.5:9b",
+      tab: "Models",
+    });
   }
   if (missing.length > 0) {
-    throw new Error(
-      `This Mac does not have ${missing.join(" or ")}. Download it in Sage under Settings › Models, quit Sage, then run make screenshots again.`
-    );
+    throw new Error(missingModelsMessage(missing));
   }
 }
 

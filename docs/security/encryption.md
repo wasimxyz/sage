@@ -1,6 +1,8 @@
 # Encryption at rest
 
-This page explains how Sage encrypts the journal file: the keys, the storage format, and what happens when you turn encryption on, unlock, search, change your password, or turn encryption off. The code is `src/vault.zig` for the keys and `src/journal.zig` for reads and writes. Chat’s session files use `src/eve_sidecar.zig` and `agent/packages/world-encrypted-local`.
+This page explains how Sage encrypts the journal file. It covers the keys, the storage format, and what happens when you turn encryption on or off, unlock, search, or change your password.
+
+The code is `src/vault.zig` for the keys and `src/journal.zig` for reads and writes. Chat’s session files use `src/eve_sidecar.zig` and `agent/packages/world-encrypted-local`.
 
 ## What is encrypted
 
@@ -14,11 +16,13 @@ With encryption on, these fields are stored as ciphertext:
 - Each line on a topic’s page or on About you, the sentence Dream picked before you edited it, the copy of the sentence kept with each source, and your notes
 - Chat instructions from Settings > Agent
 
-The file stays unreadable until you unlock Sage with the same password or Touch ID as the app lock, or with a recovery key if you made one. In a packaged app, Chat’s session files under `.eve/.workflow-data` are encrypted too, as [Chat workflow files](#chat-workflow-files) explains.
+These fields stay unreadable until you unlock Sage with the same password or Touch ID as the app lock, or with a recovery key if you made one. [What stays readable](#what-stays-readable) lists the rest of the file. In a packaged app, Chat’s session files under `.eve/.workflow-data` are encrypted too, as [Chat workflow files](#chat-workflow-files) explains.
 
 ## The data key
 
-Turning encryption on creates one random 32-byte data key, and this key encrypts every protected field. It lives only in memory while Sage is unlocked, and Sage zeroes it on quit. It is never written to disk in the clear.
+Turning encryption on creates one random 32-byte data key, and this key encrypts every protected field. It is never written to disk in the clear.
+
+Sage holds it in memory only while unlocked, and zeroes it when it locks or quits. With Touch ID on, the macOS Keychain keeps a copy, as [The Touch ID Keychain mirror](keychain.md) explains.
 
 ## The key slots
 
@@ -37,7 +41,7 @@ Only the wrapped keys are stored, in rows of the `app_setting` table:
 - `enc.recovery_rotate`: set after an unlock with the recovery key, until you save a new one
 - `enc.key_check`: a short, fixed text sealed with the data key, so Sage can check a key from the Keychain before it uses it, as [Checking the key](keychain.md#checking-the-key) explains
 
-A journal with only a recovery slot has no `enc.kdf` or `enc.wrapped_key` row. Versions of Sage from before recovery keys read that as encryption off, so open such a journal only in this version or newer. [Recovery](recovery.md#you-open-the-journal-in-an-older-sage) covers what happens if you do not.
+A journal with only a recovery slot has no `enc.kdf` or `enc.wrapped_key` row.
 
 Each slot carries its own label as authenticated data, so a password wrap pasted into the recovery rows fails to open, and the other way around. Sage writes a slot’s rows in one transaction, so a setup cannot half finish.
 
@@ -46,8 +50,8 @@ Each slot carries its own label as authenticated data, so a password wrap pasted
 Turning encryption off decrypts every field, and then deletes the on flag and both slots in one transaction. So a row that goes missing or changes does not mean that encryption is off. At each launch, Sage decides in this order:
 
 1. With a password slot, encryption is on, whatever `enc.enabled` says.
-2. With only a recovery slot, encryption is on when `enc.enabled` is there, or when the journal holds an encrypted field. A build from before recovery keys leaves this slot behind when it turns encryption off. Every release has recovery keys.
-3. With no complete slot, encryption is on when `enc.rewrite_pending` is set, one field is encrypted, and Touch ID still has its Keychain copy of the key. Sage quit partway through the rows then, and that copy, the last one, can finish them.
+2. With only a recovery slot, encryption is on when `enc.enabled` is there, or when the journal holds an encrypted field.
+3. With no complete slot, encryption is on when `enc.rewrite_pending` is set, one field is encrypted, and Touch ID still has its Keychain copy of the key. That means Sage quit partway through the rows, and the Keychain copy, the last one of the key, can finish them.
 4. Otherwise, encryption is on when every protected field starts with `sage:v1:` and at least one of them has the form of ciphertext. If any field holds other text, encryption is off, so a journal you can read always opens.
 
 If encryption is on and the flag does not say so, Sage writes the flag again. After the next unlock it checks every field, as [Recovery](recovery.md#encryption-is-on-but-a-field-is-plaintext) explains. That encrypts plaintext saved in the meantime, and words typed after ciphertext that an older Sage showed as text.
@@ -57,9 +61,9 @@ An encrypted journal starts locked even when it has no password and no Touch ID 
 ## Rows that track unfinished work
 
 - `enc.rewrite_pending`: the walk that encrypts or decrypts rows has not finished
-- `enc.disable_pending`: a requested disable still needs to decrypt rows. Its value is sealed with the data key, so only an unlocked Sage can ask for one. It counts only together with `enc.rewrite_pending`, because an unreleased build from before the value was sealed can clear that row and leave this one behind.
+- `enc.disable_pending`: a requested disable still needs to decrypt rows. Its value is sealed with the data key, so only an unlocked Sage can ask for one. It counts only together with `enc.rewrite_pending`.
 - `enc.scrub_pending`: the file rebuild has not finished
-- `enc.ciphertext_checked`: Sage has checked every prefixed field. Older vaults get a one-time rewrite after unlock, before data commands can run.
+- `enc.ciphertext_checked`: Sage has checked every prefixed field. A journal that an older Sage encrypted gets a one-time rewrite after unlock, before data commands can run.
 
 ## Why the lock hash does not wrap the key
 
@@ -70,10 +74,12 @@ The lock’s password hash never wraps anything. That hash is stored in the same
 Each field is encrypted with AES-256-GCM. Three properties protect the result:
 
 - **A fresh random nonce per field**: the same words encrypt differently every time.
-- **A label naming the table and column**: a ciphertext moved to another field, such as from `journal_entry:body` to `journal_entry:title`, fails to open. Chat event labels also name the conversation and the event’s position, so a row moved within `chat_event` fails too. A chat conversion encrypts its rows for their place in `chat_event` and holds them in `chat_event_convert` until it swaps them in. That table is empty between conversions, so the encryption passes have nothing there to rewrite.
+- **A label naming the table and column**: a ciphertext moved to another field, such as from `journal_entry:body` to `journal_entry:title`, fails to open. Chat event labels also name the conversation and the event’s position, so a row moved within `chat_event` fails too.
 - **A 16-byte authentication tag**: any changed byte fails to open.
 
 The stored form is base64 text with a `sage:v1:` prefix. The prefix names the format, but Sage checks the authentication tag before it treats a field as ciphertext.
+
+A chat conversion encrypts its rows for their place in `chat_event` and holds them in `chat_event_convert` until it swaps them in. That table is empty between conversions, so the encryption passes have nothing there to rewrite.
 
 ## Turning encryption on
 
@@ -82,8 +88,10 @@ If you already wrote entries, Sage rewrites them in place:
 1. Settings asks for your password, and Sage checks it against the lock. With Touch ID alone, Settings asks for a fresh Touch ID prompt instead, shows a recovery key once, and asks you to type it back.
 2. `Vault.enable` creates the data key, stores the setup rows, and marks the rewrite unfinished. With Touch ID alone, `Vault.enableWithRecovery` does the same with only the recovery slot.
 3. With Touch ID on, Sage copies the data key into the Keychain, and a failed copy undoes the whole enable. Encryption with no password needs Touch ID, because the Keychain copy is how you open the journal day to day.
-4. `Store.setRowsEncrypted` and the passes after it walk every table with protected fields, 32 rows at a time, and rewrite each field as ciphertext.
-5. Sage checkpoints the write-ahead log and rebuilds the file, so old plaintext is gone from free pages. If that rebuild fails, `enc.scrub_pending` stays set and Sage retries before you can use the journal.
+4. Sage stops packaged Chat and deletes its session files.
+5. `Store.setRowsEncrypted` and the passes after it walk every table with protected fields, 32 rows at a time, and rewrite each field as ciphertext.
+6. Sage checkpoints the write-ahead log and rebuilds the file, so old plaintext is gone from free pages. If that rebuild fails, `enc.scrub_pending` stays set and Sage retries before you can use the journal.
+7. Sage starts Chat again, now with a world key.
 
 When you type the recovery key back, Sage keeps the key it generated and refuses any other.
 
@@ -101,7 +109,7 @@ SQL cannot match text inside ciphertext, so search decrypts in memory instead. J
 
 Both return newest first and stop at 25 results, and chat search keeps at most 3 message hits per conversation. Each search reads the whole journal and every saved transcript, which is fast enough at personal-journal sizes.
 
-The Memories tab of the search dialog works the same way. `memory.search` decrypts each topic’s name and other names, each line that is not hidden, and each note, matches the query there, and keeps nothing. It stops at 25 hits.
+The Memories tab of the search dialog works the same way. `memory.search` decrypts topic names, other names, lines, and notes, matches the query there, and keeps nothing. A hidden topic and a hidden line never match, and it stops at 25 hits.
 
 Chat’s search by words works the same way, and it keeps nothing on disk:
 
@@ -109,7 +117,16 @@ Chat’s search by words works the same way, and it keeps nothing on disk:
 - It counts the words of the query in that text, scores each entry or message, and drops the text.
 - It builds no index and writes no table or file, so the words are as unreadable on disk as the rest. A test checks that no database file holds a plaintext word after a search.
 
-`src/search.zig` does the counting, and the loop thread does the reading, because only that thread touches SQLite. On a journal of 5,000 entries of about 2,000 bytes and 2,000 chat messages, one search of entries takes about 110 ms in a ReleaseSafe build, which is the build Sage ships, and 70 ms in a ReleaseFast build. Both numbers are from an M2 Pro. The words take about 75 ms and 45 ms of that, and the vectors take the rest. One search of chats takes about 20 ms and 8 ms. [Testing](testing.md#the-search-timing-test) says how to run the timing again.
+`src/search.zig` does the counting, and the loop thread does the reading, because only that thread touches SQLite.
+
+These are the times for one search on an M2 Pro. The journal holds 5,000 entries of about 2,000 bytes and 2,000 chat messages:
+
+| Search | ReleaseSafe | ReleaseFast |
+| --- | --- | --- |
+| Entries | About 110 ms | About 70 ms |
+| Chats | About 20 ms | About 8 ms |
+
+ReleaseSafe is the build Sage ships. In a search of entries, the words take about 75 ms and 45 ms of the time, and the vectors take the rest. [Testing](testing.md#the-search-timing-test) says how to run the timing again.
 
 ## Unlocking
 
@@ -126,18 +143,29 @@ If the stored key material cannot be opened, Sage stays locked even with the rig
 
 ## Unlocking with the recovery key
 
-The lock screen shows **Use recovery key** when encryption is on and a recovery key exists. A wrong key counts like a wrong password, and the two share one count and one wait, as [The app lock](lock.md#wrong-guesses) explains. Text that is not 24 letters and numbers is treated as a typo and does not count.
+The lock screen offers **Use recovery key** when encryption is on and a recovery key exists. The button shows after an unlock fails, or while a wrong-guess wait runs. With no password and no Touch ID to try first, it shows at once.
+
+A wrong key counts like a wrong password, and the two share one count and one wait, as [The app lock](lock.md#wrong-guesses) explains. Text that is not 24 letters and numbers is treated as a typo and does not count.
 
 After a right key, Sage:
 
 1. Unwraps the data key from the recovery slot.
 2. Sets `enc.recovery_rotate`, because you typed the key and it is no longer secret.
-3. Puts the data key back in the Keychain if Touch ID is on. If that write fails, the journal still opens, and Sage warns that Touch ID will not work next time.
-4. Opens the lock and asks you to make a new recovery key.
+3. Opens the lock.
+4. Puts the data key back in the Keychain if Touch ID is on. If that write fails, the journal stays open, and Sage warns that Touch ID will not work next time.
+5. Asks you to make a new recovery key.
 
 If you quit before you save a new key, Sage asks again on the next unlock.
 
-For the rest of that session, five changes need no proof, because you may have forgotten your password: setting a password, removing the password, turning Touch ID on, making a new recovery key, and removing encryption. Turning Touch ID off and turning the lock off still need the password or a fresh prompt. Locking the session or turning the lock off ends this session-only exception.
+For the rest of that session, five changes need no proof, because you may have forgotten your password:
+
+- Setting a password
+- Removing the password
+- Turning Touch ID on
+- Making a new recovery key
+- Removing encryption
+
+Turning Touch ID off and turning the lock off still need the password or a fresh prompt. Locking the session or turning the lock off ends this session-only exception.
 
 ## Changing your password
 
@@ -161,13 +189,14 @@ Sage checks the password and the new recovery key first, so a refused request ch
 
 ## Turning encryption off
 
-Turning encryption off decrypts every protected field before Sage removes the key:
+**Remove encryption** in Settings > Security decrypts every protected field before Sage removes the key:
 
 1. Sage checks your password, or a fresh Touch ID prompt with no password, and marks the disable unfinished. Right after an unlock with the recovery key, it needs neither.
-2. Sage decrypts each row while the data key is still in memory.
-3. If every field decrypts, Sage deletes the setup rows, zeroes the key, and removes the Keychain copy.
-4. Sage marks the file rebuild pending and rebuilds the database.
-5. Sage deletes `.eve/.workflow-data` and starts Chat without a world key.
+2. Sage stops packaged Chat and deletes `.eve/.workflow-data`.
+3. Sage decrypts each row while the data key is still in memory.
+4. If every field decrypts, Sage deletes the setup rows, zeroes the key, and removes the Keychain copy.
+5. Sage marks the file rebuild pending and rebuilds the database.
+6. Sage starts Chat without a world key.
 
 If Sage quits during the walk, the next unlock finishes the disable. If the rebuild fails, Sage keeps Chat stopped and retries the rebuild.
 
@@ -185,9 +214,13 @@ When encryption is on, Sage derives a separate 32-byte world key from the data k
 
 `eve dev`, including `make dev`, never receives the world key. It keeps its sessions in memory, but the traces it writes under `agent/.eve/traces/` hold messages in plaintext, even when journal encryption is on. A packaged app writes no traces.
 
-Packaged Chat does not run while Sage is locked, with or without encryption. A session lock stops the packaged Chat server and clears the world key from the Node.js process. Turning encryption on or off deletes the session files, so plaintext and ciphertext never mix, but the SQLite chat transcripts stay. An open chat then moves to a new session, but only once while it stays open, as [Chat storage](../agent/storage.md#recovering-a-session-that-ended) explains.
+Packaged Chat does not run while Sage is locked, with or without encryption. A session lock stops the packaged Chat server and clears the world key from the Node.js process.
 
-eve also writes a `$eve.title` session attribute on each run. That title is not a Workflow payload, so it stays plaintext even when encryption is on, and it stays after the session ends. eve would take it from the start of the first message, so Sage’s Chat channel names every session “Sage chat” instead. The Chat screen reads the encrypted `chat_conversation.title` from SQLite.
+Turning encryption on or off deletes the session files, so plaintext and ciphertext never mix, but the SQLite chat transcripts stay. An open chat then moves to a new session, but only once while it stays open, as [Chat storage](../agent/storage.md#recovering-a-session-that-ended) explains.
+
+eve also writes a `$eve.title` session attribute on each run. That title is not a Workflow payload, so it stays plaintext even when encryption is on. It also stays after the session ends.
+
+eve would take the title from the start of the first message, so Sage’s Chat channel names every session “Sage chat” instead. The Chat screen reads the encrypted `chat_conversation.title` from SQLite.
 
 When a session ends, the store deletes its payloads, as [Chat storage](../agent/storage.md#eves-session-files) explains.
 
@@ -195,10 +228,13 @@ When a session ends, the store deletes its payloads, as [Chat storage](../agent/
 
 These stay unencrypted on purpose, so the date-sorted sidebar, search by meaning, and chat resume stay fast:
 
-- Dates and word counts
+- Each entry’s date, word count, and body format, and when it was last saved (`journal_entry.updated_at`)
+- When each chat was made and last changed, whether you renamed it (`chat_conversation.title_locked`), and the format of its events (`chat_conversation.event_format`)
 - When each chat message was saved (`chat_event.saved_at`). A chat search by time filters on it before it decrypts anything.
 - For a chat from before Sage kept those times, the latest moment one of its messages could have been saved (`chat_conversation.unstamped_until`)
 - Embedding and summary vectors, and `entry_summary.embed_version`, the number of the recipe that made a summary’s vector
+- Which model made each summary, and each vector of an entry or a chat
+- When each entry and chat was embedded, summarized, indexed, and read by Dream (`embedded_at`, `summarized_at`, `chat_index_state.indexed_at`, and `dream_state.dreamed_at`), and which chats the index skips (`chat_index_skip`)
 - Chat session ids, event positions, model names, Thinking settings, and context lengths
 - The highest entry id and chat id Sage has used (`entry_id_counter` and `chat_id_counter`)
 - Each topic’s kind, origin, pinned and hidden flags, version, and times, and the highest topic id Sage has used (`topic_id_counter`)
@@ -207,11 +243,17 @@ These stay unencrypted on purpose, so the date-sorted sidebar, search by meaning
 - When each mention was last turned into lines (`topic_mention.lines_at`)
 - A line’s origin, pinned and hidden flags, and times, its vector, and which entry or chat supports it and the day that source wrote it (`topic_line_source.said_on`). Each line’s vector is made from its text.
 - Which topic has a note, and when it changed (`topic_note`)
+- The kind, date, source, vector, times, and pinned and hidden flags of each old fact and event, until the move into your notes deletes them
 - Whether the old facts and events were moved into your notes (`app_setting`, key `memory.moved_to_notes`)
 - The journal’s random id (`app_setting`, key `journal.id`), which says nothing about what you wrote
 - The models picked in Settings and the new-chat defaults (`app_setting`, keys `chat.default_model`, `chat.default_thinking`, `chat.default_context_length`, `dream.summary_model`, `dream.embed_model`, and `tidy.model`). They name models, not anything you wrote.
+- The lock’s settings (`app_setting`, keys that start with `lock.`): the password hash, the Touch ID flag, the wrong-guess count and wait, and the idle time
+- Encryption’s own rows (keys that start with `enc.`), as [The key slots](#the-key-slots) and [Rows that track unfinished work](#rows-that-track-unfinished-work) list. The keys in them are wrapped.
+- Setup progress, your Protect choices, the models still to download, and how many encryption reminders showed and when (keys that start with `onboarding.`)
 
-Someone holding the file can see when and how much you wrote and when you chatted, and can run searches against the vectors. They can also see how many topics you have, which entries and chats mention the same one, and on which days. They can see how many lines a topic has and which sources say each, and run searches against the line vectors. They cannot read the words, the topic names, the lines, the quotes, the notes, or the chat transcripts.
+Someone holding the file can see when and how much you wrote and when you chatted, and can run searches against the vectors. They can also see how many topics you have, which entries and chats mention the same one, and on which days.
+
+They can see how many lines a topic has and which sources say each, and run searches against the line vectors. They cannot read the words, the topic names, the lines, the quotes, the notes, or the chat transcripts.
 
 Export writes entries and chat transcripts as plaintext files in the folder you pick, even when encryption is on. Sage does not track or encrypt those files afterward, as [Chat storage](../agent/storage.md#exporting-conversations) explains.
 
@@ -232,3 +274,17 @@ Recovery after a crash follows the pending rows:
 Journal commands, export, and Chat wait until the rewrite and rebuild finish. A rebuild before unlock runs only when no row walk is pending.
 
 Some old bytes are out of Sage’s reach. A copy of the file made before the rebuild can still hold old words, including an APFS snapshot or a Time Machine backup. So can leftover bytes on flash storage that spreads writes across the drive, but the live database file does not.
+
+## Bridge commands
+
+While Sage is locked, every command below fails with `Locked`, with one exception. `encryption.scrub` still answers when only the file rebuild is left.
+
+`encryption.disable` and `encryption.newRecoveryKey` ask for proof: your password when one is set, or else a fresh Touch ID prompt. Right after an unlock with the recovery key, they need none.
+
+- `encryption.enable`: turns encryption on, with `{ password }`. With Touch ID alone it takes `{ recoveryKey }` instead, the key you typed back.
+- `encryption.disable`: turns encryption off, with `{ password }`. The password is null when none is asked for.
+- `encryption.newRecoveryKey`: makes a recovery key, with the same `{ password }`, and answers `{ recoveryKey }`. Sage holds that key in memory, and it opens nothing until `encryption.enable`, `encryption.saveRecoveryKey`, or `lock.removePassword` sends it back.
+- `encryption.saveRecoveryKey`: replaces the recovery slot, with `{ recoveryKey }`. It asks for no proof, because `encryption.newRecoveryKey` already did.
+- `encryption.scrub`: finishes the work that `enc.disable_pending`, `enc.rewrite_pending`, and `enc.scrub_pending` track. It answers `encryptionKept` when a damaged field stopped the walk that turns encryption off.
+
+A refused command fails with the name of the error, such as `WrongPassword`, `RecoveryKeyMismatch`, or `Securing`. `frontend/src/lib/lock-errors.ts` turns each name into the words you see.

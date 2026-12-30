@@ -1,24 +1,31 @@
 # Running evals
 
-This page explains how to run `make eval`: what you need, your first run, the commands and options, the sweep files, the settings, and how to resume a run or upload and download its reports. [Evals](README.md) explains what the suite grades.
+This page explains how to run `make eval`: what you need, your first run, the commands, the sweep files, and the settings. It also covers how to compare two chat models, resume a run, and upload and download reports. [Evals](README.md) explains what the suite grades.
 
 ## What you need
 
-- The eval content, as [The eval content](#the-eval-content) explains
+- The eval content, a private repo you need access to, as [The eval content](#the-eval-content) explains
 - Node.js 24 and the Native SDK CLI, the same tools `make dev` uses
 - Port 11436 free, unless the sweep names a [cloud model](#cloud-models). The runner uses the pinned Ollama that `scripts/fetch-ollama.sh` downloads, on the port `make dev` uses, so stop `make dev` first.
-- The models the sweep names. The shipped sweeps use `qwen3.5:9b` and `nomic-embed-text`, and the runner pulls any that are missing after you confirm.
-- For the judge and the simulated user, Claude Code signed in to your Claude plan, or an AI Gateway credential with `CLOUD=gateway`, as [The cloud judge](judge.md) explains, and a network connection
+- The models the sweep names. The shipped sweeps use `qwen3.5:9b` and `nomic-embed-text`, and `screen.yaml` also uses `qwen3.5:9b-mlx`. The runner pulls any that are missing after you confirm.
+- For the judge and the simulated user, Claude Code signed in to your Claude plan, or an AI Gateway credential with `CLOUD=gateway`. [The cloud judge](judge.md) explains both.
+- A network connection
 
 ## The eval content
 
-The people, the Chat and Dream prompts, the judge-check items, the calibration grades, the training marks, and the sweep files live in the private sage-evals repo. Sage doesn’t ship them. The runner reads them from `agent/evals/content/`, which git ignores:
+The people, the Chat and Dream prompts, the judge-check items, the calibration grades, the training marks, and the sweep files live in the sage-evals repo. Sage doesn’t ship them.
+
+sage-evals is private. Only a GitHub account that its owner, wasimxyz, has given access can clone it, and without a copy you can’t run `make eval`.
+
+The runner reads the content from `agent/evals/content/`, which git ignores:
 
 ```sh
 git clone https://github.com/wasimxyz/sage-evals.git agent/evals/content
 ```
 
-To share one copy across checkouts and worktrees, set `SAGE_EVAL_CONTENT` to its folder in `agent/.env.local`. The dashboard reads the same variable from `eval-dashboard/.env.local`, and saves your grades to its `calibration` folder and your training marks to its `training` folder.
+To share one copy across checkouts and worktrees, set `SAGE_EVAL_CONTENT` to its folder in `agent/.env.local`. `make eval` reads that file. The unit tests, `npm --prefix agent run calibration-sample`, and `agent/scripts/eval-cache.ts` don’t, so set the variable in your shell for them.
+
+The dashboard reads the same variable from `eval-dashboard/.env.local`. It saves your grades to the content’s `calibration` folder and your training marks to its `training` folder.
 
 - Without the content, `make eval` stops with exit code 2 and says where the content goes. Tests that read it skip, so `make test` still passes on a fresh clone and in CI.
 - Each setup report records the content commit in `contentCommit`, next to Sage’s `gitCommit`. It is `unknown` when the folder is not a checkout of its own, and ends in `+dirty` when the checkout has changes.
@@ -43,7 +50,7 @@ make eval
 make eval ARGS='--tag example'
 ```
 
-In an agent’s shell (`CLAUDECODE` is set), `make eval` prints “make eval is run by you, not by an agent.” and exits with code 2. That includes `--dry-run` and `--help`, and no option turns it off.
+In a shell that Claude Code opened for an agent (`CLAUDECODE` is set), `make eval` prints “make eval is run by you, not by an agent.” and exits with code 2. That includes `--dry-run` and `--help`, and no option turns it off.
 
 `SWEEP` picks a file from `agent/evals/content/sweeps/`, and the default is `default`.
 
@@ -56,12 +63,41 @@ In an agent’s shell (`CLAUDECODE` is set), `make eval` prints “make eval is 
 - `--resume <sweep id>`: goes on with a sweep that stopped, as [Resuming a sweep](#resuming-a-sweep) explains
 - `--compare <sweep id>`: names the finished sweep that `head-to-head` compares, or whose sample `calibration` uses
 - `--cloud <claude|gateway>`: what `CLOUD` sets
-- `--tag <tag>` and `--exclude-tag <tag>`: run only, or skip, evals with this tag. Repeat them for more tags. An eval carries its person’s tags and its kind (`summaries`, `retrieval`, `dream-accuracy`, `memory`, or `chat`), and an opener’s evals also carry `openers` and the opener’s own tags.
+- `--tag <tag>` and `--exclude-tag <tag>`: run only, or skip, evals with this tag. Repeat them for more tags.
+  - An eval carries its person’s tags and its kind: `summaries`, `retrieval`, `dream-accuracy`, `memory`, or `chat`.
+  - An opener’s evals also carry `openers` and the opener’s own tags. A conversation’s also carry `conversations` and its own tags.
 - `--timeout <ms>`: the time each eval gets, ten minutes by default
 - `--strict`, `--verbose`, and `--skip-report`: passed to `eve eval` as they are
 - `--help`: prints the usage
 
-The runner sets `--url`, `--max-concurrency`, `--json`, `--junit`, and `--list` itself, and refuses them with exit code 2. Filters apply to every `eve eval` process, but they change neither the people the sweep covers nor the estimate.
+The runner sets `--url`, `--max-concurrency`, `--json`, `--junit`, and `--list` itself, and refuses them with exit code 2.
+
+Filters apply to every `eve eval` process except the judge check. They change neither the people the sweep covers nor the estimate.
+
+## Compare two chat models
+
+Use the `quick` sweep. `smoke` is smaller, but it covers only Sam, a format template, so its scores say nothing about quality.
+
+1. Run `SAGE_CHAT_MODELS=qwen3.5:9b,qwen3:14b make eval SWEEP=quick ARGS='--dry-run'` with your two models, and read the estimate.
+2. Run it again without `ARGS`. Both models run in one sweep, so each gets the same openers, the same prompt, and the same Dream snapshot.
+3. Start the [eval dashboard](../../eval-dashboard/README.md) with `make eval-dashboard-dev`. If it reads from Vercel Blob, [upload the reports](#uploading-reports) first.
+4. Open the sweep, tick both setups, and choose **Compare selected**. [Compare](../../eval-dashboard/README.md#compare) explains the page.
+
+What it costs:
+
+- **Time**: by the default timings, about 26 minutes for one model when Dream is cached. The second adds about 11: ten more replies at 60 seconds each, and one more model load for each of the two people. When Dream has to run, the estimate adds it.
+- **Money**: the estimate gives the dollars before it asks. On AI Gateway the sweep stops grading at its $5 cap. On your Claude plan, nothing is billed within the plan’s limits.
+
+How far to trust a difference:
+
+- `quick` sends ten openers once each. One failed check in ten replies moves a model’s counted-failure rate by 0.1.
+- With one repeat, the reports have no spread, so nothing shows how much a model’s scores move between runs. The ranking calls rubric means within 0.05 a tie, but no number here says when a larger gap is real.
+- So look at what changed, not only at the scores. Check which hard checks each model failed, then read both replies of each item under “Broke” and “Fixed”.
+
+For a firmer answer:
+
+- Copy `quick.yaml` to a new sweep file and raise `repeats`. The ranking then shows the rubric mean’s spread.
+- Run [head-to-head](judge.md#head-to-head-judging) on the finished sweep. The judge compares the two models’ replies directly, if both passed every hard check.
 
 ## Sweep files
 
@@ -70,11 +106,14 @@ A sweep file lists the values to try, and the runner runs every combination as a
 ### The shipped sweeps
 
 - `default.yaml`: today’s models, with the `person`, `dream-accuracy`, `facts`, and `openers` tests, memory off and on. It sends no conversations.
-- `smoke.yaml`: a check of the runner. One setup with memory off sends the Sam template’s openers and one three-turn conversation, so the simulated user runs end to end. Its cap is $3 on AI Gateway, and the judge check is most of its cost.
-- `quick.yaml`: a check before you merge a prompt or tool change. It sends only the openers tagged `quick`, which cover every kind of check once, with the default chat model, the shipped prompt, and memory off. It takes about 26 minutes by the estimate and has a $5 cap.
-- `screen.yaml`: the first look at Chat. It sends the openers tagged `screen` once each with memory off, for every chat model the file lists against two Chat prompts, `baseline` and `companion-v1`. Dream stays fixed, so it compares Chat only. It takes about 4 hours by the estimate, or 6 when Dream has to run again.
+- `smoke.yaml`: a check of the runner. One setup with memory off runs the Sam template’s `person` checks, fact questions, openers, and one three-turn conversation, so the simulated user runs end to end. Its cap is $3 on AI Gateway, and the judge check is most of its cost.
+- `quick.yaml`: a check before you merge a prompt or tool change. It sends only the openers tagged `quick`, which cover every kind of check once, with the default chat model, the shipped prompt, and memory off. It takes about 26 minutes by the estimate when Dream is cached, and has a $5 cap.
+- `screen.yaml`: the first look at Chat, with memory off.
+  - It sends the openers tagged `screen` once each, for every chat model the file lists against two Chat prompts, `baseline` and `companion-v1`.
+  - It also runs the `person` checks. Dream stays fixed, so the sweep compares Chat only.
+  - It takes about 4 hours by the estimate, or 6 when Dream has to run again.
 - `dream.yaml`: compares summary models and Dream prompts, as [Comparing Dream prompts](dream.md#comparing-dream-prompts) explains. It runs only the person pass, with memory off and on.
-- `deep.yaml`: the deep night. It runs the `person` and `conversations` tests three times each, with memory off and a $100 cap. Its `chatModels` and `prompts` are placeholders for the top two setups of the screen night.
+- `deep.yaml`: the deep night. It runs the `person` checks once and each conversation three times, with memory off and a $100 cap. Its `chatModels` and `prompts` hold the top two setups of a screen night, so replace them after a new one.
 - `deep-memory-on.yaml`: `deep.yaml` with memory on, for the next night, to see whether memory helps
 - `memory.yaml`: memory on, with only the `memory` test, and `long-history` included. It grades what Dream’s memory holds and what recall finds, as [Grading memory](memory.md) explains.
 - `memory-ab.yaml`: whether Chat is better with memory. It runs three setups, memory off, memory on with `about: none`, and memory on with `about: all`, on fact questions and the openers that list `needs`.
@@ -82,9 +121,12 @@ A sweep file lists the values to try, and the runner runs every combination as a
 
 Before a deep night:
 
-1. Fill in `chatModels` and `prompts` with the top two setups of the screen night.
+1. Set `chatModels` and `prompts` to the top two setups of your last screen night.
 2. Run `make eval SWEEP=dream` to fill the Dream cache for memory off and on.
-3. Check the estimate. With two setups it is about 22 hours and $9 on AI Gateway with Dream cached, and 27 hours from a cold cache, or 32 with memory on. The default timings run high, because a conversation counts at its `maxTurns`. If the estimate with real timings is over 10 hours, run the sweep once for each setup, or resume it the next night.
+3. Check the estimate.
+   - With two setups it is about 22 hours and $9 on AI Gateway with Dream cached. From a cold cache it is 27 hours, or 32 with memory on.
+   - The default timings run high, because a conversation counts at its `maxTurns`.
+   - If the estimate with real timings is over 10 hours, run the sweep once for each setup, or resume it the next night.
 4. On a Pro plan, run it with `CLOUD=gateway`. A night this size likely makes more calls than a Pro plan’s usage limits allow.
 
 `long-history` is the person with about 300 entries, tagged `long`. Its first Dream run takes hours, so only the deep sweeps, `dream.yaml`, and `memory.yaml` include it, and the others list `excludeTags: [long]`.
@@ -106,7 +148,7 @@ Every key is optional. An unknown key or a value of the wrong type stops the run
 | `contextLengths` | `[32768]` | Context lengths in tokens |
 | `memory` | `[off]` | `off` or `on`, as [Memory off and on](runs.md#memory-off-and-on) explains |
 | `about` | `[none]` | What About you holds when Chat runs: `none`, or `all` to add every Dream suggestion first, as [About you in Chat](memory.md#about-you-in-chat) explains. `all` needs memory on. |
-| `repeats` | `1` | How many times each Chat question runs |
+| `repeats` | `1` | How many times each fact question, opener, and conversation runs. The person pass runs once. |
 | `tests` | `[person, facts]` | `person` (summaries, retrieval), `dream-accuracy`, `memory`, `facts`, `openers`, and `conversations`. `calibration` and `head-to-head` run alone. |
 | `compare` | none | The finished sweep that `head-to-head` or `calibration` reads. `--compare` wins over it. |
 | `compareTop` | `3` | How many top setups `head-to-head` compares: 2 or 3 |
@@ -142,7 +184,9 @@ simulatedUser:
 
 A sweep file from before `cloud` with `judge.model` or the simulated user’s keys straight under the key reads them as the `gateway` block. On the Claude plan, the runner prints a line that names them and says the run doesn’t use them.
 
-A setup has a stable 10-character id that does not depend on key order. `about: none` is left out of it, so a setup keeps the id it had before `about` existed. The runner loops over the values in this order: memory, summary model, embedding model, Dream prompt, person, About you, Chat prompt, chat model, context length, and thinking. The outer values restart Sage, and the inner ones only change what Chat asks for.
+A setup has a stable 10-character id that does not depend on key order. `about: none` is left out of it, so a setup keeps the id it had before `about` existed.
+
+The runner loops over the values in this order: memory, summary model, embedding model, Dream prompt, person, About you, Chat prompt, chat model, context length, and thinking. Each new value of the first five starts a new Sage. The rest run in the same Sage and only change what Chat asks for, except that About you adds Dream’s suggestions first.
 
 ## Environment
 
@@ -256,31 +300,52 @@ A sweep can run for hours, and Ctrl-C, a crash, or a closed lid can stop it. To 
 make eval ARGS='--resume <sweep id>'
 ```
 
-The sweep id is the name of a folder in `agent/evals/.runs/`. Leave `--sweep` out, because the run’s `plan.json` names its sweep file. The run keeps its id, its folder, and its ledger, so the cap and the hours count across sessions.
+The sweep id is the name of a folder in `agent/evals/.runs/`. Leave `SWEEP` out, because the run’s `plan.json` names its sweep file. The run keeps its id, its folder, and its ledger, so the cap and the hours count across sessions.
 
-A new session forgets the plan’s usage limit, so the steps a resume runs call the plan again. Pass the same `CLOUD` as the first session.
+Pass the same `CLOUD` and the same filters as the first session. A resume doesn’t check the filters, and it skips a pass that finished with them, so the evals they left out never run.
 
-A resume skips every step that finished: the judge check, each person pass, and each setup’s chat and grade passes. A step that did not finish starts again from scratch, after the runner deletes what it left. Dream is the exception: it [goes on from the journal it left](runs.md#the-dream-cache). When a setup’s replies were saved, only its grade pass runs again, and no Sage starts.
+A new session forgets the plan’s usage limit, so the steps a resume runs call the plan again.
+
+What a resume does with each step:
+
+- **Finished**: it skips the step. The steps are the judge check, each person pass, and each setup’s chat and grade passes.
+- **Not finished**: it deletes what the step left and starts it again from scratch. When a setup’s replies were saved, only its grade pass runs again, and no Sage starts for that.
+- **Dream not finished**: Dream [goes on from the journal it left](runs.md#the-dream-cache).
 
 A resume also runs again each step that the plan’s usage limit cut short. That is a pass with a check “not graded: Claude usage limit”, or a chat pass with a conversation that the simulated user ended at the limit. The runner counts them before it asks to go on, and deletes what they left only once you say yes.
 
-A resume stops with exit code 2 when the run has no `plan.json`, when the sweep changed, or when the setups or people are not the ones the run started with. The sweep’s hash covers the file, any model list set in the environment, `CLOUD`, and every default. `--dry-run` with `--resume` checks all of this and prints what finished.
+A resume stops with exit code 2 when the run has no `plan.json` or the sweep changed. It also stops when the setups or people are not the ones the run started with. The sweep’s hash covers the file, any model list set in the environment, `CLOUD`, and every default.
+
+`--dry-run` with `--resume` checks all of this and prints what finished.
 
 Calibration and head-to-head runs take minutes, so run them again instead of resuming them.
 
 ## Uploading reports
 
-After a run, `make eval` checks which reports in `agent/evals/reports/` are new or changed since their upload to a [Vercel Blob](https://vercel.com/docs/vercel-blob) store. It lists only those, then asks whether to upload them. The default is no. To upload reports from earlier runs:
+After a run, `make eval` checks which reports in `agent/evals/reports/` are new or changed since their upload to a [Vercel Blob](https://vercel.com/docs/vercel-blob) store. It lists only those, then asks whether to upload them. The default is no.
+
+A `calibration` or `head-to-head` run doesn’t ask. To upload its reports, or reports from earlier runs:
 
 ```sh
 make eval-upload
 ```
 
-The command is safe to repeat. Each file is stored as `sage-evals/<filename>`, and a file whose name already exists is skipped. A file that changed after its upload replaces the stored copy, as a resumed sweep’s reports do. With nothing to upload, the command says so and doesn’t ask.
+The command is safe to repeat. Each file is stored as `sage-evals/<filename>`, and what happens depends on the stored copy:
+
+- **None yet**: the file is uploaded.
+- **Uploaded before the file last changed**, as with a resumed sweep’s reports: the file replaces it.
+- **Up to date**: the file is skipped.
+
+With nothing to upload, the command says so and doesn’t ask. Without a terminal, it skips the check and the upload.
 
 The check reads the list of stored reports and sends no report. Without the Blob settings or a network, the command says why it stopped.
 
 Set `BLOB_READ_WRITE_TOKEN` in the shell, `agent/.env`, or `agent/.env.local`. A linked Vercel project can use `BLOB_STORE_ID` and `VERCEL_OIDC_TOKEN` instead. Reports are private unless you set `SAGE_EVAL_BLOB_ACCESS=public`.
+
+Two more settings change where the upload and the download look:
+
+- `SAGE_EVAL_REPORTS`: the local folder, instead of `agent/evals/reports/`. `make eval` still writes its reports to `agent/evals/reports/`, so with this set, the question after a run is about the other folder.
+- `SAGE_EVAL_BLOB_PREFIX`: the folder in the store, instead of `sage-evals`
 
 The [eval dashboard](../../eval-dashboard/README.md) reads the uploaded reports.
 
@@ -301,4 +366,4 @@ Each saved file gets its upload time as its change time, so a later `make eval-u
 The unit tests need no Ollama and no cloud key, and `make test` runs them. Tests that read the eval content skip when it is missing.
 
 - `npm --prefix agent run test:evals` runs the tests for `agent/evals/lib/`.
-- `npm --prefix agent run test:scripts` runs the runner’s tests and the dev-terminal auth hook’s tests.
+- `npm --prefix agent run test:scripts` runs every test in `agent/scripts/` and `agent/scripts/eval/`. They include the runner’s tests and the dev-terminal auth hook’s tests.

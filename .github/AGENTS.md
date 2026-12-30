@@ -14,7 +14,8 @@
 - `release.yml` builds, signs, and publishes in separate jobs. The build job runs npm install scripts, so it gets no secret and a read-only token. The sign job installs nothing, unpacks the app with `scripts/unpack-app.sh`, imports the certificate, and deletes it right after `make release-archive`.
 - In `release.yml`, a job that gets a signing secret uses only `actions/checkout`, `actions/download-artifact`, and `actions/upload-artifact`, runs no `make` target but `release-archive`, and has no `continue-on-error`. `security-tests/signing.test.ts` also fails when a script that job runs calls a package manager or the Native SDK CLI.
 - Only the `macos` job caches Zig's build output. Its key names the Zig version, so a Zig bump changes the key too. `release.yml` never uses a cache.
-- A workflow change is proven only when it runs on GitHub. Try a `release.yml` change with an rc tag first. An rc tag doesn't change the version in `app.json`, and a tag can't be reused after its run fails.
+- A workflow change is proven only when it runs on GitHub. Try a `release.yml` change with an rc tag first. An rc tag doesn't change the version in `app.json`.
+- A failed rc tag stays, and the next try gets a new number, such as `rc.2`. A failed final tag is deleted and pushed again on the fixed merge commit, as `docs/release.md` shows.
 - A flaky test on `main` gets fixed. A rerun isn't a fix.
 - GitHub's API sometimes answers 503, and `gh pr checks --watch` can die on a timeout. Wrap `gh` calls that wait in a retry loop.
 

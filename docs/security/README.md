@@ -28,8 +28,8 @@ Sound and transcript text are never written to a file, logged, or sent to the we
 Sage makes few connections outside this Mac, and none of them carry your entries, chats, memories, or sound:
 
 - **The update feed**: Sage fetches `native-update.json` from GitHub Releases when it starts, or when you first unlock it, and when you choose **Check for updates**. When you install an update, it downloads the update ZIP. [Releasing Sage](../release.md#how-installed-copies-update) has the steps.
-- **Ollama model downloads**: when you press Download in Settings or setup, the bundled Ollama pulls the model files from Ollama’s registry. The request names the model.
-- **The speech model**: when you press Download in Settings > Dictation, or start dictating without the model, macOS downloads its English speech model. macOS does this, not Sage, and no sound goes with it.
+- **Ollama model downloads**: the bundled Ollama pulls model files from Ollama’s registry when you press **Download** in Settings > Models. Setup starts downloading the two models Sage needs by itself, and goes on with an unfinished one after a restart. The request names the model.
+- **The speech model**: pressing **Download** in Settings > Dictation, or dictating without the model, makes macOS download its English speech model. macOS does this, not Sage, and no sound goes with it.
 
 Chat, Dream, search, and Tidy call the Ollama server on this Mac. Clicking a model name in Settings > Models opens its canirun.ai page in your browser, and that visit is your browser’s.
 
@@ -39,7 +39,10 @@ With encryption on, a person who copies the database file cannot read your entri
 
 - **Dates, word counts, chat times, and chat settings**: these stay readable so the sidebar, chat search by time, and chat resume stay fast.
 - **Embedding and summary vectors**: these stay readable so search by meaning keeps working.
+- **Settings**: such as the lock’s, the models you picked, and setup progress. None of them holds what you wrote.
 - **Old copies**: a copy made before encryption, such as an APFS snapshot or a Time Machine backup, can still hold old text. [Encryption at rest](encryption.md#scrubbing-old-bytes) covers what Sage removes from the live file.
+
+[What stays readable](encryption.md#what-stays-readable) has the full list, by table and column.
 
 ## Safari’s Web Inspector
 
@@ -59,10 +62,12 @@ Only Debug builds, such as `make dev`, are inspectable, so you can debug the fro
 - `src/microphone.zig`: the microphone permission, through `AVCaptureDevice`
 - `src/speech_apple.zig` and `src/speech/SageSpeech.swift`: load and run Apple’s on-device speech engine
 - `src/journal.zig`: encrypts on write and decrypts on read
+- `src/export.zig`: writes an export only to the folder you picked
 - `src/agent_server.zig`: the Unix socket server that lets the Chat agent search and read the journal
 - `src/launch.zig`: decides which builds follow the variables `make dev` and `make eval` set to make Sage trust more
 - `src/chat_relay.zig`: sends the Chat screen’s requests to the packaged Chat server, so the web view never connects to its port
-- `src/eve_sidecar.zig`: starts the packaged Chat agent, checks that it holds the Chat port before the token goes there, and, with encryption on, gives it a separate key for its session files
+- `src/eve_sidecar.zig`: starts the packaged Chat agent and checks that it holds the Chat port before the token goes there. With encryption on, it also gives the agent a separate key for its session files.
+- `agent/packages/world-encrypted-local/`: encrypts packaged Chat’s session files with that key
 - `agent/agent/lib/workflow-guard.ts`: puts the agent-server token on eve’s `/.well-known/workflow/` routes
 - `agent/agent/lib/local-ai.ts`: keeps packaged Chat’s prompts to the Ollama server that Sage started
 - `agent/agent/lib/parent-watch.ts`: stops packaged Chat when Sage is gone, so the token and world key don’t stay in its memory

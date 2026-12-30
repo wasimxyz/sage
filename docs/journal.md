@@ -6,9 +6,11 @@ The window has two columns: the sidebar and the main pane. The sidebar has two t
 
 A switch of two icon buttons at the right end of the title bar row, beside the traffic lights and the sidebar button, picks one. Sage opens on the Chat tab, with a new chat.
 
-Each tab has its own rows at the top, then its list under a gray label, newest first. Dream and Settings sit at the bottom on both tabs.
+Each tab has its own rows at the top, then its list, newest first, under gray date headings. Dream and Settings sit at the bottom on both tabs.
 
-Settings opens as a dialog over the screen, with its sections down the left under the headings Local AI and Privacy, and closing it leaves the screen as it was. ⌘B hides the whole sidebar. The code is `frontend/src/components/app-sidebar.tsx`, `frontend/src/lib/sidebar-tab.ts`, and `frontend/src/components/list-row.tsx`.
+Settings opens as a dialog over the screen, and closing it leaves the screen as it was. Its sections run down the left, under the headings Local AI and Privacy.
+
+⌘B hides the whole sidebar, except while the cursor is in an entry’s text, where it makes text bold. The code is `frontend/src/components/app-sidebar.tsx`, `frontend/src/lib/sidebar-tab.ts`, and `frontend/src/components/list-row.tsx`.
 
 Each tab keeps what was last open in it until Sage locks or quits. Journal comes back to the same entry.
 
@@ -32,11 +34,13 @@ The address bar follows the tab. `#/journal` is a new entry, and `#/journal/<id>
 
 Each entry is one row in `journal_entry`:
 
-- `id`: the entry id. Chat tool output, the model’s own history, and memories name entries by it (`entry-12`), so Sage never gives an id to a second entry. `entry_id_counter` holds the highest id given out, and a new entry takes the next one. Deleting an entry, or all of them, does not lower it.
+- `id`: the entry id. Chat tool output, the model’s own history, and memories name entries by it (`entry-12`), so Sage never gives an id to a second entry.
+  - `entry_id_counter` holds the highest id given out, and a new entry takes the next one.
+  - Deleting an entry, or all of them, does not lower it.
 - `entry_date`: the calendar date of the entry, as `YYYY-MM-DD`
 - `title` and `body`: the text you wrote, encrypted when encryption is on
 - `body_format`: `markdown` for entries the editor saves, or `plain` for older entries
-- `word_count`: the length of the body, readable even with encryption on
+- `word_count`: the number of words in the body, readable even with encryption on
 - `updated_at`: when the entry last changed, which tells embeddings and Dream the entry needs work
 
 An entry has two kinds of vector, and Chat’s search reads both:
@@ -48,17 +52,19 @@ An entry has two kinds of vector, and Chat’s search reads both:
 
 The editor is TipTap with Markdown support. Sage saves one second after you stop typing, through `journal.save`, and stores the body as Markdown. Older `plain` entries open as plain text.
 
-Sage also saves the open entry just before it locks, except when the Mac goes to sleep, as [Saving before a lock](security/lock.md#saving-before-a-lock) explains. It does the same just before it quits, as [Saving before a quit](#saving-before-a-quit) explains.
+Sage also saves the open entry before it locks, except when the Mac goes to sleep, as [Saving before a lock](security/lock.md#saving-before-a-lock) explains. It does the same before it quits, as [Saving before a quit](#saving-before-a-quit) explains.
 
-An entry’s body can hold up to 1 MiB. Past that, Sage refuses the save and says “This entry is too long to save. Shorten it, and Sage will save it.” A save that fails for another reason says “Could not save this entry.”
+An entry’s body can hold up to 1 MiB. Past that, Sage refuses the save and says “This entry is too long to save. Shorten it, and Sage will save it.”
 
-Sage tries a failed save again when you type, press ⌘S, or try to leave the entry. Until a save works, the text is only in the editor.
+A save that fails for another reason says “Could not save this entry.” Sage tries any failed save again when you type, press ⌘S, or try to leave the entry. Until a save works, the text is only in the editor.
+
+Long bodies travel to the core in 32 KiB chunks, as [Architecture](architecture.md#large-values) explains. When the core refuses a body over 1 MiB, it drops the chunks it already holds.
 
 Opening another entry, starting a new one, and going to Chat or Memories all save the open entry first. If that save fails, Sage stays and says “This entry did not save, so Sage kept it open.” Only a new entry with nothing in its title or body lets you go.
 
 Settings still opens, because the entry stays under it. The rules live in `frontend/src/lib/leave-entry.ts`.
 
-Locking Sage, reloading the page, and quitting do not stop. They drop the text that did not save, so copy it somewhere else first.
+Locking Sage, reloading the page, and quitting go ahead even when the save failed. The text that did not save is lost, so copy it somewhere else first.
 
 There is no Underline button, and ⌘U and ⇧⌘U do nothing. Text underlined in an older entry stays underlined, and Sage saves it as `++text++`.
 
@@ -76,7 +82,9 @@ A quit ends Sage within a few milliseconds, and the page hears nothing first. So
 4. The page answers with `quit.saved`.
 5. Sage quits.
 
-The core waits up to one second for that answer and then quits without it, so a page that has crashed or cannot answer delays the quit by a second at most. A locked Sage quits at once. If the save fails, Sage still quits, and the words typed since the last save are lost.
+The core waits up to one second for that answer, and then quits without it. So a page that has crashed or cannot answer delays the quit by a second at most.
+
+A locked Sage quits at once. If the save fails, Sage still quits, and the words typed since the last save are lost.
 
 AppKit asks Sage only once. A second request to quit while the first one waits, such as `kill` after **Quit Sage**, quits at once. A force quit, a crash, or a power cut gives the page no time either, so those can still lose the words typed since the last save.
 
@@ -88,7 +96,9 @@ The Native SDK’s macOS host has no hook for this, so `src/quit_save.zig` adds 
 
 ⌘D, or the mic button in the entry header, turns on dictation. Your words appear in the entry as you speak, grey at first and then as normal text, and Esc or ⌘D stops it. They land at the cursor, or at the end of the body when the title has focus.
 
-After you stop, a **Tidy** button cleans up what you just said, and the selection menu has a **Tidy** button for any plain paragraphs you select. Dictated words are saved like typed ones. [Dictation](dictation.md) has the details.
+After you stop, a **Tidy** button cleans up the words from that dictation, and the selection menu has a **Tidy** button for any plain paragraphs you select. Dictated words are saved like typed ones. [Dictation](dictation.md) has the details.
+
+## Opening and switching entries
 
 Opening an entry is not an edit. Each entry opens with an empty undo history, so ⌘Z cannot undo the opening or bring back the text of the entry you had open before.
 
@@ -100,9 +110,18 @@ Sage does not save what you type there, because it would land in the wrong entry
 
 ⌘N starts a new entry in the Journal tab and a new chat in the Chat tab, which holds Chat and Memories. It does nothing while Memories holds text you have not saved, or while a dialog, popover, or menu is open, Settings included. The rules live in `frontend/src/lib/new-shortcut.ts`.
 
-Long bodies travel to the core in 32 KiB chunks, as [Architecture](architecture.md#the-bridge) explains. When the core refuses a body over 1 MiB, it drops the chunks it already holds.
+## Embedding entries
 
-After you stop typing for 30 seconds, Sage embeds the entry through `embeddings.generate`. When Sage loads your entries, it also embeds any entry saved since its last embedding, and any summary whose vector is from an older recipe. If Ollama is down, Sage tries that pass again every 15 seconds.
+Sage embeds an entry you changed through `embeddings.generate`, about 30 seconds after you stop typing. Leaving the entry, pressing ⌘S, or opening Settings embeds it at once.
+
+When Sage loads your entries, at launch or after an unlock, it also embeds what still needs a vector:
+
+- entries that were never embedded, or were saved since
+- chats with messages that are not indexed yet
+- summaries whose vector is from an older recipe
+- the topic and About you lines that Dream wrote and that have no vector, which a switch of the embedding model leaves behind
+
+If Ollama is down, or the embedding model is not downloaded, Sage tries that pass again every 15 seconds.
 
 If you save an entry while Sage embeds it, Sage drops that embedding, because it was made from the old text. The next one reads the new text.
 
@@ -116,7 +135,12 @@ Versions up to 0.6.10 kept both, and the pass that runs when Sage loads your ent
 
 ## How dates read
 
-The headings in the sidebar’s Entries and Conversations lists read by day for the last week: Today, Yesterday, or 3 days ago. Older rows group by week up to a month, such as 2 weeks ago, then by month up to a year, such as 3 months ago, then by year, such as 2 years ago. Each counts back from today, so 1 week ago covers 7 to 13 days back.
+The headings in the sidebar’s lists of entries and conversations count back from today:
+
+- **The last week**: by day, such as Today, Yesterday, or 3 days ago
+- **Up to a month**: by week, such as 2 weeks ago. 1 week ago covers 7 to 13 days back.
+- **Up to a year**: by month, such as 3 months ago
+- **Older**: by year, such as 2 years ago
 
 A day after today shows a short date, such as Nov 8, with the year when it is not this year, such as Jan 2, 2027. The headings turn over at midnight. `formatSidebarAge` in `frontend/src/lib/format-date.ts` holds the rules, and `groupByAge` in `frontend/src/lib/age-groups.ts` puts the rows that share a heading together.
 
@@ -133,7 +157,11 @@ For each file, Sage takes the title and date from the first place that has one:
 - **Title**: the `title` in frontmatter, then the first `#` heading, then the file name
 - **Date**: the `date` in frontmatter, then a `date:` line in the body, then the date the file was created
 
-After you confirm, Sage saves the entries and embeds them. The Import step of [First-launch setup](onboarding.md#step-3-import) opens the same picker and preview.
+Sage looks for the heading and the `date:` line only in the first 20 lines after the frontmatter. It takes a heading it uses as the title out of the body, and the `date:` line too.
+
+After you confirm, Sage saves the entries, and embeds them if Ollama is running and the embedding model is downloaded. If not, it embeds them at the next launch, unlock, or Dream.
+
+The Import step of [First-launch setup](onboarding.md#step-3-import) opens the same picker and preview.
 
 ## Exporting
 
@@ -151,7 +179,11 @@ Search runs once you stop typing for 300 ms. The last results stay up until the 
 
 With encryption on, SQL cannot match text inside ciphertext. Sage decrypts each entry in memory and matches there instead, as [Encryption at rest](security/encryption.md#searching-encrypted-entries) explains.
 
-Chat finds entries a different way. It ranks each entry by the better of its summary and the chunks of its text, so an entry that Dream hasn’t summarized can still be found. It also matches the words of the question against the title and body, so a name or a rare word finds the entries that hold it even when their vectors miss.
+Chat finds entries a different way. It ranks them three times, and merges the three rankings:
+
+- **By summary**: how close the summary’s vector is to the question
+- **By chunk**: how close the entry’s best chunk is, so an entry that Dream hasn’t summarized can still be found
+- **By words**: the words of the question in the title and body, so a name or a rare word finds the entries that hold it even when their vectors miss
 
 Chat can limit the search to a time such as “last week” or “in March”. [The eve app](agent/eve-app.md#tools) covers that tool, and [Searching](architecture.md#searching) covers how Sage ranks. Sage keeps no keyword index, so these words are read from the entries at the moment of the search.
 
@@ -165,13 +197,15 @@ Deleting the open entry shows a blank new entry, and Undo opens the entry again.
 
 Sage deletes the entry when the toast closes. It also tries when you close the window. Until then, search and the list leave it out.
 
-Starting Dream or an export finishes the delete first. A locked Sage cannot delete anything, so if it locks or quits during the wait, it saves the delete and runs it after the next unlock of the same journal. Until then the entry stays in your journal. [Waiting deletes](agent/storage.md#waiting-deletes) explains how Sage tells journals apart.
+Starting Dream or an export finishes the delete first.
+
+A locked Sage cannot delete anything, so if it locks or quits during the wait, it saves the delete and runs it after the next unlock of the same journal. Until then the entry stays in your journal. [Waiting deletes](agent/storage.md#waiting-deletes) explains how Sage tells journals apart.
 
 `journal.delete` removes one entry, its embeddings and summary, and every memory, topic mention, and support for lines that Dream wrote from it. Settings > Data can delete every entry at once, as [Chat storage](agent/storage.md#deleting-data) explains.
 
 ## Bridge commands
 
-While Sage is locked, every command below answers “Sage is locked.”
+While Sage is locked, every command below fails, except `quit.saved`. `journal.tidy`, `embeddings.status`, and `embeddings.generate` answer “Sage is locked.”, and the rest fail with `Locked`.
 
 - `journal.list`: each entry’s id, date, title, word count, and format, newest first
 - `journal.get`: one entry, read in slices
@@ -183,5 +217,14 @@ While Sage is locked, every command below answers “Sage is locked.”
 - `journal.exportDialog` and `journal.export`: pick a folder and write the export
 - `quit.saved`: the page’s answer to `quit:pending`, as [Saving before a quit](#saving-before-a-quit) explains. It answers while Sage is locked too.
 - `embeddings.status`: whether Ollama is running and the embedding model is pulled
-- `embeddings.pending`: lists what needs embedding as `ids` (entries), `chatIds`, and `summaryIds` (entries whose summary vector is from an older recipe). Each of the entry and summary lists holds at most 4,096 ids. `moreEntries` and `moreSummaries` say another page follows, and `{ "entryAfter", "summaryAfter" }` asks for it.
-- `embeddings.generate`: embeds one entry, or the next messages of one chat with `{ "chatId" }`, or one entry’s stored summary again with `{ "summaryId" }`. An entry call writes nothing when the entry was saved after the call read it, and answers `chunks` 0. For an entry with no text, it deletes the chunks and the summary, and answers `chunks` 0 too. A summary call makes no summary and writes only when the summary is still the one it read, so a newer summary from Dream is never overwritten. Its answer says `updated`.
+- `embeddings.pending`: lists the ids of what needs embedding, at most 4,096 in each list:
+  - `ids`: entries that were never embedded, or were saved since
+  - `chatIds`: chats with messages to index. This list has no next page, and a chat past the limit waits for a later pass or Dream.
+  - `summaryIds`: entries whose summary vector is from an older recipe
+  - `lineIds`: topic and About you lines that Dream wrote and that have no vector
+  - `moreEntries`, `moreSummaries`, and `moreLines` say another page follows. `{ "entryAfter", "summaryAfter", "lineAfter" }` asks for it, with the last id of each list.
+- `embeddings.generate`: embeds one thing, and answers `chunks`, `dimensions`, and `model`. The payload picks what:
+  - `{ "id" }`: one entry. When the entry was saved after the call read it, the call writes nothing and answers `chunks` 0. For an entry with no text, it deletes the chunks and the summary, and answers `chunks` 0 too.
+  - `{ "chatId" }`: the next messages of one chat. The answer adds `more`, which says to call again.
+  - `{ "summaryId" }`: one entry’s stored summary again. It makes no summary, and it writes only when the summary is still the one it read, so a newer summary from Dream is never overwritten. The answer adds `updated`.
+  - `{ "lineId" }`: one line that Dream wrote. It makes a new vector from the stored wording. The answer adds `updated`, which is false when the line had a vector already or changed during the call.
