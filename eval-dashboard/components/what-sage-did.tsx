@@ -47,7 +47,7 @@ function ToolStep({ step }: { step: SageStep }) {
   const failed = tool.outcome !== "completed";
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      <div className="bg-row-hover rounded-lg px-3 py-2 font-mono text-xs break-words">
+      <div className="bg-row-hover rounded-lg px-3 py-2 font-mono text-sm break-words">
         {tool.name}
         {tool.args.length > 0 ? ` { ${tool.args} }` : ""}
         {step.durationMs === null ? null : (
@@ -111,7 +111,7 @@ export function WhatSageDid({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-semibold">What Sage did</h3>
         {timing.length > 0 ? (
-          <span className="text-muted-foreground text-xs tabular-nums">
+          <span className="text-muted-foreground text-sm tabular-nums">
             {timing}
           </span>
         ) : null}

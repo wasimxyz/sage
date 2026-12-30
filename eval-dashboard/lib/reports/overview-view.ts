@@ -375,3 +375,36 @@ export function alwaysFailedChecks(
     )
     .map((id) => checkLabel(id));
 }
+
+// --- pages of a long table ---------------------------------------------------
+
+/** One page of a list, from an address's `page`. A page that is missing or past the end becomes the nearest one there is. */
+export function pageOf<T>(
+  items: readonly T[],
+  asked: string | undefined,
+  size: number
+): { items: T[]; page: number; pages: number; start: number } {
+  const pages = Math.max(1, Math.ceil(items.length / size));
+  const wanted = Number(asked ?? "1");
+  const page = Number.isInteger(wanted)
+    ? Math.min(Math.max(wanted, 1), pages)
+    : 1;
+  const start = (page - 1) * size;
+  return { items: items.slice(start, start + size), page, pages, start };
+}
+
+/** The page numbers to show: the first, the last, and the ones around the open page. A `null` is a gap between two of them. */
+export function pageNumbers(page: number, pages: number): (number | null)[] {
+  const shown: (number | null)[] = [];
+  let last = 0;
+  for (let number = 1; number <= pages; number += 1) {
+    if (number === 1 || number === pages || Math.abs(number - page) <= 1) {
+      if (number - last > 1) {
+        shown.push(null);
+      }
+      shown.push(number);
+      last = number;
+    }
+  }
+  return shown;
+}

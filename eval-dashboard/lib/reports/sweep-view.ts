@@ -481,87 +481,57 @@ export function sweepModels(item: SweepListItem): string {
     : `${first} and ${models.length - 1} more`;
 }
 
-interface SweepLabel {
-  /** The chat models, when they are what tells the sweep apart. */
-  model: string;
-  /** The name and the day, and "(earlier)" when nothing else tells it apart. */
-  name: string;
-}
-
-function sweepLabelParts(
-  items: readonly SweepListItem[]
-): Map<string, SweepLabel> {
-  const twins = new Map<string, SweepListItem[]>();
-  for (const item of [...items].sort(compareSweepsNewestFirst)) {
-    const name = sweepListName(item);
-    const base =
-      item.date === undefined ? name : `${name}, ${formatDay(item.date)}`;
-    twins.set(base, [...(twins.get(base) ?? []), item]);
-  }
-  const labels = new Map<string, SweepLabel>();
-  for (const [base, group] of twins) {
-    const differ = new Set(group.map(sweepModels)).size > 1;
-    const seen = new Map<string, number>();
-    for (const item of group) {
-      const model = sweepModels(item);
-      const before = seen.get(model) ?? 0;
-      seen.set(model, before + 1);
-      let suffix = "";
-      if (before === 1) {
-        suffix = " (earlier)";
-      } else if (before > 1) {
-        suffix = ` (earlier ${before})`;
-      }
-      labels.set(item.id, {
-        model: differ ? model : "",
-        name: `${base}${suffix}`,
-      });
-    }
-  }
-  return labels;
-}
-
 /**
- * A short, unique name for each sweep, such as "Screen, Dec 1". Sweeps that
- * share a name and a day are told apart by their chat models, as in "Screen,
- * Dec 1 · qwen3.5:9b". When the models match too, the older one gets
- * "(earlier)", and the one before that "(earlier 2)".
+ * A short, unique name for each sweep: its chat models, its type, and its day,
+ * as in "qwen3.5:9b · Screen, Dec 1". When all three match, the older one gets
+ * "(earlier)", and the one before that "(earlier 2)". A sweep whose summary
+ * names no model goes by its type and day.
  */
 export function sweepLabels(
   items: readonly SweepListItem[]
 ): Map<string, string> {
-  return new Map(
-    [...sweepLabelParts(items)].map(([id, { model, name }]) => [
-      id,
-      model.length === 0 ? name : `${name} · ${model}`,
-    ])
-  );
+  const labels = new Map<string, string>();
+  const seen = new Map<string, number>();
+  for (const item of [...items].sort(compareSweepsNewestFirst)) {
+    const model = sweepModels(item);
+    const type = sweepListName(item);
+    const dated =
+      item.date === undefined ? type : `${type}, ${formatDay(item.date)}`;
+    const name = model.length === 0 ? dated : `${model} · ${dated}`;
+    const before = seen.get(name) ?? 0;
+    seen.set(name, before + 1);
+    let suffix = "";
+    if (before === 1) {
+      suffix = " (earlier)";
+    } else if (before > 1) {
+      suffix = ` (earlier ${before})`;
+    }
+    labels.set(item.id, `${name}${suffix}`);
+  }
+  return labels;
 }
 
-export interface RecentSweep {
+export interface SweepLink {
+  /** The day it ran, such as "Dec 1". Missing when its id holds no date. */
+  day?: string;
   href: string;
   id: string;
-  /** The name and the day. */
+  /** The whole name, with the type. The sidebar shows it on hover. */
   label: string;
-  /** The chat models it ran, for a second line. Empty when its summary does not say. */
+  /** The chat models it ran, or its type when its summary names none. */
   model: string;
 }
 
-/** The newest sweeps, as the sidebar lists them. */
-export function recentSweeps(
-  items: readonly SweepListItem[],
-  count = 4
-): RecentSweep[] {
-  const labels = sweepLabelParts(items);
-  return [...items]
-    .sort(compareSweepsNewestFirst)
-    .slice(0, count)
-    .map((item) => ({
-      href: sweepHref(item.id),
-      id: item.id,
-      label: labels.get(item.id)?.name ?? item.id,
-      model: sweepModels(item),
-    }));
+/** Every sweep's name and link, newest first. The sidebar lists the first five. */
+export function sweepLinks(items: readonly SweepListItem[]): SweepLink[] {
+  const labels = sweepLabels(items);
+  return [...items].sort(compareSweepsNewestFirst).map((item) => ({
+    day: item.date === undefined ? undefined : formatDay(item.date),
+    href: sweepHref(item.id),
+    id: item.id,
+    label: labels.get(item.id) ?? item.id,
+    model: sweepModels(item) || sweepListName(item),
+  }));
 }
 
 /**
@@ -584,6 +554,27 @@ export function settingsLine(setup: SetupDimensions, axes: SweepAxes): string {
     .filter((key) => key !== "chatModel")
     .map((key) => dimensionValueLabel(key, setup[key]))
     .join(" · ");
+}
+
+/**
+ * What a setup adds to a breadcrumb trail after its sweep. The sweep's name
+ * already leads with its chat models, so nothing repeats: a sweep of one setup
+ * needs no crumb for it, and a sweep of one model names only the settings that
+ * vary.
+ */
+export function setupCrumb(
+  setup: SetupDimensions,
+  summary: Pick<SweepSummary, "axes" | "ranking"> | undefined
+): string | undefined {
+  if (summary === undefined) {
+    return setupName(setup, {});
+  }
+  if (summary.ranking.length === 1) {
+    return;
+  }
+  return summary.axes.chatModel?.length === 1
+    ? settingsLine(setup, summary.axes)
+    : setupName(setup, summary.axes);
 }
 
 /** A setting's value under a heading that already names the setting: "on" or "32k". */

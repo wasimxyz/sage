@@ -121,7 +121,7 @@ async function Grading({ sample }: { sample?: string }) {
           label="Samples"
         />
       ) : (
-        <p className="text-muted-foreground font-mono text-xs">{file}</p>
+        <p className="text-muted-foreground font-mono text-sm">{file}</p>
       )}
       <GradingForm
         initial={initial}

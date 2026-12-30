@@ -53,7 +53,7 @@ function Legend() {
     { label: "Bad", swatch: "bg-border" },
   ];
   return (
-    <div className="text-muted-foreground flex gap-3 text-xs">
+    <div className="text-muted-foreground flex gap-3 text-sm">
       {items.map((item) => (
         <span className="inline-flex items-center gap-1" key={item.label}>
           <span
@@ -110,7 +110,7 @@ export function CoveragePanel({ rows }: { rows: readonly CoverageRow[] }) {
         wide={{ label: 110, right: 40 }}
       />
       {warnings.length === 0 ? null : (
-        <ul className="text-warn flex flex-col gap-1 text-xs">
+        <ul className="text-warn flex flex-col gap-1 text-sm">
           {warnings.map((line) => (
             <li className="flex items-center gap-2" key={line}>
               <TriangleAlertIcon

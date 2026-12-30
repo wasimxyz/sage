@@ -10,7 +10,7 @@ import {
 } from "@/lib/reports/judge-view.ts";
 import { loadGradeProgress } from "@/lib/sidebar-data.ts";
 
-export const metadata: Metadata = { title: "Judge trust · Sage evals" };
+export const metadata: Metadata = { title: "Judge trust" };
 
 export default async function Page() {
   const [sweeps, reports, gradeProgress] = await Promise.all([

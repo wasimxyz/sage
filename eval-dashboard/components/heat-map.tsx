@@ -44,7 +44,7 @@ function Cell({
   title: string;
 }) {
   const className = cn(
-    "flex h-full min-h-7 items-center justify-center rounded-sm text-xs tabular-nums",
+    "flex h-full min-h-7 items-center justify-center rounded-sm text-sm tabular-nums",
     cell.rate === null ? "text-muted-foreground" : levelClass[cell.level]
   );
   if (cell.rate === null) {
@@ -102,7 +102,7 @@ export function HeatMapPanel({
               </th>
               {heat.columns.map((column) => (
                 <th
-                  className="text-muted-foreground flex items-end p-0 text-xs font-normal"
+                  className="text-muted-foreground flex items-end p-0 text-sm font-normal"
                   key={column.id}
                   scope="col"
                 >
@@ -117,7 +117,7 @@ export function HeatMapPanel({
               return (
                 <tr className="contents" key={row.setupId}>
                   <th
-                    className="flex min-h-7 items-center p-0 pr-2 text-xs font-normal"
+                    className="flex min-h-7 items-center p-0 pr-2 text-sm font-normal"
                     scope="row"
                   >
                     <Link
@@ -149,7 +149,7 @@ export function HeatMapPanel({
         </table>
       </div>
       {heat.neverFailed.length === 0 ? null : (
-        <p className="text-muted-foreground text-xs">
+        <p className="text-muted-foreground text-sm">
           Never failed: {heat.neverFailed.join(", ")}.
         </p>
       )}

@@ -7,7 +7,7 @@ export function SageIcon({ className }: { className?: string }) {
   return (
     <LeafIcon
       aria-hidden="true"
-      className={cn("size-5 flex-none", className)}
+      className={cn("size-4 flex-none", className)}
     />
   );
 }

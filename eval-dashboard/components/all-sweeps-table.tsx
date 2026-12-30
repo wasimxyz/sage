@@ -13,6 +13,15 @@ import { HoverTip } from "@/components/hover-tip";
 import { Panel } from "@/components/panel";
 import { RowBar } from "@/components/row-bar";
 import {
+  Pagination,
+  PaginationContent,
+  PaginationEllipsis,
+  PaginationItem,
+  PaginationLink,
+  PaginationNext,
+  PaginationPrevious,
+} from "@/components/ui/pagination";
+import {
   formatDate,
   formatDayTime,
   formatHours,
@@ -22,11 +31,17 @@ import {
 } from "@/lib/reports/format.ts";
 import { type ListedSweep, unmeasuredText } from "@/lib/reports/must-pass.ts";
 import {
+  pageNumbers,
+  pageOf,
   passedText,
   sweepHeadline,
   topSetupParts,
 } from "@/lib/reports/overview-view.ts";
-import { sweepHref, sweepListName } from "@/lib/reports/sweep-view.ts";
+import {
+  sweepHref,
+  sweepListName,
+  sweepModels,
+} from "@/lib/reports/sweep-view.ts";
 
 function whenOf(item: ListedSweep): string {
   if (item.startedAt !== undefined) {
@@ -36,15 +51,20 @@ function whenOf(item: ListedSweep): string {
 }
 
 function SweepCell({ item }: { item: ListedSweep }) {
+  const model = sweepModels(item);
+  const type = sweepListName(item);
+  const name = model.length > 0 ? model : type;
   return (
     <>
       <Link
         className="font-semibold underline-offset-4 after:absolute after:inset-0 hover:underline"
         href={sweepHref(item.id)}
       >
-        {sweepListName(item)}
+        {name}
       </Link>
-      <div className="text-muted-foreground text-xs">{whenOf(item)}</div>
+      <div className="text-muted-foreground text-sm">
+        {model.length > 0 ? `${type}, ${whenOf(item)}` : whenOf(item)}
+      </div>
     </>
   );
 }
@@ -83,7 +103,7 @@ function SweepRow({ item }: { item: ListedSweep }) {
           <>
             {best.name}
             {best.detail.length > 0 ? (
-              <div className="text-muted-foreground text-xs">{best.detail}</div>
+              <div className="text-muted-foreground text-sm">{best.detail}</div>
             ) : null}
           </>
         )}
@@ -96,7 +116,7 @@ function SweepRow({ item }: { item: ListedSweep }) {
           {item.unmeasured.length === 0 ? (
             <RowBar max={headline.setups} value={headline.passedHard} />
           ) : (
-            <span className="text-muted-foreground text-xs">
+            <span className="text-muted-foreground text-sm">
               {unmeasuredText(item.unmeasured)}
             </span>
           )}
@@ -125,22 +145,111 @@ function SweepRow({ item }: { item: ListedSweep }) {
 const tableTip =
   "Failures per item and the quality score are the best setup's own. A setup can rank first and still fail a must-pass check, and a sweep that sends no chat does not measure every one. Cost is what the judge and the simulated user cost. A sweep that ran on a Claude plan shows it at API prices, which you did not pay unless usage credits are on.";
 
-/** Every sweep the filters leave, newest first, one row each. */
+const sweepsPerPage = 5;
+
+/** What an arrow with no page to go to looks like. */
+const noPage = {
+  "aria-disabled": true,
+  className: "pointer-events-none opacity-50",
+  tabIndex: -1,
+} as const;
+
+function TablePages({
+  page,
+  pages,
+  query,
+}: {
+  page: number;
+  pages: number;
+  query: Record<string, string>;
+}) {
+  const hrefOf = (number: number) => {
+    const params = new URLSearchParams(query);
+    if (number > 1) {
+      params.set("page", String(number));
+    }
+    const text = params.toString();
+    return text.length === 0 ? "/" : `/?${text}`;
+  };
+  return (
+    <Pagination aria-label="Pages of sweeps">
+      <PaginationContent>
+        <PaginationItem>
+          <PaginationPrevious
+            href={hrefOf(Math.max(page - 1, 1))}
+            scroll={false}
+            {...(page === 1 ? noPage : {})}
+          />
+        </PaginationItem>
+        {pageNumbers(page, pages).map((number, index, all) => (
+          <PaginationItem key={number ?? `after-${all[index - 1]}`}>
+            {number === null ? (
+              <PaginationEllipsis />
+            ) : (
+              <PaginationLink
+                aria-label={`Page ${number}`}
+                href={hrefOf(number)}
+                isActive={number === page}
+                scroll={false}
+              >
+                {number}
+              </PaginationLink>
+            )}
+          </PaginationItem>
+        ))}
+        <PaginationItem>
+          <PaginationNext
+            href={hrefOf(Math.min(page + 1, pages))}
+            scroll={false}
+            {...(page === pages ? noPage : {})}
+          />
+        </PaginationItem>
+      </PaginationContent>
+    </Pagination>
+  );
+}
+
+/** Which sweeps the table shows, such as "1–5 of 17". Nothing when it shows them all. */
+function shownNote(
+  start: number,
+  shown: number,
+  matching: number,
+  total: number
+): string | undefined {
+  if (shown === total) {
+    return;
+  }
+  const range =
+    shown === matching ? `${shown}` : `${start + 1}–${start + shown}`;
+  return matching === total || shown === matching
+    ? `${range} of ${total}`
+    : `${range} of ${matching} that match`;
+}
+
+/** Every sweep the filters leave, newest first, one row each and five to a page. */
 export function AllSweepsTable({
   items,
+  page: asked,
+  query,
   total,
 }: {
   items: readonly ListedSweep[];
+  /** The page in the address. */
+  page?: string;
+  /** The rest of the address, which a page link keeps. */
+  query: Record<string, string>;
   /** How many sweeps there are before the filters. */
   total: number;
 }) {
+  const {
+    items: rows,
+    page,
+    pages,
+    start,
+  } = pageOf(items, asked, sweepsPerPage);
   return (
     <Panel
-      note={
-        items.length === total
-          ? undefined
-          : `Showing ${items.length} of ${total}`
-      }
+      note={shownNote(start, rows.length, items.length, total)}
       tip={{ content: tableTip, label: "About this table" }}
       title="All sweeps"
     >
@@ -171,12 +280,15 @@ export function AllSweepsTable({
             </Tr>
           </THead>
           <TBody>
-            {items.map((item) => (
+            {rows.map((item) => (
               <SweepRow item={item} key={item.id} />
             ))}
           </TBody>
         </DataTable>
       )}
+      {pages > 1 ? (
+        <TablePages page={page} pages={pages} query={query} />
+      ) : null}
     </Panel>
   );
 }

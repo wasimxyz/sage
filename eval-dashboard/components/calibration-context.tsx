@@ -19,7 +19,7 @@ export function CalibrationContext({
     >
       {entries.map(([key, value]) => (
         <div className="flex flex-col gap-1" key={key}>
-          <p className="text-muted-foreground text-xs">{contextLabel(key)}</p>
+          <p className="text-muted-foreground text-sm">{contextLabel(key)}</p>
           <ContextValue value={value} />
         </div>
       ))}
@@ -38,7 +38,7 @@ function ContextValue({ value }: { value: unknown }) {
         {turns.map((turn, index) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: the messages repeat roles, and the list never reorders
           <li className="flex flex-col" key={`${turn.role}-${index}`}>
-            <span className="text-muted-foreground text-xs">
+            <span className="text-muted-foreground text-sm">
               {turn.role === "user" ? "Person" : "Sage"}
             </span>
             <span className="whitespace-pre-wrap">{turn.text}</span>
@@ -61,7 +61,7 @@ function ContextValue({ value }: { value: unknown }) {
     );
   }
   return (
-    <pre className="bg-muted max-h-64 overflow-auto rounded-lg p-3 font-mono text-xs break-words whitespace-pre-wrap">
+    <pre className="bg-muted max-h-64 overflow-auto rounded-lg p-3 font-mono text-sm break-words whitespace-pre-wrap">
       {jsonPreview(value)}
     </pre>
   );

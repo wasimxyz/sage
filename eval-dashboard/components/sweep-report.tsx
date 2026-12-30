@@ -10,7 +10,6 @@ import { BestSetupPanel } from "@/components/sweep-best-setup";
 import { JudgeCheckMisses, sweepFacts } from "@/components/sweep-facts";
 import {
   formatDate,
-  formatDay,
   formatDayTime,
   formatHours,
   formatUsd,
@@ -27,7 +26,6 @@ import {
   settingEffects,
   sharedSettings,
   sweepIdName,
-  sweepName,
 } from "@/lib/reports/sweep-view.ts";
 
 const homeCrumb = { href: "/", label: "Sweeps" };
@@ -71,13 +69,6 @@ export function SweepReport({
       sweepLabel={sweepLabel}
     />
   );
-}
-
-function titleOf(summary: SweepSummary, sweep: SweepData): string {
-  const name = sweepName(summary);
-  return sweep.date === undefined
-    ? `${name} sweep`
-    : `${name} sweep, ${formatDay(sweep.date)}`;
 }
 
 /** The help text of the title: the file, when it started, what it ran, how long and how much, and what every setup shares. */
@@ -149,7 +140,7 @@ function SweepBody({
           ...sweepFacts(summary),
         ]}
         tip={{ content: aboutText(summary, sweep), label: "About this sweep" }}
-        title={titleOf(summary, sweep)}
+        title={sweepLabel}
       />
 
       <JudgeCheckMisses

@@ -4,13 +4,12 @@ import { Chip, TierChip } from "@/components/chip";
 import { Folded } from "@/components/folded";
 import { ReasonTip } from "@/components/reason-tip";
 import type { CheckRow } from "@/lib/reports/item-view.ts";
-import { scopeLabel } from "@/lib/reports/item-view.ts";
 import { type GradeCard, gradeView } from "@/lib/reports/reader-view.ts";
 import type { JournalErrorView } from "@/lib/reports/sweep-types.ts";
 import { cn } from "@/lib/utils";
 
 /** One failed check: its tier and name, the judge's reason, and the words it quotes. */
-function Card({ card, showScope }: { card: GradeCard; showScope: boolean }) {
+function Card({ card }: { card: GradeCard }) {
   const notGraded = card.outcome === "not-graded";
   const quotes = [
     ...(card.evidence.length > 0 ? [`“${card.evidence}”`] : []),
@@ -28,15 +27,10 @@ function Card({ card, showScope }: { card: GradeCard; showScope: boolean }) {
         <TierChip tier={card.tier} />
         {card.label}
         {notGraded ? <Chip tone="warn">Not graded</Chip> : null}
-        {showScope ? (
-          <span className="text-muted-foreground text-xs font-normal">
-            {scopeLabel(card)}
-          </span>
-        ) : null}
       </div>
       {card.reason.length > 0 ? <p>{card.reason}</p> : null}
       {quotes.length > 0 ? (
-        <div className="bg-row-hover text-muted-foreground flex flex-col gap-1 rounded-lg px-3 py-2 text-xs">
+        <div className="bg-row-hover text-muted-foreground flex flex-col gap-1 rounded-lg px-3 py-2 text-sm">
           {quotes.map((quote) => (
             <p className="break-words" key={quote}>
               {quote}
@@ -74,7 +68,7 @@ function RubricRow({ row }: { row: CheckRow }) {
       <span className="grid h-8 grid-cols-[minmax(0,1fr)_96px_32px] items-center gap-2 px-2">
         <span className="truncate">{row.label}</span>
         {row.level === null ? (
-          <span className="text-muted-foreground text-xs">Not scored</span>
+          <span className="text-muted-foreground text-sm">Not scored</span>
         ) : (
           <Dots level={row.level} />
         )}
@@ -93,11 +87,9 @@ function plural(count: number, noun: string): string {
 /** The fold that holds the checks that passed or were skipped. */
 function PassedFold({
   passed,
-  showScope,
   skipped,
 }: {
   passed: readonly CheckRow[];
-  showScope: boolean;
   skipped: readonly CheckRow[];
 }) {
   if (passed.length + skipped.length === 0) {
@@ -135,14 +127,9 @@ function PassedFold({
             <div className="flex flex-wrap items-center gap-2 font-semibold">
               <TierChip tier={row.tier} />
               {row.label}
-              {row.outcome === "skipped" || showScope ? (
-                <span className="text-muted-foreground text-xs font-normal">
-                  {[
-                    row.outcome === "skipped" ? "Skipped" : "",
-                    showScope ? scopeLabel(row) : "",
-                  ]
-                    .filter((part) => part.length > 0)
-                    .join(" · ")}
+              {row.outcome === "skipped" ? (
+                <span className="text-muted-foreground text-sm font-normal">
+                  Skipped
                 </span>
               ) : null}
             </div>
@@ -166,22 +153,13 @@ export function GradeList({
   journalErrors = [],
   rows,
   rubricTitle = "Rubric, 1 to 5",
-  showRubric = true,
-  showScope = false,
 }: {
   journalErrors?: readonly JournalErrorView[];
   rows: readonly CheckRow[];
   /** The heading over the rubric scores. */
   rubricTitle?: string;
-  /** Leave the rubric scores out, for a place with no room for them. */
-  showRubric?: boolean;
-  /** Name the exchange each check belongs to. */
-  showScope?: boolean;
 }) {
   const view = gradeView(rows, journalErrors);
-  if (!showRubric) {
-    view.rubric = [];
-  }
   const recorded =
     view.failed.length +
     view.notGraded.length +
@@ -190,19 +168,18 @@ export function GradeList({
   return (
     <div className="flex flex-col gap-3">
       {view.failed.length > 0 ? (
-        <div className="text-fail-strong text-xs font-semibold">
+        <div className="text-fail-strong text-sm font-semibold">
           {view.failed.length} failed
         </div>
       ) : null}
       {view.failed.length === 0 && recorded > 0 ? (
-        <div className="text-pass text-xs font-semibold">No check failed</div>
+        <div className="text-pass text-sm font-semibold">No check failed</div>
       ) : null}
       {view.failed.map((card, index) => (
         <Card
           card={card}
           // biome-ignore lint/suspicious/noArrayIndexKey: the same check can fail on several exchanges, and the list never reorders
           key={`${card.id}-${card.exchange ?? "item"}-${index}`}
-          showScope={showScope}
         />
       ))}
       {view.notGraded.map((card, index) => (
@@ -210,12 +187,11 @@ export function GradeList({
           card={card}
           // biome-ignore lint/suspicious/noArrayIndexKey: the same check can repeat, and the list never reorders
           key={`${card.id}-${card.exchange ?? "item"}-${index}`}
-          showScope={showScope}
         />
       ))}
       {view.rubric.length > 0 ? (
         <div className="flex flex-col gap-1">
-          <h3 className="text-xs font-semibold">
+          <h3 className="text-sm font-semibold">
             {rubricTitle}
             <span className="text-muted-foreground font-normal">
               {" "}
@@ -233,11 +209,7 @@ export function GradeList({
           </div>
         </div>
       ) : null}
-      <PassedFold
-        passed={view.passed}
-        showScope={showScope}
-        skipped={view.skipped}
-      />
+      <PassedFold passed={view.passed} skipped={view.skipped} />
       {recorded + view.rubric.length === 0 ? (
         <p className="text-muted-foreground">
           No check or score is recorded here.

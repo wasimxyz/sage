@@ -61,7 +61,7 @@ function Row({
             <span className="min-w-0 truncate">
               {itemTitle({ itemId: pair.itemId, kind: pair.kind })}
               {pair.repeat > 1 ? (
-                <span className="text-muted-foreground text-xs font-normal">
+                <span className="text-muted-foreground text-sm font-normal">
                   {" "}
                   repeat {pair.repeat}
                 </span>
@@ -91,7 +91,7 @@ function Row({
 
 /**
  * The items both setups ran, in tabs by what happened to them: broke, fixed,
- * both fail, and both pass. Each row opens to show both replies side by side.
+ * both fail, and both pass. Each row opens to show what both setups wrote, side by side.
  * The person, item type, and kind of message filters are in the address.
  */
 export function CompareItems({
@@ -204,7 +204,7 @@ export function CompareItems({
         </p>
       ) : (
         <div>
-          <div className="text-muted-foreground flex h-8 items-center gap-2 text-xs">
+          <div className="text-muted-foreground flex h-8 items-center gap-2 text-sm">
             <span className="w-4 flex-none" />
             <span className={rowClass}>
               <span>Item</span>

@@ -496,8 +496,8 @@ test("setupHistoryPoints gives the setup's ranking row in each sweep, oldest fir
       [sampleSweepId, 1, 3, 0.04],
     ]
   );
-  assert.equal(points[0]?.label, "Quick, Nov 2");
-  assert.equal(points[1]?.label, "Screen, Nov 9");
+  assert.equal(points[0]?.label, "qwen3:14b and qwen3.5:9b · Quick, Nov 2");
+  assert.equal(points[1]?.label, "qwen3:14b and 2 more · Screen, Nov 9");
   // The slow setup is only in the newer sweep.
   assert.deepEqual(
     setupHistoryPoints(sampleSetupIds.slow, listItems()).map(

@@ -193,7 +193,7 @@ export function NoCalibration() {
       <ol className="text-muted-foreground flex list-inside list-decimal flex-col gap-2">
         <li>
           Make a sample from a finished sweep with{" "}
-          <code className="font-mono text-xs">
+          <code className="font-mono text-sm">
             npm --prefix agent run calibration-sample -- &lt;sweep id&gt;
           </code>
           .
@@ -201,7 +201,7 @@ export function NoCalibration() {
         <li>Grade it below.</li>
         <li>
           Run{" "}
-          <code className="font-mono text-xs">make eval SWEEP=calibration</code>
+          <code className="font-mono text-sm">make eval SWEEP=calibration</code>
           . The judge grades the same replies, and the report shows where it
           agrees with you.
         </li>

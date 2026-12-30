@@ -4,18 +4,18 @@ This Next.js app shows the reports that `make eval` writes. It follows sweeps ov
 
 It also shows how far to trust the judge, lets you grade a sample of replies by hand, and collects replies for fine-tuning. [Reading reports](../docs/evals/reports.md) explains what each report holds.
 
-The sidebar has four links and the four newest sweeps:
+The sidebar has a menu and three links:
 
-- **Sweeps**: the overview
+- **Sweeps**: opens and closes a menu of the five newest sweeps. Each shows its model and day, and its full name on hover. **View all** opens the overview. A browser cookie remembers whether the menu is open.
 - **Training data**: how many replies are marked
 - **Judge trust**: how far to trust the judge
 - **Grade by hand**: how many replies of the newest sample you graded, such as 12/40. It shows only under `make eval-dashboard-dev`.
 
 The app follows your system’s light or dark setting. Press D to switch.
 
-The button at the top left of a page hides and shows the sidebar, and on a phone it opens it. The line above a page’s title shows where you are, such as “Sweeps / Screen, Dec 1”.
+The button at the top left of a page hides and shows the sidebar, and on a phone it opens it. The line beside it shows where you are, such as “Sweeps / qwen3.5:9b · Screen, Dec 1”.
 
-Two sweeps of one file on one day are told apart by their chat model, such as “Quick, Dec 1 · qwen3.5:9b”. When the models match too, the older one gets “(earlier)”.
+A sweep’s name leads with its chat models, then its sweep file and its day, such as “qwen3.5:9b · Quick, Dec 1”. When all three match, the older sweep gets “(earlier)”.
 
 ## Where reports come from
 
@@ -61,7 +61,7 @@ A page shows only what the reports hold, and a card with nothing to show is left
   - A line such as “3 of 4 checks not measured” shows when the sweep left some out.
   - **Open ranking**, or **Open sweep** for one or two setups, opens the sweep.
 - **“One setup across sweeps”**: pick a “Setup” and a “Sweep file”. Two line charts, “Failures per item” and “Quality score”, show it sweep by sweep, and “Must-pass checks failed” names the ones it failed in each. A setup keeps its id in every sweep, so the line follows it over time.
-- **“All sweeps”**: one row for each sweep, with its setups, its best setup, how many passed every must-pass check, its best numbers, its run time, and its cost.
+- **“All sweeps”**: one row for each sweep, with its setups, its best setup, how many passed every must-pass check, its best numbers, its run time, and its cost. It shows five to a page, and the page is in the address.
 - **“Older runs”**: the runs from before sweeps, each a set of tests with a pass rate. “Results by model” has an Embeddings filter, and “Recent runs” opens `/runs/<run id>`.
 
 ### Sweep
@@ -76,7 +76,7 @@ Add `?view=ranking` to see the ranking of any sweep. A sweep also shows its rank
 
 The ranking page answers “which setup is best” first:
 
-- **Header**: the sweep’s name and day, such as “Screen sweep, Dec 1”, then its setups, run time, cost, and whether the judge check passed. The help button gives the sweep file, the tests, the estimate, what the cost covers, and the settings every setup shares.
+- **Header**: the sweep’s name, such as “qwen3.5:9b · Screen, Dec 1”, then its setups, run time, cost, and whether the judge check passed. The help button gives the sweep file, the tests, the estimate, what the cost covers, and the settings every setup shares.
 - **“Best setup”**: the first setup in the ranking, whether it passes every must-pass check, and why it is first. It shows “Failures per item”, “Quality score”, “Wait for first word”, and “Cost”. **Open report** opens it, and **Compare with #2** sets it beside the next one.
 - **“Quality and speed”**: one dot for each setup, with the quality score up and the wait for the first word across. A line marks the speed limit, such as “Too slow, over 20 s”.
   - A filled dot fails no must-pass check. The legend says “Passes the checks measured” when some were not.
@@ -136,7 +136,9 @@ A is the one you are changing from, and B is the one you are changing to. Only i
 - **“Change in failure rate”**: how much more or less often B failed each check than A, in groups for “Must-pass and counted checks”, “Search and slips”, and “Memory”. A line below names the checks with no change.
 - **“Quality score by rubric item, A to B”**: a ring for A and a dot for B on each rubric item.
 - **Items**: tabs for “Broke”, “Fixed”, “Both fail”, and “Both pass”, and filters for person, kind of item, and kind of message. Must-pass failures come first, and each tab starts with ten items.
-  - A row opens to both replies side by side, with the checks each failed. **Open A in the reader** and **Open B in the reader** read them in full.
+  - A row opens to what both setups were given, then A and B side by side: the model or setting that sets each one apart, “Passed” or “Failed”, what it wrote, and why it failed. The words the judge quotes are marked.
+  - A Dream item shows what Dream wrote on each side, and “The entry Dream read” opens the source.
+  - **Open** goes to the reader, or to the Dream page for a Dream item.
 - **Training**: **Save as pair, prefer B** on a Fixed row, and **Save as pair, prefer A** on a Broke row, save the pair. **Save every fixed item as a training pair** saves all the Fixed rows at once. These show only under `make eval-dashboard-dev`.
 
 ### Dream
@@ -317,13 +319,15 @@ All settings are optional and go in `eval-dashboard/.env.local`:
 - `components/setup-report.tsx`, `setup-failures.tsx`, and `setup-items-table.tsx`: the setup page
 - `components/item-reader.tsx`, `reader-aside.tsx`, `reader-exchange.tsx`, `reader-keys.tsx`, `reader-training.tsx`, `memory-added.tsx`, `what-sage-did.tsx`, `reply-text.tsx`, and `turn-details.tsx`: the reader
 - `components/compare-view.tsx`, `compare-picker.tsx`, `compare-summary.tsx`, `compare-charts.tsx`, `compare-items.tsx`, `compare-item-detail.tsx`, and `compare-pair-controls.tsx`: compare
-- `components/dream-report.tsx`: the Dream page
+- `components/dream-report.tsx`: the Dream page, and `dream-written.tsx`, the text Dream wrote with its claims marked, which compare shows too
 - `components/judge-page.tsx`, `judge-panels.tsx`, and `judge-agreement.tsx`: Judge trust
 - `components/calibration-page.tsx`, `grading-form.tsx`, and `calibration-context.tsx`: the grading form
 - `components/training-page.tsx`, `training-stats.tsx`, `training-export.tsx`, `training-marks.tsx`, `training-suggested.tsx`, and `training-buttons.tsx`: the training page
 - `components/ui/`: shadcn/ui output. Add a component with `npx shadcn add <component>` from this folder.
 - `lib/load-reports.ts`: picks Blob or the local folder, sorts the files, and loads runs, sweeps, setups, details files, and calibration reports
-- `lib/sidebar-data.ts`: the sidebar’s recent sweeps, grading progress, and mark count
+- `lib/sidebar-data.ts`: the sidebar’s sweeps, grading progress, and mark count
+- `lib/sidebar-cookie.ts`: the cookie that keeps the Sweeps menu open or closed
+- `lib/page-titles.ts`: the browser tab titles that name a sweep or a setup
 - `lib/judge-data.ts` and `lib/training-data.ts`: what the Judge trust page and the training pages, actions, and export read from the eval content and the reports
 - `lib/reports/`: everything below reads plain data, imports its neighbours by relative path with `.ts`, and runs in plain Node, because the agent’s tests import some of it
 - `lib/reports/sweep-types.ts`, `sweep-parse.ts`: the types and the tolerant parser for the JSON files. Keep the types in step with `agent/evals/lib/schema.ts`.

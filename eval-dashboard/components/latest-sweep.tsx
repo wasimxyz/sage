@@ -19,7 +19,7 @@ import { sweepHref } from "@/lib/reports/sweep-view.ts";
 function SweepLink({ href, label }: { href: string; label: string }) {
   return (
     <div className="flex min-w-0 flex-col gap-1">
-      <h2 className="text-muted-foreground text-xs font-normal">
+      <h2 className="text-muted-foreground text-sm font-normal">
         Latest sweep
       </h2>
       <p className="text-2xl font-semibold break-words">

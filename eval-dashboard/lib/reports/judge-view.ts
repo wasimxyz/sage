@@ -69,7 +69,7 @@ export interface JudgeCheckEntry {
   label: string;
   misses: JudgeCheckMiss[];
   passed: boolean;
-  /** "Screen, Dec 1: passed". */
+  /** "qwen3.5:9b · Screen, Dec 1: passed". */
   title: string;
 }
 

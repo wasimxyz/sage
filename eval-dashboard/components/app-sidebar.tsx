@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  ChevronRightIcon,
   DatabaseIcon,
   PencilIcon,
   ScaleIcon,
@@ -8,37 +9,119 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { type ReactNode, useEffect } from "react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
 
 import { SageIcon } from "@/components/sage-icon";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import {
   Sidebar,
   SidebarContent,
   SidebarGroup,
   SidebarGroupContent,
-  SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
   SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
+  SidebarMenuSub,
+  SidebarMenuSubButton,
+  SidebarMenuSubItem,
   SidebarRail,
   useSidebar,
 } from "@/components/ui/sidebar";
-import type { RecentSweep } from "@/lib/reports/sweep-view.ts";
+import type { SweepLink } from "@/lib/reports/sweep-view.ts";
+import { sidebarCookieMaxAge, sweepsMenuCookie } from "@/lib/sidebar-cookie.ts";
 
 export interface AppSidebarProps {
+  /** Whether the Sweeps menu starts open, from its cookie. */
+  defaultSweepsOpen: boolean;
   /** Replies graded and replies in the newest sample. Leave it out to show no count. */
   gradeProgress?: { done: number; total: number };
-  recentSweeps: readonly RecentSweep[];
   /** Show the Grade by hand link. It saves only under `make eval-dashboard-dev`. */
   showGrading?: boolean;
+  /** The sweeps to list, newest first. */
+  sweeps: readonly SweepLink[];
   /** How many replies are marked for training. Leave it out to show no count. */
   trainingCount?: number;
 }
 
 function isUnder(pathname: string, base: string): boolean {
   return pathname === base || pathname.startsWith(`${base}/`);
+}
+
+// A cookie rather than `localStorage`, so the layout can render the menu as you left it.
+function saveCookie(name: string, value: string) {
+  // biome-ignore lint/suspicious/noDocumentCookie: the Cookie Store API is not in every browser
+  document.cookie = `${name}=${value}; path=/; max-age=${sidebarCookieMaxAge}; samesite=lax`;
+}
+
+/** The Sweeps menu. It opens and closes, and lists the newest sweeps above a link to all of them. */
+function SweepsMenu({
+  onOpenChange,
+  open,
+  pathname,
+  sweeps,
+}: {
+  onOpenChange: (open: boolean) => void;
+  open: boolean;
+  pathname: string;
+  sweeps: readonly SweepLink[];
+}) {
+  const onOverview = pathname === "/" || isUnder(pathname, "/runs");
+  return (
+    <Collapsible
+      onOpenChange={onOpenChange}
+      open={open}
+      render={<SidebarMenuItem />}
+    >
+      <CollapsibleTrigger render={<SidebarMenuButton />}>
+        <TextAlignStartIcon aria-hidden="true" />
+        <span>Sweeps</span>
+        <ChevronRightIcon
+          aria-hidden="true"
+          className="ml-auto transition-transform group-data-panel-open/menu-button:rotate-90"
+        />
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        {/* The rows run from just after the line, under the Sweeps icon, to the menu's right edge. */}
+        <SidebarMenuSub className="mr-0 ml-[15px] translate-x-0 pr-0 pl-2">
+          {sweeps.map((sweep) => {
+            const active = isUnder(pathname, sweep.href);
+            return (
+              <SidebarMenuSubItem key={sweep.id}>
+                <SidebarMenuSubButton
+                  aria-current={active ? "page" : undefined}
+                  className="translate-x-0 px-3"
+                  isActive={active}
+                  render={<Link href={sweep.href} title={sweep.label} />}
+                >
+                  <span className="min-w-0 truncate">{sweep.model}</span>
+                  {sweep.day === undefined ? null : (
+                    <span className="text-muted-foreground ml-auto flex-none">
+                      {sweep.day}
+                    </span>
+                  )}
+                </SidebarMenuSubButton>
+              </SidebarMenuSubItem>
+            );
+          })}
+          <SidebarMenuSubItem>
+            <SidebarMenuSubButton
+              aria-current={onOverview ? "page" : undefined}
+              className="text-muted-foreground translate-x-0 px-3"
+              render={<Link href="/" />}
+            >
+              <span>View all</span>
+            </SidebarMenuSubButton>
+          </SidebarMenuSubItem>
+        </SidebarMenuSub>
+      </CollapsibleContent>
+    </Collapsible>
+  );
 }
 
 function NavItem({
@@ -65,7 +148,7 @@ function NavItem({
         <span>{label}</span>
       </SidebarMenuButton>
       {count === undefined ? null : (
-        <SidebarMenuBadge>{count}</SidebarMenuBadge>
+        <SidebarMenuBadge className="top-2! text-sm">{count}</SidebarMenuBadge>
       )}
     </SidebarMenuItem>
   );
@@ -73,13 +156,20 @@ function NavItem({
 
 /** shadcn's app sidebar: Sage's leaf and name, the pages, and the newest sweeps. The toggle hides it completely. */
 export function AppSidebar({
+  defaultSweepsOpen,
   gradeProgress,
-  recentSweeps,
   showGrading = false,
+  sweeps,
   trainingCount,
 }: AppSidebarProps) {
   const pathname = usePathname();
   const { setOpenMobile } = useSidebar();
+  // Kept here, because the phone drawer drops its content when it closes.
+  const [sweepsOpen, setSweepsOpen] = useState(defaultSweepsOpen);
+  const handleSweepsOpen = useCallback((open: boolean) => {
+    setSweepsOpen(open);
+    saveCookie(sweepsMenuCookie, String(open));
+  }, []);
 
   // Close the phone drawer after a link takes you somewhere.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the pathname is the trigger
@@ -87,20 +177,14 @@ export function AppSidebar({
     setOpenMobile(false);
   }, [pathname, setOpenMobile]);
 
-  const onSweepsPage =
-    pathname === "/" ||
-    isUnder(pathname, "/sweeps") ||
-    isUnder(pathname, "/runs");
   return (
     <Sidebar collapsible="offcanvas">
-      <SidebarHeader>
+      <SidebarHeader className="h-14 justify-center px-2 py-0">
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton render={<Link href="/" />} size="lg">
-              <span className="flex size-8 flex-none items-center justify-center">
-                <SageIcon className="size-6!" />
-              </span>
-              <span className="truncate text-lg font-semibold">Sage evals</span>
+            <SidebarMenuButton className="py-1" render={<Link href="/" />}>
+              <SageIcon />
+              <span className="font-[500]">Sage Eval Dashboard</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>
@@ -109,11 +193,11 @@ export function AppSidebar({
         <SidebarGroup>
           <SidebarGroupContent>
             <SidebarMenu aria-label="Main">
-              <NavItem
-                active={onSweepsPage}
-                href="/"
-                icon={<TextAlignStartIcon aria-hidden="true" />}
-                label="Sweeps"
+              <SweepsMenu
+                onOpenChange={handleSweepsOpen}
+                open={sweepsOpen}
+                pathname={pathname}
+                sweeps={sweeps}
               />
               <NavItem
                 active={isUnder(pathname, "/training")}
@@ -148,37 +232,6 @@ export function AppSidebar({
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
-        {recentSweeps.length > 0 ? (
-          <SidebarGroup>
-            <SidebarGroupLabel>Recent sweeps</SidebarGroupLabel>
-            <SidebarGroupContent>
-              <SidebarMenu>
-                {recentSweeps.map((sweep) => {
-                  const active = isUnder(pathname, sweep.href);
-                  return (
-                    <SidebarMenuItem key={sweep.id}>
-                      <SidebarMenuButton
-                        aria-current={active ? "page" : undefined}
-                        isActive={active}
-                        render={<Link href={sweep.href} />}
-                        size={sweep.model.length > 0 ? "lg" : "default"}
-                      >
-                        <span className="flex min-w-0 flex-col">
-                          <span className="truncate">{sweep.label}</span>
-                          {sweep.model.length > 0 ? (
-                            <span className="text-muted-foreground truncate text-xs font-normal">
-                              {sweep.model}
-                            </span>
-                          ) : null}
-                        </span>
-                      </SidebarMenuButton>
-                    </SidebarMenuItem>
-                  );
-                })}
-              </SidebarMenu>
-            </SidebarGroupContent>
-          </SidebarGroup>
-        ) : null}
       </SidebarContent>
       <SidebarRail />
     </Sidebar>

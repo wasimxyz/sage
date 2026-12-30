@@ -11,14 +11,18 @@ import {
   readGrades,
   readSample,
 } from "./reports/calibration-store.ts";
-import { type RecentSweep, recentSweeps } from "./reports/sweep-view.ts";
+import { type SweepLink, sweepLinks } from "./reports/sweep-view.ts";
 import { readMarksFile, trainingLocation } from "./reports/training-store.ts";
+
+/** How many sweeps the Sweeps menu lists. */
+const shownSweeps = 5;
 
 /** What the sidebar shows besides its fixed links. */
 export interface SidebarData {
   /** Replies you graded and replies in the newest sample. Missing outside `make eval-dashboard-dev`, or with no sample. */
   gradeProgress?: { done: number; total: number };
-  recentSweeps: RecentSweep[];
+  /** The five newest sweeps, newest first. */
+  sweeps: SweepLink[];
   /** The marks in the training file. Missing when there is no marks file to read. */
   trainingCount?: number;
 }
@@ -74,5 +78,9 @@ export async function loadSidebarData(): Promise<SidebarData> {
       : Promise.resolve(undefined),
     loadTrainingCount(),
   ]);
-  return { gradeProgress, recentSweeps: recentSweeps(sweeps), trainingCount };
+  return {
+    gradeProgress,
+    sweeps: sweepLinks(sweeps).slice(0, shownSweeps),
+    trainingCount,
+  };
 }

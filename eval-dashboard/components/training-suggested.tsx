@@ -111,7 +111,7 @@ export function SuggestedView({
                         ]}
                       />
                     </p>
-                    <p className="line-clamp-4 font-serif text-lg whitespace-pre-wrap">
+                    <p className="line-clamp-4 font-serif text-base whitespace-pre-wrap">
                       {row.reply}
                     </p>
                   </div>

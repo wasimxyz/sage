@@ -61,10 +61,19 @@ export function ChoiceSelect({
       >
         <SelectValue />
       </SelectTrigger>
-      <SelectContent alignItemWithTrigger={false}>
+      {/* At least as wide as the button, and wider when a name needs it. */}
+      <SelectContent
+        align="start"
+        alignItemWithTrigger={false}
+        className="w-auto max-w-(--available-width) min-w-[max(9rem,var(--anchor-width))]"
+      >
         <SelectGroup>
           {options.map((option) => (
-            <SelectItem key={option.value} value={option.value}>
+            <SelectItem
+              className="*:[div]:shrink *:[div]:whitespace-normal"
+              key={option.value}
+              value={option.value}
+            >
               {option.label}
             </SelectItem>
           ))}

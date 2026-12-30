@@ -77,7 +77,7 @@ export function DurationHistograms({ report }: { report: EvalReport }) {
           <section className="flex min-w-0 flex-col gap-2" key={category.id}>
             <div className="flex flex-col gap-1">
               <h3 className="font-semibold">{category.label}</h3>
-              <p className="text-muted-foreground text-xs tabular-nums">
+              <p className="text-muted-foreground text-sm tabular-nums">
                 {values.length === 0
                   ? "No test passed"
                   : `${values.length} passed, ${formatTime(Math.min(...values))} to ${formatTime(Math.max(...values))}`}

@@ -37,10 +37,10 @@ import {
   parseEffectMetric,
   type RankingRow,
   rankingRows,
-  recentSweeps,
   scatterChart,
   settingEffects,
   settingsLine,
+  setupCrumb,
   setupHref,
   setupLabel,
   setupName,
@@ -51,6 +51,7 @@ import {
   sweepHref,
   sweepIdName,
   sweepLabels,
+  sweepLinks,
   sweepName,
   sweepStartedAt,
   varyingDimensions,
@@ -276,6 +277,32 @@ test("settingsLine lists the settings that vary, without the chat model", () => 
   assert.equal(settingsLine(setup, { chatModel: ["a", "b"] }), "");
 });
 
+test("setupCrumb leaves out what the sweep's name already says", () => {
+  const { summary } = parsedSweep(sampleSweepFiles(), sampleSweepId);
+  const axes = { prompt: ["x", "y"], thinking: ["on", "off"] };
+  const [first] = summary.ranking;
+  assert.ok(first);
+  assert.equal(
+    setupCrumb(setup, { axes: { chatModel: ["a"] }, ranking: [first] }),
+    undefined
+  );
+  assert.equal(
+    setupCrumb(setup, {
+      axes: { ...axes, chatModel: ["a"] },
+      ranking: summary.ranking,
+    }),
+    "companion-v1 · Thinking off"
+  );
+  assert.equal(
+    setupCrumb(setup, {
+      axes: { ...axes, chatModel: ["a", "b"] },
+      ranking: summary.ranking,
+    }),
+    "qwen3:14b, companion-v1, Thinking off"
+  );
+  assert.equal(setupCrumb(setup, undefined), "qwen3:14b, companion-v1");
+});
+
 test("compareName names the one setting that differs", () => {
   assert.equal(compareName(setup, { ...setup, memory: "on" }), "Memory on");
   assert.equal(
@@ -469,7 +496,7 @@ function modelItem(id: string, day: string, models: string[]): SweepListItem {
   };
 }
 
-test("sweepLabels names each sweep by its name and day, and marks earlier twins", () => {
+test("sweepLabels names a sweep with no model by its type and day, and marks earlier twins", () => {
   const labels = sweepLabels([
     listItem("2026-11-30T010000Z-smoke", "2026-11-30"),
     listItem("2026-12-01T071500Z-quick", "2026-12-01"),
@@ -490,7 +517,7 @@ test("sweepLabels names each sweep by its name and day, and marks earlier twins"
   assert.equal(labels.get("2026-11-30T010000Z-smoke"), "Smoke, Nov 30");
 });
 
-test("sweepLabels tells twins apart by their chat models first", () => {
+test("sweepLabels leads with the chat models, then the type and day", () => {
   const items = [
     modelItem("2026-12-01T090000Z-quick", "2026-12-01", ["qwen3.5:9b"]),
     modelItem("2026-12-01T080000Z-quick", "2026-12-01", ["gemma3:12b"]),
@@ -502,24 +529,24 @@ test("sweepLabels tells twins apart by their chat models first", () => {
   assert.deepEqual(
     items.map((item) => labels.get(item.id)),
     [
-      "Quick, Dec 1 · qwen3.5:9b",
-      "Quick, Dec 1 · gemma3:12b",
-      "Quick, Dec 1 (earlier) · qwen3.5:9b",
-      "Quick, Dec 1 · a and 2 more",
-      "Quick, Nov 30",
+      "qwen3.5:9b · Quick, Dec 1",
+      "gemma3:12b · Quick, Dec 1",
+      "qwen3.5:9b · Quick, Dec 1 (earlier)",
+      "a and 2 more · Quick, Dec 1",
+      "a and b · Quick, Nov 30",
     ]
   );
-  // The sidebar has the model on a second line of its own.
-  const recent = recentSweeps(items);
+  // The sidebar shows the model and the day, and the whole name on hover.
+  const links = sweepLinks(items);
   assert.deepEqual(
-    [recent[0]?.label, recent[0]?.model],
-    ["Quick, Dec 1", "qwen3.5:9b"]
+    [links[0]?.model, links[0]?.day, links[0]?.label],
+    ["qwen3.5:9b", "Dec 1", "qwen3.5:9b · Quick, Dec 1"]
   );
-  assert.equal(recentSweeps(items, 5).at(-1)?.model, "a and b");
+  assert.equal(links.at(-1)?.model, "a and b");
 });
 
-test("recentSweeps lists the newest four with their links", () => {
-  const recent = recentSweeps([
+test("sweepLinks lists every sweep with its link, newest first", () => {
+  const links = sweepLinks([
     listItem("2026-11-28T010000Z-a", "2026-11-28"),
     listItem("2026-12-01T083724Z-screen", "2026-12-01"),
     listItem("2026-11-30T010000Z-smoke", "2026-11-30"),
@@ -527,11 +554,11 @@ test("recentSweeps lists the newest four with their links", () => {
     listItem("2026-12-01T090000Z-quick", "2026-12-01"),
   ]);
   assert.deepEqual(
-    recent.map((sweep) => sweep.label),
-    ["Quick, Dec 1", "Screen, Dec 1", "Smoke, Nov 30", "B, Nov 29"]
+    links.map((sweep) => sweep.label),
+    ["Quick, Dec 1", "Screen, Dec 1", "Smoke, Nov 30", "B, Nov 29", "A, Nov 28"]
   );
-  assert.equal(recent[0]?.href, "/sweeps/2026-12-01T090000Z-quick");
-  assert.equal(recentSweeps([], 4).length, 0);
+  assert.equal(links[0]?.href, "/sweeps/2026-12-01T090000Z-quick");
+  assert.equal(sweepLinks([]).length, 0);
 });
 
 test("dimensionValueLabel words each setting the way a chip does", () => {

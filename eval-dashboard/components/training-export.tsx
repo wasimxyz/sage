@@ -51,7 +51,7 @@ function FormatCard({
       <RadioGroupItem className="flex-none" value={value} />
       <span className="flex min-w-0 flex-col gap-1">
         <b className="font-semibold">{title}</b>
-        <span className="text-muted-foreground text-xs">{children}</span>
+        <span className="text-muted-foreground text-sm">{children}</span>
       </span>
     </label>
   );
@@ -91,7 +91,7 @@ function Option({
           )}
         </div>
         {note === undefined ? null : (
-          <p className="text-muted-foreground text-xs">{note}</p>
+          <p className="text-muted-foreground text-sm">{note}</p>
         )}
         {children}
       </div>
@@ -231,7 +231,7 @@ export function ExportPanel({
           {holding ? (
             <div className="flex flex-col gap-2 pt-1">
               {people.length === 0 ? (
-                <span className="text-muted-foreground text-xs">
+                <span className="text-muted-foreground text-sm">
                   No person has a mark yet.
                 </span>
               ) : (
@@ -266,11 +266,11 @@ export function ExportPanel({
             {exportLabel}
           </Button>
         )}
-        <span className="text-muted-foreground font-mono text-xs break-all">
+        <span className="text-muted-foreground font-mono text-sm break-all">
           {fileName}
         </span>
       </div>
-      <div className="text-muted-foreground flex flex-col gap-1 text-xs empty:hidden">
+      <div className="text-muted-foreground flex flex-col gap-1 text-sm empty:hidden">
         {counts.leftOut > 0 ? (
           <span>{counts.leftOut} left out by the hold-out.</span>
         ) : null}

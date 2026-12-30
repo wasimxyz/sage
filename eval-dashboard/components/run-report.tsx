@@ -211,7 +211,7 @@ function FixtureTable({ report }: { report: EvalReport }) {
         </TBody>
       </DataTable>
       {unmatched.length > 0 ? (
-        <p className="text-muted-foreground text-xs">
+        <p className="text-muted-foreground text-sm">
           {unmatched.length} failing{" "}
           {unmatched.length === 1 ? "question" : "questions"} did not match a
           scenario: {unmatched.join(", ")}.
@@ -224,7 +224,7 @@ function FixtureTable({ report }: { report: EvalReport }) {
 function LogField({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex flex-col gap-1">
-      <dt className="text-muted-foreground text-xs">{label}</dt>
+      <dt className="text-muted-foreground text-sm">{label}</dt>
       <dd className="tabular-nums">{value}</dd>
     </div>
   );

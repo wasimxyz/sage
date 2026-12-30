@@ -33,7 +33,7 @@ function changeRow(row: ChangeRow): ChartRow {
 
 function Legend() {
   return (
-    <div className="text-muted-foreground flex gap-4 text-xs">
+    <div className="text-muted-foreground flex gap-4 text-sm">
       <span className="inline-flex items-center gap-1">
         <span
           aria-hidden="true"
@@ -74,7 +74,7 @@ export function FailureChangePanel({
       <p>{sentence}</p>
       {groups.map((group, index) => (
         <div className="flex flex-col gap-1" key={group.name}>
-          <h3 className="text-muted-foreground text-xs font-semibold">
+          <h3 className="text-muted-foreground text-sm font-semibold">
             {group.name}
           </h3>
           <RowChart
@@ -99,7 +99,7 @@ export function FailureChangePanel({
         </div>
       ))}
       {unchanged.length === 0 ? null : (
-        <p className="text-muted-foreground text-xs">
+        <p className="text-muted-foreground text-sm">
           No change: {unchanged.join(", ")}.
         </p>
       )}
@@ -147,7 +147,7 @@ function rubricRow(row: RubricDelta): ChartRow {
 
 function RubricLegend() {
   return (
-    <div className="text-muted-foreground flex gap-3 text-xs">
+    <div className="text-muted-foreground flex gap-3 text-sm">
       <span className="inline-flex items-center gap-1">
         <span
           aria-hidden="true"
@@ -223,7 +223,7 @@ export function RubricChangePanel({
         />
         {rest.length > 0 ? (
           <div className="flex flex-col gap-1">
-            <h3 className="text-muted-foreground text-xs font-semibold">
+            <h3 className="text-muted-foreground text-sm font-semibold">
               Scored on whole conversations
             </h3>
             <RubricRows domain={domain} rows={rest} withTicks />

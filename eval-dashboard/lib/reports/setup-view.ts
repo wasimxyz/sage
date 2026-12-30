@@ -1022,7 +1022,7 @@ export function failedReplyLinks(
 export interface SetupHistoryPoint {
   date?: string;
   entry: RankingEntry;
-  /** The sweep's short name, such as "Screen, Dec 1". */
+  /** The sweep's short name, such as "qwen3.5:9b · Screen, Dec 1". */
   label: string;
   of: number;
   /** The setup's place in that sweep's ranking, from 1. */

@@ -20,7 +20,7 @@ export function StepsSection({ timeline }: { timeline: TimelineEntry[] }) {
       {timeline.length === 0 ? (
         <EmptyValue>{noneSaved}</EmptyValue>
       ) : (
-        <ol className="flex flex-col gap-1 text-xs">
+        <ol className="flex flex-col gap-1 text-sm">
           {timeline.map((entry, index) => {
             const row = timelineRowOf(entry, names);
             return (
@@ -29,7 +29,7 @@ export function StepsSection({ timeline }: { timeline: TimelineEntry[] }) {
                 // biome-ignore lint/suspicious/noArrayIndexKey: the timeline is in order and never reorders
                 key={`${entry.type}-${index}`}
               >
-                <span className="text-muted-foreground w-16 shrink-0 text-right font-mono tabular-nums">
+                <span className="text-muted-foreground w-20 shrink-0 text-right font-mono tabular-nums">
                   {row.time}
                 </span>
                 <span>{row.line}</span>
@@ -74,7 +74,7 @@ export function JudgeSection({
 function Fact({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex min-w-0 flex-col gap-1">
-      <div className="text-muted-foreground text-xs">{label}</div>
+      <div className="text-muted-foreground text-sm">{label}</div>
       <div className="font-semibold break-words tabular-nums">{value}</div>
     </div>
   );
@@ -95,7 +95,7 @@ export function JudgeCallView({
   return (
     <div className="border-line flex flex-col gap-3 border-b pb-4 last:border-b-0 last:pb-0">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-mono text-xs font-semibold break-all">
+        <span className="font-mono text-sm font-semibold break-all">
           {call.label}
         </span>
         {call.cached ? <Chip>From cache</Chip> : null}
@@ -168,7 +168,7 @@ function PromptText({
 /** A block of text kept as written, in mono, and scrolled when it is long. */
 function Mono({ children }: { children: string }) {
   return (
-    <pre className="bg-muted max-h-64 overflow-auto rounded-lg p-3 font-mono text-xs break-words whitespace-pre-wrap">
+    <pre className="bg-muted max-h-64 overflow-auto rounded-lg p-3 font-mono text-sm break-words whitespace-pre-wrap">
       {children}
     </pre>
   );

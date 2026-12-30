@@ -86,7 +86,7 @@ export function DeltaTiles({ tiles }: { tiles: readonly DeltaTile[] }) {
             const tone = stillFails(tile) ? "worse" : tile.tone;
             return (
               <div className="flex min-w-0 flex-col gap-1" key={tile.id}>
-                <dt className="text-muted-foreground text-xs">{tile.label}</dt>
+                <dt className="text-muted-foreground text-sm">{tile.label}</dt>
                 <dd className="flex flex-wrap items-center gap-2 tabular-nums">
                   <span className="text-muted-foreground">{tile.a}</span>
                   <ArrowRightIcon
@@ -97,7 +97,7 @@ export function DeltaTiles({ tiles }: { tiles: readonly DeltaTile[] }) {
                 </dd>
                 <dd
                   className={cn(
-                    "flex items-start gap-1 text-xs font-semibold",
+                    "flex items-start gap-1 text-sm font-semibold",
                     toneClass[tone]
                   )}
                 >
@@ -181,12 +181,12 @@ export function OutcomePanel({
         wide={noColumns}
       />
       {shortened ? (
-        <p className="text-muted-foreground text-xs">
+        <p className="text-muted-foreground text-sm">
           The both-pass bar is shortened so the small groups stay readable.
         </p>
       ) : null}
       {notes.length === 0 ? null : (
-        <p className="text-muted-foreground text-xs">{notes.join(" ")}</p>
+        <p className="text-muted-foreground text-sm">{notes.join(" ")}</p>
       )}
     </Panel>
   );

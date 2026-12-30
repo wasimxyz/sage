@@ -17,21 +17,32 @@ export interface Crumb {
   label: string;
 }
 
-/** The trail above a page's title. A crumb with no link is plain text. */
+/**
+ * Puts a page's breadcrumbs in the layout's top row, right of the sidebar
+ * button. It is placed against `SidebarInset`, so nothing between the two may
+ * be positioned.
+ */
+export const topRowClass =
+  "absolute top-0 right-4 left-14 flex h-14 items-center";
+
+/** The trail in the top row. A crumb with no link is plain text. */
 function Crumbs({ crumbs }: { crumbs: readonly Crumb[] }) {
   return (
-    <Breadcrumb>
-      <BreadcrumbList className="gap-1 text-xs sm:gap-1">
+    <Breadcrumb className={topRowClass}>
+      <BreadcrumbList className="min-w-0 flex-nowrap gap-2">
         {crumbs.map((crumb, index) => (
           <Fragment key={`${crumb.href ?? ""}${crumb.label}`}>
             {index > 0 ? <BreadcrumbSeparator>/</BreadcrumbSeparator> : null}
-            <BreadcrumbItem>
+            <BreadcrumbItem className="min-w-0">
               {crumb.href === undefined ? (
-                <BreadcrumbPage className="text-muted-foreground">
+                <BreadcrumbPage className="text-muted-foreground truncate">
                   {crumb.label}
                 </BreadcrumbPage>
               ) : (
-                <BreadcrumbLink render={<Link href={crumb.href} />}>
+                <BreadcrumbLink
+                  className="truncate"
+                  render={<Link href={crumb.href} />}
+                >
                   {crumb.label}
                 </BreadcrumbLink>
               )}
@@ -58,8 +69,9 @@ export function Facts({ facts }: { facts: readonly ReactNode[] }) {
 }
 
 /**
- * The head of a page: the breadcrumb trail, the title, and one line of facts,
- * with the page's actions on the right.
+ * The head of a page: the title and one line of facts, with the page's actions
+ * on the right. The breadcrumb trail goes in the top row, beside the sidebar
+ * button.
  */
 export function PageHeader({
   actions,
@@ -81,10 +93,11 @@ export function PageHeader({
 }) {
   return (
     <header className="flex flex-wrap items-end justify-between gap-4">
-      <div className="flex min-w-0 flex-col gap-1">
+      {/* The title stays at the top, level with the sidebar's first item, even beside taller buttons. Its line is 36px, as tall as that item. */}
+      <div className="flex min-w-0 flex-col gap-1 self-start">
         {crumbs.length === 0 ? null : <Crumbs crumbs={crumbs} />}
         <div className="flex items-center">
-          <h1 className="min-w-0 text-3xl font-semibold break-words">
+          <h1 className="min-w-0 text-2xl leading-9 font-semibold break-words">
             {title}
           </h1>
           {tip === undefined ? null : (

@@ -8,9 +8,11 @@
  * The sizes every page uses. The defaults are cleared, so an off-list text
  * size or weight has no class at all.
  *
- * Text: 12 for labels and chips, 14 for body, 17 for a section title, 24 for a
- * key number, 28 for a page title. `text-reading` is the serif text of the item
- * reader and the Dream page. Weights: 400 and 600.
+ * Text: 14 for everything, except 24 for a page title or a key number, and 16
+ * for a section title or the serif text of a message, an entry, or a summary.
+ * 12 is only for text inside a mark, such as a chip or a chart's axis. Tell a
+ * label from its value by colour or weight, not by size. Weights: 400 and 600,
+ * and 500 in the sidebar.
  * Spacing: 4, 8, 12, 16, 24, and 32, as p-1, p-2, p-3, p-4, p-6, and p-8.
  * Corners: 4 for a bar or a cell, 8 for a control, 12 for a card.
  */
@@ -20,14 +22,10 @@
   --text-xs--line-height: 1rem;
   --text-sm: 0.875rem;
   --text-sm--line-height: 1.25rem;
-  --text-lg: 1.0625rem;
-  --text-lg--line-height: 1.5rem;
+  --text-base: 1rem;
+  --text-base--line-height: 1.5rem;
   --text-2xl: 1.5rem;
   --text-2xl--line-height: 2rem;
-  --text-3xl: 1.75rem;
-  --text-3xl--line-height: 2.25rem;
-  --text-reading: 1rem;
-  --text-reading--line-height: 1.6;
 
   --font-weight-*: initial;
   --font-weight-normal: 400;
@@ -215,13 +213,13 @@
 
   --radius: 0.5rem;
 
-  --sidebar: #fafafa;
-  --sidebar-foreground: #3d3d3d;
+  --sidebar: #f3f3f3;
+  --sidebar-foreground: #0a0a0a;
   --sidebar-primary: #171717;
   --sidebar-primary-foreground: #fafafa;
-  --sidebar-accent: #ebebeb;
+  --sidebar-accent: #e1e1e1;
   --sidebar-accent-foreground: #171717;
-  --sidebar-border: #e3e3e3;
+  --sidebar-border: #e5e5e5;
   --sidebar-ring: #404040;
 }
 
@@ -297,13 +295,13 @@
   --worse: #f06b6c;
   --better-text: #8dbbf2;
 
-  --sidebar: #141414;
-  --sidebar-foreground: #c7c7c7;
+  --sidebar: #161616;
+  --sidebar-foreground: #fafafa;
   --sidebar-primary: #ededed;
   --sidebar-primary-foreground: #111111;
-  --sidebar-accent: #2a2a2a;
-  --sidebar-accent-foreground: #ededed;
-  --sidebar-border: #2e2e2e;
+  --sidebar-accent: #262626;
+  --sidebar-accent-foreground: #fafafa;
+  --sidebar-border: #ffffff1a;
   --sidebar-ring: #a3a3a3;
 }
 

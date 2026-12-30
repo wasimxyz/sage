@@ -367,7 +367,7 @@ function ProgressBar({
       <p
         aria-live="polite"
         className={cn(
-          "flex-none text-xs",
+          "flex-none text-sm",
           status.kind === "error" ? "text-fail-strong" : "text-muted-foreground"
         )}
       >
@@ -438,7 +438,7 @@ function ItemButton({
         <span
           aria-hidden="true"
           className={cn(
-            "font-mono text-xs",
+            "font-mono text-sm",
             state === "done" ? "text-pass" : "text-muted-foreground"
           )}
         >
@@ -447,7 +447,7 @@ function ItemButton({
         <span className="min-w-0 flex-1 truncate">
           {entry.itemId.length > 0 ? itemName(entry.itemId) : entry.id}
         </span>
-        <span className="text-muted-foreground truncate text-xs">
+        <span className="text-muted-foreground truncate text-sm">
           {entry.expect.length > 0 ? entry.expect : entry.kind}
         </span>
         <span className="sr-only">{stateName[state]}</span>
@@ -498,7 +498,7 @@ function ItemForm({
       <CardContent className="grid grid-cols-[repeat(auto-fit,minmax(min(320px,100%),1fr))] gap-6">
         <div className="flex min-w-0 flex-col gap-4">
           <HoverTip content={item.id}>
-            <p className="text-muted-foreground w-fit text-xs">
+            <p className="text-muted-foreground w-fit text-sm">
               {contextLine(item)}
             </p>
           </HoverTip>
@@ -506,14 +506,14 @@ function ItemForm({
             <CalibrationContext context={item.context} />
           )}
           <div className="flex flex-col gap-1">
-            <p className="text-muted-foreground text-xs">Person</p>
-            <p className="bg-muted rounded-xl px-4 py-3 font-serif text-lg whitespace-pre-wrap">
+            <p className="text-muted-foreground text-sm">Person</p>
+            <p className="bg-muted rounded-xl px-4 py-3 font-serif text-base whitespace-pre-wrap">
               {item.message.length > 0 ? item.message : "(no message)"}
             </p>
           </div>
           <div className="flex flex-col gap-1">
-            <p className="text-muted-foreground text-xs">Sage</p>
-            <p className="font-serif text-lg whitespace-pre-wrap">
+            <p className="text-muted-foreground text-sm">Sage</p>
+            <p className="font-serif text-base whitespace-pre-wrap">
               {item.reply.length > 0 ? item.reply : "(no reply)"}
             </p>
           </div>
@@ -523,7 +523,7 @@ function ItemForm({
           {item.checks.length > 0 ? (
             <fieldset className="flex flex-col gap-3">
               <legend className="sr-only">Checks</legend>
-              <p className="text-muted-foreground text-xs">
+              <p className="text-muted-foreground text-sm">
                 Pass when the sentence is true. N/A when the check does not
                 apply.
               </p>
@@ -541,10 +541,10 @@ function ItemForm({
 
           {item.rubric.length > 0 ? (
             <fieldset className="flex flex-col gap-3">
-              <legend className="text-muted-foreground text-xs font-semibold">
+              <legend className="text-muted-foreground text-sm font-semibold">
                 Rubric, 1 to 5
               </legend>
-              <p className="text-muted-foreground text-xs">
+              <p className="text-muted-foreground text-sm">
                 5 means the sentence is fully true. N/A when it does not apply.
               </p>
               {item.rubric.map((id) => (
@@ -569,7 +569,7 @@ function ItemForm({
                 onSelect={onSelect}
                 target={index - 1}
               />
-              <span className="text-muted-foreground font-mono text-xs">
+              <span className="text-muted-foreground font-mono text-sm">
                 {index + 1} of {total}
               </span>
             </div>
@@ -638,7 +638,7 @@ function NoteField({
   return (
     <div className="flex flex-col gap-2">
       <label
-        className="text-muted-foreground text-xs font-semibold"
+        className="text-muted-foreground text-sm font-semibold"
         htmlFor={`note-${itemId}`}
       >
         Note
@@ -738,7 +738,7 @@ function Question({
       <div className="min-w-0 flex-[1_1_200px]">
         <span>{label}</span>
         {hint.length > 0 ? (
-          <span className="text-muted-foreground block text-xs">{hint}</span>
+          <span className="text-muted-foreground block text-sm">{hint}</span>
         ) : null}
       </div>
       <ToggleGroup

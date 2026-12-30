@@ -3,6 +3,7 @@ import { notFound, redirect } from "next/navigation";
 
 import { SweepReport } from "@/components/sweep-report";
 import { loadSweep, loadSweepList } from "@/lib/load-reports";
+import { sweepTitle } from "@/lib/page-titles.ts";
 import {
   decodeParam,
   parseEffectMetric,
@@ -29,7 +30,7 @@ export async function generateMetadata({
   params: Promise<{ id: string }>;
 }): Promise<Metadata> {
   const { id } = await params;
-  return { title: `${decodeParam(id)} · Sage evals` };
+  return { title: await sweepTitle(decodeParam(id)) };
 }
 
 export default async function Page({

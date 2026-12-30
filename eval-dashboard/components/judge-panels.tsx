@@ -129,7 +129,7 @@ export function GradePanel({
 /** The amber note over the agreement bars. */
 export function TrustWarning({ children }: { children: React.ReactNode }) {
   return (
-    <span className="bg-warn-soft text-warn inline-flex items-center gap-2 rounded-lg px-2 py-1 text-xs">
+    <span className="bg-warn-soft text-warn inline-flex items-center gap-2 rounded-lg px-2 py-1 text-sm">
       <TriangleAlertIcon aria-hidden="true" className="size-4 flex-none" />
       {children}
     </span>

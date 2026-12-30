@@ -98,7 +98,7 @@ export function MarksPanel({
                       {row.item}
                     </Link>
                   )}
-                  <div className="text-muted-foreground text-xs">
+                  <div className="text-muted-foreground text-sm">
                     {row.gone
                       ? "The report no longer holds this reply"
                       : row.person}

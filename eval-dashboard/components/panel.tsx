@@ -51,7 +51,7 @@ export function Panel({
           {title === undefined ? null : (
             <CardTitle className="flex min-w-0 flex-wrap items-center gap-x-2">
               <span className="flex items-center">
-                <h2 className="text-lg font-semibold" id={id}>
+                <h2 className="text-base font-semibold" id={id}>
                   {title}
                 </h2>
                 {tip === undefined ? null : (

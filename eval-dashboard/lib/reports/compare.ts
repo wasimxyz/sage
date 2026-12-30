@@ -7,8 +7,15 @@ import {
   formatScore,
   printedGap,
 } from "./format.ts";
-import { itemExpect, itemKey } from "./item-view.ts";
+import {
+  exchangeCount,
+  itemCheckRows,
+  itemExpect,
+  itemKey,
+  scopeLabel,
+} from "./item-view.ts";
 import { mustPassState, unmeasuredChecks } from "./must-pass.ts";
+import { gradeView } from "./reader-view.ts";
 import {
   checkInstances,
   checkRates,
@@ -216,6 +223,75 @@ export function differingDimensions(
   b: SetupDimensions
 ): DimensionKey[] {
   return dimensionKeys.filter((key) => a[key] !== b[key]);
+}
+
+/**
+ * What an opened item calls one side: the model that wrote it when the two
+ * sides used different ones, else the settings that differ, such as "Memory on".
+ * Chat's model writes a reply, and the summary model writes a Dream item.
+ * Missing when the two setups are the same.
+ */
+export function sideName(
+  setup: SetupDimensions,
+  other: SetupDimensions,
+  dream: boolean
+): string | undefined {
+  const model = dream ? "summaryModel" : "chatModel";
+  if (setup[model] !== other[model]) {
+    return setup[model];
+  }
+  const differing = differingDimensions(setup, other);
+  return differing.length === 0
+    ? undefined
+    : differing.map((key) => dimensionValueLabel(key, setup[key])).join(", ");
+}
+
+// --- one item, opened --------------------------------------------------------
+
+/** Why a side failed, or what else the judge noticed: the words it quotes and its reason. */
+export interface Finding {
+  key: string;
+  /** The check, and the exchange when the item has several. Missing for a Dream claim, which the text above already marks. */
+  label?: string;
+  /** The words quoted, then any other lines, such as what the journal says. */
+  quotes: string[];
+  reason: string;
+}
+
+/** The two checks that come from Dream's claims. The claims say the same thing in more detail. */
+const claimChecks = ["dream-supported", "no-severe-unsupported"];
+
+/**
+ * What to read under one side of an opened item. A Dream item lists its
+ * unsupported claims in place of the checks they fail. Any other failed or
+ * ungraded check is listed by name.
+ */
+export function itemFindings(item: ReportItem): Finding[] {
+  const claims = item.dream?.unsupportedClaims ?? [];
+  const several = exchangeCount(item.turns) > 1;
+  const { failed, notGraded } = gradeView(itemCheckRows(item));
+  return [
+    ...claims.map((claim, index) => ({
+      key: `claim-${index}`,
+      quotes: claim.quote.length > 0 ? [`“${claim.quote}”`] : [],
+      reason: claim.reason,
+    })),
+    ...[...failed, ...notGraded]
+      .filter((card) => claims.length === 0 || !claimChecks.includes(card.id))
+      .map((card, index) => ({
+        key: `${card.id}-${index}`,
+        label: [
+          card.label,
+          ...(several ? [scopeLabel(card)] : []),
+          ...(card.outcome === "not-graded" ? ["not graded"] : []),
+        ].join(" · "),
+        quotes: [
+          ...(card.evidence.length > 0 ? [`“${card.evidence}”`] : []),
+          ...card.notes,
+        ],
+        reason: card.reason,
+      })),
+  ];
 }
 
 /** How many items each side lacks, for a note above the list. */
@@ -768,7 +844,7 @@ export function setupChoices(
 /** A sweep a picker offers, with the setups its ranking lists. */
 export interface SweepChoice {
   id: string;
-  /** "Screen, Dec 1". */
+  /** "qwen3.5:9b · Screen, Dec 1". */
   label: string;
   setupIds: string[];
 }

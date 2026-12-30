@@ -25,7 +25,7 @@ export function UnmarkButton({ id }: { id: string }) {
   return (
     <span className="inline-flex items-center gap-2">
       {message === undefined ? null : (
-        <span className="text-fail-strong text-xs" role="alert">
+        <span className="text-fail-strong text-sm" role="alert">
           {message}
         </span>
       )}
@@ -83,7 +83,7 @@ export function AcceptButton({
         {accepted ? "Accepted" : "Accept"}
       </Button>
       {message === undefined ? null : (
-        <span className="text-fail-strong text-xs" role="alert">
+        <span className="text-fail-strong text-sm" role="alert">
           {message}
         </span>
       )}

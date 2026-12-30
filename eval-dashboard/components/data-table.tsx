@@ -39,7 +39,7 @@ export function Th({ className, ...props }: ComponentProps<"th">) {
   return (
     <TableHead
       className={cn(
-        "text-muted-foreground h-10 px-3 text-xs font-normal whitespace-normal",
+        "text-muted-foreground h-10 px-3 text-sm font-normal whitespace-normal",
         className
       )}
       {...props}

@@ -111,11 +111,11 @@ function Notices({ item }: { item: ReportItem }) {
  * judge's calls. With `training` it also draws the "Use for fine-tuning" panel.
  */
 export function ItemReader({
+  crumb,
   details,
   item,
   nav,
   report,
-  setupLabel,
   sweepLabel,
   training,
 }: {
@@ -124,9 +124,9 @@ export function ItemReader({
   item: ReportItem;
   nav: ReaderNav;
   report: SetupReport;
-  /** The setup as the sweep names it, such as "qwen3.5:9b, companion-v1, Thinking on". */
-  setupLabel: string;
-  /** The sweep as the sidebar names it, such as "Screen, Dec 1". */
+  /** The setup's breadcrumb, such as "companion-v1 · Thinking on". Missing when its sweep has no other setup. */
+  crumb?: string;
+  /** The sweep's name, such as "qwen3.5:9b · Screen, Dec 1". */
   sweepLabel: string;
   /** What marks a reply for fine-tuning. Leave it out and the panel is not drawn. */
   training?: TrainingControls;
@@ -143,10 +143,14 @@ export function ItemReader({
         crumbs={[
           { href: "/", label: "Sweeps" },
           { href: sweepHref(report.sweepId), label: sweepLabel },
-          {
-            href: setupHref(report.sweepId, report.setupId),
-            label: setupLabel,
-          },
+          ...(crumb === undefined
+            ? []
+            : [
+                {
+                  href: setupHref(report.sweepId, report.setupId),
+                  label: crumb,
+                },
+              ]),
         ]}
         facts={[
           ...itemFacts(item).map((fact) =>

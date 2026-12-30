@@ -160,7 +160,7 @@ function PointCard({ dot }: { dot: ActiveDot }) {
   const { above, height, point, x, y } = dot;
   return (
     <div
-      className="bg-foreground text-background pointer-events-none absolute z-10 flex w-56 flex-col gap-1 rounded-lg p-3 text-xs"
+      className="bg-foreground text-background pointer-events-none absolute z-10 flex w-56 flex-col gap-1 rounded-lg p-3 text-sm"
       style={{
         left: `clamp(0px, ${x - 112}px, calc(100% - 224px))`,
         ...(above ? { bottom: height - y + 20 } : { top: y + 20 }),
@@ -231,7 +231,7 @@ export function QualitySpeedPanel({
     <Panel
       contentClassName="flex-1"
       right={
-        <div className="text-muted-foreground flex flex-wrap gap-x-4 gap-y-1 text-xs">
+        <div className="text-muted-foreground flex flex-wrap gap-x-4 gap-y-1 text-sm">
           <LegendDot
             className="bg-foreground"
             label={whole ? "Passes" : "Passes the checks measured"}
@@ -292,7 +292,7 @@ export function QualitySpeedPanel({
         </ChartContainer>
         {active ? <PointCard dot={active} /> : null}
       </div>
-      <p className="text-muted-foreground text-center text-xs">
+      <p className="text-muted-foreground text-center text-sm">
         Up: quality score. Across: wait for first word.
         {omitted > 0
           ? ` ${omitted} ${omitted === 1 ? "setup is" : "setups are"} missing one of the two.`

@@ -37,13 +37,13 @@ export function ModelMatrix({
       <Table className="w-auto border-separate border-spacing-2">
         <TableHeader>
           <TableRow className="border-0 hover:bg-transparent">
-            <TableHead className="text-muted-foreground px-2 text-left text-xs font-normal">
+            <TableHead className="text-muted-foreground px-2 text-left text-sm font-normal">
               <span className="block">dream ↓</span>
               <span>chat →</span>
             </TableHead>
             {chatModels.map((chat) => (
               <TableHead
-                className="text-muted-foreground px-2 text-center font-mono text-xs font-normal"
+                className="text-muted-foreground px-2 text-center font-mono text-sm font-normal"
                 key={chat}
               >
                 {chat}
@@ -54,7 +54,7 @@ export function ModelMatrix({
         <TableBody>
           {dreamModels.map((dream) => (
             <TableRow className="border-0 hover:bg-transparent" key={dream}>
-              <TableHead className="pr-2 text-right font-mono text-xs font-normal">
+              <TableHead className="pr-2 text-right font-mono text-sm font-normal">
                 {dream}
               </TableHead>
               {chatModels.map((chat) => {
@@ -91,7 +91,7 @@ function MatrixCell({ run }: { run: RunSummary }) {
       variant="outline"
     >
       {rate}%
-      <span className="text-muted-foreground text-xs font-normal">
+      <span className="text-muted-foreground text-sm font-normal">
         {run.passed}/{run.total}
       </span>
     </Button>
@@ -100,7 +100,7 @@ function MatrixCell({ run }: { run: RunSummary }) {
 
 function EmptyCell() {
   return (
-    <div className="text-muted-foreground flex h-10 w-28 items-center justify-center rounded-lg border border-dashed text-xs">
+    <div className="text-muted-foreground flex h-10 w-28 items-center justify-center rounded-lg border border-dashed text-sm">
       —
     </div>
   );

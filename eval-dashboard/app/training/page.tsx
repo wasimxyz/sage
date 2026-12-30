@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 
 import { TrainingPage } from "@/components/training-page";
 
-export const metadata: Metadata = { title: "Training data · Sage evals" };
+export const metadata: Metadata = { title: "Training data" };
 
 function first(value: string | string[] | undefined): string | undefined {
   const text = Array.isArray(value) ? value[0] : value;

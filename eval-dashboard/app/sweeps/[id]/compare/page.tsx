@@ -5,6 +5,7 @@ import { saveComparePair, saveFixedPairs } from "@/app/training/actions";
 import type { CompareTraining } from "@/components/compare-pair-controls";
 import { CompareView } from "@/components/compare-view";
 import { loadSweep, loadSweepList } from "@/lib/load-reports";
+import { sweepTitle } from "@/lib/page-titles.ts";
 import {
   type CompareQuery,
   parseCompareQuery,
@@ -51,7 +52,7 @@ export async function generateMetadata({
   params: Promise<{ id: string }>;
 }): Promise<Metadata> {
   const { id } = await params;
-  return { title: `Compare setups · ${decodeParam(id)} · Sage evals` };
+  return { title: `Compare · ${await sweepTitle(decodeParam(id))}` };
 }
 
 export default async function Page({

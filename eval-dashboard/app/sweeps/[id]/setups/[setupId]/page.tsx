@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 
 import { SetupProblem, SetupReportView } from "@/components/setup-report";
 import { loadSetupReport, loadSweep, loadSweepList } from "@/lib/load-reports";
+import { setupTitle } from "@/lib/page-titles.ts";
 import { viewOf } from "@/lib/reports/setup-view.ts";
 import {
   decodeParam,
@@ -33,7 +34,7 @@ export async function generateMetadata({
   params: Promise<Params>;
 }): Promise<Metadata> {
   const { id, setupId } = await params;
-  return { title: `${decodeParam(setupId)} · ${decodeParam(id)} · Sage evals` };
+  return { title: await setupTitle(decodeParam(id), decodeParam(setupId)) };
 }
 
 export default async function Page({

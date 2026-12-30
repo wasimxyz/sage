@@ -25,6 +25,8 @@ export interface OverviewSearch {
   dates?: string;
   embed?: string;
   file?: string;
+  /** The page of the All sweeps table, from 1. */
+  page?: string;
   setup?: string;
   setupfile?: string;
 }
@@ -164,14 +166,19 @@ export function HomeDashboard({
       <SetupHistory
         choice={{
           file: historyFile,
-          hidden: hidden(["file", "dates", "embed"]),
+          hidden: hidden(["file", "dates", "page", "embed"]),
           setup: search.setup,
         }}
         files={files}
         items={sweeps}
       />
 
-      <AllSweepsTable items={visible} total={sweeps.length} />
+      <AllSweepsTable
+        items={visible}
+        page={search.page}
+        query={hidden(["file", "dates", "setup", "setupfile", "embed"])}
+        total={sweeps.length}
+      />
 
       {runs.length > 0 ? <OlderRuns embed={search.embed} runs={runs} /> : null}
     </>

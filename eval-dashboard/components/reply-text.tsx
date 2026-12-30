@@ -16,7 +16,7 @@ export function ReplyText({
   return (
     <p
       className={cn(
-        "font-serif text-lg leading-[1.6] whitespace-pre-wrap",
+        "font-serif text-base leading-[1.6] whitespace-pre-wrap",
         className
       )}
     >

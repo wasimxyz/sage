@@ -151,7 +151,7 @@ async function HistoryBody({
               </div>
             ))}
           </div>
-          <div className="border-line flex flex-col gap-2 border-t pt-4 text-xs">
+          <div className="border-line flex flex-col gap-2 border-t pt-4 text-sm">
             <h3 className="text-muted-foreground">Must-pass checks failed</h3>
             <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(120px,100%),1fr))] gap-2">
               {points.map((point) => {

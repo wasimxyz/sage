@@ -56,7 +56,7 @@ export function QualityPanel({
       </ul>
       {button}
       {note === undefined ? null : (
-        <p className="text-muted-foreground text-xs">{note}</p>
+        <p className="text-muted-foreground text-sm">{note}</p>
       )}
     </Panel>
   );

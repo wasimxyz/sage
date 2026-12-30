@@ -15,6 +15,7 @@ import {
   filterCompared,
   filterOptions,
   filterParams,
+  itemFindings,
   itemOutcome,
   missingCounts,
   outcomeBuckets,
@@ -36,6 +37,7 @@ import {
   sharedSettingsText,
   sharedView,
   sideChecks,
+  sideName,
   sweepChoices,
   unchangedChecks,
   worstFirst,
@@ -584,7 +586,7 @@ test("sweepChoices names each sweep and lists the setup ids its ranking holds", 
   assert.deepEqual(choices, [
     {
       id: sampleSweepId,
-      label: "Screen, Nov 9",
+      label: "qwen3:14b and 2 more · Screen, Nov 9",
       setupIds: [
         sampleSetupIds.best,
         sampleSetupIds.steady,
@@ -819,6 +821,53 @@ test("rubricChangeDomain spans the means of A and B", () => {
   assert.ok(domain.min <= 0.5);
   assert.ok(domain.max >= 0.8);
   assert.deepEqual(rubricChangeDomain([]).ticks, [0, 0.5, 1]);
+});
+
+test("sideName gives the model that wrote the item, else the settings that differ", () => {
+  const { setup } = best();
+  const other = { ...setup, chatModel: "chat-b", summaryModel: "dream-b" };
+  assert.equal(sideName(other, setup, false), "chat-b");
+  assert.equal(sideName(other, setup, true), "dream-b");
+  assert.equal(
+    sideName({ ...setup, memory: "on" }, { ...setup, memory: "off" }, false),
+    "Memory on"
+  );
+  assert.equal(sideName(setup, setup, false), undefined);
+});
+
+test("itemFindings lists a Dream item's claims in place of the checks they fail", () => {
+  const item = best().items.find((candidate) => candidate.dream !== undefined);
+  assert.ok(item?.dream);
+  const claim = {
+    itemKind: "summary",
+    itemText: "She felt calm.",
+    quote: "felt calm",
+    reason: "The source gives no feeling.",
+    severity: "other",
+  };
+  const failed: ReportItem = {
+    ...item,
+    checks: [
+      {
+        ...(item.checks[0] ?? assert.fail("no check")),
+        id: "dream-supported",
+        outcome: "fail",
+      },
+    ],
+    dream: { ...item.dream, unsupportedClaims: [claim] },
+  };
+  assert.deepEqual(itemFindings(failed), [
+    { key: "claim-0", quotes: ["“felt calm”"], reason: claim.reason },
+  ]);
+  // Without claims the check itself is what there is to read.
+  const bare = itemFindings({
+    ...failed,
+    dream: { ...item.dream, unsupportedClaims: [] },
+  });
+  assert.deepEqual(
+    bare.map((finding) => finding.label),
+    ["Dream supported"]
+  );
 });
 
 test("sideChecks names the checks an item failed, once each, hard and counted apart from the rest", () => {

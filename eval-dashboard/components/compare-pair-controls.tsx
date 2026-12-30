@@ -66,8 +66,8 @@ export function SavePairButton({
         aria-live="polite"
         className={
           message === undefined
-            ? "text-muted-foreground text-xs"
-            : "text-fail-strong text-xs"
+            ? "text-muted-foreground text-sm"
+            : "text-fail-strong text-sm"
         }
       >
         {message ?? (done || saved ? "Saved" : "")}
@@ -106,7 +106,7 @@ export function SaveFixedButton({ training }: { training: CompareTraining }) {
       <span
         aria-live="polite"
         className={
-          failed ? "text-fail-strong text-xs" : "text-muted-foreground text-xs"
+          failed ? "text-fail-strong text-sm" : "text-muted-foreground text-sm"
         }
       >
         {message}

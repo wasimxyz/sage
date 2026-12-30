@@ -1,5 +1,12 @@
+import type { Metadata } from "next";
+
 import { HomeDashboard } from "@/components/home-dashboard";
 import { loadRunSummaries, loadSweepList } from "@/lib/load-reports";
+
+// The layout's template skips the page in its own folder, so this one is written out.
+export const metadata: Metadata = {
+  title: { absolute: "Sweeps · Sage Eval Dashboard" },
+};
 
 type Search = Record<string, string | string[] | undefined>;
 
@@ -26,6 +33,7 @@ export default async function Page({
         dates: first(search.dates),
         embed: first(search.embed),
         file: first(search.file),
+        page: first(search.page),
         setup: first(search.setup),
         setupfile: first(search.setupfile),
       }}

@@ -28,8 +28,8 @@ import type {
 function PersonMessage({ turn }: { turn: ReportTurn }) {
   return (
     <div className="flex flex-col gap-1">
-      <div className="text-muted-foreground text-xs">Person</div>
-      <div className="bg-muted max-w-[560px] rounded-xl px-4 py-3 font-serif text-lg leading-[1.5] whitespace-pre-wrap">
+      <div className="text-muted-foreground text-sm">Person</div>
+      <div className="bg-muted max-w-[560px] rounded-xl px-4 py-3 font-serif text-base leading-[1.5] whitespace-pre-wrap">
         {turn.text.length > 0 ? turn.text : "(no text)"}
       </div>
     </div>
@@ -58,7 +58,7 @@ function ReplyGrades({
           {failed > 0 ? (
             <Chip tone="fail">{failed} failed</Chip>
           ) : (
-            <span className="text-pass text-xs">No check failed</span>
+            <span className="text-pass text-sm">No check failed</span>
           )}
         </>
       }
@@ -97,9 +97,9 @@ function SageReply({
       {memory === null ? null : <MemoryAdded memory={memory} />}
       <WhatSageDid details={details} did={did} turn={turn} />
       <div className="flex flex-col gap-2">
-        <div className="text-muted-foreground text-xs">Sage</div>
+        <div className="text-muted-foreground text-sm">Sage</div>
         <ReplyText className="max-w-[620px]" segments={segments} />
-        <p className="text-muted-foreground text-xs tabular-nums">
+        <p className="text-muted-foreground text-sm tabular-nums">
           {replyFacts(wordCount(turn.text), did.tokens)}
           {notes.length > 0 ? ` ${notes.join(" ")}` : ""}
         </p>
@@ -139,7 +139,7 @@ export function ReaderExchange({
         {multi || badges.length > 0 ? (
           <div className="flex flex-wrap items-center gap-2">
             {multi ? (
-              <h2 className="text-lg font-semibold">Exchange {exchange}</h2>
+              <h2 className="text-base font-semibold">Exchange {exchange}</h2>
             ) : null}
             {badges.map((badge) => (
               <Chip

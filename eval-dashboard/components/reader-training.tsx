@@ -244,12 +244,12 @@ export function TrainingPanel({ training }: { training: TrainingControls }) {
       {open ? (
         <>
           <label
-            className="text-muted-foreground flex flex-col gap-1 text-xs"
+            className="text-muted-foreground flex flex-col gap-1 text-sm"
             htmlFor={draftId}
           >
             Your better reply
             <Textarea
-              className="text-foreground bg-card text-reading md:text-reading min-h-24 resize-y font-serif"
+              className="text-foreground bg-card min-h-24 resize-y font-serif text-base leading-[1.6] md:text-base"
               disabled={pending}
               id={draftId}
               onChange={handleDraft}
@@ -265,7 +265,7 @@ export function TrainingPanel({ training }: { training: TrainingControls }) {
             >
               Save pair
             </Button>
-            <span className="text-muted-foreground text-xs">
+            <span className="text-muted-foreground text-sm">
               Saves a pair for this reply. The export adds the conversation, and
               can add the tool calls and the system prompt.
             </span>

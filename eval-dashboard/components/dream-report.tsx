@@ -1,10 +1,10 @@
 import Link from "next/link";
 import { Chip } from "@/components/chip";
+import { DreamWritten } from "@/components/dream-written";
 import { AutoSubmitForm } from "@/components/filter-form";
 import { FilterSelect } from "@/components/filter-select";
 import { Folded } from "@/components/folded";
 import { GradeList } from "@/components/grade-list";
-import { HoverTip } from "@/components/hover-tip";
 import { PageHeader } from "@/components/page-header";
 import { ReportProblem } from "@/components/report-problem";
 import { RowBar } from "@/components/row-bar";
@@ -24,7 +24,6 @@ import {
   type DreamSourceRow,
   type DreamStats,
   type DreamView,
-  dreamKindLabel,
   dreamView,
   dreamViewHref,
   gradedFromCache,
@@ -165,65 +164,13 @@ function SourceList({
               </b>
               <ClaimBadge row={row} />
             </span>
-            <span className="text-muted-foreground text-xs">
+            <span className="text-muted-foreground text-sm">
               {row.item.person}, {row.source.sourceKind}
             </span>
           </Link>
         );
       })}
     </nav>
-  );
-}
-
-function Written({
-  claims,
-  kind,
-  text,
-}: {
-  claims: { claim: UnsupportedClaim; number: number }[];
-  kind: string;
-  text: string;
-}) {
-  const { segments } = highlightClaims(
-    text,
-    claims.map((entry) => ({ number: entry.number, quote: entry.claim.quote }))
-  );
-  const severity = new Map(
-    claims.map((entry) => [entry.number, entry.claim.severity])
-  );
-  return (
-    <div className="flex flex-col gap-1">
-      <div className="text-muted-foreground text-xs">
-        {dreamKindLabel(kind)}
-      </div>
-      <p className="text-reading font-serif whitespace-pre-wrap">
-        {segments.map((segment) =>
-          segment.claim === undefined ? (
-            <span key={`at-${segment.start}`}>{segment.text}</span>
-          ) : (
-            <HoverTip
-              content={
-                severity.get(segment.claim) === "severe"
-                  ? "Severe unsupported claim"
-                  : "Unsupported claim"
-              }
-              key={`at-${segment.start}`}
-            >
-              <mark
-                className={cn(
-                  "border-b-2 text-inherit",
-                  severity.get(segment.claim) === "severe"
-                    ? "bg-fail-soft border-fail"
-                    : "bg-highlight border-highlight-line"
-                )}
-              >
-                {segment.text}
-              </mark>
-            </HoverTip>
-          )
-        )}
-      </p>
-    </div>
   );
 }
 
@@ -250,7 +197,7 @@ function ClaimCard({
       </div>
       {claim.reason.length > 0 ? <p>{claim.reason}</p> : null}
       {placed || claim.quote.length === 0 ? null : (
-        <p className="text-muted-foreground text-xs">
+        <p className="text-muted-foreground text-sm">
           The quote is not in the text above.
         </p>
       )}
@@ -294,7 +241,9 @@ function SourceDetail({
     <Card className="min-w-0 scroll-mt-6" id="source">
       <CardContent className="flex flex-col gap-4">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <h2 className="text-lg font-semibold break-all">{source.sourceId}</h2>
+          <h2 className="text-base font-semibold break-all">
+            {source.sourceId}
+          </h2>
           <span className="text-muted-foreground">
             {row.item.person}, {source.sourceKind}
             {gradedFromCache(calls)
@@ -310,34 +259,33 @@ function SourceDetail({
         ) : null}
         <div className="grid grid-cols-[repeat(auto-fit,minmax(min(280px,100%),1fr))] gap-6">
           <div className="flex min-w-0 flex-col gap-1">
-            <div className="text-muted-foreground text-xs">
+            <div className="text-muted-foreground text-sm">
               The {source.sourceKind === "chat" ? "chat" : "entry"}
             </div>
-            <p className="text-reading font-serif whitespace-pre-wrap">
+            <p className="font-serif text-base leading-[1.6] whitespace-pre-wrap">
               {source.sourceText}
             </p>
           </div>
           <div className="flex min-w-0 flex-col gap-4">
-            <div className="text-muted-foreground text-xs">
+            <div className="text-muted-foreground text-sm">
               What Dream wrote
             </div>
             {written.length === 0 ? (
               <p className="text-muted-foreground">Dream wrote nothing here.</p>
             ) : (
               written.map((entry, index) => (
-                <Written
+                <DreamWritten
                   claims={entry.claims}
                   // biome-ignore lint/suspicious/noArrayIndexKey: Dream can write the same kind twice, and the list never reorders
                   key={`${entry.written.itemKind}-${index}`}
-                  kind={entry.written.itemKind}
-                  text={entry.written.text}
+                  written={entry.written}
                 />
               ))
             )}
           </div>
         </div>
         {view.strays.length > 0 ? (
-          <h3 className="text-muted-foreground text-xs font-semibold">
+          <h3 className="text-muted-foreground text-sm font-semibold">
             Claims, including ones about text Dream did not write
           </h3>
         ) : null}
@@ -379,19 +327,19 @@ function SourceDetail({
  * unsupported claim marked and explained.
  */
 export function DreamReport({
+  crumb,
   details,
   query,
   report,
-  setupLabel,
   sweepLabel,
 }: {
   /** The open source's person's details file for this setup. Missing when the run has none. */
   details?: DetailsData | null;
   query: DreamQuery;
   report: SetupReport;
-  /** The setup as the sweep names it, such as "qwen3.5:9b, companion-v1, Thinking on". */
-  setupLabel: string;
-  /** The sweep as the sidebar names it, such as "Screen, Dec 1". */
+  /** The setup's breadcrumb, such as "companion-v1 · Thinking on". Missing when its sweep has no other setup. */
+  crumb?: string;
+  /** The sweep's name, such as "qwen3.5:9b · Screen, Dec 1". */
   sweepLabel: string;
 }) {
   const view: DreamView = dreamView(report, query);
@@ -438,7 +386,7 @@ export function DreamReport({
         crumbs={[
           { href: "/", label: "Sweeps" },
           { href: sweepHref(report.sweepId), label: sweepLabel },
-          { href: setupPage, label: setupLabel },
+          ...(crumb === undefined ? [] : [{ href: setupPage, label: crumb }]),
         ]}
         facts={[
           `summary model ${setup.summaryModel}`,

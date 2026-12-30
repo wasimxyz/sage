@@ -17,7 +17,7 @@ export function Stat({
 }) {
   return (
     <div className="flex min-w-0 flex-col gap-1">
-      <dt className="text-muted-foreground flex items-center text-xs">
+      <dt className="text-muted-foreground flex items-center text-sm">
         {label}
         {tip === undefined ? null : (
           <InfoTip label={tip.label}>{tip.content}</InfoTip>
@@ -25,7 +25,7 @@ export function Stat({
       </dt>
       <dd className="text-2xl font-semibold tabular-nums">{value}</dd>
       {note === undefined ? null : (
-        <dd className="text-muted-foreground text-xs">{note}</dd>
+        <dd className="text-muted-foreground text-sm">{note}</dd>
       )}
     </div>
   );

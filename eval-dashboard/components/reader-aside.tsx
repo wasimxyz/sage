@@ -24,7 +24,7 @@ function Field({
 }) {
   return (
     <div className="flex flex-col gap-1">
-      <div className="text-muted-foreground flex items-center text-xs">
+      <div className="text-muted-foreground flex items-center text-sm">
         {label}
         {tip === undefined ? null : (
           <InfoTip label={tip.label}>{tip.content}</InfoTip>
@@ -64,7 +64,7 @@ function AnswerKeyPanel({ keyOf }: { keyOf: AnswerKey }) {
       {keyOf.search === undefined ? null : (
         <div className="flex flex-col gap-1">
           <Field label="Search">{keyOf.search.label}</Field>
-          <p className="text-muted-foreground text-xs">
+          <p className="text-muted-foreground text-sm">
             From the {keyOf.search.source} check.
           </p>
         </div>
@@ -86,14 +86,14 @@ function AnswerKeyPanel({ keyOf }: { keyOf: AnswerKey }) {
                 key={`${need.exchange ?? "item"}-${index}`}
               >
                 <span className="flex items-center justify-between gap-2">
-                  <span className="text-xs">
+                  <span className="text-sm">
                     {manyNeeds && need.exchange !== null
                       ? `Exchange ${need.exchange}`
                       : "Found what it needed"}
                   </span>
                   <span
                     className={cn(
-                      "text-xs font-semibold",
+                      "text-sm font-semibold",
                       need.found ? "text-muted-foreground" : "text-foreground"
                     )}
                   >
@@ -101,7 +101,7 @@ function AnswerKeyPanel({ keyOf }: { keyOf: AnswerKey }) {
                   </span>
                 </span>
                 {need.reason.length > 0 ? (
-                  <span className="text-muted-foreground text-xs">
+                  <span className="text-muted-foreground text-sm">
                     {need.reason}
                   </span>
                 ) : null}
@@ -142,7 +142,7 @@ function JudgePanel({
       {groups.map((group) => (
         <section className="flex flex-col gap-4" key={group.title}>
           {groups.length > 1 ? (
-            <h3 className="text-muted-foreground text-xs font-semibold">
+            <h3 className="text-muted-foreground text-sm font-semibold">
               {group.title}
             </h3>
           ) : null}

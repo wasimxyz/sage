@@ -45,7 +45,7 @@ export function BestSetupPanel({
       <CardContent className="flex flex-col gap-4">
         <div className="flex flex-col gap-1">
           <h2
-            className="text-muted-foreground text-xs font-normal"
+            className="text-muted-foreground text-sm font-normal"
             id="best-setup"
           >
             Best setup

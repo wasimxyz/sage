@@ -14,12 +14,13 @@ import {
   loadSetupReport,
   loadSweepList,
 } from "@/lib/load-reports";
+import { sweepTitle } from "@/lib/page-titles.ts";
 import { itemKey, itemName } from "@/lib/reports/item-view.ts";
 import { readerNav, repliesOf, replyLabel } from "@/lib/reports/reader-view.ts";
 import type { ReportItem } from "@/lib/reports/sweep-types.ts";
 import {
   decodeParam,
-  setupName,
+  setupCrumb,
   sweepHref,
   sweepIdName,
   sweepLabels,
@@ -88,14 +89,16 @@ function repeatOf(value: string | undefined): number {
 }
 
 export async function generateMetadata({
+  params,
   searchParams,
 }: {
+  params: Promise<Params>;
   searchParams: Promise<Search>;
 }): Promise<Metadata> {
-  const itemId = first((await searchParams).id);
-  return {
-    title: `${itemId === undefined ? "Item" : itemName(itemId)} · Sage evals`,
-  };
+  const [{ id }, search] = await Promise.all([params, searchParams]);
+  const itemId = first(search.id);
+  const name = itemId === undefined ? "Item" : itemName(itemId);
+  return { title: `${name} · ${await sweepTitle(decodeParam(id))}` };
 }
 
 export default async function Page({
@@ -141,16 +144,18 @@ export default async function Page({
     notFound();
   }
   const summary = list.find((sweep) => sweep.id === sweepId)?.outcome;
-  const axes = summary?.kind === "ok" ? summary.value.axes : {};
   // Each person has their own details file. Older runs have none.
   const details = await loadDetails(data.sweepId, data.setupId, item.person);
   return (
     <ItemReader
+      crumb={setupCrumb(
+        report.setup,
+        summary?.kind === "ok" ? summary.value : undefined
+      )}
       details={details}
       item={item}
       nav={readerNav(report, item)}
       report={report}
-      setupLabel={setupName(report.setup, axes)}
       sweepLabel={sweepLabel}
       training={
         await trainingFor(item, {

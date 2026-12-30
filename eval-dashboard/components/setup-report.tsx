@@ -59,6 +59,7 @@ import {
   costLabel,
   dreamHref,
   rankingRows,
+  setupCrumb,
   setupHref,
   standingSentence,
   sweepHref,
@@ -169,6 +170,7 @@ export function SetupReportView({
   const compare = compareTarget(report, sweep, summary);
   // The sweep's page of a single setup is this one, so its crumb leads nowhere.
   const alone = summary?.ranking.length === 1;
+  const crumb = setupCrumb(report.setup, summary);
   const dream = report.items.some((item) => item.dream !== undefined);
   const { notGraded } = report.summary;
 
@@ -205,7 +207,7 @@ export function SetupReportView({
           alone
             ? { label: sweepLabel }
             : { href: sweepHref(report.sweepId), label: sweepLabel },
-          { label: report.setup.chatModel },
+          ...(crumb === undefined ? [] : [{ label: crumb }]),
         ]}
         facts={[
           ...headerSettings(report.setup),
@@ -321,7 +323,7 @@ function LeadCard({
         <div className="flex flex-col gap-1">
           <div className="flex items-start gap-2">
             <MustPassIcon className="size-6" result={result} />
-            <div className={`text-lg ${mustPassText[mustPassState(result)]}`}>
+            <div className={`text-base ${mustPassText[mustPassState(result)]}`}>
               <h2 className="inline font-semibold" id="verdict">
                 {mustPassVerdict(result)}
               </h2>
@@ -497,7 +499,7 @@ function QualityCards({
 function Fact({ label, value }: { label: string; value: string | number }) {
   return (
     <div className="flex min-w-0 flex-col gap-1">
-      <dt className="text-muted-foreground text-xs">{label}</dt>
+      <dt className="text-muted-foreground text-sm">{label}</dt>
       <dd className="break-words tabular-nums">{value}</dd>
     </div>
   );
@@ -509,7 +511,7 @@ function MoreNumbers({ report }: { report: SetupReport }) {
   return (
     <Card>
       <CardContent>
-        <Folded summary={<span className="text-lg">More numbers</span>}>
+        <Folded summary={<span className="text-base">More numbers</span>}>
           <dl className="grid grid-cols-[repeat(auto-fill,minmax(min(200px,100%),1fr))] gap-4">
             <Fact
               label="Failures per item"

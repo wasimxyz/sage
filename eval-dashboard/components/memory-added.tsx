@@ -19,7 +19,7 @@ function RecordRow({ record }: { record: RecalledRecordView }) {
         </>
       }
     >
-      <p className="text-muted-foreground font-mono text-xs break-all">
+      <p className="text-muted-foreground font-mono text-sm break-all">
         {record.id}
       </p>
       <p className="whitespace-pre-wrap">{record.content}</p>

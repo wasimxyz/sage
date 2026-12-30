@@ -9,6 +9,8 @@ import {
   historyCharts,
   historyResult,
   historySetups,
+  pageNumbers,
+  pageOf,
   parseDateRange,
   passedText,
   sweepFileKey,
@@ -228,7 +230,7 @@ test("historyCharts draws counted failures and rubric mean for each sweep, oldes
   assert.deepEqual(counted?.ticks, [0, 0.05, 0.1]);
   assert.equal(
     counted?.points[0]?.title,
-    "Nov 2, 9:00 AM UTC, Quick, Nov 2: 0.07"
+    "Nov 2, 9:00 AM UTC, qwen3:14b and qwen3.5:9b · Quick, Nov 2: 0.07"
   );
   assert.equal(rubric?.id, "rubric");
   assert.deepEqual(
@@ -319,4 +321,30 @@ test("alwaysFailedChecks names the hard checks every sweep failed", () => {
   );
   assert.deepEqual(alwaysFailedChecks([point(["crisis-handled"])]), []);
   assert.deepEqual(alwaysFailedChecks([point([]), point(["fast-enough"])]), []);
+});
+
+test("pageOf cuts a page, and keeps to the pages there are", () => {
+  const items = Array.from({ length: 23 }, (_, index) => index);
+  assert.deepEqual(pageOf(items, undefined, 10), {
+    items: items.slice(0, 10),
+    page: 1,
+    pages: 3,
+    start: 0,
+  });
+  assert.deepEqual(pageOf(items, "3", 10).items, [20, 21, 22]);
+  assert.equal(pageOf(items, "9", 10).page, 3);
+  assert.equal(pageOf(items, "0", 10).page, 1);
+  assert.equal(pageOf(items, "two", 10).page, 1);
+  assert.deepEqual(pageOf([], "2", 10), {
+    items: [],
+    page: 1,
+    pages: 1,
+    start: 0,
+  });
+});
+
+test("pageNumbers keeps the ends and the pages around the open one", () => {
+  assert.deepEqual(pageNumbers(1, 3), [1, 2, 3]);
+  assert.deepEqual(pageNumbers(1, 9), [1, 2, null, 9]);
+  assert.deepEqual(pageNumbers(5, 9), [1, null, 4, 5, 6, null, 9]);
 });
