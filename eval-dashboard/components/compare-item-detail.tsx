@@ -3,14 +3,11 @@ import {
   type CompareTraining,
   SavePairButton,
 } from "@/components/compare-pair-controls";
+import { Folded } from "@/components/folded";
 import { GradeList } from "@/components/grade-list";
 import { ReplyText } from "@/components/reply-text";
-import { Card } from "@/components/ui/card";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible";
+import { SideMark } from "@/components/side-mark";
+import { Button } from "@/components/ui/button";
 import {
   type ComparedItem,
   type ItemOutcome,
@@ -28,22 +25,19 @@ import {
 } from "@/lib/reports/item-view.ts";
 import type { ReportItem, SetupReport } from "@/lib/reports/sweep-types.ts";
 import { itemHref } from "@/lib/reports/sweep-view.ts";
-import { cn } from "@/lib/utils";
 
-/** What one side did on an item, in a line: the hard and counted checks it failed, or that it failed none, and the search checks and slips. */
+/** What one side did on an item, in a line: the must-pass and counted checks it failed, or that it failed none, and the search checks and slips. */
 function SideStatus({ item }: { item: ReportItem }) {
   const checks = sideChecks(item);
   return (
     <>
       {checks.notGraded ? <span className="text-warn">Not graded</span> : null}
-      {checks.core.length > 0 ? (
-        <span className="text-fail">{checks.core.join(", ")}</span>
-      ) : null}
+      {checks.core.length > 0 ? <span>{checks.core.join(", ")}</span> : null}
       {checks.core.length === 0 && !checks.notGraded ? (
-        <span className="text-pass">No hard or counted check failed</span>
+        <span>No must-pass or counted check failed</span>
       ) : null}
       {checks.other.length > 0 ? (
-        <span className="text-muted-foreground font-medium">
+        <span className="text-muted-foreground font-normal">
           Slips and search: {checks.other.join(", ")}
         </span>
       ) : null}
@@ -56,9 +50,7 @@ function Replies({ item }: { item: ReportItem }) {
   const { turns } = item;
   if (turns.length === 0) {
     return (
-      <p className="text-muted-foreground text-[13px]">
-        This item holds no messages.
-      </p>
+      <p className="text-muted-foreground">This item holds no messages.</p>
     );
   }
   const exchanges = exchangeNumbers(turns);
@@ -67,7 +59,7 @@ function Replies({ item }: { item: ReportItem }) {
       if (turn.role === "user") {
         return (
           <p
-            className="bg-muted rounded-lg px-3 py-2 font-serif text-[15px] whitespace-pre-wrap"
+            className="bg-muted rounded-lg px-3 py-2 font-serif text-lg whitespace-pre-wrap"
             key={turn.position}
           >
             {turn.text}
@@ -75,16 +67,13 @@ function Replies({ item }: { item: ReportItem }) {
         );
       }
       return (
-        <div key={turn.position}>
+        <div className="flex flex-col gap-1" key={turn.position}>
           {labelled ? (
-            <div className="text-faint mb-1 text-xs">
+            <div className="text-muted-foreground text-xs">
               Sage, exchange {exchanges[turn.position - 1] ?? 1}
             </div>
           ) : null}
-          <ReplyText
-            className="text-base leading-[1.55]"
-            segments={highlightReply(turn).segments}
-          />
+          <ReplyText segments={highlightReply(turn).segments} />
         </div>
       );
     });
@@ -99,16 +88,12 @@ function Replies({ item }: { item: ReportItem }) {
     );
   }
   return (
-    <Collapsible className="border-border rounded-lg border">
-      <CollapsibleTrigger className="text-muted-foreground w-full px-3 py-2 text-left text-xs font-medium">
-        Conversation, {exchangeCount(turns)} exchanges
-      </CollapsibleTrigger>
-      <CollapsibleContent>
-        <div className="border-border flex flex-col gap-3 border-t px-3 py-3">
-          {body(turns, true)}
-        </div>
-      </CollapsibleContent>
-    </Collapsible>
+    <Folded
+      contentClassName="gap-3 pt-2"
+      summary={`Conversation, ${exchangeCount(turns)} exchanges`}
+    >
+      {body(turns, true)}
+    </Folded>
   );
 }
 
@@ -120,23 +105,11 @@ function Side({
   letter: "A" | "B";
 }) {
   return (
-    <div
-      className={cn(
-        "border-line min-w-0 flex-[1_1_380px] px-4 py-3.5",
-        letter === "B" && "sm:border-l"
-      )}
-    >
-      <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-semibold">
-        <span
-          className={cn(
-            "rounded-[5px] px-[7px] py-px",
-            letter === "A" ? "bg-muted" : "bg-primary text-primary-foreground"
-          )}
-        >
-          {letter}
-        </span>
+    <div className="flex min-w-0 flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-2 font-semibold">
+        <SideMark letter={letter} />
         {item === undefined ? (
-          <span className="text-muted-foreground font-medium">
+          <span className="text-muted-foreground font-normal">
             This setup has no such item.
           </span>
         ) : (
@@ -152,9 +125,6 @@ function Side({
     </div>
   );
 }
-
-const linkClass =
-  "hover:text-ring inline-flex h-9 items-center rounded-lg px-3 text-[13px] font-semibold underline-offset-4 hover:underline";
 
 /**
  * One item opened: the person's message, then A's and B's replies side by side
@@ -178,26 +148,21 @@ export function CompareItemDetail({
   const message = source === undefined ? undefined : firstUserMessage(source);
   const prefer = preferredSide(outcome);
   return (
-    <Card className="mx-[22px] mb-3 gap-0 overflow-hidden py-0">
-      <div className="bg-sidebar border-border flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 border-b px-4 py-3">
-        <span className="text-[13px]">
-          <b className="font-semibold">{pair.itemId.split("/").at(-1)}</b>
-          <span className="text-faint">
-            {"  "}
-            {pair.person}, {pair.kind}
-          </span>
-        </span>
+    <div className="border-line flex flex-col gap-4 rounded-lg border p-4">
+      <p className="text-muted-foreground">
+        {pair.person}, {pair.kind}
+        {message === undefined ? "" : ": "}
         {message === undefined ? null : (
-          <span className="text-subtle-foreground min-w-0 font-serif text-[15px] break-words">
+          <span className="text-foreground font-serif text-lg break-words">
             “{message}”
           </span>
         )}
-      </div>
-      <div className="flex flex-wrap">
+      </p>
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(360px,100%),1fr))] gap-6">
         <Side item={pair.a} letter="A" />
         <Side item={pair.b} letter="B" />
       </div>
-      <div className="border-line flex flex-wrap items-center gap-x-3 gap-y-1 border-t px-4 py-2.5">
+      <div className="flex flex-wrap items-center gap-2">
         {training !== undefined && prefer !== undefined && pairable(pair) ? (
           <SavePairButton
             itemId={pair.itemId}
@@ -208,22 +173,30 @@ export function CompareItemDetail({
           />
         ) : null}
         {pair.a === undefined ? null : (
-          <Link
-            className={linkClass}
+          <ReaderLink
             href={itemHref(a.sweepId, a.setupId, pair.a)}
-          >
-            Open A in the reader
-          </Link>
+            letter="A"
+          />
         )}
         {pair.b === undefined ? null : (
-          <Link
-            className={linkClass}
+          <ReaderLink
             href={itemHref(b.sweepId, b.setupId, pair.b)}
-          >
-            Open B in the reader
-          </Link>
+            letter="B"
+          />
         )}
       </div>
-    </Card>
+    </div>
+  );
+}
+
+function ReaderLink({ href, letter }: { href: string; letter: "A" | "B" }) {
+  return (
+    <Button
+      nativeButton={false}
+      render={<Link href={href} />}
+      variant="outline"
+    >
+      Open {letter} in the reader
+    </Button>
   );
 }

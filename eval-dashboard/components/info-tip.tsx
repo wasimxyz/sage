@@ -17,7 +17,8 @@ import { cn } from "@/lib/utils";
 /**
  * The small "?" button that opens a help text. It opens on hover and focus, and
  * a tap opens and closes it on a touch screen. `label` names the button for a
- * screen reader, such as "About this sweep".
+ * screen reader, such as "About this sweep". Put it right after the label it
+ * explains: it brings its own 4px gap.
  */
 export function InfoTip({
   children,
@@ -45,7 +46,7 @@ export function InfoTip({
       <TooltipTrigger
         aria-label={label}
         className={cn(
-          "text-muted-foreground border-faint/60 bg-card hover:text-foreground ml-1.5 inline-flex size-4 flex-none cursor-help items-center justify-center rounded-full border p-0 align-middle text-[10px] leading-none font-semibold",
+          "text-muted-foreground border-faint/60 bg-card hover:text-foreground ml-1 inline-flex size-4 flex-none cursor-help items-center justify-center rounded-full border p-0 align-middle text-xs leading-none font-semibold",
           className
         )}
         onClick={handleClick}
@@ -55,7 +56,7 @@ export function InfoTip({
         ?
       </TooltipTrigger>
       <TooltipContent
-        className="block w-[264px] max-w-[264px] rounded-lg px-3 py-2.5 text-left text-[13px] leading-[1.45] font-normal tracking-normal whitespace-normal"
+        className="block w-[264px] max-w-[264px] rounded-lg p-3 text-left text-sm font-normal tracking-normal whitespace-normal"
         side={side}
         sideOffset={8}
       >

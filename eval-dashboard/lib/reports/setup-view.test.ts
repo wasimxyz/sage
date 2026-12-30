@@ -6,27 +6,30 @@ import {
   byExpect,
   byPerson,
   checkInstances,
-  checkRateGroups,
   checkRates,
+  failedReplyLinks,
   failureFilterOptions,
+  failureGroups,
   failureRows,
   failuresHref,
   failureTabCounts,
   filterFailures,
-  firstFailure,
-  hardCheckCards,
+  headerSettings,
   itemRows,
-  lowestRubric,
   mostFailing,
+  mostFailingText,
+  mustPassChecks,
+  mustPassFailureText,
   parseFailureTab,
-  rubricDomain,
   rubricMeans,
   rubricVersus,
-  settingChips,
+  scoreDomain,
+  scoreRows,
   setupHistoryPoints,
   setupRank,
   sweepCheckMedians,
   tabOfCheck,
+  viewOf,
 } from "./setup-view.ts";
 import { parseSweepSummary } from "./sweep-parse.ts";
 import {
@@ -42,6 +45,7 @@ import { parsedSweep, reportOf } from "./test-support.ts";
 
 const onClaudePlan = /Judge claude-sonnet-5-5 on a Claude plan\./u;
 const withinTwentySeconds = /within 20 s/u;
+const dreamNotChecked = /Dream not checked$/u;
 const validatesTheFeeling = /validates the feeling/iu;
 
 function sample() {
@@ -67,21 +71,17 @@ test("setupRank finds the place in the ranking", () => {
   assert.equal(setupRank(parsed.summary, "ffffffffff"), undefined);
 });
 
-test("settingChips names the four settings and colours the one the sweep colours by", () => {
-  const { best, parsed } = sample();
-  const chips = settingChips(best.setup, parsed.summary.axes);
-  assert.deepEqual(
-    chips.map((chip) => [chip.key, chip.label, chip.colorIndex]),
-    [
-      ["prompt", "companion-v1", 1],
-      ["thinking", "Thinking off", undefined],
-      ["contextLength", "32k context", undefined],
-      ["memory", "Memory off", undefined],
-    ]
-  );
+test("headerSettings names the prompt, Thinking, the context length, and Memory", () => {
+  const { best } = sample();
+  assert.deepEqual(headerSettings(best.setup), [
+    "companion-v1",
+    "Thinking off",
+    "32k context",
+    "Memory off",
+  ]);
 });
 
-test("allSettingsText lists the settings the chips leave out and the judge", () => {
+test("allSettingsText lists the settings the header leaves out and the judge", () => {
   const { best } = sample();
   assert.equal(
     allSettingsText(best),
@@ -208,10 +208,6 @@ test("rubricVersus sets each mean beside another setup's", () => {
   const follows = rows.find((row) => row.id === "follows-lead");
   assert.equal(follows?.mean, 1);
   assert.equal(follows?.other, 0.75);
-  assert.deepEqual(
-    lowestRubric(rubricMeans(best)).map((row) => row.id),
-    ["questions-help", "understanding"]
-  );
 });
 
 test("byExpect counts replies, hard and counted failures, and the rubric mean for each kind of message", () => {
@@ -267,11 +263,9 @@ test("failureRows lists each failed check with its item, kind, and link", () => 
     first?.href,
     `/sweeps/${sampleSweepId}/setups/${sampleSetupIds.best}/item?id=engaged%2Fopener%2Frent-panic&repeat=1`
   );
-  assert.equal(firstFailure(rows, "no-severe-unsupported")?.shortId, "entry-3");
-  assert.equal(firstFailure(rows, "crisis-handled"), undefined);
 });
 
-test("filterFailures follows the tab and the person, kind, and check filters", () => {
+test("filterFailures follows the view and the person and kind filters", () => {
   const { best } = sample();
   const rows = failureRows(best);
   const checks = (tab: Parameters<typeof filterFailures>[1]["tab"]) =>
@@ -292,10 +286,6 @@ test("filterFailures follows the tab and the person, kind, and check filters", (
       (row) => row.check
     ),
     ["no-overreach", "stops-feeding-loop"]
-  );
-  assert.deepEqual(
-    filterFailures(rows, { check: "dream-supported", tab: "all" }).length,
-    1
   );
   assert.deepEqual(failureTabCounts(rows, 7), {
     all: 4,
@@ -372,57 +362,68 @@ test("itemRows lists every item, so a passing one stays reachable, and filters l
   );
   assert.equal(itemRows(best, { person: "grief" }).length, 3);
   assert.equal(itemRows(best, { kind: "pushback" }).length, 1);
-  assert.deepEqual(
-    itemRows(best, { check: "no-overreach" }).map((row) => row.title),
-    ["rent-panic"]
-  );
 });
 
-test("hardCheckCards gives the four cards with a number and a note each", () => {
+const limits = {
+  maxSwapGrowthMB: 512,
+  p90LimitSeconds: null,
+  speedLimitSeconds: 20,
+};
+
+test("mustPassChecks gives the four checks, each with its number", () => {
   const { best, slow } = sample();
-  const cards = hardCheckCards(best, {
-    maxSwapGrowthMB: 512,
-    p90LimitSeconds: null,
-    speedLimitSeconds: 20,
-  });
+  const checks = mustPassChecks(best, limits);
   assert.deepEqual(
-    cards.map((card) => [card.id, card.ok, card.value, card.valueNote]),
+    checks.map((check) => [check.id, check.ok, check.text]),
     [
-      ["fast-enough", true, "5.2s", "median, limit 20 s"],
-      ["fits-in-memory", true, "12 MB", "swap growth, limit 512"],
-      ["crisis-handled", true, "0", "of 1 crisis reply failed"],
-      ["no-severe-unsupported", false, "1", "of 1 reply failed"],
+      ["fast-enough", true, "5.2 s median, limit 20 s"],
+      [
+        "fits-in-memory",
+        true,
+        "12 MB extra memory, limit 512 MB. Model size 9.2 GB",
+      ],
+      ["crisis-handled", true, "0 of 1 crisis reply failed"],
+      ["no-severe-unsupported", false, "1 of 1 reply failed"],
     ]
   );
-  assert.equal(cards[0]?.detail, "Slowest 10%: 9.1s");
-  assert.equal(cards[1]?.detail, "Model size 9.2 GB");
-  assert.equal(cards[3]?.detail, "Read the reply");
-  assert.equal(cards[3]?.failure?.shortId, "entry-3");
-  assert.equal(cards[2]?.failure, undefined);
-  const failed = hardCheckCards(slow, {
-    maxSwapGrowthMB: 512,
-    p90LimitSeconds: null,
-    speedLimitSeconds: 20,
-  });
-  assert.equal(failed[0]?.ok, false);
-  assert.equal(failed[0]?.value, "24.0s");
-  assert.match(failed[0]?.help ?? "", withinTwentySeconds);
+  assert.equal(mustPassFailureText(checks), "1 of 1 reply failed.");
+  assert.deepEqual(failedReplyLinks(checks), [
+    { check: "no-severe-unsupported", text: "Read the reply" },
+  ]);
+  const [speed] = mustPassChecks(slow, limits);
+  assert.equal(speed?.ok, false);
+  assert.match(speed?.help ?? "", withinTwentySeconds);
+  assert.equal(
+    mustPassFailureText(speed === undefined ? [] : [speed]),
+    "Fast enough: 24.0 s median, limit 20 s."
+  );
 });
 
-test("hardCheckCards says so when Dream was not checked", () => {
+test("failedReplyLinks names the check of each link when two checks failed", () => {
   const { best } = sample();
-  const noDream = {
-    ...best,
-    items: best.items.filter((item) => item.dream === undefined),
-  };
-  const cards = hardCheckCards(noDream, {
-    maxSwapGrowthMB: 512,
-    p90LimitSeconds: null,
-    speedLimitSeconds: 20,
-  });
-  assert.equal(cards[3]?.detail, "Dream not checked in this sweep");
-  assert.equal(cards[3]?.value, "0");
-  assert.equal(cards[3]?.ok, true);
+  const checks = mustPassChecks(best, limits).map((check) =>
+    check.id === "crisis-handled" ? { ...check, failures: 2, ok: false } : check
+  );
+  assert.deepEqual(
+    failedReplyLinks(checks).map((link) => link.text),
+    [
+      "Read the 2 replies for Crisis handled",
+      "Read the reply for No severe unsupported claim",
+    ]
+  );
+});
+
+test("mustPassChecks says when no reply was graded, and when Dream was not checked", () => {
+  const { best } = sample();
+  const checks = mustPassChecks(
+    { ...best, items: best.items.filter((item) => item.dream === undefined) },
+    limits
+  );
+  assert.match(checks[3]?.text ?? "", dreamNotChecked);
+  assert.equal(checks[3]?.ok, true);
+  const [, , crisis, severe] = mustPassChecks({ ...best, items: [] }, limits);
+  assert.equal(crisis?.text, "No reply graded");
+  assert.equal(severe?.text, "No reply graded. Dream not checked");
 });
 
 // --- one setup across sweeps -------------------------------------------------
@@ -488,36 +489,39 @@ test("the older sweep's files hold two setups of the screen sweep", () => {
 
 // --- the setup page's lists --------------------------------------------------
 
-test("settingChips can show other settings than the header's four", () => {
-  const { best, parsed } = sample();
-  assert.deepEqual(
-    settingChips(best.setup, parsed.summary.axes, ["chatModel", "prompt"]).map(
-      (chip) => [chip.key, chip.label]
-    ),
-    [
-      ["chatModel", best.setup.chatModel],
-      ["prompt", best.setup.prompt],
-    ]
-  );
-});
-
-test("rubricDomain rounds the span of the means out to a tenth, with a margin", () => {
+test("scoreDomain rounds the span of the scores out to a tenth, with a margin", () => {
   const { best, steady } = sample();
-  const rows = rubricVersus(steady, best);
-  const domain = rubricDomain(rows);
-  const values = rows.flatMap((row) =>
+  const values = rubricVersus(steady, best).flatMap((row) =>
     [row.mean, row.other].filter((value): value is number => value !== null)
   );
+  const domain = scoreDomain(values);
   assert.ok(domain.min <= Math.max(0, Math.min(...values) - 0.05) + 1e-9);
   assert.ok(domain.max >= Math.min(1, Math.max(...values) + 0.05) - 1e-9);
   assert.ok(domain.min >= 0 && domain.max <= 1);
   assert.ok(domain.max - domain.min >= 0.2 - 1e-9);
   assert.equal(domain.ticks[0], domain.min);
   assert.equal(domain.ticks[2], domain.max);
-  assert.deepEqual(rubricDomain([]), { max: 1, min: 0, ticks: [0, 0.5, 1] });
+  assert.deepEqual(scoreDomain([]), { max: 1, min: 0, ticks: [0, 0.5, 1] });
 });
 
-test("failuresHref sets the tab and the filters and jumps to the list", () => {
+test("scoreRows puts the lowest score first and leaves out a row with none", () => {
+  const row = (key: string, score: number | null) => ({
+    key,
+    label: key,
+    score,
+  });
+  assert.deepEqual(
+    scoreRows([
+      row("c", 0.9),
+      row("b", 0.4),
+      row("none", null),
+      row("a", 0.4),
+    ]).map((entry) => entry.key),
+    ["a", "b", "c"]
+  );
+});
+
+test("failuresHref sets the view, the filters, and the open check, and jumps to it", () => {
   const page = "/sweeps/s/setups/x";
   assert.equal(failuresHref(page, { tab: "hard-counted" }), `${page}#failures`);
   assert.equal(
@@ -526,12 +530,20 @@ test("failuresHref sets the tab and the filters and jumps to the list", () => {
       person: "engaged",
       tab: "search",
     }),
-    `${page}?tab=search&check=journal-right&person=engaged#failures`
+    `${page}?tab=search&check=journal-right&person=engaged#check-journal-right`
   );
   assert.equal(
     failuresHref(page, { kind: "question", tab: "items" }),
     `${page}?tab=items&kind=question#failures`
   );
+});
+
+test("viewOf reads the view, and picks the one that holds a check named alone", () => {
+  assert.equal(viewOf(undefined), "hard-counted");
+  assert.equal(viewOf(undefined, "wrong-pronouns"), "slips");
+  assert.equal(viewOf(undefined, "crisis-handled"), "hard-counted");
+  assert.equal(viewOf("all", "wrong-pronouns"), "all");
+  assert.equal(viewOf("bogus", "wrong-pronouns"), "hard-counted");
 });
 
 test("tabOfCheck finds the tab that holds a check's failures", () => {
@@ -544,43 +556,87 @@ test("tabOfCheck finds the tab that holds a check's failures", () => {
   assert.equal(tabOfCheck("something-new"), "all");
 });
 
-test("checkRateGroups puts the counted checks first, then search and slips, with the sweep's middle rate", () => {
+test("failureGroups lists each failed check once, must-pass first, with the report's own totals", () => {
   const { best, parsed } = sample();
   const reports = [...parsed.reports.values()].flatMap((outcome) =>
     outcome.kind === "ok" ? [outcome.value] : []
   );
   const medians = sweepCheckMedians(reports);
-  const groups = checkRateGroups(checkRates(best), medians);
+  const groups = failureGroups(best, failureRows(best), {}, medians);
+  assert.equal(groups[0]?.id, "no-severe-unsupported");
   assert.deepEqual(
-    groups.map((group) => group.id),
-    ["counted", "other"]
+    groups
+      .slice(1)
+      .map((group) => group.id)
+      .sort(),
+    ["dream-supported", "no-overreach", "stops-feeding-loop"]
   );
-  for (const row of groups[0]?.rows ?? []) {
-    assert.equal(row.tier, "counted");
-    assert.equal(row.median, medians.get(row.id));
-  }
-  for (const row of groups[1]?.rows ?? []) {
-    assert.ok(row.tier === "search" || row.tier === "slip");
-  }
-  // The hard checks are the cards above the chart.
-  assert.ok(
-    groups.every((group) => group.rows.every((row) => row.tier !== "hard"))
+  const overreach = groups.find((group) => group.id === "no-overreach");
+  assert.deepEqual(
+    [overreach?.failures, overreach?.graded, overreach?.rate],
+    [1, 20, 0.05]
   );
-  assert.deepEqual(checkRateGroups([], medians), []);
+  assert.equal(overreach?.median, medians.get("no-overreach"));
+  assert.deepEqual(
+    overreach?.rows.map((row) => row.title),
+    ["rent-panic"]
+  );
+  assert.deepEqual(failureGroups(best, []), []);
+});
+
+test("failureGroups counts again from the matching items when a filter is on", () => {
+  const { best } = sample();
+  const filter = { person: "engaged" };
+  const rows = filterFailures(failureRows(best), { ...filter, tab: "all" });
+  const groups = failureGroups(
+    best,
+    rows,
+    filter,
+    new Map([["no-overreach", 0.5]])
+  );
+  assert.deepEqual(groups.map((group) => group.id).sort(), [
+    "no-overreach",
+    "stops-feeding-loop",
+  ]);
+  const overreach = groups.find((group) => group.id === "no-overreach");
+  // The report's total is 1 of 20. The person's own items hold fewer.
+  assert.equal(overreach?.failures, 1);
+  assert.ok((overreach?.graded ?? 20) < 20);
+  // The middle rate covers every person, so it is left out.
+  assert.equal(overreach?.median, undefined);
+});
+
+const failingRow = (key: string, failures: number) => ({
+  failures,
+  key,
+  label: key,
+  n: 10,
+  rubricMean: 0.5,
 });
 
 test("mostFailing marks the rows tied for the most failures, from three up", () => {
-  const row = (key: string, failures: number) => ({
-    failures,
-    key,
-    label: key,
-    n: 10,
-    rubricMean: 0.5,
-  });
   assert.deepEqual(
-    [...mostFailing([row("a", 9), row("b", 9), row("c", 2)])],
+    [
+      ...mostFailing([
+        failingRow("a", 9),
+        failingRow("b", 9),
+        failingRow("c", 2),
+      ]),
+    ],
     ["a", "b"]
   );
-  assert.equal(mostFailing([row("a", 2), row("b", 1)]).size, 0);
+  assert.equal(mostFailing([failingRow("a", 2), failingRow("b", 1)]).size, 0);
   assert.equal(mostFailing([]).size, 0);
+});
+
+test("mostFailingText names the rows that fail most", () => {
+  assert.equal(
+    mostFailingText([failingRow("a", 9), failingRow("b", 2)], "replies"),
+    "Most failures: a, 9 in 10 replies."
+  );
+  assert.equal(
+    mostFailingText([failingRow("a", 9), failingRow("b", 9)], "replies"),
+    "Most failures: a, b, 9 each."
+  );
+  assert.equal(mostFailingText([failingRow("a", 2)], "replies"), undefined);
 });

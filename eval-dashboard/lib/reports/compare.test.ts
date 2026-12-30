@@ -444,12 +444,21 @@ test("deltaTiles gives the five tiles with A, B, a phrase for the change, and it
     [
       ["counted", "4.0%", "9.0%", "5.0 points more", "worse", "up"],
       ["rubric", "0.78", "0.64", "0.14 lower", "worse", "down"],
-      ["hard", "0", "0", "Both pass every hard check", "neutral", "same"],
-      ["first-word", "5.2s", "3.1s", "2.1s faster", "better", "down"],
+      ["hard", "0", "0", "Both pass every must-pass check", "neutral", "same"],
+      ["first-word", "5.2 s", "3.1 s", "2.1 s faster", "better", "down"],
       ["swap", "12 MB", "40 MB", "28 MB more", "worse", "up"],
     ]
   );
-  assert.equal(tiles[0]?.label, "Counted failures");
+  assert.deepEqual(
+    tiles.map((tile) => tile.label),
+    [
+      "Failure rate",
+      "Quality score",
+      "Must-pass checks failed",
+      "Wait for first word",
+      "Extra memory",
+    ]
+  );
 });
 
 test("deltaTiles words a hard check that still fails, and a swap limit crossed", () => {
@@ -695,7 +704,7 @@ test("changeGroups splits the deltas into the two groups of the chart", () => {
   const groups = changeGroups(deltas);
   assert.deepEqual(
     groups.map((group) => group.name),
-    ["Hard and counted checks", "Search and slips"]
+    ["Must-pass and counted checks", "Search and slips"]
   );
   const severe = groups[0]?.rows.find(
     (row) => row.id === "no-severe-unsupported"

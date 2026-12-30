@@ -98,11 +98,9 @@ export function AppSidebar({
           <SidebarMenuItem>
             <SidebarMenuButton render={<Link href="/" />} size="lg">
               <span className="flex size-8 flex-none items-center justify-center">
-                <SageIcon className="size-5!" />
+                <SageIcon className="size-6!" />
               </span>
-              <span className="truncate text-base font-semibold tracking-[-0.01em]">
-                Sage evals
-              </span>
+              <span className="truncate text-lg font-semibold">Sage evals</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>
@@ -163,8 +161,16 @@ export function AppSidebar({
                         aria-current={active ? "page" : undefined}
                         isActive={active}
                         render={<Link href={sweep.href} />}
+                        size={sweep.model.length > 0 ? "lg" : "default"}
                       >
-                        <span>{sweep.label}</span>
+                        <span className="flex min-w-0 flex-col">
+                          <span className="truncate">{sweep.label}</span>
+                          {sweep.model.length > 0 ? (
+                            <span className="text-muted-foreground truncate text-xs font-normal">
+                              {sweep.model}
+                            </span>
+                          ) : null}
+                        </span>
                       </SidebarMenuButton>
                     </SidebarMenuItem>
                   );

@@ -1,18 +1,12 @@
-import Link from "next/link";
+import { Chip } from "@/components/chip";
+import { Folded } from "@/components/folded";
 import {
   DetailField,
   JudgeBody,
   MonoValue,
   TextValue,
 } from "@/components/judge-detail";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible";
+import { SegmentedLinks } from "@/components/segmented";
 import {
   Empty,
   EmptyDescription,
@@ -73,30 +67,27 @@ export function FailuresList({
   }
 
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap gap-2">
-        {chips.map((chip) => (
-          <Button
-            key={chip.id}
-            nativeButton={false}
-            render={<Link href={filterHref(runId, chip.id)} />}
-            size="sm"
-            variant={filter === chip.id ? "default" : "outline"}
-          >
-            {chip.label} ({counts[chip.id] ?? 0})
-          </Button>
-        ))}
-      </div>
+    <>
+      <SegmentedLinks
+        active={filter}
+        items={chips.map((chip) => ({
+          count: counts[chip.id] ?? 0,
+          href: filterHref(runId, chip.id),
+          key: chip.id,
+          label: chip.label,
+        }))}
+        label="Kind of test"
+      />
       {visible.length === 0 ? (
         <NoFailuresInCategory />
       ) : (
-        <div className="flex flex-col gap-2">
+        <ul>
           {visible.map((failure) => (
             <FailureRow failure={failure} key={failure.id} />
           ))}
-        </div>
+        </ul>
       )}
-    </div>
+    </>
   );
 }
 
@@ -113,7 +104,7 @@ function NoFailures() {
       <EmptyHeader>
         <EmptyTitle>No failures</EmptyTitle>
         <EmptyDescription>
-          Every non-skipped eval in this run passed its hard checks.
+          Every non-skipped eval in this run passed its checks.
         </EmptyDescription>
       </EmptyHeader>
     </Empty>
@@ -134,48 +125,43 @@ function NoFailuresInCategory() {
 }
 
 function FailureRow({ failure }: { failure: FailureRecord }) {
-  const typeLabel = failureTypeLabel[failure.type] ?? failure.type;
   return (
-    <Card className="gap-0 rounded-lg py-0">
-      <Collapsible>
-        <CollapsibleTrigger className="grid w-full grid-cols-1 gap-2 px-4 py-3 text-left text-sm md:grid-cols-[7rem_7rem_1fr_4rem] md:items-center">
-          <span className="font-mono font-medium">{failure.id}</span>
-          <Badge
-            variant={failure.type === "call_failed" ? "destructive" : "outline"}
-          >
-            {typeLabel}
-          </Badge>
-          <span className="text-muted-foreground truncate">
-            {failure.message}
-          </span>
-          <span className="text-muted-foreground font-mono md:text-right">
-            {formatTime(failure.time)}
-          </span>
-        </CollapsibleTrigger>
-        <CollapsibleContent>
-          <div className="flex flex-col gap-3 border-t px-4 py-3 text-sm">
-            <FailureBody failure={failure} />
-            {failure.badges.length > 0 ? (
-              <div className="flex flex-wrap gap-2">
-                {failure.badges.map((badge) => (
-                  <Badge
-                    key={badge.label}
-                    variant={badge.passed ? "secondary" : "destructive"}
-                  >
-                    {badge.label}
-                    {badge.score === undefined ? "" : ` · ${badge.score}`}
-                    <span className="text-muted-foreground">
-                      {" "}
-                      {badge.severity}
-                    </span>
-                  </Badge>
-                ))}
-              </div>
-            ) : null}
+    <li className="border-line border-t py-1 first:border-t-0">
+      <Folded
+        contentClassName="gap-3 pt-2 pb-4 pl-6"
+        summary={
+          <>
+            <span className="w-28 flex-none truncate">{failure.id}</span>
+            <span className="w-28 flex-none">
+              <Chip>{failureTypeLabel[failure.type] ?? failure.type}</Chip>
+            </span>
+            <span
+              className="text-muted-foreground min-w-0 flex-1 truncate font-normal"
+              title={failure.message}
+            >
+              {failure.message}
+            </span>
+            <span className="text-muted-foreground flex-none pr-2 font-normal tabular-nums">
+              {formatTime(failure.time)}
+            </span>
+          </>
+        }
+        tall
+      >
+        <FailureBody failure={failure} />
+        {failure.badges.length > 0 ? (
+          <div className="flex flex-wrap gap-2">
+            {failure.badges.map((badge) => (
+              <Chip key={badge.label} tone={badge.passed ? "default" : "fail"}>
+                {badge.label}
+                {badge.score === undefined ? "" : ` · ${badge.score}`}{" "}
+                {badge.severity}
+              </Chip>
+            ))}
           </div>
-        </CollapsibleContent>
-      </Collapsible>
-    </Card>
+        ) : null}
+      </Folded>
+    </li>
   );
 }
 

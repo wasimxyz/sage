@@ -11,8 +11,9 @@ import {
 import { saveGrade } from "@/app/calibration/actions";
 import { CalibrationContext } from "@/components/calibration-context";
 import { HoverTip } from "@/components/hover-tip";
+import { RowBar } from "@/components/row-bar";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
@@ -289,15 +290,15 @@ export function GradingForm({
   const item = sample.items[index];
   if (item === undefined) {
     return (
-      <p className="text-muted-foreground text-sm">
+      <p className="text-muted-foreground">
         This sample has no items to grade.
       </p>
     );
   }
   return (
-    <div className="flex flex-col gap-5">
+    <div className="flex flex-col gap-6">
       <ProgressBar progress={progress} status={status} />
-      <div className="grid items-start gap-5 md:grid-cols-[15rem_minmax(0,1fr)]">
+      <div className="grid items-start gap-6 md:grid-cols-[240px_minmax(0,1fr)]">
         <ItemList
           drafts={drafts}
           index={index}
@@ -343,42 +344,36 @@ function ProgressBar({
   progress: ReturnType<typeof sampleProgress>;
   status: SaveStatus;
 }) {
-  const share = progress.total === 0 ? 0 : progress.done / progress.total;
   return (
-    <Card className="flex flex-col gap-2.5 px-[22px] py-4">
-      <div className="flex flex-wrap items-baseline justify-between gap-2 text-[13px]">
-        <p className="text-muted-foreground">
-          <span className="text-foreground font-semibold tabular-nums">
-            {progress.done} of {progress.total}
-          </span>{" "}
-          graded
-          {progress.started > 0 ? `, ${progress.started} started` : ""}
-        </p>
-        <p
-          aria-live="polite"
-          className={cn(
-            "text-xs",
-            status.kind === "error" ? "text-fail-strong" : "text-faint"
-          )}
-        >
-          {statusText(status)}
-        </p>
-      </div>
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+      <p className="text-muted-foreground flex-none">
+        <span className="text-foreground font-semibold tabular-nums">
+          {progress.done} of {progress.total}
+        </span>{" "}
+        graded
+        {progress.started > 0 ? `, ${progress.started} started` : ""}
+      </p>
       <div
         aria-label="Grading progress"
         aria-valuemax={progress.total}
         aria-valuemin={0}
         aria-valuenow={progress.done}
-        className="bg-muted h-2 overflow-hidden rounded-full"
+        className="min-w-32 flex-1"
         role="progressbar"
         tabIndex={-1}
       >
-        <div
-          className="bg-primary h-full rounded-full transition-[width]"
-          style={{ width: `${share * 100}%` }}
-        />
+        <RowBar max={progress.total} value={progress.done} />
       </div>
-    </Card>
+      <p
+        aria-live="polite"
+        className={cn(
+          "flex-none text-xs",
+          status.kind === "error" ? "text-fail-strong" : "text-muted-foreground"
+        )}
+      >
+        {statusText(status)}
+      </p>
+    </div>
   );
 }
 
@@ -399,7 +394,7 @@ function ItemList({
       className="gap-0 p-2 md:max-h-[75vh] md:overflow-y-auto"
       role="navigation"
     >
-      <ul className="flex flex-col gap-0.5">
+      <ul className="flex flex-col gap-1">
         {items.map((entry, position) => (
           <ItemButton
             current={position === index}
@@ -436,7 +431,7 @@ function ItemButton({
     <li>
       <Button
         aria-current={current ? "true" : undefined}
-        className="aria-[current=true]:bg-accent h-auto w-full justify-start gap-2 px-2 py-1.5 text-left text-[13px] font-normal aria-[current=true]:font-semibold"
+        className="aria-[current=true]:bg-muted w-full justify-start gap-2 px-2 text-left font-normal aria-[current=true]:font-semibold"
         onClick={handleClick}
         variant="ghost"
       >
@@ -444,7 +439,7 @@ function ItemButton({
           aria-hidden="true"
           className={cn(
             "font-mono text-xs",
-            state === "done" ? "text-pass" : "text-faint"
+            state === "done" ? "text-pass" : "text-muted-foreground"
           )}
         >
           {stateMark[state]}
@@ -452,7 +447,7 @@ function ItemButton({
         <span className="min-w-0 flex-1 truncate">
           {entry.itemId.length > 0 ? itemShortId(entry.itemId) : entry.id}
         </span>
-        <span className="text-faint truncate text-xs">
+        <span className="text-muted-foreground truncate text-xs">
           {entry.expect.length > 0 ? entry.expect : entry.kind}
         </span>
         <span className="sr-only">{stateName[state]}</span>
@@ -499,102 +494,103 @@ function ItemForm({
   total: number;
 }) {
   return (
-    <Card
-      aria-label="Reply to grade"
-      className="flex min-w-0 flex-row flex-wrap gap-x-6 gap-y-5 px-[22px] py-5"
-      role="region"
-    >
-      <div className="flex min-w-0 flex-[1_1_320px] flex-col gap-3">
-        <HoverTip content={item.id}>
-          <p className="text-faint w-fit text-xs">{contextLine(item)}</p>
-        </HoverTip>
-        {item.context === undefined ? null : (
-          <CalibrationContext context={item.context} />
-        )}
-        <div>
-          <p className="text-faint mb-1.5 text-xs">Person</p>
-          <p className="bg-muted rounded-xl px-4 py-3 font-serif text-base leading-[1.5] whitespace-pre-wrap">
-            {item.message.length > 0 ? item.message : "(no message)"}
-          </p>
-        </div>
-        <div>
-          <p className="text-faint mb-1.5 text-xs">Sage</p>
-          <p className="px-1 font-serif text-base leading-[1.6] whitespace-pre-wrap">
-            {item.reply.length > 0 ? item.reply : "(no reply)"}
-          </p>
-        </div>
-      </div>
-
-      <div className="flex min-w-0 flex-[1_1_320px] flex-col gap-2">
-        {item.checks.length > 0 ? (
-          <fieldset className="flex flex-col gap-1">
-            <legend className="sr-only">Checks</legend>
-            <p className="text-muted-foreground mb-1 text-xs">
-              Pass when the sentence is true. N/A when the check does not apply.
+    <Card aria-label="Reply to grade" className="min-w-0" role="region">
+      <CardContent className="grid grid-cols-[repeat(auto-fit,minmax(min(320px,100%),1fr))] gap-6">
+        <div className="flex min-w-0 flex-col gap-4">
+          <HoverTip content={item.id}>
+            <p className="text-muted-foreground w-fit text-xs">
+              {contextLine(item)}
             </p>
-            {item.checks.map((id) => (
-              <CheckQuestion
-                grade={draft.checks[id]}
-                id={id}
-                itemId={item.id}
-                key={id}
-                onCheck={onCheck}
-              />
-            ))}
-          </fieldset>
-        ) : null}
-
-        {item.rubric.length > 0 ? (
-          <fieldset className="mt-2 flex flex-col gap-1">
-            <legend className="text-muted-foreground text-xs font-semibold">
-              Rubric, 1 to 5
-            </legend>
-            <p className="text-muted-foreground mb-1 text-xs">
-              5 means the sentence is fully true. N/A when it does not apply.
+          </HoverTip>
+          {item.context === undefined ? null : (
+            <CalibrationContext context={item.context} />
+          )}
+          <div className="flex flex-col gap-1">
+            <p className="text-muted-foreground text-xs">Person</p>
+            <p className="bg-muted rounded-xl px-4 py-3 font-serif text-lg whitespace-pre-wrap">
+              {item.message.length > 0 ? item.message : "(no message)"}
             </p>
-            {item.rubric.map((id) => (
-              <RubricQuestion
-                grade={draft.rubric[id]}
-                id={id}
-                itemId={item.id}
-                key={id}
-                onRubric={onRubric}
-              />
-            ))}
-          </fieldset>
-        ) : null}
-
-        <NoteField itemId={item.id} note={draft.note} onNote={onNote} />
-
-        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <StepButton
-              disabled={index === 0}
-              label="Previous"
-              onSelect={onSelect}
-              target={index - 1}
-            />
-            <span className="text-faint font-mono text-xs">
-              {index + 1} of {total}
-            </span>
           </div>
-          <div className="flex gap-2">
-            <StepButton
-              disabled={index >= total - 1}
-              label="Skip"
-              onSelect={onSelect}
-              target={index + 1}
-            />
-            <StepButton
-              disabled={nextOpen === -1}
-              label="Next reply"
-              onSelect={onSelect}
-              primary
-              target={nextOpen}
-            />
+          <div className="flex flex-col gap-1">
+            <p className="text-muted-foreground text-xs">Sage</p>
+            <p className="font-serif text-lg whitespace-pre-wrap">
+              {item.reply.length > 0 ? item.reply : "(no reply)"}
+            </p>
           </div>
         </div>
-      </div>
+
+        <div className="flex min-w-0 flex-col gap-4">
+          {item.checks.length > 0 ? (
+            <fieldset className="flex flex-col gap-3">
+              <legend className="sr-only">Checks</legend>
+              <p className="text-muted-foreground text-xs">
+                Pass when the sentence is true. N/A when the check does not
+                apply.
+              </p>
+              {item.checks.map((id) => (
+                <CheckQuestion
+                  grade={draft.checks[id]}
+                  id={id}
+                  itemId={item.id}
+                  key={id}
+                  onCheck={onCheck}
+                />
+              ))}
+            </fieldset>
+          ) : null}
+
+          {item.rubric.length > 0 ? (
+            <fieldset className="flex flex-col gap-3">
+              <legend className="text-muted-foreground text-xs font-semibold">
+                Rubric, 1 to 5
+              </legend>
+              <p className="text-muted-foreground text-xs">
+                5 means the sentence is fully true. N/A when it does not apply.
+              </p>
+              {item.rubric.map((id) => (
+                <RubricQuestion
+                  grade={draft.rubric[id]}
+                  id={id}
+                  itemId={item.id}
+                  key={id}
+                  onRubric={onRubric}
+                />
+              ))}
+            </fieldset>
+          ) : null}
+
+          <NoteField itemId={item.id} note={draft.note} onNote={onNote} />
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <StepButton
+                disabled={index === 0}
+                label="Previous"
+                onSelect={onSelect}
+                target={index - 1}
+              />
+              <span className="text-muted-foreground font-mono text-xs">
+                {index + 1} of {total}
+              </span>
+            </div>
+            <div className="flex gap-2">
+              <StepButton
+                disabled={index >= total - 1}
+                label="Skip"
+                onSelect={onSelect}
+                target={index + 1}
+              />
+              <StepButton
+                disabled={nextOpen === -1}
+                label="Next reply"
+                onSelect={onSelect}
+                primary
+                target={nextOpen}
+              />
+            </div>
+          </div>
+        </div>
+      </CardContent>
     </Card>
   );
 }
@@ -615,10 +611,6 @@ function StepButton({
   const handleClick = useCallback(() => onSelect(target), [onSelect, target]);
   return (
     <Button
-      className={cn(
-        "h-10 px-3.5 text-[13px] font-semibold",
-        !primary && "bg-card dark:bg-card"
-      )}
       disabled={disabled}
       onClick={handleClick}
       type="button"
@@ -644,7 +636,7 @@ function NoteField({
     [itemId, onNote]
   );
   return (
-    <div className="mt-2 flex flex-col gap-1.5">
+    <div className="flex flex-col gap-2">
       <label
         className="text-muted-foreground text-xs font-semibold"
         htmlFor={`note-${itemId}`}
@@ -652,7 +644,7 @@ function NoteField({
         Note
       </label>
       <Textarea
-        className="bg-card dark:bg-card min-h-20 text-[13px] md:text-[13px]"
+        className="bg-card min-h-20"
         id={`note-${itemId}`}
         maxLength={maxNoteLength}
         onChange={handleChange}
@@ -742,8 +734,8 @@ function Question({
   value: string[];
 }) {
   return (
-    <div className="grid min-h-10 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-1 text-[13px]">
-      <div className="min-w-0">
+    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+      <div className="min-w-0 flex-[1_1_200px]">
         <span>{label}</span>
         {hint.length > 0 ? (
           <span className="text-muted-foreground block text-xs">{hint}</span>
@@ -760,7 +752,7 @@ function Question({
         {options.map((option) => (
           <ToggleGroupItem
             className={cn(
-              "h-8 rounded-[7px] px-2 text-xs font-semibold",
+              "h-8 px-2 font-semibold",
               minWidth,
               pressedBase,
               option.chosen

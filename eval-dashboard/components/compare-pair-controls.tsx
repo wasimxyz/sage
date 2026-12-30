@@ -10,8 +10,6 @@ import { Button } from "@/components/ui/button";
 // pair is stored. The compare page draws them only when it is given `training`.
 
 export interface CompareTraining {
-  /** Why saving is off, such as when the dashboard is not running under `make eval-dashboard-dev`. The buttons show it and stay off. */
-  disabledReason?: string;
   /** Item keys (`itemId#repeat`) that already have a saved pair, so the row can say so. */
   saved: readonly string[];
   /** Saves every item listed under Fixed, A failed and B passes, as a pair that prefers B. Resolves with how many it saved. */
@@ -57,8 +55,7 @@ export function SavePairButton({
   return (
     <span className="inline-flex flex-wrap items-center gap-2">
       <Button
-        className="bg-card dark:bg-card h-9 px-3 text-[13px] font-semibold"
-        disabled={training.disabledReason !== undefined || pending}
+        disabled={pending}
         onClick={handleClick}
         type="button"
         variant="outline"
@@ -73,7 +70,7 @@ export function SavePairButton({
             : "text-fail-strong text-xs"
         }
       >
-        {message ?? (done || saved ? "Saved" : (training.disabledReason ?? ""))}
+        {message ?? (done || saved ? "Saved" : "")}
       </span>
     </span>
   );
@@ -99,11 +96,10 @@ export function SaveFixedButton({ training }: { training: CompareTraining }) {
   return (
     <span className="inline-flex flex-wrap items-center gap-2">
       <Button
-        className="h-auto px-0 text-[13px] font-semibold"
-        disabled={training.disabledReason !== undefined || pending}
+        disabled={pending}
         onClick={handleClick}
         type="button"
-        variant="link"
+        variant="outline"
       >
         Save every fixed item as a training pair
       </Button>
@@ -113,7 +109,7 @@ export function SaveFixedButton({ training }: { training: CompareTraining }) {
           failed ? "text-fail-strong text-xs" : "text-muted-foreground text-xs"
         }
       >
-        {message ?? training.disabledReason ?? ""}
+        {message}
       </span>
     </span>
   );

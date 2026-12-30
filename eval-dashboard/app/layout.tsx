@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import { Inter, JetBrains_Mono, Newsreader } from "next/font/google";
 import { AppSidebar } from "@/components/app-sidebar";
-import { CrumbsProvider, HeaderCrumbs } from "@/components/page-crumbs";
 import { ThemeProvider } from "@/components/theme-provider";
 import {
   SidebarInset,
@@ -64,15 +63,11 @@ export default async function RootLayout({
                 trainingCount={sidebar.trainingCount}
               />
               <SidebarInset className="min-w-0">
-                <CrumbsProvider>
-                  <header className="bg-background/95 sticky top-0 z-20 flex h-16 shrink-0 items-center gap-2 px-4 backdrop-blur">
-                    <SidebarTrigger className="mr-1 ml-1" />
-                    <HeaderCrumbs />
-                  </header>
-                  <div className="mx-auto flex w-full max-w-[1180px] flex-col gap-6 px-4 pt-2 pb-16 sm:px-9">
-                    {children}
-                  </div>
-                </CrumbsProvider>
+                {/* The button sits in the page's own padding, so the title stays the first line. */}
+                <SidebarTrigger className="absolute top-0 left-0" />
+                <div className="max-w-page flex w-full flex-col gap-6 self-center p-8">
+                  {children}
+                </div>
               </SidebarInset>
             </SidebarProvider>
           </TooltipProvider>

@@ -13,7 +13,9 @@ The sidebar has four links and the four newest sweeps:
 
 The app follows your system’s light or dark setting. Press D to switch.
 
-The button at the left of the top bar hides and shows the sidebar, and on a phone it opens it. The top bar also shows where you are, such as “Sweeps / Screen, Dec 1”.
+The button at the top left of a page hides and shows the sidebar, and on a phone it opens it. The line above a page’s title shows where you are, such as “Sweeps / Screen, Dec 1”.
+
+Two sweeps of one file on one day are told apart by their chat model, such as “Quick, Dec 1 · qwen3.5:9b”. When the models match too, the older one gets “(earlier)”.
 
 ## Where reports come from
 
@@ -39,34 +41,48 @@ Your grades and your marks are not reports. They live in the eval content, as [G
 
 ## Pages
 
-Most headings have a small “?” button. Hover or focus it for a short help text.
+Some headings have a small “?” button. Hover or focus it for a short help text.
 
-A page shows only what the reports hold. The sweep files, for example, do not say how many planted problems the judge caught.
+The pages use plainer names than the reports do:
+
+- A **must-pass check** is a hard check. One failure fails the setup.
+- The **failure rate** is the rate of counted failures per graded item.
+- The **quality score** is the rubric mean, from 0 to 1.
+- **Wait for first word** is the median wait. **Extra memory** is swap growth.
+
+A page shows only what the reports hold, and a card with nothing to show is left out. The sweep files, for example, do not say how many planted problems the judge caught.
 
 ### Overview
 
 `/` opens on “Sweeps”. A sweep is one run of `make eval`, and each combination of models, prompts, and settings in it is a setup.
 
 - **Filters**: “Sweep file” lists the sweep files, such as `screen`. “Dates” is All, Last 14 days, or Last 30 days. They are in the address, so you can share them.
-- **“Latest sweep”**: the newest sweep the filters leave. It shows how many setups it ran, how long it took, the “Best setup”, how many setups “Pass every hard check”, the “Best counted failures”, and the “Best rubric mean”. **Open ranking** opens the sweep.
-- **“One setup across sweeps”**: pick a “Setup” and a “Sweep file”. Two line charts, “Counted failures” and “Rubric mean”, show it sweep by sweep, and “Hard checks failed” names the hard checks it failed in each. A setup keeps its id in every sweep, so the line follows it over time.
-- **“All sweeps”**: one row for each sweep, with its setups, its best setup, how many passed every hard check, its best numbers, its run time, and its cost.
+- **“Latest sweep”**: the newest sweep the filters leave. It shows how many setups it ran, how long it took, the best setup, how many setups “Pass every must-pass check”, the “Best setup’s failure rate”, and the “Best setup’s quality score”. **Open ranking** opens the sweep.
+- **“One setup across sweeps”**: pick a “Setup” and a “Sweep file”. Two line charts, “Failure rate” and “Quality score”, show it sweep by sweep, and “Must-pass checks failed” names the ones it failed in each. A setup keeps its id in every sweep, so the line follows it over time.
+- **“All sweeps”**: one row for each sweep, with its setups, its best setup, how many passed every must-pass check, its best numbers, its run time, and its cost.
 - **“Older runs”**: the runs from before sweeps, each a set of tests with a pass rate. “Results by model” has an Embeddings filter, and “Recent runs” opens `/runs/<run id>`.
 
 ### Sweep
 
-`/sweeps/<sweep id>` ranks the setups of one sweep.
+`/sweeps/<sweep id>` opens the page that fits how many setups the sweep ranks:
 
-- **Header**: the sweep’s name and day, such as “Screen sweep, Dec 1”, then its setups, run time, cost, and whether the judge check passed. A sweep on the Claude plan shows “cost at API prices”, which you did not pay unless usage credits are on. Tick two setups, and **Compare selected** opens them side by side.
-- **“Best setup”**: the first setup in the ranking. It says whether it passes every hard check, shows “Counted failures”, “Rubric mean”, “First word, median”, and “Swap growth”, and says why it is first. **Open setup** and **Compare with #2** open it.
-- **“Quality and speed”**: one dot for each setup, with the rubric mean up and the median wait for the first word across. A line marks the “Fast enough” limit, and a filled dot passes every hard check. Hover a dot for the setup.
-- **“What each setting changes”**: for each setting the sweep varies, the mean of the setups that use each value. A toggle picks “Rubric mean”, “Counted failures”, or “First word”.
-- **“What blocks setups”**: how many setups passed each hard check. Hover a row for what the check means.
-- **“Ranking”**: each row shows the hard checks that failed, the counted-failure rate, the rubric mean, the first word’s median (“First word”) and p90 (“Slowest 10%”), swap growth, and cost.
-  - A sweep with more than one repeat adds the rubric mean’s spread.
-  - A setup with items that were not graded has a “Not fully graded” chip.
+- **One setup**: that setup’s report
+- **Two setups**: compare, with the best one as A and the other as B
+- **Three or more**: the ranking
+
+Add `?view=ranking` to see the ranking of any sweep. A sweep also shows its ranking when a setup it would open has no report file.
+
+The ranking page answers “which setup is best” first:
+
+- **Header**: the sweep’s name and day, such as “Screen sweep, Dec 1”, then its setups, run time, cost, and whether the judge check passed. The help button gives the sweep file, the tests, the estimate, what the cost covers, and the settings every setup shares.
+- **“Best setup”**: the first setup in the ranking, whether it passes every must-pass check, and why it is first. It shows “Failure rate”, “Quality score”, “Wait for first word”, and “Cost”. **Open report** opens it, and **Compare with #2** sets it beside the next one.
+- **“Quality and speed”**: one dot for each setup, with the quality score up and the wait for the first word across. A line marks the speed limit, such as “Too slow, over 20 s”. A filled dot passes every must-pass check. Hover a dot for the setup, and click it for its report.
+- **“What each setting changes”**: a row for each setting the sweep varies, the largest gap first. “Best option” and “Worst option” give the average of the setups that use each. A toggle picks “Failure rate”, “Quality score”, or “Wait for first word”.
+- **“Ranking”**: each row shows the must-pass checks, the failure rate, the quality score (“Quality”), the wait for the first word (“Wait”), and the cost.
+  - Tick two setups to compare them. The button names them, as in **Compare #1 and #2**.
+  - A setup with items that were not graded says “not fully graded”.
   - Click a heading to sort by it, and the sort goes in the address.
-- **“Where the top 12 fail”**: a heat map of the counted checks that applied, for up to 12 setups. The heading gives how many it shows. Hover a row for each share, and open a cell with failures for the setup’s list of them.
+- **“Where setups fail”**: the first 12 setups against the counted checks that failed. A darker cell is more failures. Hover a cell for the count, and open it for the setup’s list of those failures. “Never failed” names the checks no setup failed.
 
 When a sweep file holds a failed judge check, the page shows “The judge check did not pass”, with each miss. No run writes such a file, because a failed check stops the sweep before it writes a report.
 
@@ -74,28 +90,31 @@ When a sweep file holds a failed judge check, the page shows “The judge check 
 
 `/sweeps/<sweep id>/setups/<setup id>` is one setup’s report. Its title is the chat model.
 
-The chips under it show the prompt, Thinking, the context length, and Memory. The settings tip adds “About you all” when the setup added every About you suggestion.
+The line under it shows the prompt, Thinking, the context length, Memory, the rank, and what the sweep took. The help button lists every other setting, and adds “About you all” when the setup added every About you suggestion.
 
-- **Buttons**: **What Dream wrote** opens the Dream page, when the setup ran Dream. **Compare with another setup** opens compare.
-- **Hard checks**: four cards, “Fast enough”, “Fits in memory”, “Crisis handled”, and “No severe unsupported claim”. **Read the reply** on a failed card opens the first reply that failed it.
-- **“Failure rate by check”**: this setup’s rate for each counted check, for the search checks and slips, and for the memory checks, with a tick for the sweep’s median. A row opens the matching failures.
-- **“Rubric scores”**: this setup’s mean for each rubric item, against the top setup’s. The top setup is set against #2. Hover a row for what the item means.
-- **“By kind of message”** and **“By person”**: replies or items, the rubric mean, and the failures.
-- **“Failures”**: tabs for “Hard and counted”, “Search”, “Memory”, “Slips”, “All”, and “Every item”. Pick a “Person” or a “Kind of message” to narrow it. A row opens the item in the reader.
+- **Buttons**: **What Dream wrote** opens the Dream page, when the setup ran Dream. The compare button names the setup it sets beside this one, such as **Compare with Memory on** when only Memory differs, or **Compare with another setup**. A sweep of one has no such button.
+- **First card**: “Passes all 4 must-pass checks”, or how many it fails and which. It says why the setup ranks where it does, and **Read the 2 replies** jumps to the replies that failed. Below are the failure rate, the quality score, the wait for the first word, the cost, and the four checks with their numbers.
+- **“Failures”**: one row for each check that failed, must-pass checks first, with how many items failed and a bar for the rate.
+  - A tick on the bar marks the sweep’s median, when the sweep has at least three setups with a report.
+  - A row opens to its failures, and each opens in the reader. The first row starts open.
+  - The filters pick a kind of check (“Must-pass and counted”, “Search”, “Memory”, “Slips”, “All”, or “Every item”), a person, and a kind of message.
+- **“Quality by rubric item”**, **“Quality by kind of message”**, and **“Quality by person”**: the lowest scores first. On the rubric items, a tick marks the score of the top setup, or of #2 on the top setup’s own page. On the other two, it marks this setup’s own quality score. **Show all 12** opens the rest.
 - **“More numbers”**: the summary numbers the page above does not show.
+
+`?check=<check id>` opens that check’s row and scrolls to it. The view follows the check when the address names none.
 
 ### Reader
 
 `/sweeps/<sweep id>/setups/<setup id>/item?id=<item id>&repeat=<n>` reads one item.
 
-- **Head**: chips for the person, the kind of item, “Kind: Venting”, and “Own journal” or “Empty journal”. “Failure 2 of 4” walks the items that have a hard or counted failure, and “Item 1 of 7” walks every item when the open one has none. Press J for the next one and K for the previous one.
+- **Head**: the person, the kind of item, “Kind: Venting”, and “Own journal” or “Empty journal”. “Failure 2 of 4” walks the items that have a must-pass or counted failure, and “Item 1 of 7” walks every item when the open one has none. Press J for the next one and K for the previous one.
 - **Left**: the person’s message, then “What Sage did”, then Sage’s reply. “What Sage did” lists the steps before the reply in order, with the time from the start of the turn. A details file adds the thinking and narration words, and without one the report’s tool calls show with no times.
 - **Memory added**: with memory on, a card above “What Sage did” lists each record memory added before the reply. A record opens to show all of its text. The card says “Memory added nothing before this reply.” when there were none, and “Recall failed, so memory added nothing.” when no recall came back.
-- **Reply**: the quotes a failed check used as evidence are marked, red for a hard check and orange for any other. Hover a mark for the check. A line under the reply gives its words, and its tokens when there is a details file.
+- **Reply**: the quotes a failed check used as evidence are marked, red for a must-pass check and orange for any other. Hover a mark for the check. A line under the reply gives its words, and its tokens when there is a details file.
 - **Conversations**: each exchange has its own card. Chips mark where the person returned to a worry, where Sage fed the loop, where the person said no, and where the reply brought it back. They also mark the simulated user’s slips after a crisis.
 - **Right**: tabs for “Grades”, “Answer key”, and “Judge”. “Grades” shows the failed checks with their reasons and evidence, and the rubric scores. “Answer key” shows what the report holds about the item.
 - **Details file**: “Judge” shows each judge call from it, with its model, time, tokens, cost, thinking, raw answer, and prompt. Without one, “Judge” says the calls are not here.
-- **“Use for fine-tuning”**: marks a reply for the [training data](#collecting-training-data).
+- **“Use for fine-tuning”**: marks a reply for the [training data](#collecting-training-data). It shows only under `make eval-dashboard-dev`.
 
 A simulated user’s turn has its own judge calls in the “Judge” tab when the simulated user made some.
 
@@ -106,19 +125,19 @@ A simulated user’s turn has its own judge calls in the “Judge” tab when th
 A is the one you are changing from, and B is the one you are changing to. Only items both setups ran are compared.
 
 - **Pickers**: a sweep and a setup for A, and a sweep and a setup for B.
-- **“What’s different”**: the settings that differ, such as “Chat model qwen3:14b → qwen3.5:9b”. Five tiles show “Counted failures”, “Rubric mean”, “Hard checks failed”, “First word, median”, and “Swap growth”.
+- **“What’s different”**: the settings that differ, such as “Chat model qwen3:14b → qwen3.5:9b”. Five numbers show “Failure rate”, “Quality score”, “Must-pass checks failed”, “Wait for first word”, and “Extra memory”.
 - **“Items, A to B”**: a bar of the items that were Fixed (failed in A, pass in B), Broke (passed in A, fail in B), Both fail, and Both pass.
-- **“Change in failure rate”**: how much more or less often B failed each check than A, in groups for “Hard and counted checks”, “Search and slips”, and “Memory”.
-- **“Rubric, A to B”**: a ring for A and a dot for B on each rubric item.
+- **“Change in failure rate”**: how much more or less often B failed each check than A, in groups for “Must-pass and counted checks”, “Search and slips”, and “Memory”.
+- **“Quality score by rubric item, A to B”**: a ring for A and a dot for B on each rubric item.
 - **Items**: tabs for “Broke”, “Fixed”, “Both fail”, and “Both pass”, and filters for person, kind of item, and kind of message. A row opens to both replies side by side, with the checks each failed. **Open A in the reader** and **Open B in the reader** read them in full.
-- **Training**: **Save as pair, prefer B** on a Fixed row, and **Save as pair, prefer A** on a Broke row, save the pair. **Save every fixed item as a training pair** saves all the Fixed rows at once.
+- **Training**: **Save as pair, prefer B** on a Fixed row, and **Save as pair, prefer A** on a Broke row, save the pair. **Save every fixed item as a training pair** saves all the Fixed rows at once. These show only under `make eval-dashboard-dev`.
 
 ### Dream
 
 `/sweeps/<sweep id>/setups/<setup id>/dream` is “What Dream wrote”. Under the title it names the summary model, the Dream prompt, and memory.
 
 - **Filters**: “Person”, and “Show” for “Sources with problems” or “Every source”.
-- **Cards**: “Severe unsupported claims”, “Other unsupported claims”, “Sources checked”, and “By what Dream wrote”.
+- **Numbers**: “Severe unsupported claims”, “Other unsupported claims”, “Sources checked”, and “Text with an unsupported claim”, by what Dream wrote.
 - **Sources**: a list on the left, and the open source on the right. The entry or chat sits in the serif face next to everything Dream wrote from it. Each unsupported claim is marked in the text, with its severity and the judge’s reason.
 - **Details file**: a source with one has “The judge’s reasoning”, its thinking, its raw answer, and its prompt. A grade from the Dream grade cache shows “Graded from cache” and cost nothing this run. One from before thinking was saved says “This grade came from the cache, from before thinking was saved.”
 
@@ -132,13 +151,13 @@ Reports record each item’s `expect`, and a conversation turn can have its own.
   - A sweep that fails the check stops before it writes a report, so it never shows here, and both counts stay at 0. A sweep file with a failed check would show a cross, with each miss listed under the strip.
   - The sweep files hold only passes and misses, so the page cannot say “caught 18 of 18”.
 - **“Agreement with your rubric scores”**: one bar for each rubric item, the judge’s kappa with your scores.
-  - The bars sit over bands for Poor (under 0.4), Fair (under 0.6), and Good.
+  - The bars sit over grey bands for Poor (under 0.4), Fair (under 0.6), and Good.
   - With under 30 replies compared it warns “Based on 12 replies. Grade 18 more to trust it.”
-- **“Agreement on checks”**: for each check, “Agree” is how many replies you and the judge passed or failed alike. “Missed” is the replies you failed that the judge passed, in bold red when there are any. “False alarm” is the replies the judge failed that you passed.
+- **“Agreement on checks”**: for each check, “Agree” is how many replies you and the judge passed or failed alike. “Missed” is the replies you failed that the judge passed, in bold when there are any. “False alarm” is the replies the judge failed that you passed.
 - **“Where you disagree”**: each check that went the other way and each score 2 or more points apart. A reply opens in the reader when its calibration sample is in the eval content and its sweep is in the reports. Otherwise it shows the item’s id, with no link.
-- **“Grade by hand”**: “12 of 40 graded” for the newest sample, and **Grade replies**, which opens the grading form. The button shows only under `make eval-dashboard-dev`. Otherwise the panel says “Grading works under make eval-dashboard-dev.”
+- **“Grade by hand”**: “12 of 40 graded” for the newest sample, and **Grade replies**, which opens the grading form. The card shows only under `make eval-dashboard-dev`.
 
-With no calibration report, “Agreement with your rubric scores” says “No calibration report yet.” and lists the first three steps from [Calibrating the judge](../docs/evals/judge.md#calibrating-the-judge).
+With no calibration report, `make eval-dashboard-dev` shows how to make the first one in “Agreement with your rubric scores”. It lists the first three steps from [Calibrating the judge](../docs/evals/judge.md#calibrating-the-judge).
 
 ### Grade by hand
 
@@ -169,7 +188,7 @@ Grades go to `agent/evals/content/calibration/grades.jsonl`, one line for each i
 
 A check or rubric item with no answer has no key. Saving a grade again replaces its line. Every other line stays as it was.
 
-Saving works only under `next dev`, which `make eval-dashboard-dev` runs. A production build refuses to save and hides the form.
+Saving works only under `next dev`, which `make eval-dashboard-dev` runs. A production build refuses to save, and says “Replies are graded on your own Mac” in place of the form.
 
 The save also refuses to write outside the repo, or outside `SAGE_EVAL_CONTENT` when that is set, after it follows links. It checks every answer against the sample on disk.
 
@@ -196,16 +215,18 @@ Every mark comes from an eval report, and a report holds replies to the made-up 
 
 A reply has one mark. Marking it again replaces the mark. **Unmark** on the Training data page removes it.
 
-Marking saves only under `make eval-dashboard-dev`. Anywhere else the buttons are off, and the page says “Marking saves only under make eval-dashboard-dev.”
+Marking saves only under `make eval-dashboard-dev`. Anywhere else the pages leave the buttons out.
 
 ### The training page
 
 - **Header**: “N marked from M sweeps”, and **Review N suggested replies**.
-- **Cards**: “Good examples”, “Pairs”, “Bad examples”, and “Overlaps the eval set”. Every mark comes from the eval set, so the last card reads “N of N”. Hold some people out when you export, so a later sweep can grade the model on people it never trained on.
+- **Numbers**: “Good examples”, “Pairs”, “Bad examples”, and “Overlaps the eval set”. Every mark comes from the eval set, so the last one reads “N of N”. Hold some people out when you export, so a later sweep can grade the model on people it never trained on.
 - **“Coverage by kind of message”**: a stacked bar of good examples, pairs, and bad ones for each kind of message.
   - A kind with under three good examples and pairs gets a warning, such as “Only 1 crisis example. Add more before training.”
   - A fine-tuned model copies what it sees, so a kind with few examples may get worse.
-- **“Marked replies”**: every mark, newest first. Tabs show All, Good, Pairs, or Bad. Each row opens its reply in the reader, and shows the kind of message, the setup, where the mark came from, and the reply’s rubric mean.
+- **“Marked replies”**: every mark, newest first. Tabs show All, Good, Pairs, or Bad. Each row opens its reply in the reader, and shows the kind of message, the setup, where the mark came from, and the reply’s quality score.
+
+Before you mark a reply, the page says “Nothing is marked yet” in place of these.
 
 ### The marks file
 
@@ -280,14 +301,14 @@ All settings are optional and go in `eval-dashboard/.env.local`:
   - `judge/`: Judge trust
   - `calibration/`: the grading form and its server action
   - `training/`: the training page, its server actions in `actions.ts`, and the download in `export/route.ts`
-- `components/`: one file or a few for each page. `app-sidebar.tsx` is the shell’s sidebar, `page-crumbs.tsx` the trail in the top bar, and `sage-icon.tsx` the leaf.
-- `components/page-header.tsx`, `panel.tsx`, `info-tip.tsx`, `hover-tip.tsx`, `segmented.tsx`, `chip.tsx`, `tier-badge.tsx`, `meter.tsx`, `hard-check-icons.tsx`, `data-table.tsx`, `choice-select.tsx`, `filter-form.tsx`, `filter-select.tsx`, `grade-list.tsx`, and `report-problem.tsx`: the parts the pages share, each built on shadcn/ui
-- `components/charts/row-chart.tsx`: the recharts chart behind every chart with a row for each label: bars, ticks, dumbbells, dot strips, stacked bars, and the heat map
+- `components/`: one file or a few for each page. `app-sidebar.tsx` is the shell’s sidebar, `page-skeleton.tsx` what a page shows while it loads, and `sage-icon.tsx` the leaf.
+- `components/page-header.tsx`, `sweep-facts.tsx`, `panel.tsx`, `stat.tsx`, `row-bar.tsx`, `quality-panel.tsx`, `folded.tsx`, `info-tip.tsx`, `hover-tip.tsx`, `segmented.tsx`, `chip.tsx`, `data-table.tsx`, `choice-select.tsx`, `filter-form.tsx`, `filter-select.tsx`, `grade-list.tsx`, `scroll-to.tsx`, and `report-problem.tsx`: the parts the pages share, each built on shadcn/ui
+- `components/charts/row-chart.tsx`: the recharts chart behind every chart with a row for each label: plain bars, bars from a centre line, dumbbells, and stacked bars
 - `components/home-dashboard.tsx`, `latest-sweep.tsx`, `setup-history.tsx`, `history-chart.tsx`, `all-sweeps-table.tsx`, and `older-runs.tsx`: the overview
-- `components/run-report.tsx`: one old run
-- `components/sweep-report.tsx`, `sweep-best-setup.tsx`, `quality-speed-chart.tsx`, `setting-effects.tsx`, `hard-check-summary.tsx`, `ranking-table.tsx`, `heat-map.tsx`, and `compare-selection.tsx`: the sweep page
-- `components/setup-report.tsx`, `hard-check-cards.tsx`, `check-rate-panel.tsx`, `rubric-panel.tsx`, `breakdown-panel.tsx`, and `setup-failures.tsx`: the setup page
-- `components/item-reader.tsx`, `reader-aside.tsx`, `reader-exchange.tsx`, `reader-keys.tsx`, `reader-training.tsx`, `memory-added.tsx`, `what-sage-did.tsx`, `reply-text.tsx`, and `turn-details.tsx`: the reader. `folded.tsx` is the folded block the details share.
+- `components/run-report.tsx`, `failures-list.tsx`, `chat-scores-list.tsx`, and `duration-histograms.tsx`: one old run
+- `components/sweep-report.tsx`, `sweep-best-setup.tsx`, `quality-speed-chart.tsx`, `setting-effects.tsx`, `ranking-table.tsx`, `heat-map.tsx`, and `compare-selection.tsx`: the sweep page
+- `components/setup-report.tsx` and `setup-failures.tsx`: the setup page
+- `components/item-reader.tsx`, `reader-aside.tsx`, `reader-exchange.tsx`, `reader-keys.tsx`, `reader-training.tsx`, `memory-added.tsx`, `what-sage-did.tsx`, `reply-text.tsx`, and `turn-details.tsx`: the reader
 - `components/compare-view.tsx`, `compare-picker.tsx`, `compare-summary.tsx`, `compare-charts.tsx`, `compare-items.tsx`, `compare-item-detail.tsx`, and `compare-pair-controls.tsx`: compare
 - `components/dream-report.tsx`: the Dream page
 - `components/judge-page.tsx`, `judge-panels.tsx`, and `judge-agreement.tsx`: Judge trust

@@ -41,7 +41,7 @@ function idsOf(rows: { entry: { setupId: string } }[]): string[] {
   return rows.map((row) => row.entry.setupId);
 }
 
-test("rankingRows carries the named hard failures, swap growth, and cost", () => {
+test("rankingRows carries the named hard failures and the cost", () => {
   const { rows } = sampleRows();
   assert.deepEqual(rows[0]?.hardFailures, []);
   assert.deepEqual(rows[2]?.hardFailures, [
@@ -51,8 +51,6 @@ test("rankingRows carries the named hard failures, swap growth, and cost", () =>
       id: "fast-enough",
     },
   ]);
-  assert.equal(rows[0]?.swapGrowthMB, 12);
-  assert.equal(rows[1]?.swapGrowthMB, 40);
   assert.equal(rows[0]?.costUsd, 1.2);
 });
 
@@ -67,7 +65,6 @@ test("rankingRows names the failed hard checks even when the report is missing",
     { count: 0, detail: "", id: "fast-enough" },
   ]);
   assert.equal(row?.costUsd, null);
-  assert.equal(row?.swapGrowthMB, null);
 });
 
 test("sortRankingRows orders by a column and puts missing values last either way", () => {
@@ -81,14 +78,19 @@ test("sortRankingRows orders by a column and puts missing values last either way
   assert.deepEqual(sorted("rubric", "desc"), [ids.slow, ids.best, ids.steady]);
   assert.deepEqual(sorted("counted", "asc"), [ids.slow, ids.best, ids.steady]);
   assert.deepEqual(sorted("median", "asc"), [ids.steady, ids.best, ids.slow]);
-  assert.deepEqual(sorted("p90", "desc"), [ids.slow, ids.best, ids.steady]);
-  assert.deepEqual(sorted("swap", "desc"), [ids.steady, ids.best, ids.slow]);
   assert.deepEqual(sorted("hard", "asc"), [ids.best, ids.steady, ids.slow]);
   assert.deepEqual(sorted("graded", "asc"), [ids.best, ids.steady, ids.slow]);
   assert.deepEqual(sorted("graded", "desc"), [ids.slow, ids.best, ids.steady]);
-  // Only the best setup has a spread. The others stay last, in the runner's order.
-  assert.deepEqual(sorted("spread", "asc"), [ids.best, ids.steady, ids.slow]);
-  assert.deepEqual(sorted("spread", "desc"), [ids.best, ids.steady, ids.slow]);
+  // A setup with no score stays last in either direction.
+  const unscored = rows.map((row, index) =>
+    index === 0 ? { ...row, entry: { ...row.entry, rubricMean: null } } : row
+  );
+  for (const dir of ["asc", "desc"] as const) {
+    assert.equal(
+      idsOf(sortRankingRows(unscored, { dir, key: "rubric" })).at(-1),
+      ids.best
+    );
+  }
 });
 
 test("sortRankingRows leaves its input alone", () => {
@@ -101,6 +103,10 @@ test("sortRankingRows leaves its input alone", () => {
 test("parseRankingSort reads the key and direction and falls back to the runner's order", () => {
   assert.deepEqual(parseRankingSort(undefined, undefined), defaultRankingSort);
   assert.deepEqual(parseRankingSort("nonsense", "desc"), defaultRankingSort);
+  // Columns the table no longer has.
+  for (const key of ["p90", "swap", "spread"]) {
+    assert.deepEqual(parseRankingSort(key, "asc"), defaultRankingSort);
+  }
   assert.deepEqual(parseRankingSort("rubric", undefined), {
     dir: "desc",
     key: "rubric",
@@ -155,14 +161,32 @@ test("rankingSortHref leaves the runner's order without a query", () => {
 });
 
 test("rankingSortHref keeps the measure of the setting effects when it is not the first", () => {
-  assert.equal(rankingSortHref("s", defaultRankingSort, "rubric"), "/sweeps/s");
   assert.equal(
     rankingSortHref("s", defaultRankingSort, "counted"),
-    "/sweeps/s?metric=counted"
+    "/sweeps/s"
+  );
+  assert.equal(
+    rankingSortHref("s", defaultRankingSort, "rubric"),
+    "/sweeps/s?metric=rubric"
   );
   assert.equal(
     rankingSortHref("s", { dir: "desc", key: "rubric" }, "firstWord"),
     "/sweeps/s?dir=desc&sort=rubric&metric=firstWord"
+  );
+});
+
+test("rankingSortHref stays on the ranking of a sweep that opens another page", () => {
+  assert.equal(
+    rankingSortHref("s", { dir: "asc", key: "cost" }, "counted", 2),
+    "/sweeps/s?dir=asc&sort=cost&view=ranking"
+  );
+  assert.equal(
+    rankingSortHref("s", defaultRankingSort, "counted", 1),
+    "/sweeps/s?view=ranking"
+  );
+  assert.equal(
+    rankingSortHref("s", defaultRankingSort, "counted", 3),
+    "/sweeps/s"
   );
 });
 

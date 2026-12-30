@@ -22,7 +22,7 @@ import type { HistoryChart } from "@/lib/reports/overview-view.ts";
 // oldest on the left. Hover a point for its date and value.
 
 const chartConfig = {
-  value: { color: "var(--series-1)", label: "Value" },
+  value: { color: "var(--foreground)", label: "Value" },
 } satisfies ChartConfig;
 
 interface CardProps {
@@ -36,7 +36,7 @@ function PointCard({ active, payload }: CardProps) {
     return null;
   }
   return (
-    <div className="bg-foreground text-background rounded-lg px-3 py-2 text-xs shadow-[0_8px_24px_rgba(0,0,0,0.2)]">
+    <div className="bg-foreground text-background rounded-lg p-3 text-xs">
       {title}
     </div>
   );
@@ -88,7 +88,7 @@ export function SweepLineChart({
   return (
     <ChartContainer
       aria-label={label}
-      className="mt-1.5 aspect-auto h-[200px] w-full"
+      className="aspect-auto h-[200px] w-full"
       config={chartConfig}
       role="img"
     >
@@ -103,13 +103,13 @@ export function SweepLineChart({
           interval="preserveStartEnd"
           minTickGap={8}
           padding={{ left: 32, right: 32 }}
-          tick={{ fill: "var(--faint)", fontSize: 11 }}
+          tick={{ fill: "var(--muted-foreground)", fontSize: 12 }}
           tickLine={false}
         />
         <YAxis
           axisLine={false}
           domain={chart.domain}
-          tick={{ fill: "var(--faint)", fontSize: 11 }}
+          tick={{ fill: "var(--muted-foreground)", fontSize: 12 }}
           tickFormatter={
             chart.id === "counted" ? formatPercentTick : formatScoreTick
           }
@@ -124,20 +124,20 @@ export function SweepLineChart({
         />
         <Line
           activeDot={{
-            fill: "var(--series-1)",
+            fill: "var(--foreground)",
             r: 6,
             stroke: "var(--card)",
             strokeWidth: 2,
           }}
           dataKey="value"
           dot={{
-            fill: "var(--series-1)",
+            fill: "var(--foreground)",
             r: 5,
             stroke: "var(--card)",
             strokeWidth: 2,
           }}
           isAnimationActive={false}
-          stroke="var(--series-1)"
+          stroke="var(--foreground)"
           strokeLinejoin="round"
           strokeWidth={2}
           type="linear"

@@ -37,7 +37,7 @@ export function DetailField({
   label: string;
 }) {
   return (
-    <div className="flex flex-col gap-1 border-b border-dashed pb-3 last:border-b-0 last:pb-0">
+    <div className="border-line flex flex-col gap-1 border-b pb-3 last:border-b-0 last:pb-0">
       <p className="text-muted-foreground text-xs">{label}</p>
       {children}
     </div>

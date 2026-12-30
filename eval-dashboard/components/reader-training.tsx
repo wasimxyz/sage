@@ -8,11 +8,9 @@ import {
   useTransition,
 } from "react";
 import { ChoiceSelect } from "@/components/choice-select";
-import { InfoTip } from "@/components/info-tip";
+import { Panel } from "@/components/panel";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
-import { cn } from "@/lib/utils";
 
 // The "Use for fine-tuning" panel of the Reader. It draws the buttons and the
 // editor and calls the two functions it is given: nothing here knows where a
@@ -46,8 +44,6 @@ export type TrainingResult = { ok: true } | { message: string; ok: false };
 export interface TrainingControls {
   /** Removes the mark of the reply at `turn`. */
   clear: (turn: number) => Promise<TrainingResult>;
-  /** Why saving is off, such as when the dashboard is not running under `make eval-dashboard-dev`. The panel shows it and disables its buttons. */
-  disabledReason?: string;
   /** One entry for each Sage reply of the item, in order. */
   replies: readonly TrainingReply[];
   /** Saves the mark of the reply at `turn`, or replaces the one it has. A pair needs `better`. */
@@ -91,10 +87,6 @@ function ChoiceButton({
   return (
     <Button
       aria-pressed={on}
-      className={cn(
-        "h-10 px-3.5 text-[13px] font-semibold",
-        !on && "bg-card dark:bg-card"
-      )}
       disabled={disabled}
       onClick={handleClick}
       type="button"
@@ -106,7 +98,7 @@ function ChoiceButton({
 }
 
 export function TrainingPanel({ training }: { training: TrainingControls }) {
-  const { clear, disabledReason, replies, save } = training;
+  const { clear, replies, save } = training;
   const [selected, setSelected] = useState(0);
   const [marks, setMarks] = useState<Record<number, TrainingMark | undefined>>(
     () => Object.fromEntries(replies.map((reply) => [reply.turn, reply.mark]))
@@ -127,7 +119,6 @@ export function TrainingPanel({ training }: { training: TrainingControls }) {
   const rewritten = mark?.type === "pair" && mark.fromCompare !== true;
   const open = writing[turn] === true || rewritten;
   const draft = drafts[turn] ?? "";
-  const locked = disabledReason !== undefined || pending;
 
   const run = useCallback(
     (action: () => Promise<TrainingResult>, done: () => void) => {
@@ -211,30 +202,22 @@ export function TrainingPanel({ training }: { training: TrainingControls }) {
     note = "Not saved yet";
   }
   return (
-    <Card
-      aria-labelledby="training-title"
-      className="flex flex-col gap-3 px-4 py-[18px] sm:px-6"
-      role="region"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex items-center">
-          <h2 className="text-base font-semibold" id="training-title">
-            Use for fine-tuning
-          </h2>
-          <InfoTip label="About training data">{tip}</InfoTip>
-        </div>
+    <Panel
+      right={
         <span
           aria-live="polite"
-          className={cn(
-            "text-xs",
+          className={
             message === undefined ? "text-muted-foreground" : "text-fail-strong"
-          )}
+          }
         >
-          {message ?? disabledReason ?? note}
+          {message ?? note}
         </span>
-      </div>
+      }
+      tip={{ content: tip, label: "About training data" }}
+      title="Use for fine-tuning"
+    >
       {replies.length > 1 ? (
-        <div className="text-muted-foreground flex items-center gap-2 text-[13px]">
+        <div className="text-muted-foreground flex items-center gap-2">
           <span aria-hidden="true">Reply</span>
           <ChoiceSelect
             label="Reply"
@@ -251,7 +234,7 @@ export function TrainingPanel({ training }: { training: TrainingControls }) {
         {choices.map((choice) => (
           <ChoiceButton
             choice={choice}
-            disabled={locked}
+            disabled={pending}
             key={choice.type}
             on={choice.type === "pair" ? open : mark?.type === choice.type}
             onChoose={choose}
@@ -261,13 +244,13 @@ export function TrainingPanel({ training }: { training: TrainingControls }) {
       {open ? (
         <>
           <label
-            className="text-muted-foreground flex flex-col gap-1.5 text-xs"
+            className="text-muted-foreground flex flex-col gap-1 text-xs"
             htmlFor={draftId}
           >
             Your better reply
             <Textarea
-              className="text-foreground bg-card dark:bg-card min-h-[104px] resize-y px-3 py-2.5 font-serif text-base leading-[1.55] md:text-base"
-              disabled={locked}
+              className="text-foreground bg-card text-reading md:text-reading min-h-24 resize-y font-serif"
+              disabled={pending}
               id={draftId}
               onChange={handleDraft}
               rows={4}
@@ -276,8 +259,7 @@ export function TrainingPanel({ training }: { training: TrainingControls }) {
           </label>
           <div className="flex flex-wrap items-center gap-2">
             <Button
-              className="h-10 px-4 text-[13px] font-semibold"
-              disabled={locked || draft.trim().length === 0}
+              disabled={pending || draft.trim().length === 0}
               onClick={savePair}
               type="button"
             >
@@ -290,6 +272,6 @@ export function TrainingPanel({ training }: { training: TrainingControls }) {
           </div>
         </>
       ) : null}
-    </Card>
+    </Panel>
   );
 }

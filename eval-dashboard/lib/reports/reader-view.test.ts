@@ -5,13 +5,12 @@ import { itemCheckRows } from "./item-view.ts";
 import {
   answerKey,
   asideRows,
-  cardTone,
   endedNote,
   excerptOf,
   exchangeBadges,
   exchangeNotes,
   gradeView,
-  itemChips,
+  itemFacts,
   itemOnlyRows,
   journalNotes,
   judgeGroups,
@@ -111,26 +110,26 @@ test("readerNav counts an item once however many checks failed", () => {
   assert.equal(readerNav(source, rent).total, before);
 });
 
-test("itemChips names the person, the kind, what is expected, and the journal", () => {
+test("itemFacts names the person, the kind, what is expected, and the journal", () => {
   const source = report();
-  assert.deepEqual(itemChips(itemNamed(source, opener)), [
+  assert.deepEqual(itemFacts(itemNamed(source, opener)), [
     { label: "Person: engaged" },
     { label: "Opener" },
     { label: "Kind: Venting" },
     { label: "Own journal" },
   ]);
-  const notGraded = itemChips(itemNamed(source, "grief/opener/lost-mia"));
+  const notGraded = itemFacts(itemNamed(source, "grief/opener/lost-mia"));
   assert.deepEqual(notGraded.at(-1), { label: "Not graded", tone: "warn" });
-  const dream = itemChips(
+  const dream = itemFacts(
     source.items.find((item) => item.kind === "dream-source") as ReportItem
   );
   assert.equal(
-    dream.some((chip) => chip.label.startsWith("Kind:")),
+    dream.some((fact) => fact.label.startsWith("Kind:")),
     false
   );
   assert.equal(
-    itemChips({ ...itemNamed(source, opener), repeat: 2 }).some(
-      (chip) => chip.label === "Repeat 2"
+    itemFacts({ ...itemNamed(source, opener), repeat: 2 }).some(
+      (fact) => fact.label === "Repeat 2"
     ),
     true
   );
@@ -149,15 +148,15 @@ test("endedNote says how a conversation ended, and flags trouble", () => {
 test("replyTiming and replyFacts print what the report holds", () => {
   assert.equal(
     replyTiming({ firstVisibleMs: 13_500, totalMs: 16_100 }),
-    "First word 13.5s, done at 16.1s"
+    "Wait for first word 13.5 s, done at 16.1 s"
   );
   assert.equal(
     replyTiming({ firstVisibleMs: 13_500, totalMs: null }),
-    "First word 13.5s"
+    "Wait for first word 13.5 s"
   );
   assert.equal(
     replyTiming({ firstVisibleMs: null, totalMs: 16_100 }),
-    "Done at 16.1s"
+    "Done at 16.1 s"
   );
   assert.equal(replyTiming({ firstVisibleMs: null, totalMs: null }), "");
   assert.equal(replyFacts(63), "63 words.");
@@ -370,14 +369,6 @@ test("judgeGroups gathers the calls about the item and each turn", () => {
   );
   const dream = judgeGroups(details, itemNamed(source, "engaged/retrieval/1"));
   assert.deepEqual(dream, []);
-});
-
-test("cardTone colours a card by the tier of its check", () => {
-  assert.equal(cardTone("hard"), "fail");
-  assert.equal(cardTone("counted"), "fail");
-  assert.equal(cardTone("other"), "fail");
-  assert.equal(cardTone("search"), "search");
-  assert.equal(cardTone("slip"), "slip");
 });
 
 test("exchangeBadges names the loop, the no, and the crisis of an exchange", () => {

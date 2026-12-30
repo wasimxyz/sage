@@ -14,10 +14,12 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { compareHref } from "@/lib/reports/sweep-view.ts";
 
-// Two ticks in the ranking pick the setups "Compare selected" opens. The
-// header's button and the table's checkboxes share the choice here.
+// Two ticks in the ranking pick the setups to compare. The button over the table
+// and the table's checkboxes share the choice here.
 
 interface Selection {
+  /** The setup ids in ranking order. */
+  order: readonly string[];
   selected: readonly string[];
   sweepId: string;
   toggle: (setupId: string) => void;
@@ -63,8 +65,8 @@ export function CompareSelectionProvider({
     [order, picked]
   );
   const value = useMemo(
-    () => ({ selected, sweepId, toggle }),
-    [selected, sweepId, toggle]
+    () => ({ order, selected, sweepId, toggle }),
+    [order, selected, sweepId, toggle]
   );
   return (
     <SelectionContext.Provider value={value}>
@@ -73,37 +75,26 @@ export function CompareSelectionProvider({
   );
 }
 
-function hint(count: number): string {
-  if (count === 0) {
-    return "Tick two setups to compare";
-  }
-  return count === 1 ? "1 selected, tick one more" : "2 selected";
-}
-
-const buttonClass = "h-10 rounded-lg px-4 text-sm font-semibold";
-
-/** The header's "Compare selected": a link to the compare page once two setups are ticked. */
-export function CompareSelectedButton() {
-  const { selected, sweepId } = useSelection();
+/** The ranking's compare control: a link to the compare page once two setups are ticked, and what is missing until then. */
+export function CompareSelected() {
+  const { order, selected, sweepId } = useSelection();
   const [a, b] = selected;
+  const rank = (setupId: string) => order.indexOf(setupId) + 1;
   return (
-    <div className="flex items-center gap-2">
-      <span aria-live="polite" className="text-muted-foreground text-[13px]">
-        {hint(selected.length)}
-      </span>
+    <div aria-live="polite" className="text-muted-foreground text-sm">
       {a !== undefined && b !== undefined ? (
         <Button
-          className={buttonClass}
           nativeButton={false}
           render={<Link href={compareHref(sweepId, a, b)} />}
-          size="lg"
         >
-          Compare selected
+          Compare #{rank(a)} and #{rank(b)}
         </Button>
       ) : (
-        <Button className={buttonClass} disabled>
-          Compare selected
-        </Button>
+        <span className="flex h-8 items-center">
+          {a === undefined
+            ? "Tick two setups to compare"
+            : "Tick one more setup to compare"}
+        </span>
       )}
     </div>
   );

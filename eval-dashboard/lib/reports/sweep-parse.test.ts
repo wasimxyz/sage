@@ -646,8 +646,8 @@ test("every sample file parses under its own name", () => {
 
 test("every file of the full sample folder parses under its own name", () => {
   const names = Object.keys(sampleFiles());
-  // Three sweeps, twelve and three and two setups, a calibration report, and a details file.
-  assert.equal(names.length, 4 + 13 + 3 + 1 + 1);
+  // Four sweeps of three, twelve, two, and one setups, a calibration report, and a details file.
+  assert.equal(names.length, 4 + 13 + 3 + 2 + 1 + 1);
   for (const [name, text] of Object.entries(sampleFiles())) {
     if (name.endsWith(".calibration.json") || name.endsWith(".details.json")) {
       continue;

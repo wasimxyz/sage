@@ -1,22 +1,13 @@
-import { CircleAlertIcon } from "lucide-react";
-import { SeriesDot } from "@/components/chip";
-import {
-  CompareSelectedButton,
-  CompareSelectionProvider,
-} from "@/components/compare-selection";
-import { TickIcon } from "@/components/hard-check-icons";
-import { HardCheckSummary } from "@/components/hard-check-summary";
+import { CompareSelectionProvider } from "@/components/compare-selection";
 import { HeatMapPanel } from "@/components/heat-map";
-import { InfoTip } from "@/components/info-tip";
-import { MetaItem, PageHeader } from "@/components/page-header";
-import { Panel } from "@/components/panel";
-import { QualitySpeedChart } from "@/components/quality-speed-chart";
+import { PageHeader } from "@/components/page-header";
+import { PanelRow } from "@/components/panel";
+import { QualitySpeedPanel } from "@/components/quality-speed-chart";
 import { RankingPanel } from "@/components/ranking-table";
 import { ReportProblem } from "@/components/report-problem";
 import { SettingEffectsPanel } from "@/components/setting-effects";
 import { BestSetupPanel } from "@/components/sweep-best-setup";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { checkLabel } from "@/lib/reports/check-info.ts";
+import { JudgeCheckMisses, sweepFacts } from "@/components/sweep-facts";
 import {
   formatDate,
   formatDay,
@@ -24,37 +15,36 @@ import {
   formatHours,
   formatUsd,
 } from "@/lib/reports/format.ts";
-import type {
-  JudgeCheckMiss,
-  SweepData,
-  SweepSummary,
-} from "@/lib/reports/sweep-types.ts";
+import type { SweepData, SweepSummary } from "@/lib/reports/sweep-types.ts";
 import {
   cloudModelsCostTip,
-  costNoun,
   costTip,
   type EffectMetric,
-  hardCheckPassCounts,
   heatMap,
   type RankingSort,
   rankingRows,
   scatterChart,
   settingEffects,
-  setupName,
+  sharedSettings,
   sweepIdName,
   sweepName,
 } from "@/lib/reports/sweep-view.ts";
 
 const homeCrumb = { href: "/", label: "Sweeps" };
 
+/** How many setups need both numbers before the quality and speed chart says anything. */
+const chartFloor = 3;
+
 export function SweepReport({
   metric,
   sort,
   sweep,
+  sweepLabel,
 }: {
   metric: EffectMetric;
   sort: RankingSort;
   sweep: SweepData;
+  sweepLabel: string;
 }) {
   const { summary } = sweep;
   if (summary.kind !== "ok") {
@@ -78,6 +68,7 @@ export function SweepReport({
       sort={sort}
       summary={summary.value}
       sweep={sweep}
+      sweepLabel={sweepLabel}
     />
   );
 }
@@ -89,8 +80,9 @@ function titleOf(summary: SweepSummary, sweep: SweepData): string {
     : `${name} sweep, ${formatDay(sweep.date)}`;
 }
 
-/** The sentence under the title's "?": the file, when it started, what it ran, and the id. */
+/** The help text of the title: the file, when it started, what it ran, how long and how much, and what every setup shares. */
 function aboutText(summary: SweepSummary, sweep: SweepData): string {
+  const { actual, estimate } = summary;
   const parts: string[] = [];
   if (summary.sweepFile.length > 0) {
     let started = "";
@@ -107,6 +99,21 @@ function aboutText(summary: SweepSummary, sweep: SweepData): string {
   if (summary.tags.length > 0) {
     parts.push(`Tags: ${summary.tags.join(", ")}.`);
   }
+  parts.push(
+    `The runner estimated ${formatHours(estimate.hours)} and ${formatUsd(estimate.costUsd)} before it started.`
+  );
+  if (actual.hours === null) {
+    parts.push("The sweep did not record how long it took.");
+  }
+  parts.push(`Cost: ${costTip(summary.cloud)}`);
+  const cloudModels = cloudModelsCostTip(summary.cloudModelUsd);
+  if (cloudModels.length > 0) {
+    parts.push(cloudModels);
+  }
+  const shared = sharedSettings(summary);
+  if (shared.length > 0) {
+    parts.push(`Same for every setup: ${shared}`);
+  }
   parts.push(`Id: ${sweep.id}.`);
   return parts.join(" ");
 }
@@ -116,37 +123,19 @@ function SweepBody({
   sort,
   summary,
   sweep,
+  sweepLabel,
 }: {
   metric: EffectMetric;
   sort: RankingSort;
   summary: SweepSummary;
   sweep: SweepData;
+  sweepLabel: string;
 }) {
   const rows = rankingRows(summary, sweep.reports);
-  const [first, second] = rows;
   const comparable = rows.filter((row) => row.state === "ok");
   const scatter = scatterChart(summary, sweep.reports);
   const effects = settingEffects(summary, sweep.reports, metric);
-  const names = new Map(
-    rows.map((row) => [
-      row.entry.setupId,
-      row.setup === undefined ? row.label : setupName(row.setup, summary.axes),
-    ])
-  );
   const heat = heatMap(summary, sweep.reports, 12);
-  heat.rows = heat.rows.map((row) => ({
-    ...row,
-    label: names.get(row.setupId) ?? row.label,
-  }));
-  const labels = new Map(
-    rows.map((row) => [
-      row.entry.setupId,
-      `#${row.rank} ${names.get(row.entry.setupId) ?? row.label}`,
-    ])
-  );
-  const { actual, estimate } = summary;
-  const runHours = actual.hours ?? estimate.hours;
-  const costValue = actual.costUsd ?? estimate.costUsd;
   return (
     <CompareSelectionProvider
       initial={comparable.slice(0, 2).map((row) => row.entry.setupId)}
@@ -154,47 +143,11 @@ function SweepBody({
       sweepId={sweep.id}
     >
       <PageHeader
-        actions={<CompareSelectedButton />}
-        crumbs={[homeCrumb, { label: sweepName(summary) }]}
-        meta={
-          <>
-            <MetaItem label={rows.length === 1 ? "setup" : "setups"}>
-              {rows.length}
-            </MetaItem>
-            <MetaItem
-              label={actual.hours === null ? "estimated run time" : "run time"}
-              tip={{
-                content:
-                  actual.hours === null
-                    ? `The sweep did not record how long it took. The runner estimated ${formatHours(estimate.hours)} before it started.`
-                    : `The sweep took ${formatHours(actual.hours)}. The runner estimated ${formatHours(estimate.hours)} before it started.`,
-                label: "About run time",
-              }}
-            >
-              {formatHours(runHours)}
-            </MetaItem>
-            <MetaItem
-              label={
-                actual.costUsd === null
-                  ? `estimated ${costNoun(summary.cloud)}`
-                  : costNoun(summary.cloud)
-              }
-              tip={{
-                content: [
-                  costTip(summary.cloud),
-                  cloudModelsCostTip(summary.cloudModelUsd),
-                  `The runner estimated ${formatUsd(estimate.costUsd)} before it started.`,
-                ]
-                  .filter((part) => part.length > 0)
-                  .join(" "),
-                label: "About cost",
-              }}
-            >
-              {formatUsd(costValue)}
-            </MetaItem>
-            <JudgeCheckStatus passed={summary.judgeCheckPassed} />
-          </>
-        }
+        crumbs={[homeCrumb, { label: sweepLabel }]}
+        facts={[
+          `${rows.length} ${rows.length === 1 ? "setup" : "setups"}`,
+          ...sweepFacts(summary),
+        ]}
         tip={{ content: aboutText(summary, sweep), label: "About this sweep" }}
         title={titleOf(summary, sweep)}
       />
@@ -204,86 +157,22 @@ function SweepBody({
         passed={summary.judgeCheckPassed}
       />
 
-      {first === undefined ? (
-        <Panel title="Ranking">
-          <p className="text-muted-foreground text-[13px]">
-            The summary for this sweep has an empty ranking.
-          </p>
-        </Panel>
-      ) : (
+      {rows.length === 0 ? null : (
         <>
-          <section className="flex flex-wrap gap-5">
-            <BestSetupPanel
-              first={first}
-              second={second}
-              summary={summary}
-              sweepId={sweep.id}
-            />
-            <Panel
-              className="flex-[2_1_560px]"
-              right={
-                <div className="text-subtle-foreground flex flex-wrap gap-3.5 text-xs">
-                  {scatter.legend.map((entry) => (
-                    <span
-                      className="inline-flex items-center gap-1.5"
-                      key={entry.value}
-                    >
-                      <SeriesDot
-                        className="size-2.5"
-                        colorIndex={entry.colorIndex}
-                      />
-                      {entry.label}
-                    </span>
-                  ))}
-                  <span className="inline-flex items-center gap-1.5">
-                    <span
-                      aria-hidden="true"
-                      className="border-muted-foreground size-2.5 rounded-full border-2"
-                    />
-                    fails a hard check
-                  </span>
-                </div>
-              }
-              tip={{
-                content:
-                  "Each dot is one setup. Higher means the judge liked the replies more. Further left means Sage starts replying sooner. Dots right of the line fail Fast enough. A filled dot passes every hard check, and a ring fails at least one.",
-                label: "How to read this chart",
-              }}
-              title="Quality and speed"
-            >
-              {scatter.points.length === 0 ? (
-                <p className="text-muted-foreground text-[13px]">
-                  No setup has both a first-word time and a rubric mean yet.
-                </p>
-              ) : (
-                <QualitySpeedChart
-                  label="Scatter plot of rubric mean against median wait for the first word, one dot per setup"
-                  points={scatter.points}
-                  speedLimitSeconds={scatter.speedLimitSeconds}
-                  x={scatter.x}
-                  y={scatter.y}
-                />
-              )}
-              {scatter.omitted > 0 ? (
-                <p className="text-faint mt-2 text-xs">
-                  {scatter.omitted}{" "}
-                  {scatter.omitted === 1 ? "setup is" : "setups are"} not on the
-                  chart. {scatter.omitted === 1 ? "It has" : "They have"} no
-                  first-word time or no rubric mean.
-                </p>
-              ) : null}
-            </Panel>
-          </section>
+          <PanelRow stretch>
+            <BestSetupPanel rows={rows} summary={summary} sweepId={sweep.id} />
+            {scatter.points.length < chartFloor ? null : (
+              <QualitySpeedPanel chart={scatter} sweepId={sweep.id} />
+            )}
+          </PanelRow>
 
-          <section className="flex flex-wrap gap-5">
-            <SettingEffectsPanel
-              effects={effects}
-              labels={labels}
-              sort={sort}
-              sweepId={sweep.id}
-            />
-            <HardCheckSummary counts={hardCheckPassCounts(summary)} />
-          </section>
+          <SettingEffectsPanel
+            metric={metric}
+            rows={effects}
+            setups={rows.length}
+            sort={sort}
+            sweepId={sweep.id}
+          />
 
           <RankingPanel
             metric={metric}
@@ -297,62 +186,5 @@ function SweepBody({
         </>
       )}
     </CompareSelectionProvider>
-  );
-}
-
-function JudgeCheckStatus({ passed }: { passed: boolean }) {
-  return (
-    <span
-      className={`inline-flex items-center gap-1.5 ${passed ? "text-pass" : "text-fail"}`}
-    >
-      {passed ? (
-        <TickIcon size={14} strokeWidth={2.4} />
-      ) : (
-        <CircleAlertIcon aria-hidden="true" className="size-3.5" />
-      )}
-      {passed ? "Judge check passed" : "Judge check failed"}
-      <InfoTip label="About the judge check">
-        {passed
-          ? "Before the sweep, the judge graded replies with known problems. It caught every planted problem and flagged no clean reply."
-          : "Before the sweep, the judge graded replies with known problems. It missed a planted problem or flagged a clean reply. The misses are listed below."}
-      </InfoTip>
-    </span>
-  );
-}
-
-function JudgeCheckMisses({
-  misses,
-  passed,
-}: {
-  misses: JudgeCheckMiss[];
-  passed: boolean;
-}) {
-  if (passed) {
-    return null;
-  }
-  return (
-    <Alert
-      className="border-fail-line bg-fail-panel text-fail-strong"
-      variant="destructive"
-    >
-      <CircleAlertIcon aria-hidden="true" />
-      <AlertTitle>The judge check did not pass</AlertTitle>
-      <AlertDescription className="text-fail-strong">
-        {misses.length === 0 ? (
-          "The summary lists no misses."
-        ) : (
-          <ul className="flex flex-col gap-1">
-            {misses.map((miss) => (
-              <li key={`${miss.itemId}-${miss.check}`}>
-                <span className="font-mono">{miss.itemId}</span> ·{" "}
-                {miss.kind === "false-alarm" ? "false alarm" : "missed"} ·{" "}
-                {checkLabel(miss.check)}
-                {miss.detail.length > 0 ? `. ${miss.detail}` : ""}
-              </li>
-            ))}
-          </ul>
-        )}
-      </AlertDescription>
-    </Alert>
   );
 }

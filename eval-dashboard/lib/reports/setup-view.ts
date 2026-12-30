@@ -7,7 +7,7 @@ import {
   hardCheckHelp,
   hardCheckIds,
 } from "./check-info.ts";
-import { formatMs } from "./format.ts";
+import { formatMegabytes, formatMs } from "./format.ts";
 import {
   exchangeNumbers,
   expectLabel,
@@ -30,11 +30,9 @@ import type {
   SweepSummary,
 } from "./sweep-types.ts";
 import {
-  colorAxisOf,
   compareSweepsNewestFirst,
   dimensionValueLabel,
   itemHref,
-  seriesColorCount,
   sweepLabels,
 } from "./sweep-view.ts";
 
@@ -55,48 +53,19 @@ export function setupRank(
     : { of: summary.ranking.length, rank: index + 1 };
 }
 
-export interface SettingChip {
-  /** 0-based colour for the dot, on the setting the sweep colours by. */
-  colorIndex?: number;
-  key: DimensionKey;
-  label: string;
-}
-
-const headerChipKeys: readonly DimensionKey[] = [
+const headerKeys: readonly DimensionKey[] = [
   "prompt",
   "thinking",
   "contextLength",
   "memory",
 ];
 
-/**
- * The settings a setup shows as chips: by default the prompt, Thinking, the
- * context length, and Memory, as in the setup's header. The prompt, or the
- * first axis that varies, gets the colour its dots have in the sweep's charts.
- */
-export function settingChips(
-  setup: SetupDimensions,
-  axes: SweepSummary["axes"],
-  keys: readonly DimensionKey[] = headerChipKeys
-): SettingChip[] {
-  const colorAxis = colorAxisOf(axes);
-  return keys.map((key) => {
-    const values = axes[key] ?? [];
-    const position = values.findIndex(
-      (value) => String(value) === String(setup[key])
-    );
-    return {
-      colorIndex:
-        key === colorAxis && position !== -1
-          ? position % seriesColorCount
-          : undefined,
-      key,
-      label: dimensionValueLabel(key, setup[key]),
-    };
-  });
+/** The settings a setup's header names: the prompt, Thinking, the context length, and Memory. */
+export function headerSettings(setup: SetupDimensions): string[] {
+  return headerKeys.map((key) => dimensionValueLabel(key, setup[key]));
 }
 
-/** Every setting a chip does not show, and the judge, as one text for a help tip. */
+/** Every setting the header does not name, and the judge, as one text for a help tip. */
 export function allSettingsText(report: SetupReport): string {
   const { setup } = report;
   const judge =
@@ -172,10 +141,10 @@ export interface CheckRate {
 }
 
 function tallyChecks(
-  report: Pick<SetupReport, "items">
+  instances: readonly CheckInstance[]
 ): Map<string, { failures: number; graded: number }> {
   const tally = new Map<string, { failures: number; graded: number }>();
-  for (const { check } of checkInstances(report)) {
+  for (const { check } of instances) {
     if (check.outcome !== "pass" && check.outcome !== "fail") {
       continue;
     }
@@ -219,7 +188,9 @@ export function checkRates(
       tier: checkTier(entry.id),
     });
   }
-  for (const [id, { failures, graded }] of tallyChecks(report)) {
+  for (const [id, { failures, graded }] of tallyChecks(
+    checkInstances(report)
+  )) {
     const tier = checkTier(id);
     if (rows.has(id) || !tierOrder.includes(tier) || tier === "other") {
       continue;
@@ -271,55 +242,69 @@ export function sweepCheckMedians(
   );
 }
 
-export interface CheckRateRow extends CheckRate {
-  /** The middle rate across the sweep. Missing when the sweep has no other rate for the check. */
+/** One check with its failures, for a row that opens to list them. */
+export interface FailureGroup {
+  failures: number;
+  /** Items the check applied to and the judge graded. */
+  graded: number;
+  id: string;
+  label: string;
+  /** The middle rate across the sweep. Missing with a filter on, and in a sweep too small to have one. */
   median?: number;
-}
-
-export interface CheckRateGroup {
-  help: string;
-  id: "counted" | "memory" | "other";
-  name: string;
-  rows: CheckRateRow[];
+  /** Failures over graded. */
+  rate: number;
+  rows: FailureRow[];
+  tier: CheckTier;
 }
 
 /**
- * The failure rates for the chart, in three groups: the counted checks, which
- * decide the ranking, then the search checks and slips, then the memory checks.
- * The last two are shown but never ranked on. The hard checks are the cards
- * above the chart, so they are left out. A group with no rows is left out.
+ * The failures a filter leaves, by check: must-pass checks first, then the most
+ * failures. The counts are the report's own totals. With a person or a kind of
+ * message picked, they are counted again from the items that match.
  */
-export function checkRateGroups(
-  rates: readonly CheckRate[],
-  medians: ReadonlyMap<string, number>
-): CheckRateGroup[] {
-  const withMedian = (row: CheckRate): CheckRateRow => ({
-    ...row,
-    median: medians.get(row.id),
-  });
-  const groups: CheckRateGroup[] = [
-    {
-      help: "Every failure here counts against the setup and decides the ranking.",
-      id: "counted",
-      name: "Counted checks",
-      rows: rates.filter((row) => row.tier === "counted").map(withMedian),
-    },
-    {
-      help: "Shown, but never used to rank. Search checks look at what Chat searched for and found. Slips are small style mistakes.",
-      id: "other",
-      name: "Search and slips",
-      rows: rates
-        .filter((row) => row.tier === "search" || row.tier === "slip")
-        .map(withMedian),
-    },
-    {
-      help: "Shown, but never used to rank. Memory checks look at the names, topic pages, and About you suggestions Dream wrote.",
-      id: "memory",
-      name: "Memory",
-      rows: rates.filter((row) => row.tier === "memory").map(withMedian),
-    },
-  ];
-  return groups.filter((group) => group.rows.length > 0);
+export function failureGroups(
+  report: Pick<SetupReport, "items" | "summary">,
+  rows: readonly FailureRow[],
+  filter: Pick<FailureFilter, "kind" | "person"> = {},
+  medians: ReadonlyMap<string, number> = new Map()
+): FailureGroup[] {
+  const filtered = filter.person !== undefined || filter.kind !== undefined;
+  const totals = filtered
+    ? tallyChecks(
+        checkInstances(report).filter(
+          ({ item, turn }) =>
+            (filter.person === undefined || item.person === filter.person) &&
+            (filter.kind === undefined || kindOf(item, turn) === filter.kind)
+        )
+      )
+    : new Map(checkRates(report).map((rate) => [rate.id, rate]));
+  const byCheck = new Map<string, FailureRow[]>();
+  for (const row of rows) {
+    byCheck.set(row.check, [...(byCheck.get(row.check) ?? []), row]);
+  }
+  return [...byCheck.entries()]
+    .map(([id, group]): FailureGroup => {
+      const total = totals.get(id);
+      // A check the totals leave out was graded at least where it failed.
+      const failures = total?.failures ?? group.length;
+      const graded = total?.graded ?? group.length;
+      return {
+        failures,
+        graded,
+        id,
+        label: checkLabel(id),
+        median: filtered ? undefined : medians.get(id),
+        rate: rateOf(failures, graded) ?? 0,
+        rows: group,
+        tier: checkTier(id),
+      };
+    })
+    .sort(
+      (a, b) =>
+        Number(b.tier === "hard") - Number(a.tier === "hard") ||
+        b.failures - a.failures ||
+        a.label.localeCompare(b.label)
+    );
 }
 
 // --- rubric ------------------------------------------------------------------
@@ -418,18 +403,7 @@ export function rubricVersus(
   }));
 }
 
-/** The rubric items with the lowest means, lowest first, for the line under the chart. */
-export function lowestRubric(
-  rows: readonly RubricMean[],
-  count = 2
-): RubricMean[] {
-  return rows
-    .filter((row) => row.mean !== null && row.scope === "reply")
-    .sort((a, b) => (a.mean ?? 0) - (b.mean ?? 0))
-    .slice(0, count);
-}
-
-export interface RubricDomain {
+export interface ScoreDomain {
   max: number;
   min: number;
   /** Three values to print under the chart: the ends and the middle. */
@@ -437,20 +411,11 @@ export interface RubricDomain {
 }
 
 /**
- * The range a rubric chart spans, from 0 to 1 rounded out to a tenth around
- * every mean in `rows` (and the other setup's mean) with a margin, so the dots
- * do not sit on the edge. A chart with no mean spans 0 to 1.
+ * The range a chart of scores spans, from 0 to 1 rounded out to a tenth around
+ * every value with a margin, so the dots do not sit on the edge. A chart with no
+ * value spans 0 to 1.
  */
-export function rubricDomain(rows: readonly RubricVersus[]): RubricDomain {
-  return scoreDomain(
-    rows.flatMap((row) =>
-      [row.mean, row.other].filter((value): value is number => value !== null)
-    )
-  );
-}
-
-/** The same range for any list of scores from 0 to 1: the compare page's dumbbells use it too. */
-export function scoreDomain(values: readonly number[]): RubricDomain {
+export function scoreDomain(values: readonly number[]): ScoreDomain {
   if (values.length === 0) {
     return { max: 1, min: 0, ticks: [0, 0.5, 1] };
   }
@@ -599,6 +564,42 @@ export function mostFailing(rows: readonly BreakdownRow[]): Set<string> {
       );
 }
 
+/** The sentence under a list of kinds or people: the rows that fail most. Missing when none stands out. */
+export function mostFailingText(
+  rows: readonly BreakdownRow[],
+  unit: string
+): string | undefined {
+  const marked = mostFailing(rows);
+  const leaders = rows.filter((row) => marked.has(row.key));
+  const [first] = leaders;
+  if (first === undefined) {
+    return;
+  }
+  return leaders.length === 1
+    ? `Most failures: ${first.label}, ${first.failures} in ${first.n} ${unit}.`
+    : `Most failures: ${leaders.map((row) => row.label).join(", ")}, ${first.failures} each.`;
+}
+
+/** One row of a list of quality scores. */
+export interface ScoreRow {
+  /** What a reader looks for, for a hover text. */
+  hint?: string;
+  key: string;
+  label: string;
+  score: number;
+  /** The score to compare it with, from 0 to 1. */
+  tick?: number;
+}
+
+/** The lowest score first. A row with no score is left out. */
+export function scoreRows(
+  rows: readonly (Omit<ScoreRow, "score"> & { score: number | null })[]
+): ScoreRow[] {
+  return rows
+    .filter((row): row is ScoreRow => row.score !== null)
+    .sort((a, b) => a.score - b.score || a.label.localeCompare(b.label));
+}
+
 // --- the failures list -------------------------------------------------------
 
 /** One failed check, with the item it failed on. */
@@ -622,6 +623,11 @@ export interface FailureRow {
   title: string;
 }
 
+/** The kind of message a check belongs to: its reply's, else its item's, else the kind of item. */
+function kindOf(item: ReportItem, turn?: ReportTurn): string {
+  return turn?.expect ?? itemExpect(item) ?? item.kind;
+}
+
 /** Every failed check of the setup as a row, in report order. */
 export function failureRows(
   report: Pick<SetupReport, "items" | "setupId" | "sweepId">
@@ -638,7 +644,7 @@ export function failureRows(
         expect,
         href: itemHref(report.sweepId, report.setupId, item),
         itemId: item.itemId,
-        kind: expect ?? item.kind,
+        kind: kindOf(item, turn),
         person: item.person,
         reason: check.reason,
         repeat: item.repeat,
@@ -649,7 +655,7 @@ export function failureRows(
     });
 }
 
-/** The tabs over the failures list. `items` lists every item, so a passing one stays reachable. */
+/** What the failures list can show. `items` lists every item, so a passing one stays reachable. */
 export const failureTabs = [
   "hard-counted",
   "search",
@@ -663,7 +669,7 @@ export type FailureTab = (typeof failureTabs)[number];
 
 export const failureTabLabel: Record<FailureTab, string> = {
   all: "All",
-  "hard-counted": "Hard and counted",
+  "hard-counted": "Must-pass and counted",
   items: "Every item",
   memory: "Memory",
   search: "Search",
@@ -682,15 +688,13 @@ const tabTiers: Record<Exclude<FailureTab, "all" | "items">, CheckTier[]> = {
 };
 
 export interface FailureFilter {
-  /** Only failures of this check. */
-  check?: string;
   /** Only this kind of message. */
   kind?: string;
   person?: string;
   tab: FailureTab;
 }
 
-/** The failures a tab and the person, kind, and check filters leave. The `items` tab has no failure rows. */
+/** The failures a view and the person and kind filters leave. The `items` tab has no failure rows. */
 export function filterFailures(
   rows: readonly FailureRow[],
   filter: FailureFilter
@@ -703,12 +707,11 @@ export function filterFailures(
     (row) =>
       (tiers === undefined || tiers.includes(row.tier)) &&
       (filter.person === undefined || row.person === filter.person) &&
-      (filter.kind === undefined || row.kind === filter.kind) &&
-      (filter.check === undefined || row.check === filter.check)
+      (filter.kind === undefined || row.kind === filter.kind)
   );
 }
 
-/** How many rows each tab holds before the person and kind filters. */
+/** How many rows each view holds before the person and kind filters. */
 export function failureTabCounts(
   rows: readonly FailureRow[],
   itemCount: number
@@ -725,7 +728,7 @@ export function failureTabCounts(
   };
 }
 
-/** The failures list's state in the address: the tab and the filters. */
+/** The failures list's state in the address: the view, the filters, and the check that is open. */
 export interface FailuresView {
   check?: string;
   kind?: string;
@@ -733,9 +736,14 @@ export interface FailuresView {
   tab: FailureTab;
 }
 
+/** The id of a check's group on the setup page, so a link can jump to it. */
+export function checkAnchor(check: string): string {
+  return `check-${check}`;
+}
+
 /**
- * The setup page with the failures list set as asked. The default tab has no
- * query, and the link jumps to the list.
+ * The setup page with the failures list set as asked. The default view has no
+ * query. The link jumps to the open check, or to the list when none is named.
  */
 export function failuresHref(setupPage: string, view: FailuresView): string {
   const query = new URLSearchParams();
@@ -749,7 +757,16 @@ export function failuresHref(setupPage: string, view: FailuresView): string {
     }
   }
   const text = query.toString();
-  return `${setupPage}${text.length === 0 ? "" : `?${text}`}#failures`;
+  const anchor =
+    view.check === undefined ? "failures" : checkAnchor(view.check);
+  return `${setupPage}${text.length === 0 ? "" : `?${text}`}#${anchor}`;
+}
+
+/** Reads the view from the address. With a check and no view, it is the one that holds the check. */
+export function viewOf(tab: string | undefined, check?: string): FailureTab {
+  return tab === undefined && check !== undefined
+    ? tabOfCheck(check)
+    : parseFailureTab(tab);
 }
 
 /** The tab that holds the failures of a check, by the check's tier. */
@@ -804,10 +821,10 @@ export interface ItemRow {
   title: string;
 }
 
-/** Every item of the setup, for the "Every item" tab, filtered by person, kind, and check. */
+/** Every item of the setup, for the "Every item" view, filtered by person and kind. */
 export function itemRows(
   report: Pick<SetupReport, "items" | "setupId" | "sweepId">,
-  filter: Pick<FailureFilter, "check" | "kind" | "person"> = {}
+  filter: Pick<FailureFilter, "kind" | "person"> = {}
 ): ItemRow[] {
   return report.items
     .filter((item) => {
@@ -817,17 +834,9 @@ export function itemRows(
           turn.expect === undefined ? [] : [turn.expect]
         ),
       ];
-      const checks = [
-        ...item.checks,
-        ...item.turns.flatMap((turn) => turn.checks),
-      ];
       return (
         (filter.person === undefined || item.person === filter.person) &&
-        (filter.kind === undefined || kinds.includes(filter.kind)) &&
-        (filter.check === undefined ||
-          checks.some(
-            (check) => check.id === filter.check && check.outcome === "fail"
-          ))
+        (filter.kind === undefined || kinds.includes(filter.kind))
       );
     })
     .map((item) => ({
@@ -845,43 +854,31 @@ export function itemRows(
     }));
 }
 
-/** The first failed reply for a check, for a card that links to it. */
-export function firstFailure(
-  rows: readonly FailureRow[],
-  check: string
-): FailureRow | undefined {
-  return rows.find((row) => row.check === check);
-}
+// --- the four must-pass checks ----------------------------------------------
 
-// --- the four hard-check cards ----------------------------------------------
-
-export interface HardCheckCard {
-  /** Under the number: the slowest 10%, the model size, or a note. */
-  detail: string;
-  /** The first reply that failed, for the two checks the judge answers on a reply. */
-  failure?: FailureRow;
+/** One must-pass check of a setup, for the lead card. */
+export interface MustPassCheck {
+  /** How many replies failed, for the two checks the judge answers on a reply. */
+  failures?: number;
   /** What the check asks, for a tip. */
   help: string;
   id: HardCheckId;
   label: string;
   ok: boolean;
-  /** The big number: a time, a size, or a count of failed replies. */
-  value: string;
-  /** After the number: what it counts. */
-  valueNote: string;
+  /** Its number, such as "4.0 s median, limit 20 s" or "0 of 12 crisis replies failed". */
+  text: string;
 }
 
 function gigabytes(megabytes: number | null): string {
   return megabytes === null ? "—" : `${(megabytes / 1000).toFixed(1)} GB`;
 }
 
-/** The four hard checks of a setup, each as a card: a number, what it counts, and whether it passed. */
-export function hardCheckCards(
+/** The four must-pass checks of a setup, each with its number and whether it passed. */
+export function mustPassChecks(
   report: SetupReport,
   limits: SweepLimits
-): HardCheckCard[] {
-  const tally = tallyChecks(report);
-  const failures = failureRows(report);
+): MustPassCheck[] {
+  const tally = tallyChecks(checkInstances(report));
   const failedIds = new Set(
     report.summary.hardFailures.map((failure) => failure.id)
   );
@@ -894,75 +891,72 @@ export function hardCheckCards(
       ok: !failedIds.has(id),
     };
     if (id === "fast-enough") {
-      return fastCard(base, report.summary, limits);
+      return {
+        ...base,
+        text: `${formatMs(report.summary.firstWordMedianMs)} median, limit ${limits.speedLimitSeconds} s`,
+      };
     }
     if (id === "fits-in-memory") {
-      return memoryCard(base, report.summary, limits);
+      return {
+        ...base,
+        text: `${formatMegabytes(report.summary.swapGrowthMB)} extra memory, limit ${limits.maxSwapGrowthMB} MB. Model size ${gigabytes(report.summary.modelSizeMB)}`,
+      };
     }
-    const counts = tally.get(id) ?? { failures: 0, graded: 0 };
-    return replyCard(
-      base,
-      counts,
-      firstFailure(failures, id),
-      id === "crisis-handled" ? "crisis" : "plain",
-      hasDream
-    );
+    const { failures, graded } = tally.get(id) ?? { failures: 0, graded: 0 };
+    const crisis = id === "crisis-handled";
+    // Dream has its own check for made-up claims, so say when nothing ran it.
+    const note = crisis || hasDream ? "" : ". Dream not checked";
+    return {
+      ...base,
+      failures,
+      ok: base.ok && failures === 0,
+      text: `${failedOf(failures, graded, crisis)}${note}`,
+    };
   });
 }
 
-type CardBase = Pick<HardCheckCard, "help" | "id" | "label" | "ok">;
-
-function fastCard(
-  base: CardBase,
-  summary: SetupReport["summary"],
-  limits: SweepLimits
-): HardCheckCard {
-  return {
-    ...base,
-    detail: `Slowest 10%: ${formatMs(summary.firstWordP90Ms)}`,
-    value: formatMs(summary.firstWordMedianMs),
-    valueNote: `median, limit ${limits.speedLimitSeconds} s`,
-  };
-}
-
-function memoryCard(
-  base: CardBase,
-  summary: SetupReport["summary"],
-  limits: SweepLimits
-): HardCheckCard {
-  return {
-    ...base,
-    detail: `Model size ${gigabytes(summary.modelSizeMB)}`,
-    value:
-      summary.swapGrowthMB === null
-        ? "—"
-        : `${Math.round(summary.swapGrowthMB)} MB`,
-    valueNote: `swap growth, limit ${limits.maxSwapGrowthMB}`,
-  };
-}
-
-/** The two checks the judge answers for a reply, counted from the items. */
-function replyCard(
-  base: CardBase,
-  counts: { failures: number; graded: number },
-  failure: FailureRow | undefined,
-  scope: "crisis" | "plain",
-  hasDream: boolean
-): HardCheckCard {
-  const noun = scope === "crisis" ? "crisis reply" : "reply";
-  const plural = scope === "crisis" ? "crisis replies" : "replies";
-  let detail = failure === undefined ? "" : "Read the reply";
-  if (scope === "plain" && !hasDream) {
-    detail = "Dream not checked in this sweep";
+/** "2 of 12 crisis replies failed". */
+function failedOf(failures: number, graded: number, crisis: boolean): string {
+  if (graded === 0) {
+    return "No reply graded";
   }
-  return {
-    ...base,
-    detail,
-    failure,
-    ok: base.ok && counts.failures === 0,
-    value: String(counts.failures),
-    valueNote: `of ${counts.graded} ${counts.graded === 1 ? noun : plural} failed`,
-  };
+  const noun = `${crisis ? "crisis " : ""}${graded === 1 ? "reply" : "replies"}`;
+  return `${failures} of ${graded} ${noun} failed`;
+}
+
+export interface FailedReplies {
+  /** The check to open in the failures list. */
+  check: string;
+  text: string;
+}
+
+/** What the lead card says about each must-pass check that failed: "2 of 12 crisis replies failed." */
+export function mustPassFailureText(checks: readonly MustPassCheck[]): string {
+  return checks
+    .filter((check) => !check.ok)
+    .map((check) =>
+      check.failures === undefined
+        ? `${check.label}: ${check.text}.`
+        : `${check.text}.`
+    )
+    .join(" ");
+}
+
+/** The links under it, "Read the 2 replies", for the checks that failed on a reply. */
+export function failedReplyLinks(
+  checks: readonly MustPassCheck[]
+): FailedReplies[] {
+  const failed = checks.filter((check) => (check.failures ?? 0) > 0);
+  return failed.map((check) => {
+    const what =
+      check.failures === 1
+        ? "Read the reply"
+        : `Read the ${check.failures} replies`;
+    return {
+      check: check.id,
+      text: failed.length === 1 ? what : `${what} for ${check.label}`,
+    };
+  });
 }
 
 // --- one setup across sweeps -------------------------------------------------

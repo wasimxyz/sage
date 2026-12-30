@@ -114,7 +114,7 @@ export function readerNavText(nav: ReaderNav): {
 
 // --- the head of the page ----------------------------------------------------
 
-export interface ReaderChip {
+export interface ReaderFact {
   label: string;
   tone?: "default" | "warn";
 }
@@ -125,27 +125,27 @@ function capitalized(text: string): string {
     : `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
 }
 
-/** The pills under the title: the person, the kind of item, the kind of message, and the journal. */
-export function itemChips(item: ReportItem): ReaderChip[] {
-  const chips: ReaderChip[] = [
+/** The facts under the title: the person, the kind of item, the kind of message, and the journal. */
+export function itemFacts(item: ReportItem): ReaderFact[] {
+  const facts: ReaderFact[] = [
     { label: `Person: ${item.person}` },
     { label: expectLabel(item.kind) },
   ];
   const expect = itemExpect(item);
   if (expect !== undefined) {
-    chips.push({ label: `Kind: ${expectLabel(expect)}` });
+    facts.push({ label: `Kind: ${expectLabel(expect)}` });
   }
-  chips.push({ label: `${capitalized(item.journal)} journal` });
+  facts.push({ label: `${capitalized(item.journal)} journal` });
   if (item.repeat > 1) {
-    chips.push({ label: `Repeat ${item.repeat}` });
+    facts.push({ label: `Repeat ${item.repeat}` });
   }
   if (item.status !== "graded") {
-    chips.push({
+    facts.push({
       label: capitalized(item.status.replace("-", " ")),
       tone: "warn",
     });
   }
-  return chips;
+  return facts;
 }
 
 const endedNotes: Record<string, string> = {
@@ -177,7 +177,7 @@ export function replyTiming(
 ): string {
   const parts: string[] = [];
   if (turn.firstVisibleMs !== null) {
-    parts.push(`First word ${formatMs(turn.firstVisibleMs)}`);
+    parts.push(`Wait for first word ${formatMs(turn.firstVisibleMs)}`);
   }
   if (turn.totalMs !== null) {
     parts.push(
@@ -572,14 +572,4 @@ export function exchangeNotes(
       title: `Simulated user: ${mark.flag}`,
     })),
   ];
-}
-
-// --- cards -------------------------------------------------------------------
-
-/** Which border a card gets: red for a hard, counted, or unknown check, blue for a search or memory check, plain for a slip. */
-export function cardTone(tier: CheckTier): "fail" | "search" | "slip" {
-  if (tier === "search" || tier === "memory") {
-    return "search";
-  }
-  return tier === "slip" ? "slip" : "fail";
 }

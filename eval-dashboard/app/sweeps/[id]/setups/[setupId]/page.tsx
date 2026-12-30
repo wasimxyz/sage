@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 
 import { SetupProblem, SetupReportView } from "@/components/setup-report";
 import { loadSetupReport, loadSweep, loadSweepList } from "@/lib/load-reports";
-import { parseFailureTab } from "@/lib/reports/setup-view.ts";
+import { viewOf } from "@/lib/reports/setup-view.ts";
 import {
   decodeParam,
   sweepIdName,
@@ -74,7 +74,7 @@ export default async function Page({
         check: first(search.check),
         kind: first(search.kind),
         person: first(search.person),
-        tab: parseFailureTab(first(search.tab)),
+        tab: viewOf(first(search.tab), first(search.check)),
       }}
     />
   );

@@ -102,7 +102,7 @@ test("topSetupParts names the chat model and lists the other settings that vary"
   const [wide] = listItems();
   assert.ok(wide);
   assert.deepEqual(topSetupParts(wide), {
-    detail: "companion-v2, Thinking on",
+    detail: "companion-v2 · Thinking on",
     name: "qwen3.5:9b",
   });
   assert.deepEqual(

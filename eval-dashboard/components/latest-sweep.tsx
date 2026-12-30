@@ -1,30 +1,29 @@
 import Link from "next/link";
 import { Panel } from "@/components/panel";
+import { Stat, StatRow } from "@/components/stat";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { formatHours, formatRate, formatScore } from "@/lib/reports/format.ts";
 import { sweepHeadline, topSetupParts } from "@/lib/reports/overview-view.ts";
 import type { SweepListItem } from "@/lib/reports/sweep-types.ts";
 import { sweepHref } from "@/lib/reports/sweep-view.ts";
 
-function Stat({
-  children,
-  label,
-}: {
-  children: React.ReactNode;
-  label: string;
-}) {
+function SweepLink({ href, label }: { href: string; label: string }) {
   return (
-    <div>
-      <div className="text-faint text-xs">{label}</div>
-      <div className="text-[26px] leading-tight font-medium tabular-nums">
-        {children}
-      </div>
+    <div className="flex min-w-0 flex-col gap-1">
+      <h2 className="text-muted-foreground text-xs font-normal">
+        Latest sweep
+      </h2>
+      <p className="text-2xl font-semibold break-words">
+        <Link className="underline-offset-4 hover:underline" href={href}>
+          {label}
+        </Link>
+      </p>
     </div>
   );
 }
 
-/** The newest sweep that the filters leave: its best setup, the hard checks it passed, and a link to its ranking. */
+/** The newest sweep that the filters leave: its best setup, how many setups pass, and a link to its page. */
 export function LatestSweep({
   item,
   label,
@@ -33,22 +32,19 @@ export function LatestSweep({
   label: string;
 }) {
   const { outcome } = item;
+  const href = sweepHref(item.id);
   if (outcome.kind !== "ok") {
     return (
-      <Card aria-label="Latest sweep" className="gap-0 px-6 py-5" role="region">
-        <div className="text-muted-foreground text-[13px]">Latest sweep</div>
-        <Link
-          className="hover:text-ring mt-0.5 block text-[22px] font-semibold tracking-[-0.01em]"
-          href={sweepHref(item.id)}
-        >
-          {label}
-        </Link>
-        <p className="text-fail-strong mt-1 text-[13px]">
-          {outcome.kind === "unsupported"
-            ? "Unsupported report. "
-            : "Could not read this sweep. "}
-          {outcome.message}
-        </p>
+      <Card aria-label="Latest sweep" role="region">
+        <CardContent className="flex flex-col gap-4">
+          <SweepLink href={href} label={label} />
+          <p className="text-fail-strong">
+            {outcome.kind === "unsupported"
+              ? "Unsupported report. "
+              : "Could not read this sweep. "}
+            {outcome.message}
+          </p>
+        </CardContent>
       </Card>
     );
   }
@@ -61,60 +57,47 @@ export function LatestSweep({
       : `, finished in ${formatHours(headline.hours)}`;
   }
   return (
-    <Card
-      aria-label="Latest sweep"
-      className="flex flex-row flex-wrap items-center gap-x-10 gap-y-5 px-6 py-5"
-      role="region"
-    >
-      <div className="min-w-0 flex-[1_1_280px]">
-        <div className="text-muted-foreground text-[13px]">Latest sweep</div>
-        <Link
-          className="hover:text-ring mt-0.5 block text-[22px] font-semibold tracking-[-0.01em]"
-          href={sweepHref(item.id)}
-        >
-          {label}
-        </Link>
-        <div className="text-muted-foreground mt-0.5 text-[13px]">
-          {timeText}
+    <Card aria-label="Latest sweep" role="region">
+      <CardContent className="flex flex-col gap-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex min-w-0 flex-col gap-1">
+            <SweepLink href={href} label={label} />
+            <p className="text-muted-foreground">{timeText}</p>
+            {best === undefined ? null : (
+              <p>
+                Best setup: <span className="font-semibold">{best.name}</span>
+                {best.detail.length > 0 ? (
+                  <span className="text-muted-foreground">
+                    {" "}
+                    · {best.detail}
+                  </span>
+                ) : null}
+              </p>
+            )}
+          </div>
+          <Button nativeButton={false} render={<Link href={href} />} size="lg">
+            {headline.setups > 2 ? "Open ranking" : "Open sweep"}
+          </Button>
         </div>
-      </div>
-      <div className="min-w-0 flex-[1_1_220px]">
-        <div className="text-muted-foreground text-[13px]">Best setup</div>
-        {best === undefined ? (
-          <div className="text-muted-foreground mt-0.5">No setups ranked</div>
-        ) : (
-          <>
-            <div className="mt-0.5 font-semibold">{best.name}</div>
-            {best.detail.length > 0 ? (
-              <div className="text-muted-foreground text-[13px]">
-                {best.detail}
-              </div>
-            ) : null}
-          </>
-        )}
-      </div>
-      <div className="flex flex-wrap gap-8">
-        <Stat label="Pass every hard check">
-          {headline.passedHard}{" "}
-          <span className="text-muted-foreground text-[15px]">
-            of {headline.setups}
-          </span>
-        </Stat>
-        <Stat label="Best counted failures">
-          {headline.bestCounted === null
-            ? "—"
-            : formatRate(headline.bestCounted)}
-        </Stat>
-        <Stat label="Best rubric mean">{formatScore(headline.bestRubric)}</Stat>
-      </div>
-      <Button
-        className="h-10 px-4 font-semibold"
-        nativeButton={false}
-        render={<Link href={sweepHref(item.id)} />}
-        size="lg"
-      >
-        Open ranking
-      </Button>
+        <StatRow wide>
+          <Stat
+            label="Pass every must-pass check"
+            value={`${headline.passedHard} of ${headline.setups}`}
+          />
+          <Stat
+            label="Best setup's failure rate"
+            value={
+              headline.bestCounted === null
+                ? "—"
+                : formatRate(headline.bestCounted)
+            }
+          />
+          <Stat
+            label="Best setup's quality score"
+            value={formatScore(headline.bestRubric)}
+          />
+        </StatRow>
+      </CardContent>
     </Card>
   );
 }
@@ -123,7 +106,7 @@ export function LatestSweep({
 export function NoSweeps() {
   return (
     <Panel title="Latest sweep">
-      <p className="text-muted-foreground text-[13px]">
+      <p className="text-muted-foreground">
         No sweep matches these filters. Pick another sweep file or date range.
       </p>
     </Panel>

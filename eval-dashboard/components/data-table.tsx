@@ -10,24 +10,18 @@ import {
 } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 
-// The shadcn table parts the pages share, with the sizes the design uses. The
-// shadcn table sits in a box that scrolls sideways, so a wide table never
-// pushes the page wider than a phone.
+// The shadcn table parts the pages share: rows 40px high, 12px at the sides of a
+// cell, and a rule between rows. Right-align a column of numbers with
+// `numberCell`. The shadcn table sits in a box that scrolls sideways, so a wide
+// table never pushes the page wider than a phone.
 
 /** A table that scrolls sideways below `minWidth`. */
 export function DataTable({
-  className,
   minWidth,
   style,
   ...props
 }: ComponentProps<"table"> & { minWidth: number }) {
-  return (
-    <Table
-      className={cn("text-[13px]", className)}
-      style={{ minWidth, ...style }}
-      {...props}
-    />
-  );
+  return <Table style={{ minWidth, ...style }} {...props} />;
 }
 
 /** The heading rows. */
@@ -45,7 +39,7 @@ export function Th({ className, ...props }: ComponentProps<"th">) {
   return (
     <TableHead
       className={cn(
-        "text-muted-foreground h-auto px-1.5 py-2 text-xs font-medium whitespace-normal",
+        "text-muted-foreground h-10 px-3 text-xs font-normal whitespace-normal",
         className
       )}
       {...props}
@@ -67,12 +61,11 @@ export function Tr({ className, ...props }: ComponentProps<"tr">) {
 export function Td({ className, ...props }: ComponentProps<"td">) {
   return (
     <TableCell
-      className={cn("px-1.5 py-2.5 whitespace-normal", className)}
+      className={cn("h-10 px-3 py-2 whitespace-normal", className)}
       {...props}
     />
   );
 }
 
-/** Padding for the first and last cell of a row, which line up with the panel's header. */
-export const firstCell = "pl-[22px]";
-export const lastCell = "pr-[22px]";
+/** For the heading and the cells of a column of numbers. */
+export const numberCell = "text-right tabular-nums";

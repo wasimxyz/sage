@@ -8,39 +8,43 @@ import {
 } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
 
-/** The chevron a fold's trigger shows. It turns when the fold opens. */
-export function FoldChevron({ className }: { className?: string }) {
-  return (
-    <ChevronRightIcon
-      aria-hidden="true"
-      className={cn(
-        "size-3.5 flex-none transition-transform group-data-[panel-open]/fold:rotate-90",
-        className
-      )}
-    />
-  );
-}
-
-/** A block folded away until you open it, in a bordered box. */
+/**
+ * The one expander: the whole row is a button, with a chevron on the left that
+ * turns when it opens. The row is 32px high, or 40px with `tall`.
+ */
 export function Folded({
   children,
+  className,
+  contentClassName,
   defaultOpen = false,
   summary,
+  tall = false,
 }: {
   children: ReactNode;
+  className?: string;
+  contentClassName?: string;
   defaultOpen?: boolean;
+  /** What the row says. It fills the row after the chevron. */
   summary: ReactNode;
+  tall?: boolean;
 }) {
   return (
-    <Collapsible
-      className="border-border rounded-lg border"
-      defaultOpen={defaultOpen}
-    >
-      <CollapsibleTrigger className="group/fold text-muted-foreground hover:text-foreground flex w-full items-center gap-1.5 px-3 py-2 text-left text-xs font-medium">
-        <FoldChevron />
+    <Collapsible className={cn("min-w-0", className)} defaultOpen={defaultOpen}>
+      <CollapsibleTrigger
+        className={cn(
+          "group/fold hover:bg-row-hover focus-visible:ring-ring/50 flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg text-left text-sm font-semibold outline-none focus-visible:ring-3",
+          tall ? "h-10" : "h-8"
+        )}
+      >
+        <ChevronRightIcon
+          aria-hidden="true"
+          className="size-4 flex-none transition-transform group-data-[panel-open]/fold:rotate-90"
+        />
         {summary}
       </CollapsibleTrigger>
-      <CollapsibleContent className="border-border flex flex-col gap-3 border-t px-3 py-3">
+      <CollapsibleContent
+        className={cn("flex flex-col gap-4 pt-4", contentClassName)}
+      >
         {children}
       </CollapsibleContent>
     </Collapsible>

@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useCallback } from "react";
 
 import { ChoiceSelect } from "@/components/choice-select";
+import { SideMark } from "@/components/side-mark";
 import {
   type PickerChange,
   type PickerState,
@@ -11,7 +12,6 @@ import {
   type SetupChoice,
   type SweepChoice,
 } from "@/lib/reports/compare.ts";
-import { cn } from "@/lib/utils";
 
 /** What one side of the picker shows: the sweep it is in and the setups of that sweep it can take. */
 export interface PickerSide {
@@ -45,15 +45,8 @@ function Side({
     ? sweeps
     : [{ id: side.sweepId, label: side.sweepId, setupIds: [] }, ...sweeps];
   return (
-    <div className="bg-card flex min-w-0 flex-[1_1_420px] flex-wrap items-center gap-2.5 rounded-xl border px-3 py-2.5">
-      <span
-        className={cn(
-          "inline-flex size-[26px] flex-none items-center justify-center rounded-[7px] font-bold",
-          letter === "A" ? "bg-muted" : "bg-primary text-primary-foreground"
-        )}
-      >
-        {letter}
-      </span>
+    <div className="bg-card flex min-w-0 flex-wrap items-center gap-2 rounded-xl border p-4">
+      <SideMark letter={letter} />
       <ChoiceSelect
         label={`Sweep ${letter}`}
         onValueChange={handleSweep}
@@ -64,7 +57,7 @@ function Side({
         value={side.sweepId}
       />
       <ChoiceSelect
-        className="flex-1"
+        className="flex-[1_1_200px]"
         label={`Setup ${letter}`}
         onValueChange={handleSetup}
         options={[
@@ -102,7 +95,7 @@ export function ComparePicker({
     [router, state, sweeps]
   );
   return (
-    <div className="flex flex-wrap gap-3">
+    <div className="grid grid-cols-[repeat(auto-fit,minmax(min(480px,100%),1fr))] gap-6">
       <Side
         letter="A"
         onChange={handleChange}

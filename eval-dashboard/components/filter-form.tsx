@@ -35,9 +35,7 @@ export function AutoSubmitForm({
     >
       {children}
       <noscript>
-        <Button className="h-9 px-3 text-[13px] font-semibold" type="submit">
-          Apply
-        </Button>
+        <Button type="submit">Apply</Button>
       </noscript>
     </Form>
   );

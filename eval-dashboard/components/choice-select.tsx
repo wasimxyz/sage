@@ -56,10 +56,7 @@ export function ChoiceSelect({
     >
       <SelectTrigger
         aria-label={label}
-        className={cn(
-          "bg-card dark:bg-card h-9 max-w-full min-w-0 text-[13px] font-medium data-[size=default]:h-9",
-          className
-        )}
+        className={cn("max-w-full min-w-0 font-semibold", className)}
         ref={triggerRef}
       >
         <SelectValue />

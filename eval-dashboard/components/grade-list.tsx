@@ -1,28 +1,13 @@
-import { Chip } from "@/components/chip";
-import { TickIcon } from "@/components/hard-check-icons";
-import { InfoTip } from "@/components/info-tip";
+import { CheckIcon } from "lucide-react";
+
+import { Chip, TierChip } from "@/components/chip";
+import { Folded } from "@/components/folded";
 import { ReasonTip } from "@/components/reason-tip";
-import { TierBadge } from "@/components/tier-badge";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible";
 import type { CheckRow } from "@/lib/reports/item-view.ts";
 import { scopeLabel } from "@/lib/reports/item-view.ts";
-import {
-  cardTone,
-  type GradeCard,
-  gradeView,
-} from "@/lib/reports/reader-view.ts";
+import { type GradeCard, gradeView } from "@/lib/reports/reader-view.ts";
 import type { JournalErrorView } from "@/lib/reports/sweep-types.ts";
 import { cn } from "@/lib/utils";
-
-const cardBorder = {
-  fail: "border-fail-line",
-  search: "border-tier-search/30",
-  slip: "border-border",
-} as const;
 
 /** One failed check: its tier and name, the judge's reason, and the words it quotes. */
 function Card({ card, showScope }: { card: GradeCard; showScope: boolean }) {
@@ -34,27 +19,24 @@ function Card({ card, showScope }: { card: GradeCard; showScope: boolean }) {
   return (
     <div
       className={cn(
-        "rounded-[10px] border px-3.5 py-3",
-        notGraded ? "border-warn-line" : cardBorder[cardTone(card.tier)]
+        "flex flex-col gap-2 rounded-lg border p-3",
+        notGraded && "border-warn-line",
+        !notGraded && card.tier === "hard" && "border-fail-line"
       )}
     >
-      <div className="flex flex-wrap items-center gap-2 text-[14px] font-semibold">
-        <TierBadge tier={card.tier} />
+      <div className="flex flex-wrap items-center gap-2 font-semibold">
+        <TierChip tier={card.tier} />
         {card.label}
         {notGraded ? <Chip tone="warn">Not graded</Chip> : null}
         {showScope ? (
-          <span className="text-faint text-xs font-normal">
+          <span className="text-muted-foreground text-xs font-normal">
             {scopeLabel(card)}
           </span>
         ) : null}
       </div>
-      {card.reason.length > 0 ? (
-        <p className="text-subtle-foreground mt-1.5 text-[13px]">
-          {card.reason}
-        </p>
-      ) : null}
+      {card.reason.length > 0 ? <p>{card.reason}</p> : null}
       {quotes.length > 0 ? (
-        <div className="bg-row-hover text-muted-foreground mt-2 flex flex-col gap-1 rounded-md px-2.5 py-2 text-xs">
+        <div className="bg-row-hover text-muted-foreground flex flex-col gap-1 rounded-lg px-3 py-2 text-xs">
           {quotes.map((quote) => (
             <p className="break-words" key={quote}>
               {quote}
@@ -72,10 +54,8 @@ function Dots({ level }: { level: number }) {
       {[1, 2, 3, 4, 5].map((step) => (
         <span
           className={cn(
-            "block h-2 w-[18px] rounded-[2px]",
-            step > level && "bg-muted",
-            step <= level && level <= 2 && "bg-highlight-line",
-            step <= level && level > 2 && "bg-muted-foreground"
+            "block h-2 w-4 rounded-sm",
+            step > level ? "bg-muted" : "bg-muted-foreground"
           )}
           key={step}
         />
@@ -91,10 +71,10 @@ function RubricRow({ row }: { row: CheckRow }) {
       className="block"
       reason={row.reason.length > 0 ? row.reason : ""}
     >
-      <span className="grid h-[26px] grid-cols-[minmax(0,1fr)_108px_22px] items-center gap-2.5 px-1 text-[13px]">
+      <span className="grid h-8 grid-cols-[minmax(0,1fr)_96px_32px] items-center gap-2 px-2">
         <span className="truncate">{row.label}</span>
         {row.level === null ? (
-          <span className="text-faint text-xs">Not scored</span>
+          <span className="text-muted-foreground text-xs">Not scored</span>
         ) : (
           <Dots level={row.level} />
         )}
@@ -135,46 +115,44 @@ function PassedFold({
     );
   }
   return (
-    <Collapsible className="group">
-      <CollapsibleTrigger className="bg-pass-soft text-pass flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-[13px] font-semibold">
-        <TickIcon size={14} strokeWidth={2.6} />
-        {parts.join(", ")}
-        <span className="text-muted-foreground ml-auto font-medium">
-          <span className="group-data-[open]:hidden">Show</span>
-          <span className="hidden group-data-[open]:inline">Hide</span>
+    <Folded
+      contentClassName="gap-3 pt-2 pl-6"
+      summary={
+        <span className="text-pass flex items-center gap-2">
+          <CheckIcon aria-hidden="true" className="size-4 flex-none" />
+          {parts.join(", ")}
         </span>
-      </CollapsibleTrigger>
-      <CollapsibleContent>
-        <ul className="mt-2.5 flex flex-col gap-2.5 text-[13px]">
-          {[...passed, ...skipped].map((row, index) => (
-            <li
-              className="flex flex-col gap-1"
-              // The same check can repeat in one exchange, and the list never reorders.
-              // biome-ignore lint/suspicious/noArrayIndexKey: position is the only identity a repeated check has
-              key={`${row.id}-${row.exchange ?? "item"}-${index}`}
-            >
-              <div className="flex flex-wrap items-center gap-2 font-medium">
-                <TierBadge tier={row.tier} />
-                {row.label}
-                {row.outcome === "skipped" ? (
-                  <span className="text-faint text-xs font-normal">
-                    Skipped
-                  </span>
-                ) : null}
-                {showScope ? (
-                  <span className="text-faint text-xs font-normal">
-                    {scopeLabel(row)}
-                  </span>
-                ) : null}
-              </div>
-              {row.reason.length > 0 ? (
-                <p className="text-muted-foreground">{row.reason}</p>
+      }
+    >
+      <ul className="flex flex-col gap-3">
+        {[...passed, ...skipped].map((row, index) => (
+          <li
+            className="flex flex-col gap-1"
+            // The same check can repeat in one exchange, and the list never reorders.
+            // biome-ignore lint/suspicious/noArrayIndexKey: position is the only identity a repeated check has
+            key={`${row.id}-${row.exchange ?? "item"}-${index}`}
+          >
+            <div className="flex flex-wrap items-center gap-2 font-semibold">
+              <TierChip tier={row.tier} />
+              {row.label}
+              {row.outcome === "skipped" || showScope ? (
+                <span className="text-muted-foreground text-xs font-normal">
+                  {[
+                    row.outcome === "skipped" ? "Skipped" : "",
+                    showScope ? scopeLabel(row) : "",
+                  ]
+                    .filter((part) => part.length > 0)
+                    .join(" · ")}
+                </span>
               ) : null}
-            </li>
-          ))}
-        </ul>
-      </CollapsibleContent>
-    </Collapsible>
+            </div>
+            {row.reason.length > 0 ? (
+              <p className="text-muted-foreground">{row.reason}</p>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    </Folded>
   );
 }
 
@@ -236,15 +214,15 @@ export function GradeList({
         />
       ))}
       {view.rubric.length > 0 ? (
-        <div>
-          <div className="text-muted-foreground mt-1.5 mb-1 flex items-center text-xs font-semibold">
-            <h3>{rubricTitle}</h3>
-            <InfoTip label="About the rubric">
-              The judge's score for each part of the reply. Hover a row for the
-              judge's reason.
-            </InfoTip>
-          </div>
-          <div className="flex flex-col gap-0.5">
+        <div className="flex flex-col gap-1">
+          <h3 className="text-xs font-semibold">
+            {rubricTitle}
+            <span className="text-muted-foreground font-normal">
+              {" "}
+              · hover a row for the judge's reason
+            </span>
+          </h3>
+          <div>
             {view.rubric.map((row, index) => (
               <RubricRow
                 // biome-ignore lint/suspicious/noArrayIndexKey: the same score can repeat on several exchanges, and the list never reorders
@@ -261,7 +239,7 @@ export function GradeList({
         skipped={view.skipped}
       />
       {recorded + view.rubric.length === 0 ? (
-        <p className="text-muted-foreground text-[13px]">
+        <p className="text-muted-foreground">
           No check or score is recorded here.
         </p>
       ) : null}

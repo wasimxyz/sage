@@ -12,13 +12,13 @@ The dashboard saves two things that are not reports, both in the eval content. Y
 
 A mark points at a reply of a report, and the made-up people in the reports are the only source of training data. [Collecting training data](../../eval-dashboard/README.md#collecting-training-data) explains the file and the export.
 
-For a run on the Claude plan, the dashboard names the judge “on a Claude plan” (“on your Claude plan” on Judge trust), and marks every cost as API prices:
+For a run on the Claude plan, the dashboard names the judge “on a Claude plan” (“on your Claude plan” on Judge trust), and its costs are API prices:
 
-- A sweep shows its cost as “cost at API prices”, or “estimated cost at API prices” when it did not record the real one. Its ranking has a “Cost at API prices” column.
+- A sweep’s header shows its cost, with “estimated” when it did not record the real one. The help button by its title says that it is the cost at API prices.
 - A setup’s “More numbers” shows “Cost at API prices”.
 - An item’s header shows “cost at API prices”, and each judge call shows “Cost at API prices”.
 
-When a sweep names a cloud model, the help tip on its cost adds what each cloud model cost in Chat and Dream.
+When a sweep names a cloud model, the same help text adds what each cloud model cost in Chat and Dream.
 
 [Uploading reports](running.md#uploading-reports) covers the upload.
 

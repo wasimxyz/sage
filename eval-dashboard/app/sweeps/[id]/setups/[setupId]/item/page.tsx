@@ -29,7 +29,7 @@ import {
   type TrainingMark as SavedMark,
 } from "@/lib/reports/training.ts";
 import { readMarks } from "@/lib/reports/training-store.ts";
-import { markingDisabledReason, trainingFolder } from "@/lib/training-data.ts";
+import { canMark, trainingFolder } from "@/lib/training-data.ts";
 
 interface Params {
   id: string;
@@ -57,11 +57,14 @@ function panelMark(mark: SavedMark | undefined): TrainingMark | undefined {
   };
 }
 
-/** The "Use for fine-tuning" panel's replies and the actions that save them. */
+/** The "Use for fine-tuning" panel's replies and the actions that save them. Nothing when marking cannot save. */
 async function trainingFor(
   item: ReportItem,
   setup: { setupId: string; sweepId: string }
-): Promise<TrainingControls> {
+): Promise<TrainingControls | undefined> {
+  if (!canMark()) {
+    return;
+  }
   const where = { ...setup, itemId: item.itemId, repeat: item.repeat };
   const saved = marksOfItem(
     await readMarks(trainingFolder().dir).catch(() => []),
@@ -69,7 +72,6 @@ async function trainingFor(
   );
   return {
     clear: clearReaderMark.bind(null, where),
-    disabledReason: markingDisabledReason(),
     replies: repliesOf(item).map((reply, _, all) => ({
       label: replyLabel(reply, all.length),
       mark: panelMark(saved.get(reply.turn.position)),

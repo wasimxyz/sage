@@ -1,17 +1,17 @@
 import Link from "next/link";
 import { AutoSubmitForm } from "@/components/filter-form";
 import { FilterSelect } from "@/components/filter-select";
-import { PageHeader } from "@/components/page-header";
+import { Facts, PageHeader } from "@/components/page-header";
 import { Panel } from "@/components/panel";
 import { AcceptButton } from "@/components/training-buttons";
-import { Card } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { formatScore } from "@/lib/reports/format.ts";
 import { expectLabel, itemShortId } from "@/lib/reports/item-view.ts";
 import { itemHref } from "@/lib/reports/sweep-view.ts";
 import type { Suggestion } from "@/lib/reports/training.ts";
 
 const tip =
-  "Replies that scored 4 or 5 on every rubric item and failed no check. Accept the ones you agree with to add them as good examples.";
+  "Replies that scored 4 or 5 on every rubric item and failed no check. Accept the ones you agree with, and they become good examples.";
 
 /** The most replies the page lists at once. */
 export const suggestionLimit = 50;
@@ -26,14 +26,15 @@ export interface SuggestionRow extends Suggestion {
  * with a button that adds it as a good example.
  */
 export function SuggestedView({
-  disabledReason,
+  canMark,
   rows,
   setupOptions,
   sweepId,
   sweepOptions,
   setupId,
 }: {
-  disabledReason?: string;
+  /** Marks save only under `next dev`. Anywhere else the replies can only be read. */
+  canMark: boolean;
   rows: readonly SuggestionRow[];
   setupId: string;
   setupOptions: readonly { label: string; value: string }[];
@@ -69,58 +70,61 @@ export function SuggestedView({
           { href: "/training", label: "Training data" },
           { label: "Suggested replies" },
         ]}
-        meta={
-          <span>
-            {rows.length === 1 ? "1 reply" : `${rows.length} replies`}
-            {rows.length > suggestionLimit
-              ? `, the first ${suggestionLimit} shown`
-              : ""}
-          </span>
-        }
+        facts={[
+          rows.length === 1 ? "1 reply" : `${rows.length} replies`,
+          rows.length > suggestionLimit
+            ? `the first ${suggestionLimit} shown`
+            : null,
+        ]}
         tip={{ content: tip, label: "About suggestions" }}
         title="Suggested replies"
       />
       {shown.length === 0 ? (
         <Panel>
-          <p className="text-muted-foreground text-[13px]">
+          <p className="text-muted-foreground">
             No reply of this sweep is left to suggest. Each has a score under 4,
             a failed check, or a mark already.
           </p>
         </Panel>
       ) : (
-        <ul className="flex flex-col gap-3">
+        <ul className="flex flex-col gap-6">
           {shown.map((row) => (
             <li key={`${row.setupId}-${row.itemId}-${row.repeat}-${row.turn}`}>
-              <Card className="flex-row flex-wrap items-start justify-between gap-x-6 gap-y-3 px-[22px] py-4">
-                <div className="min-w-0 flex-[1_1_420px]">
-                  <div className="text-faint text-xs">
-                    <Link
-                      className="text-foreground hover:text-ring text-[13px] font-semibold"
-                      href={itemHref(row.sweepId, row.setupId, row)}
-                    >
-                      {itemShortId(row.itemId)}
-                    </Link>{" "}
-                    {row.person}
-                    {row.expect.length > 0
-                      ? `, ${expectLabel(row.expect)}`
-                      : ""}
-                    {", "}
-                    {row.setup}
-                    {", rubric mean "}
-                    {formatScore(row.rubricMean)}
+              <Card>
+                <CardContent className="flex flex-wrap items-start justify-between gap-4">
+                  <div className="flex min-w-0 flex-[1_1_420px] flex-col gap-2">
+                    <p className="text-muted-foreground">
+                      <Link
+                        className="text-foreground font-semibold underline-offset-4 hover:underline"
+                        href={itemHref(row.sweepId, row.setupId, row)}
+                      >
+                        {itemShortId(row.itemId)}
+                      </Link>{" "}
+                      <Facts
+                        facts={[
+                          row.person,
+                          row.expect.length > 0
+                            ? expectLabel(row.expect)
+                            : null,
+                          row.setup,
+                          `quality score ${formatScore(row.rubricMean)}`,
+                        ]}
+                      />
+                    </p>
+                    <p className="line-clamp-4 font-serif text-lg whitespace-pre-wrap">
+                      {row.reply}
+                    </p>
                   </div>
-                  <p className="mt-1.5 line-clamp-4 font-serif text-base leading-[1.55] whitespace-pre-wrap">
-                    {row.reply}
-                  </p>
-                </div>
-                <AcceptButton
-                  disabledReason={disabledReason}
-                  itemId={row.itemId}
-                  repeat={row.repeat}
-                  setupId={row.setupId}
-                  sweepId={row.sweepId}
-                  turn={row.turn}
-                />
+                  {canMark ? (
+                    <AcceptButton
+                      itemId={row.itemId}
+                      repeat={row.repeat}
+                      setupId={row.setupId}
+                      sweepId={row.sweepId}
+                      turn={row.turn}
+                    />
+                  ) : null}
+                </CardContent>
               </Card>
             </li>
           ))}

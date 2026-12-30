@@ -44,7 +44,7 @@ export function ReasonTip({
     <Tooltip onOpenChange={setOpen} open={open}>
       <TooltipTrigger
         className={cn(
-          "hover:bg-row-hover w-full rounded-md text-left",
+          "hover:bg-row-hover w-full rounded-lg text-left",
           className
         )}
         onClick={handleClick}
@@ -54,9 +54,9 @@ export function ReasonTip({
         {children}
       </TooltipTrigger>
       <TooltipContent
-        className="block w-[264px] max-w-[264px] rounded-lg px-3 py-2.5 text-left text-[13px] leading-[1.45] font-normal tracking-normal whitespace-normal"
+        className="block w-[264px] max-w-[264px] rounded-lg p-3 text-left text-sm font-normal tracking-normal whitespace-normal"
         side="bottom"
-        sideOffset={6}
+        sideOffset={8}
       >
         {reason}
       </TooltipContent>

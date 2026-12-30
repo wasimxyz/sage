@@ -3,7 +3,6 @@ import { Suspense } from "react";
 import { AutoSubmitForm } from "@/components/filter-form";
 import { FilterSelect } from "@/components/filter-select";
 import { SweepLineChart } from "@/components/history-chart";
-import { InfoTip } from "@/components/info-tip";
 import { Panel } from "@/components/panel";
 import { Skeleton } from "@/components/ui/skeleton";
 import { loadSetupReport, loadSweep } from "@/lib/load-reports";
@@ -21,7 +20,7 @@ import type { SweepListItem } from "@/lib/reports/sweep-types.ts";
 import { setupName } from "@/lib/reports/sweep-view.ts";
 
 const panelTip =
-  "A setup keeps the same id in every sweep, so you can follow it over time. Each point is one sweep with the same sweep file. Hover a point for its date and value.";
+  "A setup keeps the same id in every sweep, so you can follow it over time. Each point is one sweep with the same sweep file. A sweep that grades few replies can swing a lot, so a big change can be noise. Hover a point for its date and value.";
 
 export interface HistoryChoice {
   /** The sweep file the lines are for. */
@@ -129,20 +128,23 @@ async function HistoryBody({
       title="One setup across sweeps"
     >
       {points.length === 0 ? (
-        <p className="text-muted-foreground text-[13px]">
+        <p className="text-muted-foreground">
           No sweep of this sweep file has run this setup yet.
         </p>
       ) : (
         <>
-          <div className="flex flex-wrap gap-7">
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(min(400px,100%),1fr))] gap-6">
             {charts.map((chart) => (
-              <div className="min-w-0 flex-[1_1_400px]" key={chart.id}>
-                <div className="flex items-center text-[13px] font-semibold">
-                  <h3>{chart.title}</h3>
-                  <InfoTip label={`About ${chart.title}`}>{chart.help}</InfoTip>
-                </div>
+              <div className="flex min-w-0 flex-col gap-2" key={chart.id}>
+                <h3 className="font-semibold">
+                  {chart.title}
+                  <span className="text-muted-foreground font-normal">
+                    {" "}
+                    · {chart.help}
+                  </span>
+                </h3>
                 {chart.points.length === 0 ? (
-                  <p className="text-muted-foreground mt-3 text-[13px]">
+                  <p className="text-muted-foreground">
                     No sweep has a score for this.
                   </p>
                 ) : (
@@ -154,31 +156,30 @@ async function HistoryBody({
               </div>
             ))}
           </div>
-          <div className="border-line text-muted-foreground mt-2 flex flex-wrap items-start gap-x-3 gap-y-2 border-t pt-3 text-xs">
-            <span className="flex w-[140px] flex-none items-center">
-              Hard checks failed
-              <InfoTip label="About the hard check row">
-                {always.length > 0
-                  ? `The hard checks this setup failed in each sweep. It failed ${always.join(" and ")} every time, so fix ${always.length === 1 ? "that" : "those"} before reading much into the scores.`
-                  : "The hard checks this setup failed in each sweep."}
-              </InfoTip>
-            </span>
-            <div className="grid min-w-0 flex-1 grid-cols-[repeat(auto-fit,minmax(110px,1fr))] gap-2">
+          <div className="border-line flex flex-col gap-2 border-t pt-4 text-xs">
+            <h3 className="text-muted-foreground">Must-pass checks failed</h3>
+            <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(120px,100%),1fr))] gap-2">
               {points.map((point) => {
                 const words = hardFailedWords(point.entry.hardFailed);
-                const failedText = words === "" ? "None" : words;
                 return (
-                  <span key={point.sweepId}>
-                    <b className="text-subtle-foreground block font-semibold">
-                      {historyStamp(point)}
-                    </b>
-                    <span className={words === "" ? "text-pass" : "text-fail"}>
-                      {failedText}
+                  <li className="flex flex-col gap-1" key={point.sweepId}>
+                    <span className="font-semibold">{historyStamp(point)}</span>
+                    <span
+                      className={
+                        words === "" ? "text-pass" : "text-fail-strong"
+                      }
+                    >
+                      {words || "None"}
                     </span>
-                  </span>
+                  </li>
                 );
               })}
-            </div>
+            </ul>
+            {always.length > 0 ? (
+              <p className="text-muted-foreground">
+                It failed {always.join(" and ")} every time.
+              </p>
+            ) : null}
           </div>
         </>
       )}
@@ -187,8 +188,8 @@ async function HistoryBody({
 }
 
 /**
- * One setup's counted failures and rubric mean in each sweep of one sweep file,
- * and the hard checks it failed. The panel reads one report of the newest
+ * One setup's failure rate and quality score in each sweep of one sweep file,
+ * and the must-pass checks it failed. The panel reads one report of the newest
  * sweep to name the setups, so it loads after the rest of the page.
  */
 export function SetupHistory({

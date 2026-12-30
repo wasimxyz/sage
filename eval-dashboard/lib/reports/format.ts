@@ -1,9 +1,10 @@
+/** A length of time in the largest unit that fits: "850 ms", "4.0 s", or "1m 5s". */
 export function formatTime(seconds: number): string {
   if (seconds < 1) {
-    return `${Math.round(seconds * 1000)}ms`;
+    return `${Math.round(seconds * 1000)} ms`;
   }
   if (seconds < 60) {
-    return `${seconds.toFixed(1)}s`;
+    return `${seconds.toFixed(1)} s`;
   }
   const minutes = Math.floor(seconds / 60);
   const remainder = Math.round(seconds % 60);
@@ -146,24 +147,9 @@ export function passRate(passed: number, total: number): number {
   return Math.round((passed / total) * 100);
 }
 
-export type PassRateTone = "fail" | "pass" | "warn";
-
-const passToneFloor = 90;
-const warnToneFloor = 70;
-
-export function passRateTone(rate: number): PassRateTone {
-  if (rate >= passToneFloor) {
-    return "pass";
-  }
-  if (rate >= warnToneFloor) {
-    return "warn";
-  }
-  return "fail";
-}
-
 export const failureTypeLabel: Record<string, string> = {
-  call_failed: "call failed",
-  other: "error",
-  timeout: "timed out",
-  wrong_hit: "wrong top hit",
+  call_failed: "Call failed",
+  other: "Error",
+  timeout: "Timed out",
+  wrong_hit: "Wrong top hit",
 };

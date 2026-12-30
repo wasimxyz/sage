@@ -4,6 +4,38 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/*
+ * The sizes every page uses. The defaults are cleared, so an off-list text
+ * size or weight has no class at all.
+ *
+ * Text: 12 for labels and chips, 14 for body, 17 for a section title, 24 for a
+ * key number, 28 for a page title. `text-reading` is the serif text of the item
+ * reader and the Dream page. Weights: 400 and 600.
+ * Spacing: 4, 8, 12, 16, 24, and 32, as p-1, p-2, p-3, p-4, p-6, and p-8.
+ * Corners: 4 for a bar or a cell, 8 for a control, 12 for a card.
+ */
+@theme {
+  --text-*: initial;
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1rem;
+  --text-sm: 0.875rem;
+  --text-sm--line-height: 1.25rem;
+  --text-lg: 1.0625rem;
+  --text-lg--line-height: 1.5rem;
+  --text-2xl: 1.5rem;
+  --text-2xl--line-height: 2rem;
+  --text-3xl: 1.75rem;
+  --text-3xl--line-height: 2.25rem;
+  --text-reading: 1rem;
+  --text-reading--line-height: 1.6;
+
+  --font-weight-*: initial;
+  --font-weight-normal: 400;
+  --font-weight-semibold: 600;
+
+  --container-page: 1180px;
+}
+
 @theme inline {
   --font-heading: var(--font-sans);
   --font-sans: var(--font-sans);
@@ -64,6 +96,9 @@
   --color-heat-4: var(--heat-4);
   --color-heat-5: var(--heat-5);
   --color-heat-6: var(--heat-6);
+  --color-heat-ink-low: var(--heat-ink-low);
+  --color-heat-ink-mid: var(--heat-ink-mid);
+  --color-heat-ink-high: var(--heat-ink-high);
 
   --color-series-1: var(--series-1);
   --color-series-2: var(--series-2);
@@ -91,13 +126,13 @@
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
 
-  --radius-sm: calc(var(--radius) * 0.6);
-  --radius-md: calc(var(--radius) * 0.8);
+  --radius-sm: calc(var(--radius) * 0.5);
+  --radius-md: var(--radius);
   --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) * 1.4);
-  --radius-2xl: calc(var(--radius) * 1.8);
-  --radius-3xl: calc(var(--radius) * 2.2);
-  --radius-4xl: calc(var(--radius) * 2.6);
+  --radius-xl: calc(var(--radius) * 1.5);
+  --radius-2xl: calc(var(--radius) * 1.5);
+  --radius-3xl: calc(var(--radius) * 1.5);
+  --radius-4xl: 9999px;
 }
 
 /* Light: the sage palette from the design. */
@@ -156,6 +191,10 @@
   --heat-4: #e2743c;
   --heat-5: #c0561d;
   --heat-6: #8e3b10;
+  /* The number on a cell: steps 0 to 3, step 4, and steps 5 and 6. */
+  --heat-ink-low: #171717;
+  --heat-ink-mid: #171717;
+  --heat-ink-high: #ffffff;
 
   --series-1: #257de0;
   --series-2: #f47230;
@@ -164,8 +203,8 @@
   --series-5: #d99a00;
   --series-6: #737373;
 
-  --better: #257de0;
-  --worse: #dc3c3d;
+  --better: #1d70cf;
+  --worse: #d03031;
   --better-text: #1f5faf;
 
   --chart-1: var(--series-1);
@@ -174,7 +213,7 @@
   --chart-4: var(--series-4);
   --chart-5: var(--series-5);
 
-  --radius: 0.625rem;
+  --radius: 0.5rem;
 
   --sidebar: #fafafa;
   --sidebar-foreground: #3d3d3d;
@@ -242,6 +281,10 @@
   --heat-4: #b5622f;
   --heat-5: #d97b3d;
   --heat-6: #f29f66;
+  /* The ramp runs from dark to light here, so the last three steps take dark text. */
+  --heat-ink-low: #ededed;
+  --heat-ink-mid: #000000;
+  --heat-ink-high: #000000;
 
   --series-1: #5ca5f2;
   --series-2: #ff8b55;
@@ -269,7 +312,7 @@
     @apply border-border outline-ring/50;
   }
   body {
-    @apply bg-background text-foreground text-[14px] leading-[1.45];
+    @apply bg-background text-foreground text-sm;
   }
   html {
     @apply font-sans;

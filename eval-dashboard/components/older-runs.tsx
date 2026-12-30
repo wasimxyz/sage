@@ -33,19 +33,10 @@ export function OlderRuns({
   const dreamModels = uniqueInOrder(visible.map((run) => run.dreamModel));
   const chatModels = uniqueInOrder(visible.map((run) => run.chatModel));
   return (
-    <Panel
-      tip={{
-        content:
-          "Runs from before sweeps, each a set of tests with a pass rate. They still open.",
-        label: "About older runs",
-      }}
-      title="Older runs"
-    >
-      <p className="text-muted-foreground mb-5 text-[13px]">
-        {summaryLine(runs)}
-      </p>
-      <div className="flex flex-col gap-8">
-        <section className="flex flex-col gap-3">
+    <Panel title="Older runs">
+      <p className="text-muted-foreground">{summaryLine(runs)}</p>
+      <div className="flex flex-col gap-6">
+        <section className="flex flex-col gap-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h3 className="text-sm font-semibold">Results by model</h3>
             {embedOptions.length > 0 ? (

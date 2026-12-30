@@ -17,14 +17,14 @@ import {
 } from "@/lib/reports/sweep-view.ts";
 import { savedComparePairs } from "@/lib/reports/training.ts";
 import { readMarks } from "@/lib/reports/training-store.ts";
-import { markingDisabledReason, trainingFolder } from "@/lib/training-data.ts";
+import { canMark, trainingFolder } from "@/lib/training-data.ts";
 
-/** What saves a compare pair, once both setups are picked. */
+/** What saves a compare pair, once both setups are picked. Nothing when marking cannot save. */
 async function trainingFor(
   sweepId: string,
   query: CompareQuery
 ): Promise<CompareTraining | undefined> {
-  if (query.a === undefined || query.b === undefined) {
+  if (!canMark() || query.a === undefined || query.b === undefined) {
     return;
   }
   const where = {
@@ -35,7 +35,6 @@ async function trainingFor(
   };
   const marks = await readMarks(trainingFolder().dir).catch(() => []);
   return {
-    disabledReason: markingDisabledReason(),
     saved: savedComparePairs(
       marks,
       { setupId: query.a, sweepId },

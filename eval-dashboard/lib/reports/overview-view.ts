@@ -1,11 +1,11 @@
 import { checkLabel, hardCheckIds } from "./check-info.ts";
 import { formatDay, formatRate, formatScore, formatStamp } from "./format.ts";
-import { type SetupHistoryPoint, settingChips } from "./setup-view.ts";
+import type { SetupHistoryPoint } from "./setup-view.ts";
 import type { SweepListItem, SweepSummary } from "./sweep-types.ts";
 import {
   compareSweepsNewestFirst,
+  settingsLine,
   sweepIdName,
-  varyingDimensions,
 } from "./sweep-view.ts";
 
 // What the overview needs from the sweep list: the numbers for a sweep's row,
@@ -15,9 +15,9 @@ import {
 // --- one sweep's headline numbers --------------------------------------------
 
 export interface SweepHeadline {
-  /** The best setup's counted-failure rate. The best setup is the first in the ranking. */
+  /** The best setup's failure rate. The best setup is the first in the ranking. */
   bestCounted: number | null;
-  /** The best setup's rubric mean. */
+  /** The best setup's quality score. */
   bestRubric: number | null;
   /** The time the sweep took, or the runner's estimate when it did not say. */
   hours: number | null;
@@ -45,7 +45,7 @@ export function sweepHeadline(
 }
 
 export interface TopSetupParts {
-  /** The other settings that tell the sweep's setups apart, such as "companion-v2, Thinking on". */
+  /** The other settings that tell the sweep's setups apart, such as "companion-v2 · Thinking on". */
   detail: string;
   /** The chat model, or the setup's label when its report did not read. */
   name: string;
@@ -59,13 +59,8 @@ export function topSetupParts(item: SweepListItem): TopSetupParts | undefined {
   if (item.top.setup === undefined || item.outcome.kind !== "ok") {
     return { detail: "", name: item.top.label };
   }
-  const keys = varyingDimensions(item.outcome.value.axes).filter(
-    (key) => key !== "chatModel"
-  );
   return {
-    detail: settingChips(item.top.setup, item.outcome.value.axes, keys)
-      .map((chip) => chip.label)
-      .join(", "),
+    detail: settingsLine(item.top.setup, item.outcome.value.axes),
     name: item.top.setup.chatModel,
   };
 }
@@ -204,6 +199,7 @@ export interface HistoryPoint {
 
 export interface HistoryChart {
   domain: [number, number];
+  /** Which way is better. */
   help: string;
   id: "counted" | "rubric";
   /** The last value, as the chart's "Latest" label prints it. */
@@ -255,9 +251,9 @@ function threeTicks([low, high]: [number, number]): number[] {
 }
 
 /**
- * The two lines of the "One setup across sweeps" panel: counted failures and
- * rubric mean, one point for each sweep, oldest first. A sweep with no rubric
- * mean has no point on the second line.
+ * The two lines of the "One setup across sweeps" panel: failure rate and
+ * quality score, one point for each sweep, oldest first. A sweep with no quality
+ * score has no point on the second line.
  */
 export function historyCharts(
   points: readonly SetupHistoryPoint[]
@@ -285,21 +281,21 @@ export function historyCharts(
   return [
     {
       domain: countedDomain,
-      help: "Failed counted checks per graded item. Lower is better. A sweep that grades few replies can swing a lot, so a big change can be noise.",
+      help: "lower is better",
       id: "counted",
       latestText: counted.at(-1)?.valueText,
       points: counted,
       ticks: threeTicks(countedDomain),
-      title: "Counted failures",
+      title: "Failure rate",
     },
     {
       domain: rubricDomain,
-      help: "The judge average for how well Sage talked, from 0 to 1. Higher is better.",
+      help: "higher is better",
       id: "rubric",
       latestText: rubric.at(-1)?.valueText,
       points: rubric,
       ticks: threeTicks(rubricDomain),
-      title: "Rubric mean",
+      title: "Quality score",
     },
   ];
 }

@@ -561,7 +561,7 @@ function countedTile(a: SetupReport, b: SetupReport): DeltaTile {
       : `${points} points ${change < 0 ? "fewer" : "more"}`,
     direction: directionOf(change),
     id: "counted",
-    label: "Counted failures",
+    label: "Failure rate",
     tone: toneOf(change, true),
   };
 }
@@ -576,7 +576,7 @@ function rubricTile(a: SetupReport, b: SetupReport): DeltaTile {
       : `${Math.abs(change).toFixed(2)} ${change > 0 ? "higher" : "lower"}`,
     direction: directionOf(change),
     id: "rubric",
-    label: "Rubric mean",
+    label: "Quality score",
     tone: toneOf(change, false),
   };
 }
@@ -592,11 +592,11 @@ function hardTile(a: SetupReport, b: SetupReport): DeltaTile {
   } else if (after < before) {
     delta =
       after === 0
-        ? "Now passes every hard check"
+        ? "Now passes every must-pass check"
         : `Still fails: ${failedHardNames(b)}`;
     tone = "better";
   } else if (after === 0) {
-    delta = "Both pass every hard check";
+    delta = "Both pass every must-pass check";
   }
   return {
     a: String(before),
@@ -604,7 +604,7 @@ function hardTile(a: SetupReport, b: SetupReport): DeltaTile {
     delta,
     direction: directionOf(after - before),
     id: "hard",
-    label: "Hard checks failed",
+    label: "Must-pass checks failed",
     tone,
   };
 }
@@ -622,7 +622,7 @@ function firstWordTile(a: SetupReport, b: SetupReport): DeltaTile {
       : `${formatMs(Math.abs(change))} ${change < 0 ? "faster" : "slower"}`,
     direction: directionOf(change),
     id: "first-word",
-    label: "First word, median",
+    label: "Wait for first word",
     tone: toneOf(change, true),
   };
 }
@@ -652,7 +652,7 @@ function swapTile(
     delta,
     direction: directionOf(change),
     id: "swap",
-    label: "Swap growth",
+    label: "Extra memory",
     tone,
   };
 }
@@ -913,7 +913,7 @@ function changeRowOf(row: CheckDelta): ChangeRow {
 export function changeGroups(deltas: readonly CheckDelta[]): ChangeGroup[] {
   const groups: ChangeGroup[] = [
     {
-      name: "Hard and counted checks",
+      name: "Must-pass and counted checks",
       rows: deltas
         .filter((row) => row.tier === "hard" || row.tier === "counted")
         .map(changeRowOf),

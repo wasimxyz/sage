@@ -1,7 +1,6 @@
-import Link from "next/link";
-
 import { GradingForm } from "@/components/grading-form";
 import { PageHeader } from "@/components/page-header";
+import { SegmentedLinks } from "@/components/segmented";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   Empty,
@@ -20,12 +19,13 @@ import {
   readGrades,
   readSample,
 } from "@/lib/reports/calibration-store.ts";
-import { cn } from "@/lib/utils";
 
 const tip =
   "Grade a sample of replies yourself. The judge never sees your grades. They only measure how far to trust it. Answers save as you go.";
 
+/** The grading form, where grades save. A build that only reads reports says so instead. */
 export function CalibrationPage({ sample }: { sample?: string }) {
+  const canGrade = process.env.NODE_ENV === "development";
   return (
     <>
       <PageHeader
@@ -33,29 +33,28 @@ export function CalibrationPage({ sample }: { sample?: string }) {
           { href: "/judge", label: "Judge trust" },
           { label: "Grade by hand" },
         ]}
-        meta={
-          <span>
-            The calibration sweep compares the judge with these grades. Each
-            answer saves as you go, to
-            agent/evals/content/calibration/grades.jsonl.
-          </span>
+        facts={
+          canGrade
+            ? [
+                "Each answer saves to agent/evals/content/calibration/grades.jsonl",
+              ]
+            : undefined
         }
         tip={{ content: tip, label: "About grading" }}
         title="Grade by hand"
       />
-      {process.env.NODE_ENV === "development" ? (
+      {canGrade ? (
         <Grading sample={sample} />
       ) : (
-        <Alert>
-          <AlertTitle>
-            Grading saves only under make eval-dashboard-dev
-          </AlertTitle>
-          <AlertDescription>
-            This copy of the dashboard was built to read reports. Stop it, then
-            run make eval-dashboard-dev from your checkout and open this page
-            again.
-          </AlertDescription>
-        </Alert>
+        <Empty className="border">
+          <EmptyHeader>
+            <EmptyTitle>Replies are graded on your own Mac</EmptyTitle>
+            <EmptyDescription>
+              This copy of the dashboard only reads reports. Judge trust shows
+              how the judge compares with the grades.
+            </EmptyDescription>
+          </EmptyHeader>
+        </Empty>
       )}
     </>
   );
@@ -112,28 +111,17 @@ async function Grading({ sample }: { sample?: string }) {
   return (
     <>
       {files.length > 1 ? (
-        <nav
-          aria-label="Samples"
-          className="flex flex-wrap items-center gap-2 text-[13px]"
-        >
-          {files.map((name) => (
-            <Link
-              aria-current={name === file ? "true" : undefined}
-              className={cn(
-                "rounded-full border px-2.5 py-[3px] font-mono text-xs",
-                name === file
-                  ? "bg-primary text-primary-foreground border-transparent"
-                  : "bg-card text-subtle-foreground hover:bg-muted"
-              )}
-              href={`/calibration?sample=${encodeURIComponent(name)}`}
-              key={name}
-            >
-              {name}
-            </Link>
-          ))}
-        </nav>
+        <SegmentedLinks
+          active={file}
+          items={files.map((name) => ({
+            href: `/calibration?sample=${encodeURIComponent(name)}`,
+            key: name,
+            label: name,
+          }))}
+          label="Samples"
+        />
       ) : (
-        <p className="text-faint font-mono text-xs">{file}</p>
+        <p className="text-muted-foreground font-mono text-xs">{file}</p>
       )}
       <GradingForm
         initial={initial}
