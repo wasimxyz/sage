@@ -50,6 +50,8 @@ import {
 import { type RunContext, runPersonUnit } from "./unit.ts";
 
 const pattern1 = /Chat 32 is not in the database/u;
+const outOfTimePattern = /sam .* failed: Dream did not finish before/u;
+const dreamStagePattern = /^seed dream with/u;
 
 const tooBigFailurePattern =
   /too-big:20b .* could not start: Ollama could not load too-big:20b \(HTTP 500\)/u;
@@ -82,6 +84,15 @@ const http = require("node:http");
 fs.mkdirSync(".zig-cache/native-sdk-automation", { recursive: true });
 fs.writeFileSync("agent-server.json", JSON.stringify({ socket: "/tmp/x.sock", token: "sage-token-0123456789" }));
 fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ kind: "sage", cwd: process.cwd(), dataDir: process.env.SAGE_DATA_DIR, dreamPrompts: process.env.SAGE_EVAL_DREAM_PROMPTS ?? null, gateway: process.env.AI_GATEWAY_API_KEY ?? null, ollamaPort: process.env.SAGE_EVAL_OLLAMA_PORT ?? null }) + "\\n");
+// Dream can write until Sage stops. A test asks for that last write with this file.
+const lastWrite = () => {
+  if (fs.existsSync("dream-is-writing")) {
+    const { DatabaseSync } = require("node:sqlite");
+    const db = new DatabaseSync("app.db");
+    db.exec("INSERT INTO memory VALUES (99);");
+    db.close();
+  }
+};
 const [host, port] = process.env.FAKE_OLLAMA_HOST.split(":");
 const server = http.createServer((req, res) => {
   const chunks = [];
@@ -105,10 +116,10 @@ if (process.env.SAGE_EVAL_OLLAMA_PORT) {
   // As Sage does when the cloud stand-in holds its port: no Ollama of its own.
   const timer = setInterval(() => {}, 1000);
   console.log("fake sage is up");
-  process.on("SIGTERM", () => { clearInterval(timer); process.exit(0); });
+  process.on("SIGTERM", () => { clearInterval(timer); lastWrite(); process.exit(0); });
 } else {
   server.listen(Number(port), host, () => console.log("fake sage is up"));
-  process.on("SIGTERM", () => server.close(() => process.exit(0)));
+  process.on("SIGTERM", () => { lastWrite(); server.close(() => process.exit(0)); });
 }
 `;
 
@@ -1021,8 +1032,8 @@ test("a cached Dream snapshot skips both stages and the rewrite", async (t) => {
   assert.equal(sages.length, 3, "two for the first unit, one for the second");
 });
 
-/** Puts the journal of a stopped Dream run aside for the unit's key, holding `n`. */
-async function putUnfinished(rig: Rig, n: number): Promise<string> {
+/** The key of Sam's Dream snapshot in this unit. */
+async function samsDreamKey(rig: Rig): Promise<string> {
   const person = rig.ctx.people.get("sam");
   assert.ok(person);
   const { key } = await dreamKeyFor(
@@ -1035,6 +1046,20 @@ async function putUnfinished(rig: Rig, n: number): Promise<string> {
     },
     rig.ctx.digests
   );
+  return key;
+}
+
+/** What Dream wrote, in the saved journal of `dir`. */
+function dreamRows(dir: string): unknown[] {
+  const db = new DatabaseSync(join(dir, "app.db"), { readOnly: true });
+  const rows = db.prepare("SELECT n FROM memory ORDER BY n").all();
+  db.close();
+  return rows.map((row) => row.n);
+}
+
+/** Puts the journal of a stopped Dream run aside for the unit's key, holding `n`. */
+async function putUnfinished(rig: Rig, n: number): Promise<string> {
+  const key = await samsDreamKey(rig);
   const dir = unfinishedDreamDir(key, rig.cacheDir);
   mkdirSync(dir, { recursive: true });
   const db = new DatabaseSync(join(dir, "app.db"));
@@ -1072,13 +1097,7 @@ for (const chats of [[], PAST_CHATS]) {
 
     const saved = cachedDreamEntry(key, rig.cacheDir);
     assert.ok(saved);
-    const db = new DatabaseSync(join(saved, "app.db"), { readOnly: true });
-    const rows = db.prepare("SELECT n FROM memory ORDER BY n").all();
-    db.close();
-    assert.deepEqual(
-      rows.map((row) => row.n),
-      [7, 8]
-    );
+    assert.deepEqual(dreamRows(saved), [7, 8]);
 
     // The next unit uses the finished snapshot, not the stopped run's journal.
     forgetProgress(rig);
@@ -1087,6 +1106,109 @@ for (const chats of [[], PAST_CHATS]) {
     assert.equal(events.length, 1);
   });
 }
+
+for (const chats of [[], PAST_CHATS]) {
+  test(`Dream that does not finish keeps its journal with ${chats.length} past chats, and each later run goes on from it`, async (t) => {
+    const rig = await makeRig(t, {
+      person: makePerson("sam", { chats, entries: 1 }),
+    });
+    const events: string[] = [];
+    const { hooks } = chatHooks(rig, events);
+    const { seed } = hooks;
+    // What each run's Dream writes, and whether it then runs out of time.
+    const tries = [
+      { finishes: false, n: 2 },
+      { finishes: false, n: 3 },
+      { finishes: true, n: 4 },
+    ];
+    hooks.seed = async (options) => {
+      await seed?.(options);
+      if (options.stage === "content") {
+        return;
+      }
+      const dream = tries.shift();
+      assert.ok(dream);
+      const db = new DatabaseSync(join(options.dataDir, "app.db"));
+      db.exec(`INSERT INTO memory VALUES (${dream.n});`);
+      db.close();
+      if (!dream.finishes) {
+        writeFileSync(join(options.dataDir, "dream-is-writing"), "");
+        throw new Error("Dream did not finish before the timeout.");
+      }
+    };
+    rig.ctx.hooks = hooks;
+    const key = await samsDreamKey(rig);
+    const kept = unfinishedDreamDir(key, rig.cacheDir);
+
+    // The first run is still a failure, and saves no finished snapshot.
+    await runPersonUnit(rig.ctx, rig.group, "sam");
+    assert.equal(rig.ctx.failures.length, 1);
+    assert.match(rig.ctx.failures[0] ?? "", outOfTimePattern);
+    assert.equal(evalCalls(rig, "person").length, 0);
+    assert.equal(cachedDreamEntry(key, rig.cacheDir), null);
+    // The copy has what Dream wrote until Sage stopped.
+    assert.deepEqual(dreamRows(kept), [1, 2, 99]);
+
+    // The second run goes on from it, and its journal takes the first one's place.
+    events.length = 0;
+    await runPersonUnit(rig.ctx, rig.group, "sam");
+    assert.equal(rig.ctx.failures.length, 2);
+    assert.equal(events.length, 1);
+    assert.match(events[0] ?? "", dreamStagePattern);
+    assert.deepEqual(dreamRows(kept), [1, 2, 3, 99, 99]);
+    assert.deepEqual(readdirSync(join(rig.cacheDir, "unfinished")), [key]);
+
+    // The third run finishes Dream and does the person's checks.
+    await runPersonUnit(rig.ctx, rig.group, "sam");
+    await rig.ctx.pool.drain();
+    assert.equal(rig.ctx.failures.length, 2);
+    const saved = cachedDreamEntry(key, rig.cacheDir);
+    assert.ok(saved);
+    assert.deepEqual(dreamRows(saved), [1, 2, 3, 4, 99, 99]);
+    assert.equal(evalCalls(rig, "person").length, 1);
+  });
+}
+
+test("Ctrl-C during Dream keeps the journal too", async (t) => {
+  const rig = await makeRig(t);
+  const { hooks } = chatHooks(rig, []);
+  const { seed } = hooks;
+  hooks.seed = async (options) => {
+    await seed?.(options);
+    rig.ctx.abort.aborted = true;
+    throw new Error("Seeding sam (all) failed (exit null).");
+  };
+  rig.ctx.hooks = hooks;
+  await runPersonUnit(rig.ctx, rig.group, "sam");
+  const key = await samsDreamKey(rig);
+  assert.deepEqual(dreamRows(unfinishedDreamDir(key, rig.cacheDir)), [1]);
+});
+
+test("nothing is kept when seeding stops before Dream, or the cache is off", async (t) => {
+  const rig = await makeRig(t);
+  const { hooks } = chatHooks(rig, []);
+  const { seed } = hooks;
+  rig.ctx.hooks = hooks;
+  const unfinished = join(rig.cacheDir, "unfinished");
+
+  // The entries are not all saved, so there is no manifest yet.
+  hooks.seed = (options) => {
+    new DatabaseSync(join(options.dataDir, "app.db")).close();
+    return Promise.reject(new Error("Bridge journal.save did not finish."));
+  };
+  await runPersonUnit(rig.ctx, rig.group, "sam");
+  assert.equal(rig.ctx.failures.length, 1);
+  assert.equal(existsSync(unfinished), false);
+
+  hooks.seed = async (options) => {
+    await seed?.(options);
+    throw new Error("Dream did not finish before the timeout.");
+  };
+  process.env.SAGE_EVAL_CACHE = "0";
+  await runPersonUnit(rig.ctx, rig.group, "sam");
+  assert.equal(rig.ctx.failures.length, 2);
+  assert.equal(existsSync(unfinished), false);
+});
 
 test("a stopped Dream run is left alone when the cache is off or its key is another one", async (t) => {
   const rig = await makeRig(t);
@@ -1129,6 +1251,8 @@ test("a failing rewrite is a recorded failure for the unit, and no second stage 
   assert.equal(rig.ctx.failures.length, 1);
   assert.match(rig.ctx.failures[0] ?? "", pattern1);
   assert.deepEqual(events, ["seed content with 1 Sage start", "rewrite fails"]);
+  // The chats do not have their days yet, so no later run may go on from here.
+  assert.equal(existsSync(join(rig.cacheDir, "unfinished")), false);
 });
 
 test("memory is sampled from the model load to the end of the chat pass, and the reading is kept for the setup", async (t) => {
@@ -1437,20 +1561,22 @@ test("Dream the Claude plan's usage limit stopped saves no snapshot, and the uni
   // A seed that fails once the limit stops Dream is not a failure either.
   rig.ctx.hooks = {
     ...rig.ctx.hooks,
-    seed: () => {
+    seed: async (options) => {
+      await seed(options);
       limited += 1;
-      return Promise.reject(new Error("Dream did not finish."));
+      throw new Error("Dream did not finish.");
     },
   };
   await runPersonUnit(rig.ctx, rig.group, "sam");
   assert.deepEqual(rig.ctx.failures, []);
+  assert.equal(existsSync(join(rig.cacheDir, "unfinished")), false);
 
   // Once the limit resets, the person seeds again: no snapshot was saved.
   rig.ctx.hooks = { ...rig.ctx.hooks, seed };
   await runPersonUnit(rig.ctx, rig.group, "sam");
   await rig.ctx.pool.drain();
   assert.deepEqual(rig.ctx.failures, []);
-  assert.equal(rig.seeded.count, 2);
+  assert.equal(rig.seeded.count, 3);
   assert.equal(evalCalls(rig, "chat").length, 1);
 });
 
