@@ -1,7 +1,17 @@
 import { checkLabel, hardCheckIds } from "./check-info.ts";
-import { formatDay, formatRate, formatScore, formatStamp } from "./format.ts";
+import {
+  formatDay,
+  formatPerItem,
+  formatScore,
+  formatStamp,
+} from "./format.ts";
+import { type ListedSweep, mustPassState } from "./must-pass.ts";
 import type { SetupHistoryPoint } from "./setup-view.ts";
-import type { SweepListItem, SweepSummary } from "./sweep-types.ts";
+import type {
+  RankingEntry,
+  SweepListItem,
+  SweepSummary,
+} from "./sweep-types.ts";
 import {
   compareSweepsNewestFirst,
   settingsLine,
@@ -15,7 +25,7 @@ import {
 // --- one sweep's headline numbers --------------------------------------------
 
 export interface SweepHeadline {
-  /** The best setup's failure rate. The best setup is the first in the ranking. */
+  /** The best setup's failures per item. The best setup is the first in the ranking. */
   bestCounted: number | null;
   /** The best setup's quality score. */
   bestRubric: number | null;
@@ -42,6 +52,18 @@ export function sweepHeadline(
     passedHard: summary.ranking.filter((entry) => entry.passedHard).length,
     setups: summary.ranking.length,
   };
+}
+
+/** "10 of 12", or "—" when no setup fails and nothing was measured. */
+export function passedText(
+  headline: Pick<SweepHeadline, "passedHard" | "setups">,
+  unmeasured: ListedSweep["unmeasured"]
+): string {
+  const { passedHard, setups } = headline;
+  return passedHard === setups &&
+    mustPassState({ hardFailed: [], unmeasured }) === "unmeasured"
+    ? "—"
+    : `${passedHard} of ${setups}`;
 }
 
 export interface TopSetupParts {
@@ -125,10 +147,10 @@ const millisecondsPerDay = 86_400_000;
  * The sweeps of one sweep file, when a file is given, and from the last days,
  * when a range is. A sweep with no date only shows under "All".
  */
-export function filterSweeps(
-  items: readonly SweepListItem[],
+export function filterSweeps<Item extends SweepListItem>(
+  items: readonly Item[],
   filter: { file?: string; now: Date; range: DateRangeKey }
-): SweepListItem[] {
+): Item[] {
   const days = dateRanges.find((range) => range.key === filter.range)?.days;
   const cutoff =
     days === undefined
@@ -219,8 +241,8 @@ export function historyStamp(
   return point.date === undefined ? point.label : formatDay(point.date);
 }
 
-/** A rate chart spans zero up to the largest rate, rounded up to a tenth, and at least 10%. The middle tick is then a multiple of 5%. */
-function rateDomain(values: readonly number[]): [number, number] {
+/** The failures chart spans zero up to the largest value, rounded up to a tenth, and at least 0.1. The middle tick is then a multiple of 0.05. */
+function failuresDomain(values: readonly number[]): [number, number] {
   const top = Math.max(0.1, ...values);
   return [0, Number((Math.ceil(top * 10 - 1e-9) / 10).toFixed(2))];
 }
@@ -251,18 +273,18 @@ function threeTicks([low, high]: [number, number]): number[] {
 }
 
 /**
- * The two lines of the "One setup across sweeps" panel: failure rate and
+ * The two lines of the "One setup across sweeps" panel: failures per item and
  * quality score, one point for each sweep, oldest first. A sweep with no quality
- * score has no point on the second line.
+ * score has no point on the second line, and a line with no point is left out.
  */
 export function historyCharts(
   points: readonly SetupHistoryPoint[]
 ): HistoryChart[] {
   const counted = points.map((point) => ({
     axisLabel: historyStamp(point),
-    title: `${historyStamp(point)} UTC, ${point.label}: ${formatRate(point.entry.countedRate)}`,
+    title: `${historyStamp(point)} UTC, ${point.label}: ${formatPerItem(point.entry.countedRate)}`,
     value: point.entry.countedRate,
-    valueText: formatRate(point.entry.countedRate),
+    valueText: formatPerItem(point.entry.countedRate),
   }));
   const rubric = points.flatMap((point) =>
     point.entry.rubricMean === null
@@ -276,9 +298,9 @@ export function historyCharts(
           },
         ]
   );
-  const countedDomain = rateDomain(counted.map((point) => point.value));
+  const countedDomain = failuresDomain(counted.map((point) => point.value));
   const rubricDomain = scoreDomain(rubric.map((point) => point.value));
-  return [
+  const charts: HistoryChart[] = [
     {
       domain: countedDomain,
       help: "lower is better",
@@ -286,7 +308,7 @@ export function historyCharts(
       latestText: counted.at(-1)?.valueText,
       points: counted,
       ticks: threeTicks(countedDomain),
-      title: "Failure rate",
+      title: "Failures per item",
     },
     {
       domain: rubricDomain,
@@ -298,6 +320,7 @@ export function historyCharts(
       title: "Quality score",
     },
   ];
+  return charts.filter((chart) => chart.points.length > 0);
 }
 
 const hardFailedWord: Record<string, string> = {
@@ -318,6 +341,22 @@ export function hardFailedWords(ids: readonly string[]): string {
     .map((id) => hardFailedWord[id] ?? id)
     .join(", ");
   return text.length === 0 ? "" : `${text[0]?.toUpperCase()}${text.slice(1)}`;
+}
+
+/** What one sweep says about the must-pass checks of a setup: the ones that failed, or that none did, and whether any was not measured. */
+export function historyResult(
+  entry: Pick<RankingEntry, "hardFailed">,
+  sweep: Pick<ListedSweep, "unmeasured"> | undefined
+): { state: ReturnType<typeof mustPassState>; text: string } {
+  const unmeasured = sweep?.unmeasured ?? [];
+  const state = mustPassState({ hardFailed: entry.hardFailed, unmeasured });
+  const text = {
+    fail: hardFailedWords(entry.hardFailed),
+    partial: `None, ${unmeasured.length} not measured`,
+    pass: "None",
+    unmeasured: "Not measured",
+  }[state];
+  return { state, text };
 }
 
 /**

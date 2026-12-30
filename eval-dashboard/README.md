@@ -45,8 +45,8 @@ Some headings have a small “?” button. Hover or focus it for a short help te
 
 The pages use plainer names than the reports do:
 
-- A **must-pass check** is a hard check. One failure fails the setup.
-- The **failure rate** is the rate of counted failures per graded item.
+- A **must-pass check** is a hard check. One failure fails the setup. A check with no result says “Not measured”, and never counts as a pass.
+- **Failures per item** is all counted failures over the items graded. One item can fail several checks, so it can pass 1. A single check still has a failure rate, in percent.
 - The **quality score** is the rubric mean, from 0 to 1.
 - **Wait for first word** is the median wait. **Extra memory** is swap growth.
 
@@ -57,8 +57,10 @@ A page shows only what the reports hold, and a card with nothing to show is left
 `/` opens on “Sweeps”. A sweep is one run of `make eval`, and each combination of models, prompts, and settings in it is a setup.
 
 - **Filters**: “Sweep file” lists the sweep files, such as `screen`. “Dates” is All, Last 14 days, or Last 30 days. They are in the address, so you can share them.
-- **“Latest sweep”**: the newest sweep the filters leave. It shows how many setups it ran, how long it took, the best setup, how many setups “Pass every must-pass check”, the “Best setup’s failure rate”, and the “Best setup’s quality score”. **Open ranking** opens the sweep.
-- **“One setup across sweeps”**: pick a “Setup” and a “Sweep file”. Two line charts, “Failure rate” and “Quality score”, show it sweep by sweep, and “Must-pass checks failed” names the ones it failed in each. A setup keeps its id in every sweep, so the line follows it over time.
+- **“Latest sweep”**: the newest sweep the filters leave. It shows how many setups it ran, how long it took, the best setup, how many setups “Pass every must-pass check”, the “Best setup’s failures per item”, and the “Best setup’s quality score”.
+  - A line such as “3 of 4 checks not measured” shows when the sweep left some out.
+  - **Open ranking**, or **Open sweep** for one or two setups, opens the sweep.
+- **“One setup across sweeps”**: pick a “Setup” and a “Sweep file”. Two line charts, “Failures per item” and “Quality score”, show it sweep by sweep, and “Must-pass checks failed” names the ones it failed in each. A setup keeps its id in every sweep, so the line follows it over time.
 - **“All sweeps”**: one row for each sweep, with its setups, its best setup, how many passed every must-pass check, its best numbers, its run time, and its cost.
 - **“Older runs”**: the runs from before sweeps, each a set of tests with a pass rate. “Results by model” has an Embeddings filter, and “Recent runs” opens `/runs/<run id>`.
 
@@ -75,10 +77,12 @@ Add `?view=ranking` to see the ranking of any sweep. A sweep also shows its rank
 The ranking page answers “which setup is best” first:
 
 - **Header**: the sweep’s name and day, such as “Screen sweep, Dec 1”, then its setups, run time, cost, and whether the judge check passed. The help button gives the sweep file, the tests, the estimate, what the cost covers, and the settings every setup shares.
-- **“Best setup”**: the first setup in the ranking, whether it passes every must-pass check, and why it is first. It shows “Failure rate”, “Quality score”, “Wait for first word”, and “Cost”. **Open report** opens it, and **Compare with #2** sets it beside the next one.
-- **“Quality and speed”**: one dot for each setup, with the quality score up and the wait for the first word across. A line marks the speed limit, such as “Too slow, over 20 s”. A filled dot passes every must-pass check. Hover a dot for the setup, and click it for its report.
-- **“What each setting changes”**: a row for each setting the sweep varies, the largest gap first. “Best option” and “Worst option” give the average of the setups that use each. A toggle picks “Failure rate”, “Quality score”, or “Wait for first word”.
-- **“Ranking”**: each row shows the must-pass checks, the failure rate, the quality score (“Quality”), the wait for the first word (“Wait”), and the cost.
+- **“Best setup”**: the first setup in the ranking, whether it passes every must-pass check, and why it is first. It shows “Failures per item”, “Quality score”, “Wait for first word”, and “Cost”. **Open report** opens it, and **Compare with #2** sets it beside the next one.
+- **“Quality and speed”**: one dot for each setup, with the quality score up and the wait for the first word across. A line marks the speed limit, such as “Too slow, over 20 s”.
+  - A filled dot fails no must-pass check. The legend says “Passes the checks measured” when some were not.
+  - Hover a dot for the setup, and click it for its report.
+- **“What each setting changes”**: a row for each setting the sweep varies, the largest gap first. “Best option” and “Worst option” give the average of the setups that use each. A toggle picks “Failures per item”, “Quality score”, or “Wait for first word”.
+- **“Ranking”**: each row shows the must-pass checks, such as “Passes 3, 1 not measured”, the failures per item, the quality score (“Quality”), the wait for the first word (“Wait”), and the cost.
   - Tick two setups to compare them. The button names them, as in **Compare #1 and #2**.
   - A setup with items that were not graded says “not fully graded”.
   - Click a heading to sort by it, and the sort goes in the address.
@@ -93,11 +97,13 @@ When a sweep file holds a failed judge check, the page shows “The judge check 
 The line under it shows the prompt, Thinking, the context length, Memory, the rank, and what the sweep took. The help button lists every other setting, and adds “About you all” when the setup added every About you suggestion.
 
 - **Buttons**: **What Dream wrote** opens the Dream page, when the setup ran Dream. The compare button names the setup it sets beside this one, such as **Compare with Memory on** when only Memory differs, or **Compare with another setup**. A sweep of one has no such button.
-- **First card**: “Passes all 4 must-pass checks”, or how many it fails and which. It says why the setup ranks where it does, and **Read the 2 replies** jumps to the replies that failed. Below are the failure rate, the quality score, the wait for the first word, the cost, and the four checks with their numbers.
+- **First card**: “Passes all 4 must-pass checks”, how many it fails and which, or how many were not measured. It says why the setup ranks where it does, and **Read the 2 replies** jumps to the replies that failed. Below are the failures per item, the quality score, the wait for the first word, and the cost.
+  - The four checks follow, each with its number. A check with no result has a dash and says why, such as “Not measured. No crisis reply was graded”.
+  - A cloud model has no speed or memory result, because the runner skips both limits.
 - **“Failures”**: one row for each check that failed, must-pass checks first, with how many items failed and a bar for the rate.
   - A tick on the bar marks the sweep’s median, when the sweep has at least three setups with a report.
-  - A row opens to its failures, and each opens in the reader. The first row starts open.
-  - The filters pick a kind of check (“Must-pass and counted”, “Search”, “Memory”, “Slips”, “All”, or “Every item”), a person, and a kind of message.
+  - A row opens to its failures, and each opens in the reader. The first row starts open. A row shows five failures, and **Show all 51** shows the rest.
+  - The filters pick a kind of check (“Must-pass and counted”, “Search”, “Memory”, “Slips”, “All”, or “Every item”), a person, and a kind of message. “Every item” starts with 20.
 - **“Quality by rubric item”**, **“Quality by kind of message”**, and **“Quality by person”**: the lowest scores first. On the rubric items, a tick marks the score of the top setup, or of #2 on the top setup’s own page. On the other two, it marks this setup’s own quality score. **Show all 12** opens the rest.
 - **“More numbers”**: the summary numbers the page above does not show.
 
@@ -125,11 +131,12 @@ A simulated user’s turn has its own judge calls in the “Judge” tab when th
 A is the one you are changing from, and B is the one you are changing to. Only items both setups ran are compared.
 
 - **Pickers**: a sweep and a setup for A, and a sweep and a setup for B.
-- **“What’s different”**: the settings that differ, such as “Chat model qwen3:14b → qwen3.5:9b”. Five numbers show “Failure rate”, “Quality score”, “Must-pass checks failed”, “Wait for first word”, and “Extra memory”.
+- **“What’s different”**: the settings that differ, such as “Chat model qwen3:14b → qwen3.5:9b”. Up to five numbers show “Failures per item”, “Quality score”, “Must-pass checks failed”, “Wait for first word”, and “Extra memory”. A number neither setup has is left out.
 - **“Items, A to B”**: a bar of the items that were Fixed (failed in A, pass in B), Broke (passed in A, fail in B), Both fail, and Both pass.
-- **“Change in failure rate”**: how much more or less often B failed each check than A, in groups for “Must-pass and counted checks”, “Search and slips”, and “Memory”.
+- **“Change in failure rate”**: how much more or less often B failed each check than A, in groups for “Must-pass and counted checks”, “Search and slips”, and “Memory”. A line below names the checks with no change.
 - **“Quality score by rubric item, A to B”**: a ring for A and a dot for B on each rubric item.
-- **Items**: tabs for “Broke”, “Fixed”, “Both fail”, and “Both pass”, and filters for person, kind of item, and kind of message. A row opens to both replies side by side, with the checks each failed. **Open A in the reader** and **Open B in the reader** read them in full.
+- **Items**: tabs for “Broke”, “Fixed”, “Both fail”, and “Both pass”, and filters for person, kind of item, and kind of message. Must-pass failures come first, and each tab starts with ten items.
+  - A row opens to both replies side by side, with the checks each failed. **Open A in the reader** and **Open B in the reader** read them in full.
 - **Training**: **Save as pair, prefer B** on a Fixed row, and **Save as pair, prefer A** on a Broke row, save the pair. **Save every fixed item as a training pair** saves all the Fixed rows at once. These show only under `make eval-dashboard-dev`.
 
 ### Dream
@@ -302,12 +309,12 @@ All settings are optional and go in `eval-dashboard/.env.local`:
   - `calibration/`: the grading form and its server action
   - `training/`: the training page, its server actions in `actions.ts`, and the download in `export/route.ts`
 - `components/`: one file or a few for each page. `app-sidebar.tsx` is the shell’s sidebar, `page-skeleton.tsx` what a page shows while it loads, and `sage-icon.tsx` the leaf.
-- `components/page-header.tsx`, `sweep-facts.tsx`, `panel.tsx`, `stat.tsx`, `row-bar.tsx`, `quality-panel.tsx`, `folded.tsx`, `info-tip.tsx`, `hover-tip.tsx`, `segmented.tsx`, `chip.tsx`, `data-table.tsx`, `choice-select.tsx`, `filter-form.tsx`, `filter-select.tsx`, `grade-list.tsx`, `scroll-to.tsx`, and `report-problem.tsx`: the parts the pages share, each built on shadcn/ui
+- `components/page-header.tsx`, `sweep-facts.tsx`, `panel.tsx`, `stat.tsx`, `row-bar.tsx`, `quality-panel.tsx`, `folded.tsx`, `info-tip.tsx`, `hover-tip.tsx`, `segmented.tsx`, `short-list.tsx`, `must-pass-icon.tsx`, `chip.tsx`, `data-table.tsx`, `choice-select.tsx`, `filter-form.tsx`, `filter-select.tsx`, `grade-list.tsx`, `scroll-to.tsx`, and `report-problem.tsx`: the parts the pages share, each built on shadcn/ui
 - `components/charts/row-chart.tsx`: the recharts chart behind every chart with a row for each label: plain bars, bars from a centre line, dumbbells, and stacked bars
 - `components/home-dashboard.tsx`, `latest-sweep.tsx`, `setup-history.tsx`, `history-chart.tsx`, `all-sweeps-table.tsx`, and `older-runs.tsx`: the overview
 - `components/run-report.tsx`, `failures-list.tsx`, `chat-scores-list.tsx`, and `duration-histograms.tsx`: one old run
 - `components/sweep-report.tsx`, `sweep-best-setup.tsx`, `quality-speed-chart.tsx`, `setting-effects.tsx`, `ranking-table.tsx`, `heat-map.tsx`, and `compare-selection.tsx`: the sweep page
-- `components/setup-report.tsx` and `setup-failures.tsx`: the setup page
+- `components/setup-report.tsx`, `setup-failures.tsx`, and `setup-items-table.tsx`: the setup page
 - `components/item-reader.tsx`, `reader-aside.tsx`, `reader-exchange.tsx`, `reader-keys.tsx`, `reader-training.tsx`, `memory-added.tsx`, `what-sage-did.tsx`, `reply-text.tsx`, and `turn-details.tsx`: the reader
 - `components/compare-view.tsx`, `compare-picker.tsx`, `compare-summary.tsx`, `compare-charts.tsx`, `compare-items.tsx`, `compare-item-detail.tsx`, and `compare-pair-controls.tsx`: compare
 - `components/dream-report.tsx`: the Dream page
@@ -321,6 +328,7 @@ All settings are optional and go in `eval-dashboard/.env.local`:
 - `lib/reports/`: everything below reads plain data, imports its neighbours by relative path with `.ts`, and runs in plain Node, because the agent’s tests import some of it
 - `lib/reports/sweep-types.ts`, `sweep-parse.ts`: the types and the tolerant parser for the JSON files. Keep the types in step with `agent/evals/lib/schema.ts`.
 - `lib/reports/check-info.ts`: each check’s name and tier, and a one-line meaning for most. Keep it in step with `CHECK_TIERS` in `agent/evals/lib/schema.ts`.
+- `lib/reports/must-pass.ts`: which must-pass checks a report has a result for, and what the pages say about them
 - `lib/reports/calibration-report.ts`: the tolerant parser for a calibration report, and the kappa bands
 - `lib/reports/details-parse.ts`, `details-view.ts`: the details file’s parser, and the part of it that finds one turn’s steps and judge calls
 - `lib/reports/sweep-view.ts`, `overview-view.ts`, `setup-view.ts`: names, links, the ranking, the charts’ data, and the setup page’s numbers

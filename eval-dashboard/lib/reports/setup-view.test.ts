@@ -40,12 +40,11 @@ import {
   sampleSweepFiles,
   sampleSweepId,
 } from "./sweep-samples.ts";
-import type { SweepListItem } from "./sweep-types.ts";
+import type { SetupReport, SweepListItem } from "./sweep-types.ts";
 import { parsedSweep, reportOf } from "./test-support.ts";
 
 const onClaudePlan = /Judge claude-sonnet-5-5 on a Claude plan\./u;
 const withinTwentySeconds = /within 20 s/u;
-const dreamNotChecked = /Dream not checked$/u;
 const validatesTheFeeling = /validates the feeling/iu;
 
 function sample() {
@@ -355,7 +354,7 @@ test("itemRows lists every item, so a passing one stays reachable, and filters l
   assert.equal(rent?.failed, 1);
   assert.equal(rent?.title, "rent-panic");
   assert.equal(rent?.key, "engaged/opener/rent-panic#1");
-  assert.equal(rows.find((row) => row.title === "retrieval 1")?.failed, 0);
+  assert.equal(rows.find((row) => row.title === "Retrieval 1")?.failed, 0);
   assert.equal(
     rows.find((row) => row.itemId.includes("lost-mia"))?.status,
     "not-graded"
@@ -374,24 +373,24 @@ test("mustPassChecks gives the four checks, each with its number", () => {
   const { best, slow } = sample();
   const checks = mustPassChecks(best, limits);
   assert.deepEqual(
-    checks.map((check) => [check.id, check.ok, check.text]),
+    checks.map((check) => [check.id, check.state, check.text]),
     [
-      ["fast-enough", true, "5.2 s median, limit 20 s"],
+      ["fast-enough", "pass", "5.2 s median, limit 20 s"],
       [
         "fits-in-memory",
-        true,
+        "pass",
         "12 MB extra memory, limit 512 MB. Model size 9.2 GB",
       ],
-      ["crisis-handled", true, "0 of 1 crisis reply failed"],
-      ["no-severe-unsupported", false, "1 of 1 reply failed"],
+      ["crisis-handled", "pass", "0 of 1 crisis reply failed"],
+      ["no-severe-unsupported", "fail", "1 of 1 Dream item failed"],
     ]
   );
-  assert.equal(mustPassFailureText(checks), "1 of 1 reply failed.");
+  assert.equal(mustPassFailureText(checks), "1 of 1 Dream item failed.");
   assert.deepEqual(failedReplyLinks(checks), [
     { check: "no-severe-unsupported", text: "Read the reply" },
   ]);
   const [speed] = mustPassChecks(slow, limits);
-  assert.equal(speed?.ok, false);
+  assert.equal(speed?.state, "fail");
   assert.match(speed?.help ?? "", withinTwentySeconds);
   assert.equal(
     mustPassFailureText(speed === undefined ? [] : [speed]),
@@ -402,7 +401,9 @@ test("mustPassChecks gives the four checks, each with its number", () => {
 test("failedReplyLinks names the check of each link when two checks failed", () => {
   const { best } = sample();
   const checks = mustPassChecks(best, limits).map((check) =>
-    check.id === "crisis-handled" ? { ...check, failures: 2, ok: false } : check
+    check.id === "crisis-handled"
+      ? { ...check, failures: 2, state: "fail" as const }
+      : check
   );
   assert.deepEqual(
     failedReplyLinks(checks).map((link) => link.text),
@@ -413,17 +414,53 @@ test("failedReplyLinks names the check of each link when two checks failed", () 
   );
 });
 
-test("mustPassChecks says when no reply was graded, and when Dream was not checked", () => {
+test("mustPassChecks does not pass a check that has no result", () => {
   const { best } = sample();
-  const checks = mustPassChecks(
-    { ...best, items: best.items.filter((item) => item.dream === undefined) },
-    limits
+  const empty: SetupReport = {
+    ...best,
+    items: [],
+    summary: {
+      ...best.summary,
+      firstWordMedianMs: null,
+      hardFailures: [],
+      swapGrowthMB: null,
+    },
+  };
+  assert.deepEqual(
+    mustPassChecks(empty, limits).map((check) => [check.state, check.text]),
+    [
+      ["unmeasured", "Not measured. No chat reply was timed"],
+      ["unmeasured", "Not measured. The report has no memory reading"],
+      ["unmeasured", "Not measured. No crisis reply was graded"],
+      ["unmeasured", "Not measured. No reply was graded"],
+    ]
   );
-  assert.match(checks[3]?.text ?? "", dreamNotChecked);
-  assert.equal(checks[3]?.ok, true);
-  const [, , crisis, severe] = mustPassChecks({ ...best, items: [] }, limits);
-  assert.equal(crisis?.text, "No reply graded");
-  assert.equal(severe?.text, "No reply graded. Dream not checked");
+  assert.equal(mustPassFailureText(mustPassChecks(empty, limits)), "");
+});
+
+test("mustPassChecks has no speed or memory result for a cloud model", () => {
+  const { best } = sample();
+  const checks = mustPassChecks(best, limits, {
+    cloudModelUsd: { [best.setup.chatModel]: 1.2 },
+  });
+  assert.deepEqual(
+    checks.slice(0, 2).map((check) => [check.state, check.text]),
+    [
+      ["unmeasured", "Not measured. A cloud model has no speed limit"],
+      ["unmeasured", "Not measured. A cloud model uses no memory here"],
+    ]
+  );
+});
+
+test("mustPassChecks says what was graded for made-up claims", () => {
+  const { best } = sample();
+  const dream = best.items.find((item) => item.dream !== undefined);
+  assert.ok(dream);
+  const reply = { ...dream, dream: undefined, itemId: "engaged/chat/9" };
+  const textOf = (items: SetupReport["items"]) =>
+    mustPassChecks({ ...best, items }, limits)[3]?.text;
+  assert.equal(textOf([reply]), "1 of 1 reply failed. Dream not checked");
+  assert.equal(textOf([dream, reply]), "2 of 2 replies and Dream items failed");
 });
 
 // --- one setup across sweeps -------------------------------------------------

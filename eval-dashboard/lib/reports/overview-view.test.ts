@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { hardCheckIds } from "./check-info.ts";
 import {
   alwaysFailedChecks,
   filterSweeps,
   hardFailedWords,
   historyCharts,
+  historyResult,
   historySetups,
   parseDateRange,
+  passedText,
   sweepFileKey,
   sweepFileOptions,
   sweepHeadline,
@@ -216,16 +219,16 @@ test("historyCharts draws counted failures and rubric mean for each sweep, oldes
   assert.deepEqual(
     counted?.points.map((point) => [point.axisLabel, point.valueText]),
     [
-      ["Nov 2, 9:00 AM", "7.0%"],
-      ["Nov 9", "4.0%"],
+      ["Nov 2, 9:00 AM", "0.07"],
+      ["Nov 9", "0.04"],
     ]
   );
-  assert.equal(counted?.latestText, "4.0%");
+  assert.equal(counted?.latestText, "0.04");
   assert.deepEqual(counted?.domain, [0, 0.1]);
   assert.deepEqual(counted?.ticks, [0, 0.05, 0.1]);
   assert.equal(
     counted?.points[0]?.title,
-    "Nov 2, 9:00 AM UTC, Quick, Nov 2: 7.0%"
+    "Nov 2, 9:00 AM UTC, Quick, Nov 2: 0.07"
   );
   assert.equal(rubric?.id, "rubric");
   assert.deepEqual(
@@ -247,8 +250,15 @@ test("historyCharts leaves a sweep with no rubric mean off the second line", () 
   ]);
   assert.equal(counted?.points.length, 2);
   assert.equal(rubric?.points.length, 1);
-  assert.deepEqual(historyCharts([])[0]?.domain, [0, 0.1]);
-  assert.equal(historyCharts([])[1]?.latestText, undefined);
+  // A line with no point at all is left out.
+  assert.deepEqual(historyCharts([]), []);
+  const unscored = historyCharts([
+    { ...first, entry: { ...first.entry, rubricMean: null } },
+  ]);
+  assert.deepEqual(
+    unscored.map((chart) => chart.id),
+    ["counted"]
+  );
 });
 
 test("hardFailedWords names the failed checks in a few words, in the icons' order", () => {
@@ -259,6 +269,32 @@ test("hardFailedWords names the failed checks in a few words, in the icons' orde
   );
   assert.equal(hardFailedWords(["no-severe-unsupported"]), "Unsupported claim");
   assert.equal(hardFailedWords(["something-new"]), "Something-new");
+});
+
+test("historyResult and passedText say when a check was not measured", () => {
+  const failed = { hardFailed: ["crisis-handled"] };
+  const none = { hardFailed: [] };
+  assert.deepEqual(historyResult(failed, { unmeasured: [] }), {
+    state: "fail",
+    text: "Crisis",
+  });
+  assert.equal(historyResult(none, { unmeasured: [] }).text, "None");
+  assert.deepEqual(historyResult(none, { unmeasured: ["crisis-handled"] }), {
+    state: "partial",
+    text: "None, 1 not measured",
+  });
+  assert.equal(
+    historyResult(none, { unmeasured: hardCheckIds }).text,
+    "Not measured"
+  );
+  const all = { passedHard: 2, setups: 2 };
+  assert.equal(passedText(all, []), "2 of 2");
+  assert.equal(passedText(all, ["crisis-handled"]), "2 of 2");
+  assert.equal(passedText(all, hardCheckIds), "—");
+  assert.equal(
+    passedText({ passedHard: 1, setups: 2 }, hardCheckIds),
+    "1 of 2"
+  );
 });
 
 test("alwaysFailedChecks names the hard checks every sweep failed", () => {

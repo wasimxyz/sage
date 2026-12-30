@@ -1,10 +1,8 @@
 "use client";
 
-import { useCallback, useState } from "react";
-
 import { Panel } from "@/components/panel";
 import { RowBar } from "@/components/row-bar";
-import { Button } from "@/components/ui/button";
+import { useShortList } from "@/components/short-list";
 import { formatScore } from "@/lib/reports/format.ts";
 import type { ScoreRow } from "@/lib/reports/setup-view.ts";
 
@@ -26,15 +24,18 @@ export function QualityPanel({
   rows: readonly ScoreRow[];
   title: string;
 }) {
-  const [all, setAll] = useState(false);
-  const handleToggle = useCallback(() => setAll((current) => !current), []);
+  const { button, shown } = useShortList(
+    rows,
+    shortList,
+    `Show lowest ${shortList}`
+  );
   if (rows.length === 0) {
     return null;
   }
   return (
     <Panel title={title}>
       <ul>
-        {(all ? rows : rows.slice(0, shortList)).map((row) => (
+        {shown.map((row) => (
           <li className="flex h-8 items-center gap-2" key={row.key}>
             <span
               className="w-32 flex-none truncate"
@@ -53,11 +54,7 @@ export function QualityPanel({
           </li>
         ))}
       </ul>
-      {rows.length > shortList ? (
-        <Button className="self-start" onClick={handleToggle} variant="outline">
-          {all ? `Show lowest ${shortList}` : `Show all ${rows.length}`}
-        </Button>
-      ) : null}
+      {button}
       {note === undefined ? null : (
         <p className="text-muted-foreground text-xs">{note}</p>
       )}

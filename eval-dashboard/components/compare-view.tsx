@@ -36,11 +36,12 @@ import {
   setupChoices,
   setupDifferences,
   sharedView,
+  unchangedChecks,
 } from "@/lib/reports/compare.ts";
 import type {
   SetupReport,
   SweepData,
-  SweepLimits,
+  SweepSummary,
 } from "@/lib/reports/sweep-types.ts";
 import { sweepDestination, sweepHref } from "@/lib/reports/sweep-view.ts";
 
@@ -56,6 +57,12 @@ function readableReport(
   }
   const outcome = sweep.reports.get(setupId);
   return outcome?.kind === "ok" ? outcome.value : undefined;
+}
+
+function readable(
+  summary: SweepData["summary"] | undefined
+): SweepSummary | undefined {
+  return summary?.kind === "ok" ? summary.value : undefined;
 }
 
 function plural(count: number, noun: string): string {
@@ -87,15 +94,16 @@ function notesOf(
 function Comparison({
   a,
   b,
-  limits,
   query,
+  summaries,
   sweepId,
   training,
 }: {
   a: SetupReport;
   b: SetupReport;
-  limits: SweepLimits;
   query: CompareQuery;
+  /** Each side's sweep. A's has the limits. */
+  summaries: { a: SweepSummary; b?: SweepSummary };
   sweepId: string;
   training?: CompareTraining;
 }) {
@@ -123,7 +131,7 @@ function Comparison({
         differences={setupDifferences(a.setup, b.setup)}
         shared={sharedView(a, b)}
       />
-      <DeltaTiles tiles={deltaTiles(a, b, limits)} />
+      <DeltaTiles tiles={deltaTiles(a, b, summaries.a.limits, summaries)} />
       <OutcomePanel
         compared={counts.compared}
         notes={notesOf(pairs, counts)}
@@ -135,6 +143,7 @@ function Comparison({
           groups={changeGroups(deltas)}
           range={changeRange(deltas)}
           sentence={failureChangeSentence(deltas)}
+          unchanged={unchangedChecks(deltas)}
         />
         <RubricChangePanel domain={rubricChangeDomain(rubric)} rows={rubric} />
       </PanelRow>
@@ -270,8 +279,11 @@ export function CompareView({
         <Comparison
           a={a}
           b={b}
-          limits={summary.value.limits}
           query={query}
+          summaries={{
+            a: summary.value,
+            b: readable(bSummary),
+          }}
           sweepId={sweep.id}
           training={training}
         />

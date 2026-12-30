@@ -6,7 +6,7 @@ import { Panel } from "@/components/panel";
 import { AcceptButton } from "@/components/training-buttons";
 import { Card, CardContent } from "@/components/ui/card";
 import { formatScore } from "@/lib/reports/format.ts";
-import { expectLabel, itemShortId } from "@/lib/reports/item-view.ts";
+import { expectLabel, itemName } from "@/lib/reports/item-view.ts";
 import { itemHref } from "@/lib/reports/sweep-view.ts";
 import type { Suggestion } from "@/lib/reports/training.ts";
 
@@ -98,7 +98,7 @@ export function SuggestedView({
                         className="text-foreground font-semibold underline-offset-4 hover:underline"
                         href={itemHref(row.sweepId, row.setupId, row)}
                       >
-                        {itemShortId(row.itemId)}
+                        {itemName(row.itemId)}
                       </Link>{" "}
                       <Facts
                         facts={[

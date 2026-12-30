@@ -11,13 +11,13 @@ import {
   EmptyHeader,
   EmptyTitle,
 } from "@/components/ui/empty";
+import type { ListedSweep } from "@/lib/reports/must-pass.ts";
 import {
   dateRanges,
   filterSweeps,
   parseDateRange,
   sweepFileOptions,
 } from "@/lib/reports/overview-view.ts";
-import type { SweepListItem } from "@/lib/reports/sweep-types.ts";
 import { sweepLabels } from "@/lib/reports/sweep-view.ts";
 import type { RunSummary } from "@/lib/reports/types.ts";
 
@@ -55,7 +55,7 @@ export function HomeDashboard({
   now: Date;
   runs: RunSummary[];
   search: OverviewSearch;
-  sweeps: SweepListItem[];
+  sweeps: ListedSweep[];
 }) {
   if (runs.length === 0 && sweeps.length === 0) {
     return (

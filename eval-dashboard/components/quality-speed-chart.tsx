@@ -19,9 +19,9 @@ import {
 
 import { Panel } from "@/components/panel";
 import { type ChartConfig, ChartContainer } from "@/components/ui/chart";
-import { formatRate, formatScore } from "@/lib/reports/format.ts";
+import { formatPerItem, formatScore } from "@/lib/reports/format.ts";
+import { mustPassVerdict } from "@/lib/reports/must-pass.ts";
 import {
-  mustPassVerdict,
   type ScatterChart as ScatterData,
   type ScatterPoint,
   setupHref,
@@ -29,8 +29,8 @@ import {
 import { cn } from "@/lib/utils";
 
 // The "Quality and speed" chart: one numbered dot for each setup, the median
-// wait for the first word across and the quality score up. A filled dot passes
-// every must-pass check, and a red ring fails at least one. The shaded area is
+// wait for the first word across and the quality score up. A filled dot fails
+// no must-pass check, and a red ring fails at least one. The shaded area is
 // past the speed limit.
 
 const chartConfig = {} satisfies ChartConfig;
@@ -110,10 +110,10 @@ function Dot({
   if (cx === undefined || cy === undefined || payload === undefined) {
     return null;
   }
-  const passes = payload.passedHard;
+  const passes = payload.hardFailed.length === 0;
   return (
     <a
-      aria-label={`#${payload.rank} ${payload.title}: quality score ${formatScore(payload.rubricMean)}, wait ${payload.waitSeconds.toFixed(1)} s. ${mustPassVerdict(payload.hardFailed)}`}
+      aria-label={`#${payload.rank} ${payload.title}: quality score ${formatScore(payload.rubricMean)}, wait ${payload.waitSeconds.toFixed(1)} s. ${mustPassVerdict(payload)}`}
       className="group/dot outline-none"
       href={target}
       onBlur={onLeave}
@@ -176,9 +176,9 @@ function PointCard({ dot }: { dot: ActiveDot }) {
         Wait for first word {point.waitSeconds.toFixed(1)} s
       </p>
       <p className="tabular-nums">
-        Failure rate {formatRate(point.countedRate)}
+        Failures per item {formatPerItem(point.countedRate)}
       </p>
-      <p className="font-semibold">{mustPassVerdict(point.hardFailed)}</p>
+      <p className="font-semibold">{mustPassVerdict(point)}</p>
     </div>
   );
 }
@@ -210,6 +210,7 @@ export function QualitySpeedPanel({
     (setupId: string) => setupHref(sweepId, setupId),
     [sweepId]
   );
+  const whole = points.every((point) => point.unmeasured.length === 0);
   // The best setup is drawn last, so it sits on top.
   const data = useMemo<Datum[]>(
     () =>
@@ -231,7 +232,10 @@ export function QualitySpeedPanel({
       contentClassName="flex-1"
       right={
         <div className="text-muted-foreground flex flex-wrap gap-x-4 gap-y-1 text-xs">
-          <LegendDot className="bg-foreground" label="Passes" />
+          <LegendDot
+            className="bg-foreground"
+            label={whole ? "Passes" : "Passes the checks measured"}
+          />
           <LegendDot
             className="border-fail border-2"
             label="Fails a must-pass check"

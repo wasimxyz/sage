@@ -1,12 +1,13 @@
 import Link from "next/link";
-import { Chip, TierChip } from "@/components/chip";
-import { DataTable, TBody, Td, THead, Th, Tr } from "@/components/data-table";
+import { TierChip } from "@/components/chip";
 import { AutoSubmitForm } from "@/components/filter-form";
 import { FilterSelect } from "@/components/filter-select";
 import { Folded } from "@/components/folded";
 import { Panel } from "@/components/panel";
 import { RowBar } from "@/components/row-bar";
 import { ScrollTo } from "@/components/scroll-to";
+import { SetupItemsTable } from "@/components/setup-items-table";
+import { ShortList } from "@/components/short-list";
 import { expectLabel } from "@/lib/reports/item-view.ts";
 import {
   checkAnchor,
@@ -19,6 +20,9 @@ import {
   type ItemRow,
 } from "@/lib/reports/setup-view.ts";
 import { cn } from "@/lib/utils";
+
+/** How many failures of a check show before "Show all". */
+const shortGroup = 5;
 
 /** One failure on one line. The whole line opens the reply. */
 function FailureLine({ row }: { row: FailureRow }) {
@@ -87,59 +91,16 @@ function CheckGroup({ group, open }: { group: FailureGroup; open: boolean }) {
         }
         tall
       >
-        {group.rows.map((row) => (
-          <FailureLine
-            key={`${row.itemId}#${row.repeat}#${row.exchange}`}
-            row={row}
-          />
-        ))}
+        <ShortList
+          limit={shortGroup}
+          rows={group.rows.map((row) => (
+            <li key={`${row.itemId}#${row.repeat}#${row.exchange}`}>
+              <FailureLine row={row} />
+            </li>
+          ))}
+        />
       </Folded>
     </li>
-  );
-}
-
-function ItemTable({ rows }: { rows: readonly ItemRow[] }) {
-  return (
-    <DataTable minWidth={640}>
-      <THead>
-        <Tr className="hover:bg-transparent">
-          <Th scope="col">Item</Th>
-          <Th scope="col">Kind</Th>
-          <Th scope="col">Failed checks</Th>
-          <Th scope="col">Graded</Th>
-        </Tr>
-      </THead>
-      <TBody>
-        {rows.map((row) => (
-          <Tr key={row.key}>
-            <Td>
-              <Link
-                className="underline-offset-4 hover:underline"
-                href={row.href}
-              >
-                <span className="font-semibold">{row.title}</span>
-                <span className="text-muted-foreground">
-                  {" "}
-                  · {row.person}
-                  {row.repeat > 1 ? ` · repeat ${row.repeat}` : ""}
-                </span>
-              </Link>
-            </Td>
-            <Td>{expectLabel(row.kind)}</Td>
-            <Td className={row.failed > 0 ? "" : "text-muted-foreground"}>
-              {row.failed > 0 ? `${row.failed} failed` : "None"}
-            </Td>
-            <Td>
-              {row.status === "graded" ? (
-                <span className="text-muted-foreground">Graded</span>
-              ) : (
-                <Chip tone="warn">Not graded</Chip>
-              )}
-            </Td>
-          </Tr>
-        ))}
-      </TBody>
-    </DataTable>
   );
 }
 
@@ -256,7 +217,7 @@ export function SetupFailures({
           {showItems ? "No items." : "No failures."}
         </p>
       ) : null}
-      {showItems && !empty ? <ItemTable rows={items} /> : null}
+      {showItems && !empty ? <SetupItemsTable rows={items} /> : null}
       {showItems || empty ? null : (
         <ul>
           {groups.map((group) => (

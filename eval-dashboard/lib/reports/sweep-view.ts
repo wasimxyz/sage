@@ -1,11 +1,19 @@
-import { checkLabel, checkTier, hardCheckIds } from "./check-info.ts";
+import { checkLabel, checkTier, type HardCheckId } from "./check-info.ts";
 import {
   formatDay,
   formatMs,
-  formatRate,
+  formatPerItem,
+  formatPerItemPair,
   formatScore,
   formatUsd,
+  printedGap,
 } from "./format.ts";
+import {
+  type MustPassResult,
+  mustPassState,
+  mustPassVerdict,
+  unmeasuredOf,
+} from "./must-pass.ts";
 import {
   type Cloud,
   type DimensionKey,
@@ -171,6 +179,13 @@ export interface RankingRow {
   /** The setup's settings, when its report is there. */
   setup?: SetupDimensions;
   state: SetupReportState;
+  /** The must-pass checks the setup has no result for. */
+  unmeasured: HardCheckId[];
+}
+
+/** The must-pass results of a ranking row. */
+export function resultOf(row: RankingRow): MustPassResult {
+  return { hardFailed: row.entry.hardFailed, unmeasured: row.unmeasured };
 }
 
 /** The fewest setups that make a ranking worth opening. */
@@ -233,6 +248,7 @@ export function rankingRows(
       rank: index + 1,
       setup: report?.setup,
       state: outcome?.kind ?? "missing",
+      unmeasured: unmeasuredOf(entry, outcome, summary),
     };
   });
 }
@@ -332,7 +348,7 @@ export function sortRankingRows(
 
 /**
  * The sweep page sorted as asked, with the measure of "What each setting
- * changes" when it is not the first. The runner's order and the failure rate
+ * changes" when it is not the first. The runner's order and failures per item
  * have no query. `setups` is how many the sweep ranks: under three, the link
  * keeps `view=ranking`, or it would leave the ranking (see `sweepDestination`).
  */
@@ -703,37 +719,10 @@ export function sharedSettings(
   return parts.join(" ");
 }
 
-// --- must-pass checks --------------------------------------------------------
-
-/** How many must-pass checks there are. */
-const mustPassCount = hardCheckIds.length;
-
-/** The ranking's cell: "Passes all 4", or "Fails: Crisis handled". */
-export function mustPassCell(entry: Pick<RankingEntry, "hardFailed">): string {
-  return entry.hardFailed.length === 0
-    ? `Passes all ${mustPassCount}`
-    : `Fails: ${entry.hardFailed.map(checkLabel).join(", ")}`;
-}
-
-/** The same as a sentence with no period: "Fails 1 of 4 must-pass checks: Crisis handled". */
-export function mustPassVerdict(failed: readonly string[]): string {
-  return failed.length === 0
-    ? `Passes all ${mustPassCount} must-pass checks`
-    : `Fails ${failed.length} of ${mustPassCount} must-pass checks: ${failed.map(checkLabel).join(", ")}`;
-}
-
-/** The ranking's header: "10 of 12 pass every must-pass check". */
-export function passCountText(summary: Pick<SweepSummary, "ranking">): string {
-  const passed = summary.ranking.filter((entry) => entry.passedHard).length;
-  return `${passed} of ${summary.ranking.length} pass every must-pass check`;
-}
-
 // --- the quality and speed chart ---------------------------------------------
 
-export interface ScatterPoint {
+export interface ScatterPoint extends MustPassResult {
   countedRate: number;
-  hardFailed: string[];
-  passedHard: boolean;
   rank: number;
   rubricMean: number;
   setupId: string;
@@ -788,7 +777,6 @@ export function scatterChart(
     points.push({
       countedRate: entry.countedRate,
       hardFailed: entry.hardFailed,
-      passedHard: entry.passedHard,
       rank: index + 1,
       rubricMean: entry.rubricMean,
       setupId: entry.setupId,
@@ -796,6 +784,7 @@ export function scatterChart(
         report === undefined
           ? entry.setupId
           : setupName(report.setup, summary.axes),
+      unmeasured: unmeasuredOf(entry, reports.get(entry.setupId), summary),
       waitSeconds: entry.firstWordMedianMs / 1000,
     });
   });
@@ -827,7 +816,7 @@ export const effectMetrics: {
   id: EffectMetric;
   label: string;
 }[] = [
-  { higherIsBetter: false, id: "counted", label: "Failure rate" },
+  { higherIsBetter: false, id: "counted", label: "Failures per item" },
   { higherIsBetter: true, id: "rubric", label: "Quality score" },
   { higherIsBetter: false, id: "firstWord", label: "Wait for first word" },
 ];
@@ -836,19 +825,23 @@ export function parseEffectMetric(value: string | undefined): EffectMetric {
   return effectMetrics.find((metric) => metric.id === value)?.id ?? "counted";
 }
 
-/** A metric value as the table prints it: a score, a rate, or seconds. */
+/** A metric value as the table prints it: a score, failures per item, or seconds. */
 export function effectValueText(metric: EffectMetric, value: number): string {
   if (metric === "rubric") {
     return formatScore(value);
   }
-  return metric === "counted" ? formatRate(value) : `${value.toFixed(1)} s`;
+  return metric === "counted" ? formatPerItem(value) : `${value.toFixed(1)} s`;
 }
 
-/** A gap between two values. Two rates differ by points, not by percent. */
-export function effectGapText(metric: EffectMetric, gap: number): string {
-  return metric === "counted"
-    ? `${(gap * 100).toFixed(1)} points`
-    : effectValueText(metric, gap);
+/** The gap between the best and the worst option, as the table prints them. */
+export function effectGapText(
+  metric: EffectMetric,
+  row: Pick<EffectRow, "best" | "worst">
+): string {
+  const { best, worst } = row;
+  return metric === "firstWord"
+    ? `${printedGap(best.mean, worst.mean, 1)} s`
+    : printedGap(best.mean, worst.mean);
 }
 
 /** The heading of a gap, after the measure. */
@@ -1112,7 +1105,7 @@ function rivalOf(subject: RankingRow, other: RankingRow): string {
 
 interface Lead {
   /** The rule that decides it. */
-  by: "checks" | "graded" | "other" | "rate" | "score" | "tie";
+  by: "checks" | "failures" | "graded" | "other" | "score" | "tie";
   /** The rest of the sentence after "beats #2, ...,", with its period. */
   reason: string;
   verb: "beats" | "ranks above" | "ties";
@@ -1120,8 +1113,8 @@ interface Lead {
 
 /**
  * Why `first` ranks above `second`: the first rule of the ranking that tells
- * them apart. The rules are every reply graded, the must-pass checks, failure
- * rate, quality score (a gap over 0.05), steadiness, then the wait.
+ * them apart. The rules are every reply graded, the must-pass checks, failures
+ * per item, quality score (a gap over 0.05), steadiness, then the wait.
  */
 function leadOf(first: RankingRow, second: RankingRow): Lead {
   const a = first.entry;
@@ -1140,19 +1133,19 @@ function leadOf(first: RankingRow, second: RankingRow): Lead {
     return a.passedHard
       ? {
           by: "checks",
-          reason: `on must-pass checks: #${first.rank} passes all four, and #${second.rank} fails ${b.hardFailed.map(checkLabel).join(", ")}.`,
+          reason: `on must-pass checks: #${first.rank} ${first.unmeasured.length === 0 ? "passes all four" : "fails none"}, and #${second.rank} fails ${b.hardFailed.map(checkLabel).join(", ")}.`,
           verb: "beats",
         }
       : above;
   }
   if (Math.abs(a.countedRate - b.countedRate) > rateSlack) {
     return {
-      by: "rate",
-      reason: `on failure rate: ${formatRate(a.countedRate)} to ${formatRate(b.countedRate)}.`,
+      by: "failures",
+      reason: `on failures per item: ${formatPerItemPair(a.countedRate, b.countedRate).join(" to ")}.`,
       verb: "beats",
     };
   }
-  const sameRate = `The failure rate is the same, ${formatRate(a.countedRate)}.`;
+  const sameRate = `Failures per item are the same, ${formatPerItem(a.countedRate)}.`;
   if (a.rubricMean !== null && b.rubricMean === null) {
     return {
       by: "score",
@@ -1176,14 +1169,14 @@ function leadOf(first: RankingRow, second: RankingRow): Lead {
   if (Math.abs(spreadA - spreadB) > rateSlack) {
     return {
       by: "tie",
-      reason: `on failure rate and quality score, and has the steadier scores: spread ±${spreadA.toFixed(2)} to ±${spreadB.toFixed(2)}.`,
+      reason: `on failures per item and quality score, and has the steadier scores: spread ±${spreadA.toFixed(2)} to ±${spreadB.toFixed(2)}.`,
       verb: "ties",
     };
   }
   if (a.firstWordMedianMs !== b.firstWordMedianMs) {
     return {
       by: "tie",
-      reason: `on failure rate, quality score, and spread, and replies sooner: ${formatMs(a.firstWordMedianMs)} to ${formatMs(b.firstWordMedianMs)}.`,
+      reason: `on failures per item, quality score, and spread, and replies sooner: ${formatMs(a.firstWordMedianMs)} to ${formatMs(b.firstWordMedianMs)}.`,
       verb: "ties",
     };
   }
@@ -1215,8 +1208,7 @@ export function bestSetupSentence(rows: readonly RankingRow[]): string {
     return "";
   }
   const { entry } = first;
-  const passes = entry.hardFailed.length === 0;
-  const verdict = mustPassVerdict(entry.hardFailed);
+  const verdict = mustPassVerdict(resultOf(first));
   if (second === undefined) {
     return `${verdict}.`;
   }
@@ -1224,19 +1216,23 @@ export function bestSetupSentence(rows: readonly RankingRow[]): string {
   if (by === "checks") {
     return `${verdict}. ${rivalOf(first, second)}, fails ${second.entry.hardFailed.map(checkLabel).join(", ")}.`;
   }
-  if (by !== "rate") {
+  if (by !== "failures") {
     return `${verdict}. ${whyFirst(first, second)}`;
   }
   // A setup lower down can fail less often when it fails a must-pass check.
   const least = rows.every(
     (row) => row.entry.countedRate >= entry.countedRate - rateSlack
   );
-  const mine = `${formatRate(entry.countedRate)} of replies`;
-  const theirs = formatRate(second.entry.countedRate);
-  const rate = least
-    ? `fails least often: ${mine}, against ${theirs} for ${rivalOf(first, second)}.`
-    : `fails less often than ${rivalOf(first, second)}: ${mine}, against ${theirs}.`;
-  return passes ? `${verdict} and ${rate}` : `${verdict}. It ${rate}`;
+  const [mine, theirs] = formatPerItemPair(
+    entry.countedRate,
+    second.entry.countedRate
+  );
+  const failures = least
+    ? `has the fewest failures: ${mine} per item, against ${theirs} for ${rivalOf(first, second)}.`
+    : `has fewer failures than ${rivalOf(first, second)}: ${mine} per item, against ${theirs}.`;
+  return mustPassState(resultOf(first)) === "pass"
+    ? `${verdict} and ${failures}`
+    : `${verdict}. It ${failures}`;
 }
 
 /**

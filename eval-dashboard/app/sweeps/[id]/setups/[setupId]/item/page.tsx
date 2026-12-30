@@ -14,7 +14,7 @@ import {
   loadSetupReport,
   loadSweepList,
 } from "@/lib/load-reports";
-import { itemKey, itemShortId } from "@/lib/reports/item-view.ts";
+import { itemKey, itemName } from "@/lib/reports/item-view.ts";
 import { readerNav, repliesOf, replyLabel } from "@/lib/reports/reader-view.ts";
 import type { ReportItem } from "@/lib/reports/sweep-types.ts";
 import {
@@ -94,7 +94,7 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const itemId = first((await searchParams).id);
   return {
-    title: `${itemId === undefined ? "Item" : itemShortId(itemId)} · Sage evals`,
+    title: `${itemId === undefined ? "Item" : itemName(itemId)} · Sage evals`,
   };
 }
 

@@ -11,24 +11,30 @@ import {
   Th,
   Tr,
 } from "@/components/data-table";
+import { mustPassText } from "@/components/must-pass-icon";
 import { Panel } from "@/components/panel";
 import { RowBar } from "@/components/row-bar";
 import {
   formatMs,
-  formatRate,
+  formatPerItem,
   formatScore,
   formatUsd,
 } from "@/lib/reports/format.ts";
+import {
+  mustPassCell,
+  mustPassState,
+  passCountText,
+  unmeasuredText,
+} from "@/lib/reports/must-pass.ts";
 import type { SweepSummary } from "@/lib/reports/sweep-types.ts";
 import {
   type EffectMetric,
-  mustPassCell,
   nextRankingSort,
-  passCountText,
   type RankingRow,
   type RankingSort,
   type RankingSortKey,
   rankingSortHref,
+  resultOf,
   settingsLine,
   setupHref,
   sortRankingRows,
@@ -36,7 +42,7 @@ import {
 import { cn } from "@/lib/utils";
 
 const rankingTip =
-  "Setups with every reply graded come before the rest. Within each group, setups that pass every must-pass check come first. Then the lower failure rate wins, which is failed counted checks per graded item. Then the higher quality score, the judge's average from 0 to 1, and scores within 0.05 count as a tie. A tie goes to the steadier scores, then the shorter wait. Cost shows how a setup ran and does not set the rank.";
+  "Setups with every reply graded come before the rest. Within each group, setups that pass every must-pass check come first. Then fewer failures per item wins, which is failed counted checks over graded items. An item can fail more than one check, so it can pass 1. Then the higher quality score, the judge's average from 0 to 1, and scores within 0.05 count as a tie. A tie goes to the steadier scores, then the shorter wait. Cost shows how a setup ran and does not set the rank.";
 
 const ariaSort = { asc: "ascending", desc: "descending" } as const;
 const arrow = { asc: "↑", desc: "↓" } as const;
@@ -131,12 +137,13 @@ function RankingRowView({
   sweepId,
 }: {
   row: RankingRow;
-  /** The failure rate at the end of the bars. */
+  /** The failures per item at the end of the bars. */
   scale: number;
   summary: SweepSummary;
   sweepId: string;
 }) {
   const { entry } = row;
+  const result = resultOf(row);
   const slow =
     entry.firstWordMedianMs !== null &&
     entry.firstWordMedianMs / 1000 > summary.limits.speedLimitSeconds;
@@ -153,11 +160,10 @@ function RankingRowView({
       </Td>
       <Td>
         <span
-          className={
-            entry.hardFailed.length === 0 ? "text-pass" : "text-fail-strong"
-          }
+          className={mustPassText[mustPassState(result)]}
+          title={unmeasuredText(row.unmeasured) || undefined}
         >
-          {mustPassCell(entry)}
+          {mustPassCell(result)}
         </span>
         {entry.incomplete ? (
           <span
@@ -176,7 +182,7 @@ function RankingRowView({
       <Td>
         <div className="flex items-center gap-2">
           <span className="w-12 flex-none text-right tabular-nums">
-            {formatRate(entry.countedRate)}
+            {formatPerItem(entry.countedRate)}
           </span>
           <RowBar max={scale} tone="rate" value={entry.countedRate} />
         </div>
@@ -196,8 +202,8 @@ function RankingRowView({
   );
 }
 
-/** The end of the failure-rate bars: the highest rate in the sweep, rounded up to the next 10%. */
-function rateScale(rows: readonly RankingRow[]): number {
+/** The end of the failure bars: the most failures per item in the sweep, rounded up to the next tenth. */
+function failuresScale(rows: readonly RankingRow[]): number {
   const top = Math.max(0, ...rows.map((row) => row.entry.countedRate));
   return Math.max(0.1, Math.ceil(top * 10 - 1e-9) / 10);
 }
@@ -222,11 +228,11 @@ export function RankingPanel({
   summary: SweepSummary;
   sweepId: string;
 }) {
-  const scale = rateScale(rows);
+  const scale = failuresScale(rows);
   const head = { metric, setups: rows.length, sort, sweepId };
   return (
     <Panel
-      note={passCountText(summary)}
+      note={passCountText(rows.map(resultOf))}
       right={<CompareSelected />}
       tip={{ content: rankingTip, label: "How the ranking works" }}
       title="Ranking"
@@ -251,7 +257,7 @@ export function RankingPanel({
               Must-pass checks
             </SortHead>
             <SortHead {...head} column="counted">
-              Failure rate
+              Failures per item
             </SortHead>
             <SortHead {...head} className="text-right" column="rubric">
               Quality

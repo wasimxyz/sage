@@ -42,11 +42,8 @@ function PointCard({ active, payload }: CardProps) {
   );
 }
 
-function formatPercentTick(value: number): string {
-  return `${Math.round(value * 100)}%`;
-}
-
-function formatScoreTick(value: number): string {
+/** Both lines show plain numbers: failures per item and quality scores. */
+function formatTick(value: number): string {
   return formatScore(value);
 }
 
@@ -110,9 +107,7 @@ export function SweepLineChart({
           axisLine={false}
           domain={chart.domain}
           tick={{ fill: "var(--muted-foreground)", fontSize: 12 }}
-          tickFormatter={
-            chart.id === "counted" ? formatPercentTick : formatScoreTick
-          }
+          tickFormatter={formatTick}
           tickLine={false}
           ticks={chart.ticks}
           width={44}

@@ -56,9 +56,14 @@ const toneClass = {
   worse: "text-fail-strong",
 } as const;
 
+/** True for the must-pass tile when B fails a check. A dash means that none was measured. */
+function stillFails(tile: DeltaTile): boolean {
+  return tile.id === "hard" && Number(tile.b) > 0;
+}
+
 function TileIcon({ tile }: { tile: DeltaTile }) {
   const className = "size-4 flex-none";
-  if (tile.id === "hard" && tile.b !== "0") {
+  if (stillFails(tile)) {
     return <TriangleAlertIcon aria-hidden="true" className={className} />;
   }
   if (tile.direction === "up") {
@@ -78,8 +83,7 @@ export function DeltaTiles({ tiles }: { tiles: readonly DeltaTile[] }) {
         <dl className="grid grid-cols-[repeat(auto-fit,minmax(min(176px,100%),1fr))] gap-4">
           {tiles.map((tile) => {
             // A must-pass check that still fails is red, whether or not fewer fail than before.
-            const tone =
-              tile.id === "hard" && tile.b !== "0" ? "worse" : tile.tone;
+            const tone = stillFails(tile) ? "worse" : tile.tone;
             return (
               <div className="flex min-w-0 flex-col gap-1" key={tile.id}>
                 <dt className="text-muted-foreground text-xs">{tile.label}</dt>

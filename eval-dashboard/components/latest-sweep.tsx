@@ -3,9 +3,17 @@ import { Panel } from "@/components/panel";
 import { Stat, StatRow } from "@/components/stat";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { formatHours, formatRate, formatScore } from "@/lib/reports/format.ts";
-import { sweepHeadline, topSetupParts } from "@/lib/reports/overview-view.ts";
-import type { SweepListItem } from "@/lib/reports/sweep-types.ts";
+import {
+  formatHours,
+  formatPerItem,
+  formatScore,
+} from "@/lib/reports/format.ts";
+import { type ListedSweep, unmeasuredText } from "@/lib/reports/must-pass.ts";
+import {
+  passedText,
+  sweepHeadline,
+  topSetupParts,
+} from "@/lib/reports/overview-view.ts";
 import { sweepHref } from "@/lib/reports/sweep-view.ts";
 
 function SweepLink({ href, label }: { href: string; label: string }) {
@@ -28,7 +36,7 @@ export function LatestSweep({
   item,
   label,
 }: {
-  item: SweepListItem;
+  item: ListedSweep;
   label: string;
 }) {
   const { outcome } = item;
@@ -82,20 +90,21 @@ export function LatestSweep({
         <StatRow wide>
           <Stat
             label="Pass every must-pass check"
-            value={`${headline.passedHard} of ${headline.setups}`}
+            note={unmeasuredText(item.unmeasured) || undefined}
+            value={passedText(headline, item.unmeasured)}
           />
-          <Stat
-            label="Best setup's failure rate"
-            value={
-              headline.bestCounted === null
-                ? "—"
-                : formatRate(headline.bestCounted)
-            }
-          />
-          <Stat
-            label="Best setup's quality score"
-            value={formatScore(headline.bestRubric)}
-          />
+          {headline.bestCounted === null ? null : (
+            <Stat
+              label="Best setup's failures per item"
+              value={formatPerItem(headline.bestCounted)}
+            />
+          )}
+          {headline.bestRubric === null ? null : (
+            <Stat
+              label="Best setup's quality score"
+              value={formatScore(headline.bestRubric)}
+            />
+          )}
         </StatRow>
       </CardContent>
     </Card>

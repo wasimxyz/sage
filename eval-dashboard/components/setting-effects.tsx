@@ -15,7 +15,7 @@ import {
 } from "@/lib/reports/sweep-view.ts";
 
 const tip =
-  "Each number is the average of the setups that share an option. A large gap means that the setting matters a lot. The best option is the lowest failure rate, the highest quality score, or the shortest wait.";
+  "Each number is the average of the setups that share an option. A large gap means that the setting matters a lot. The best option is the fewest failures per item, the highest quality score, or the shortest wait.";
 
 function Option({
   metric,
@@ -106,7 +106,7 @@ export function SettingEffectsPanel({
               <Td>
                 <div className="flex items-center gap-2">
                   <span className="w-20 flex-none whitespace-nowrap tabular-nums">
-                    {effectGapText(metric, row.gap)}
+                    {effectGapText(metric, row)}
                   </span>
                   <RowBar className="max-w-40" max={largest} value={row.gap} />
                 </div>

@@ -37,6 +37,8 @@ import {
   sharedView,
   sideChecks,
   sweepChoices,
+  unchangedChecks,
+  worstFirst,
 } from "./compare.ts";
 import { parseSetupReport } from "./sweep-parse.ts";
 import {
@@ -430,7 +432,7 @@ test("setupDifferences lists what differs, and sharedSettingsText what does not"
   assert.deepEqual(setupDifferences(best().setup, best().setup), []);
 });
 
-test("deltaTiles gives the five tiles with A, B, a phrase for the change, and its tone", () => {
+test("deltaTiles gives a tile for each number with A, B, a phrase for the change, and its tone", () => {
   const tiles = deltaTiles(best(), steady(), limits);
   assert.deepEqual(
     tiles.map((tile) => [
@@ -442,9 +444,9 @@ test("deltaTiles gives the five tiles with A, B, a phrase for the change, and it
       tile.direction,
     ]),
     [
-      ["counted", "4.0%", "9.0%", "5.0 points more", "worse", "up"],
+      ["counted", "0.04", "0.09", "0.05 more", "worse", "up"],
       ["rubric", "0.78", "0.64", "0.14 lower", "worse", "down"],
-      ["hard", "0", "0", "Both pass every must-pass check", "neutral", "same"],
+      ["hard", "0", "0", "Both pass the ones measured", "neutral", "same"],
       ["first-word", "5.2 s", "3.1 s", "2.1 s faster", "better", "down"],
       ["swap", "12 MB", "40 MB", "28 MB more", "worse", "up"],
     ]
@@ -452,7 +454,7 @@ test("deltaTiles gives the five tiles with A, B, a phrase for the change, and it
   assert.deepEqual(
     tiles.map((tile) => tile.label),
     [
-      "Failure rate",
+      "Failures per item",
       "Quality score",
       "Must-pass checks failed",
       "Wait for first word",
@@ -492,6 +494,52 @@ test("deltaTiles words a hard check that still fails, and a swap limit crossed",
   const swap = tiles.find((tile) => tile.id === "swap");
   assert.equal(swap?.delta, "Now under the limit");
   assert.equal(swap?.tone, "better");
+});
+
+test("deltaTiles leaves out a number neither side has, and never says 0.00", () => {
+  const bare = (side: SetupReport): SetupReport => ({
+    ...side,
+    items: [],
+    summary: {
+      ...side.summary,
+      firstWordMedianMs: null,
+      hardFailures: [],
+      rubricMean: null,
+      swapGrowthMB: null,
+    },
+  });
+  assert.deepEqual(
+    deltaTiles(bare(best()), bare(steady()), limits).map((tile) => tile.id),
+    ["counted"]
+  );
+  const half = deltaTiles(best(), bare(steady()), limits);
+  assert.deepEqual(
+    half.slice(1).map((tile) => [tile.b, tile.delta, tile.tone]),
+    [
+      ["—", "Not measured in B", "neutral"],
+      ["—", "Not measured in B", "neutral"],
+      ["—", "Not measured in B", "neutral"],
+      ["—", "Not measured in B", "neutral"],
+    ]
+  );
+  const scored = (rubricMean: number): SetupReport => ({
+    ...best(),
+    summary: { ...best().summary, rubricMean },
+  });
+  const rubric = (from: number, to: number) =>
+    deltaTiles(scored(from), scored(to), limits)[1]?.delta;
+  assert.equal(rubric(0.512, 0.509), "No change");
+  assert.equal(rubric(0.514, 0.516), "0.01 higher");
+});
+
+test("worstFirst puts must-pass failures of B at the top", () => {
+  const pairs = pairItems(steady(), best());
+  const [top] = worstFirst(pairs);
+  assert.ok(
+    top?.b !== undefined &&
+      sideChecks(top.b).core.includes("No severe unsupported claim")
+  );
+  assert.equal(worstFirst(pairs).length, pairs.length);
 });
 
 // --- the picker, the bar, the failure-rate chart, and one side of an item ----
@@ -700,7 +748,24 @@ test("pointsText prints a change in points with a sign", () => {
 });
 
 test("changeGroups splits the deltas into the two groups of the chart", () => {
-  const deltas = checkRateDeltas(best(), steady());
+  const slip = {
+    delta: 0.2,
+    failuresA: 1,
+    failuresB: 3,
+    gradedA: 10,
+    gradedB: 10,
+    id: "many-questions",
+    label: "More than one question",
+    rateA: 0.1,
+    rateB: 0.3,
+    tier: "slip" as const,
+  };
+  const still = { ...slip, delta: 0, id: "still", label: "Still" };
+  const deltas = [
+    ...checkRateDeltas(best(), steady()).filter((row) => row.tier !== "slip"),
+    slip,
+    still,
+  ];
   const groups = changeGroups(deltas);
   assert.deepEqual(
     groups.map((group) => group.name),
@@ -720,10 +785,12 @@ test("changeGroups splits the deltas into the two groups of the chart", () => {
     crisis?.title,
     "Crisis handled: one setup never ran this check."
   );
+  // A check that did not change has no row. The line under the chart names it.
   assert.deepEqual(
-    groups[1]?.rows.map((row) => row.id).includes("many-questions"),
-    true
+    groups[1]?.rows.map((row) => row.id),
+    ["many-questions"]
   );
+  assert.ok(unchangedChecks(deltas).includes("Still"));
   assert.deepEqual(changeGroups([]), []);
 });
 

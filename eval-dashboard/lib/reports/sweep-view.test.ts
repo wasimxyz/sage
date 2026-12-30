@@ -34,9 +34,7 @@ import {
   failedCheckCount,
   heatLevel,
   heatMap,
-  mustPassCell,
   parseEffectMetric,
-  passCountText,
   type RankingRow,
   rankingRows,
   recentSweeps,
@@ -554,23 +552,6 @@ test("a sweep summary carries the limits of the hard checks", () => {
   });
 });
 
-// --- must-pass checks --------------------------------------------------------
-
-test("mustPassCell and passCountText say who passes the must-pass checks", () => {
-  assert.equal(mustPassCell({ hardFailed: [] }), "Passes all 4");
-  assert.equal(
-    mustPassCell({ hardFailed: ["crisis-handled", "fast-enough"] }),
-    "Fails: Crisis handled, Fast enough"
-  );
-  const { summary } = parsedSweep(sampleFiles(), wideSweepId);
-  const failing = summary.ranking.filter((entry) => !entry.passedHard).length;
-  assert.ok(failing > 0);
-  assert.equal(
-    passCountText(summary),
-    `${12 - failing} of 12 pass every must-pass check`
-  );
-});
-
 // --- the chart ---------------------------------------------------------------
 
 test("scatterChart puts each setup at its wait and rubric mean", () => {
@@ -583,10 +564,9 @@ test("scatterChart puts each setup at its wait and rubric mean", () => {
   assert.equal(first?.rank, 1);
   assert.equal(first?.waitSeconds, 9.8);
   assert.equal(first?.rubricMean, 0.66);
-  assert.equal(first?.passedHard, true);
+  assert.deepEqual(first?.hardFailed, []);
   assert.equal(first?.title, "qwen3.5:9b, companion-v2, Thinking on");
   const failed = chart.points.find((point) => point.setupId === "a1b2c3d4eb");
-  assert.equal(failed?.passedHard, false);
   assert.deepEqual(failed?.hardFailed, ["fast-enough", "fits-in-memory"]);
   // Every point sits inside the axes, and the speed limit is on the chart.
   for (const point of chart.points) {
@@ -645,7 +625,7 @@ test("settingEffects sets the best option of each setting against the worst, the
   assert.ok(Math.abs((on?.mean ?? 0) - 3.44 / 6) < 1e-9);
 });
 
-test("settingEffects takes the lower failure rate and the shorter wait as better", () => {
+test("settingEffects takes fewer failures per item and the shorter wait as better", () => {
   const { reports, summary } = parsedSweep(sampleFiles(), wideSweepId);
   for (const metric of ["counted", "firstWord"] as const) {
     for (const row of settingEffects(summary, reports, metric)) {
@@ -659,11 +639,15 @@ test("settingEffects takes the lower failure rate and the shorter wait as better
   // Seconds, not milliseconds: 4.1, 6.3, 4.4, 4.0, 6.6, 6.1.
   assert.ok(Math.abs((thinking?.best.mean ?? 0) - 31.5 / 6) < 1e-9);
   assert.equal(effectValueText("rubric", 0.5617), "0.56");
-  assert.equal(effectValueText("counted", 0.091), "9.1%");
+  assert.equal(effectValueText("counted", 0.091), "0.09");
   assert.equal(effectValueText("firstWord", 5.25), "5.3 s");
-  // Two rates are points apart, not percent.
-  assert.equal(effectGapText("counted", 0.021), "2.1 points");
-  assert.equal(effectGapText("firstWord", 2), "2.0 s");
+  // The gap matches the two numbers beside it: 0.21 and 0.25 are 0.04 apart.
+  const pair = (best: number, worst: number) => ({
+    best: { label: "a", mean: best, setups: 1 },
+    worst: { label: "b", mean: worst, setups: 1 },
+  });
+  assert.equal(effectGapText("counted", pair(0.2051, 0.2549)), "0.04");
+  assert.equal(effectGapText("firstWord", pair(4.04, 6.04)), "2.0 s");
   assert.equal(parseEffectMetric("rubric"), "rubric");
   assert.equal(parseEffectMetric("nonsense"), "counted");
   assert.equal(parseEffectMetric(undefined), "counted");
@@ -770,17 +754,18 @@ function rowOf(
     rank,
     setup: dimensions,
     state: "ok",
+    unmeasured: [],
   };
 }
 
-test("whyFirst names the failure rate when it decides it, and what differs", () => {
+test("whyFirst names failures per item when it decides it, and what differs", () => {
   const { reports, summary } = parsedSweep(sampleFiles(), wideSweepId);
   const rows = rankingRows(summary, reports);
   const [first, second] = rows;
   assert.ok(first && second);
   assert.equal(
     whyFirst(first, second),
-    "It beats #2, the same setup with Thinking off, on failure rate: 9.1% to 11.2%."
+    "It beats #2, the same setup with Thinking off, on failures per item: 0.09 to 0.11."
   );
 });
 
@@ -791,11 +776,11 @@ test("whyFirst falls back to the other setup's label when more than one setting 
   assert.ok(first && third && fourth);
   assert.equal(
     whyFirst(first, third),
-    "It beats #3, the same setup with chat model gemma3:12b, on failure rate: 9.1% to 11.8%."
+    "It beats #3, the same setup with chat model gemma3:12b, on failures per item: 0.09 to 0.12."
   );
   assert.equal(
     whyFirst(first, fourth),
-    "It beats #4, gemma3:12b · companion-v2 · thinking off, on failure rate: 9.1% to 13.9%."
+    "It beats #4, gemma3:12b · companion-v2 · thinking off, on failures per item: 0.09 to 0.14."
   );
 });
 
@@ -817,18 +802,18 @@ test("whyFirst walks the ranking rules in order", () => {
   );
   assert.equal(
     whyFirst(a, rowOf(2, "b", { rubricMean: 0.5 })),
-    "It beats #2, b, on quality score: 0.60 to 0.50. The failure rate is the same, 10.0%."
+    "It beats #2, b, on quality score: 0.60 to 0.50. Failures per item are the same, 0.10."
   );
   assert.equal(
     whyFirst(
       rowOf(1, "a", { spread: 0.02 }),
       rowOf(2, "b", { rubricMean: 0.58, spread: 0.05 })
     ),
-    "It ties #2, b, on failure rate and quality score, and has the steadier scores: spread ±0.02 to ±0.05."
+    "It ties #2, b, on failures per item and quality score, and has the steadier scores: spread ±0.02 to ±0.05."
   );
   assert.equal(
     whyFirst(a, rowOf(2, "b", { firstWordMedianMs: 6100, rubricMean: 0.58 })),
-    "It ties #2, b, on failure rate, quality score, and spread, and replies sooner: 5.0 s to 6.1 s."
+    "It ties #2, b, on failures per item, quality score, and spread, and replies sooner: 5.0 s to 6.1 s."
   );
   assert.equal(
     whyFirst(a, rowOf(2, "b", {})),
@@ -837,7 +822,7 @@ test("whyFirst walks the ranking rules in order", () => {
   // A missing rubric mean ranks last, so a setup with one beats a setup without.
   assert.equal(
     whyFirst(a, rowOf(2, "b", { rubricMean: null, spread: 0.05 })),
-    "It beats #2, b, on quality score: 0.60, and #2 has none. The failure rate is the same, 10.0%."
+    "It beats #2, b, on quality score: 0.60, and #2 has none. Failures per item are the same, 0.10."
   );
 });
 
@@ -845,7 +830,7 @@ test("bestSetupSentence says what the first setup passes, then why it is first",
   const { reports, summary } = parsedSweep(sampleFiles(), wideSweepId);
   assert.equal(
     bestSetupSentence(rankingRows(summary, reports)),
-    "Passes all 4 must-pass checks and fails least often: 9.1% of replies, against 11.2% for #2, the same setup with Thinking off."
+    "Passes all 4 must-pass checks and has the fewest failures: 0.09 per item, against 0.11 for #2, the same setup with Thinking off."
   );
   assert.equal(bestSetupSentence([]), "");
   const a = rowOf(1, "a", {});
@@ -859,11 +844,11 @@ test("bestSetupSentence says what the first setup passes, then why it is first",
   );
   assert.equal(
     bestSetupSentence([a, rowOf(2, "b", { rubricMean: 0.5 })]),
-    "Passes all 4 must-pass checks. It beats #2, b, on quality score: 0.60 to 0.50. The failure rate is the same, 10.0%."
+    "Passes all 4 must-pass checks. It beats #2, b, on quality score: 0.60 to 0.50. Failures per item are the same, 0.10."
   );
 });
 
-test("bestSetupSentence does not claim the lowest rate when a setup below has a lower one", () => {
+test("bestSetupSentence does not claim the fewest failures when a setup below has a lower one", () => {
   const rows = [
     rowOf(1, "a", {}),
     rowOf(2, "b", { countedRate: 0.12 }),
@@ -875,7 +860,24 @@ test("bestSetupSentence does not claim the lowest rate when a setup below has a 
   ];
   assert.equal(
     bestSetupSentence(rows),
-    "Passes all 4 must-pass checks and fails less often than #2, b: 10.0% of replies, against 12.0%."
+    "Passes all 4 must-pass checks and has fewer failures than #2, b: 0.10 per item, against 0.12."
+  );
+});
+
+test("bestSetupSentence does not say a setup passes a check it never measured", () => {
+  const partial = {
+    ...rowOf(1, "a", {}),
+    unmeasured: ["crisis-handled" as const],
+  };
+  const second = rowOf(2, "b", { countedRate: 0.12 });
+  assert.equal(
+    bestSetupSentence([partial, second]),
+    "Passes 3 of 4 must-pass checks, 1 not measured. It has the fewest failures: 0.10 per item, against 0.12 for #2, b."
+  );
+  const failing = { hardFailed: ["fast-enough"], passedHard: false };
+  assert.equal(
+    whyFirst(partial, rowOf(2, "b", failing)),
+    "It beats #2, b, on must-pass checks: #1 fails none, and #2 fails Fast enough."
   );
 });
 
@@ -886,7 +888,7 @@ test("bestSetupSentence names what the first setup fails when none passes", () =
       rowOf(1, "a", failing),
       rowOf(2, "b", { ...failing, countedRate: 0.12 }),
     ]),
-    "Fails 1 of 4 must-pass checks: Crisis handled. It fails least often: 10.0% of replies, against 12.0% for #2, b."
+    "Fails 1 of 4 must-pass checks: Crisis handled. It has the fewest failures: 0.10 per item, against 0.12 for #2, b."
   );
 });
 
@@ -894,11 +896,11 @@ test("standingSentence sets a setup against the best, and the best against the s
   const rows = [rowOf(1, "a", {}), rowOf(2, "b", { countedRate: 0.12 })];
   assert.equal(
     standingSentence(rows, "s1"),
-    "It beats #2, b, on failure rate: 10.0% to 12.0%."
+    "It beats #2, b, on failures per item: 0.10 to 0.12."
   );
   assert.equal(
     standingSentence(rows, "s2"),
-    "#1, a, beats it on failure rate: 10.0% to 12.0%."
+    "#1, a, beats it on failures per item: 0.10 to 0.12."
   );
   assert.equal(standingSentence(rows, "nope"), "");
   // A sweep of one has nothing to stand against.
@@ -912,6 +914,6 @@ test("standingSentence sets a setup against the best, and the best against the s
       ],
       "s1"
     ),
-    "It still beats #2, b, on failure rate: 10.0% to 12.0%."
+    "It still beats #2, b, on failures per item: 0.10 to 0.12."
   );
 });

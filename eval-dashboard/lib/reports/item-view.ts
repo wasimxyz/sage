@@ -172,7 +172,7 @@ export function itemShortId(itemId: string): string {
   return parts.length === 3 ? (parts[2] ?? itemId) : itemId;
 }
 
-/** Kinds whose short id is a number, or reads the same in two kinds, so their title names the kind. */
+/** Kinds whose short id reads the same in two kinds, so their title names the kind. */
 const kindFirst = new Set([
   "about-you",
   "cast-name",
@@ -182,10 +182,31 @@ const kindFirst = new Set([
   "topic-page",
 ]);
 
-/** A name for an item in a list: its short id, and the kind first where the id alone is unclear, as in `retrieval 3` or `topic-page mia`. */
+/** A number alone, or a kind of source and a number, as in `chat-1`. */
+const numberPattern = /^(?:chat-)?\d+$/u;
+
+const digitsPattern = /^\d+$/u;
+
+/**
+ * A name for an item in a list: its short id, and the kind first where the id
+ * alone is unclear, as in "Fact 3" or "Topic page: mia". An id in two parts,
+ * such as `person/retrieval`, is a whole step that failed, and it stays as it is.
+ */
 export function itemTitle(item: Pick<ReportItem, "itemId" | "kind">): string {
   const short = itemShortId(item.itemId);
-  return kindFirst.has(item.kind) ? `${item.kind} ${short}` : short;
+  const whole = short === item.itemId;
+  if (whole || !(numberPattern.test(short) || kindFirst.has(item.kind))) {
+    return short;
+  }
+  const kind = expectLabel(item.kind);
+  return digitsPattern.test(short) ? `${kind} ${short}` : `${kind}: ${short}`;
+}
+
+/** The same name where only the id is at hand. The id names the kind in its middle part. */
+export function itemName(itemId: string): string {
+  const parts = itemId.split("/");
+  const kind = parts.length === 3 ? (parts[1] ?? "") : "";
+  return kind.length === 0 ? itemId : itemTitle({ itemId, kind });
 }
 
 /** A kind of message as a label: `good-news` reads "Good news". `judge-other` reads "Other". */

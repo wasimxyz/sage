@@ -508,7 +508,7 @@ test("the dashboard reads a memory setup: About you, the memory items, and the m
   assert.equal(parsed.value.setup.about, "all");
   const page = parsed.value.items.find((item) => item.kind === "topic-page");
   assert.ok(page);
-  assert.equal(itemTitle(page), "topic-page mia");
+  assert.equal(itemTitle(page), "Topic page: mia");
   assert.deepEqual(
     checkRates(parsed.value).map((row) => [row.id, row.tier, row.failures]),
     [

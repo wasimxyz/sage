@@ -3,20 +3,21 @@ import { Suspense } from "react";
 import { AutoSubmitForm } from "@/components/filter-form";
 import { FilterSelect } from "@/components/filter-select";
 import { SweepLineChart } from "@/components/history-chart";
+import { mustPassText } from "@/components/must-pass-icon";
 import { Panel } from "@/components/panel";
 import { Skeleton } from "@/components/ui/skeleton";
 import { loadSetupReport, loadSweep } from "@/lib/load-reports";
+import type { ListedSweep } from "@/lib/reports/must-pass.ts";
 import {
   alwaysFailedChecks,
-  hardFailedWords,
   historyCharts,
+  historyResult,
   historySetups,
   historyStamp,
   type SweepFileOption,
   sweepFileKey,
 } from "@/lib/reports/overview-view.ts";
 import { setupHistoryPoints } from "@/lib/reports/setup-view.ts";
-import type { SweepListItem } from "@/lib/reports/sweep-types.ts";
 import { setupName } from "@/lib/reports/sweep-view.ts";
 
 const panelTip =
@@ -35,7 +36,7 @@ export interface HistoryChoice {
  * chosen setup from the newest sweep that ran it. Other setups keep their id.
  */
 async function setupLabels(
-  newestFirst: readonly SweepListItem[],
+  newestFirst: readonly ListedSweep[],
   chosen: string | undefined
 ): Promise<Map<string, string>> {
   const labels = new Map<string, string>();
@@ -79,7 +80,7 @@ async function HistoryBody({
 }: {
   choice: HistoryChoice;
   files: readonly SweepFileOption[];
-  items: readonly SweepListItem[];
+  items: readonly ListedSweep[];
 }) {
   const inFile = items.filter((item) => sweepFileKey(item) === choice.file);
   const setups = historySetups(inFile);
@@ -143,16 +144,10 @@ async function HistoryBody({
                     · {chart.help}
                   </span>
                 </h3>
-                {chart.points.length === 0 ? (
-                  <p className="text-muted-foreground">
-                    No sweep has a score for this.
-                  </p>
-                ) : (
-                  <SweepLineChart
-                    chart={chart}
-                    label={`${chart.title} across ${chart.points.length} ${chart.points.length === 1 ? "sweep" : "sweeps"}`}
-                  />
-                )}
+                <SweepLineChart
+                  chart={chart}
+                  label={`${chart.title} across ${chart.points.length} ${chart.points.length === 1 ? "sweep" : "sweeps"}`}
+                />
               </div>
             ))}
           </div>
@@ -160,17 +155,14 @@ async function HistoryBody({
             <h3 className="text-muted-foreground">Must-pass checks failed</h3>
             <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(120px,100%),1fr))] gap-2">
               {points.map((point) => {
-                const words = hardFailedWords(point.entry.hardFailed);
+                const { state, text } = historyResult(
+                  point.entry,
+                  inFile.find((item) => item.id === point.sweepId)
+                );
                 return (
                   <li className="flex flex-col gap-1" key={point.sweepId}>
                     <span className="font-semibold">{historyStamp(point)}</span>
-                    <span
-                      className={
-                        words === "" ? "text-pass" : "text-fail-strong"
-                      }
-                    >
-                      {words || "None"}
-                    </span>
+                    <span className={mustPassText[state]}>{text}</span>
                   </li>
                 );
               })}
@@ -188,7 +180,7 @@ async function HistoryBody({
 }
 
 /**
- * One setup's failure rate and quality score in each sweep of one sweep file,
+ * One setup's failures per item and quality score in each sweep of one sweep file,
  * and the must-pass checks it failed. The panel reads one report of the newest
  * sweep to name the setups, so it loads after the rest of the page.
  */
@@ -199,7 +191,7 @@ export function SetupHistory({
 }: {
   choice: HistoryChoice;
   files: readonly SweepFileOption[];
-  items: readonly SweepListItem[];
+  items: readonly ListedSweep[];
 }) {
   return (
     <Suspense fallback={<Skeleton className="h-[340px] rounded-xl" />}>

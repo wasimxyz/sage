@@ -9,7 +9,7 @@ import { formatScore } from "@/lib/reports/format.ts";
 import type { ScoreDomain } from "@/lib/reports/setup-view.ts";
 
 function pointsColor(row: ChangeRow): string {
-  if (row.points === "0.0" || row.points === "—") {
+  if (row.points === "—") {
     return "var(--muted-foreground)";
   }
   return (row.delta ?? 0) < 0 ? "var(--better-text)" : "var(--fail)";
@@ -57,13 +57,16 @@ export function FailureChangePanel({
   groups,
   range,
   sentence,
+  unchanged,
 }: {
   groups: readonly ChangeGroup[];
   /** The largest change the bars show, as a share. */
   range: number;
   sentence: string;
+  /** The names of the checks that did not change. */
+  unchanged: readonly string[];
 }) {
-  if (groups.length === 0) {
+  if (groups.length === 0 && unchanged.length === 0) {
     return null;
   }
   return (
@@ -95,6 +98,11 @@ export function FailureChangePanel({
           />
         </div>
       ))}
+      {unchanged.length === 0 ? null : (
+        <p className="text-muted-foreground text-xs">
+          No change: {unchanged.join(", ")}.
+        </p>
+      )}
     </Panel>
   );
 }

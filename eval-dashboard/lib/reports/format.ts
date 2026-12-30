@@ -114,6 +114,30 @@ export function formatRate(rate: number): string {
   return `${(rate * 100).toFixed(1)}%`;
 }
 
+/** Counted failures per graded item, such as "0.09". An item can fail more than one check, so it can pass 1. */
+export function formatPerItem(value: number): string {
+  return value.toFixed(2);
+}
+
+/** Two of them to set side by side, with more decimals when two would print the same. */
+export function formatPerItemPair(a: number, b: number): [string, string] {
+  for (const digits of [2, 3]) {
+    if (a.toFixed(digits) !== b.toFixed(digits)) {
+      return [a.toFixed(digits), b.toFixed(digits)];
+    }
+  }
+  return a === b
+    ? [formatPerItem(a), formatPerItem(b)]
+    : [a.toFixed(4), b.toFixed(4)];
+}
+
+/** The gap between two values as they print, so it always matches the numbers beside it. */
+export function printedGap(a: number, b: number, digits = 2): string {
+  return Math.abs(
+    Number(a.toFixed(digits)) - Number(b.toFixed(digits))
+  ).toFixed(digits);
+}
+
 /** A rubric score on the 0 to 1 scale. */
 export function formatScore(score: number | null): string {
   return score === null ? dash : score.toFixed(2);

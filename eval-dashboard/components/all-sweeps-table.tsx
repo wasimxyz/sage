@@ -16,22 +16,26 @@ import {
   formatDate,
   formatDayTime,
   formatHours,
-  formatRate,
+  formatPerItem,
   formatScore,
   formatUsd,
 } from "@/lib/reports/format.ts";
-import { sweepHeadline, topSetupParts } from "@/lib/reports/overview-view.ts";
-import type { SweepListItem } from "@/lib/reports/sweep-types.ts";
+import { type ListedSweep, unmeasuredText } from "@/lib/reports/must-pass.ts";
+import {
+  passedText,
+  sweepHeadline,
+  topSetupParts,
+} from "@/lib/reports/overview-view.ts";
 import { sweepHref, sweepListName } from "@/lib/reports/sweep-view.ts";
 
-function whenOf(item: SweepListItem): string {
+function whenOf(item: ListedSweep): string {
   if (item.startedAt !== undefined) {
     return formatDayTime(item.startedAt);
   }
   return item.date === undefined ? "Date unknown" : formatDate(item.date);
 }
 
-function SweepCell({ item }: { item: SweepListItem }) {
+function SweepCell({ item }: { item: ListedSweep }) {
   return (
     <>
       <Link
@@ -45,7 +49,7 @@ function SweepCell({ item }: { item: SweepListItem }) {
   );
 }
 
-function SweepRow({ item }: { item: SweepListItem }) {
+function SweepRow({ item }: { item: ListedSweep }) {
   const { outcome } = item;
   if (outcome.kind !== "ok") {
     return (
@@ -87,13 +91,21 @@ function SweepRow({ item }: { item: SweepListItem }) {
       <Td>
         <div className="flex items-center gap-2">
           <span className="w-16 flex-none whitespace-nowrap tabular-nums">
-            {headline.passedHard} of {headline.setups}
+            {passedText(headline, item.unmeasured)}
           </span>
-          <RowBar max={headline.setups} value={headline.passedHard} />
+          {item.unmeasured.length === 0 ? (
+            <RowBar max={headline.setups} value={headline.passedHard} />
+          ) : (
+            <span className="text-muted-foreground text-xs">
+              {unmeasuredText(item.unmeasured)}
+            </span>
+          )}
         </div>
       </Td>
       <Td className={numberCell}>
-        {headline.bestCounted === null ? "—" : formatRate(headline.bestCounted)}
+        {headline.bestCounted === null
+          ? "—"
+          : formatPerItem(headline.bestCounted)}
       </Td>
       <Td className={numberCell}>{formatScore(headline.bestRubric)}</Td>
       <Td className={numberCell}>{formatHours(headline.hours)}</Td>
@@ -111,14 +123,14 @@ function SweepRow({ item }: { item: SweepListItem }) {
 }
 
 const tableTip =
-  "The failure rate and the quality score are the best setup's own. A setup can rank first and still fail a must-pass check. Cost is what the judge and the simulated user cost. A sweep that ran on a Claude plan shows it at API prices, which you did not pay unless usage credits are on.";
+  "Failures per item and the quality score are the best setup's own. A setup can rank first and still fail a must-pass check, and a sweep that sends no chat does not measure every one. Cost is what the judge and the simulated user cost. A sweep that ran on a Claude plan shows it at API prices, which you did not pay unless usage credits are on.";
 
 /** Every sweep the filters leave, newest first, one row each. */
 export function AllSweepsTable({
   items,
   total,
 }: {
-  items: readonly SweepListItem[];
+  items: readonly ListedSweep[];
   /** How many sweeps there are before the filters. */
   total: number;
 }) {
@@ -145,7 +157,7 @@ export function AllSweepsTable({
               <Th scope="col">Best setup</Th>
               <Th scope="col">Pass every must-pass check</Th>
               <Th className="text-right" scope="col">
-                Failure rate
+                Failures per item
               </Th>
               <Th className="text-right" scope="col">
                 Quality score

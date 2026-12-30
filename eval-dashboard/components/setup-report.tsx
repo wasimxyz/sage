@@ -1,13 +1,8 @@
-import {
-  CheckIcon,
-  CircleAlertIcon,
-  CircleCheckIcon,
-  CircleXIcon,
-  XIcon,
-} from "lucide-react";
+import { CheckIcon, CircleAlertIcon, MinusIcon, XIcon } from "lucide-react";
 import Link from "next/link";
 import { Folded } from "@/components/folded";
 import { InfoTip } from "@/components/info-tip";
+import { MustPassIcon, mustPassText } from "@/components/must-pass-icon";
 import { PageHeader } from "@/components/page-header";
 import { PanelRow } from "@/components/panel";
 import { QualityPanel } from "@/components/quality-panel";
@@ -21,11 +16,13 @@ import { Card, CardContent } from "@/components/ui/card";
 import {
   formatMegabytes,
   formatMs,
+  formatPerItem,
   formatRate,
   formatScore,
   formatSpread,
   formatUsd,
 } from "@/lib/reports/format.ts";
+import { mustPassState, mustPassVerdict } from "@/lib/reports/must-pass.ts";
 import {
   allSettingsText,
   byExpect,
@@ -61,7 +58,6 @@ import {
   compareName,
   costLabel,
   dreamHref,
-  mustPassVerdict,
   rankingRows,
   setupHref,
   standingSentence,
@@ -269,19 +265,24 @@ export function SetupReportView({
   );
 }
 
-/** One of the four must-pass checks: a tick or a cross, its name, and its number. */
+const checkLook = {
+  fail: { icon: XIcon, tone: "text-fail", word: " failed" },
+  pass: { icon: CheckIcon, tone: "text-pass", word: " passed" },
+  unmeasured: { icon: MinusIcon, tone: "text-muted-foreground", word: "" },
+} as const;
+
+/** One of the four must-pass checks: a tick, a cross, or a dash when it was not measured, its name, and its number. */
 function CheckResult({ check }: { check: MustPassCheck }) {
-  const Icon = check.ok ? CheckIcon : XIcon;
+  const { icon: Icon, tone, word } = checkLook[check.state];
   return (
     <li className="flex min-w-0 items-start gap-2">
-      <Icon
-        aria-hidden="true"
-        className={`size-5 flex-none ${check.ok ? "text-pass" : "text-fail"}`}
-      />
+      <Icon aria-hidden="true" className={`size-5 flex-none ${tone}`} />
       <div className="flex min-w-0 flex-col gap-1">
-        <span className={`font-semibold ${check.ok ? "" : "text-fail-strong"}`}>
+        <span
+          className={`font-semibold ${check.state === "fail" ? "text-fail-strong" : ""}`}
+        >
           {check.label}
-          <span className="sr-only">{check.ok ? " passed" : " failed"}</span>
+          <span className="sr-only">{word}</span>
         </span>
         <span className="text-muted-foreground">{check.text}</span>
       </div>
@@ -302,10 +303,14 @@ function LeadCard({
   standing: string;
   summary: SweepSummary | undefined;
 }) {
-  const checks = mustPassChecks(report, summary?.limits ?? defaultSweepLimits);
-  const failed = checks.filter((check) => !check.ok).map((check) => check.id);
-  const passes = failed.length === 0;
-  const Icon = passes ? CircleCheckIcon : CircleXIcon;
+  const checks = mustPassChecks(
+    report,
+    summary?.limits ?? defaultSweepLimits,
+    summary
+  );
+  const idsIn = (state: MustPassCheck["state"]) =>
+    checks.filter((check) => check.state === state).map((check) => check.id);
+  const result = { hardFailed: idsIn("fail"), unmeasured: idsIn("unmeasured") };
   const text = [mustPassFailureText(checks), standing]
     .filter((part) => part.length > 0)
     .join(" ");
@@ -315,15 +320,10 @@ function LeadCard({
       <CardContent className="flex flex-col gap-4">
         <div className="flex flex-col gap-1">
           <div className="flex items-start gap-2">
-            <Icon
-              aria-hidden="true"
-              className={`size-6 flex-none ${passes ? "text-pass" : "text-fail"}`}
-            />
-            <div
-              className={`text-lg ${passes ? "text-pass" : "text-fail-strong"}`}
-            >
+            <MustPassIcon className="size-6" result={result} />
+            <div className={`text-lg ${mustPassText[mustPassState(result)]}`}>
               <h2 className="inline font-semibold" id="verdict">
-                {mustPassVerdict(failed)}
+                {mustPassVerdict(result)}
               </h2>
               <InfoTip label="About the must-pass checks">
                 {checks
@@ -335,9 +335,9 @@ function LeadCard({
           {text.length === 0 && links.length === 0 ? null : (
             <p>
               {text}
-              {links.map((link) => (
+              {links.map((link, index) => (
                 <span key={link.check}>
-                  {" "}
+                  {index === 0 ? " " : " · "}
                   <Link
                     className="underline underline-offset-4"
                     href={failuresHref(setupPage, {
@@ -354,17 +354,21 @@ function LeadCard({
         </div>
         <StatRow wide>
           <Stat
-            label="Failure rate"
-            value={formatRate(report.summary.countedRate)}
+            label="Failures per item"
+            value={formatPerItem(report.summary.countedRate)}
           />
-          <Stat
-            label="Quality score"
-            value={formatScore(report.summary.rubricMean)}
-          />
-          <Stat
-            label="Wait for first word"
-            value={formatMs(report.summary.firstWordMedianMs)}
-          />
+          {report.summary.rubricMean === null ? null : (
+            <Stat
+              label="Quality score"
+              value={formatScore(report.summary.rubricMean)}
+            />
+          )}
+          {report.summary.firstWordMedianMs === null ? null : (
+            <Stat
+              label="Wait for first word"
+              value={formatMs(report.summary.firstWordMedianMs)}
+            />
+          )}
           <Stat label="Cost" value={formatUsd(report.summary.costUsd)} />
         </StatRow>
         <ul className="border-line grid grid-cols-[repeat(auto-fit,minmax(min(200px,100%),1fr))] gap-4 border-t pt-4">
@@ -508,8 +512,8 @@ function MoreNumbers({ report }: { report: SetupReport }) {
         <Folded summary={<span className="text-lg">More numbers</span>}>
           <dl className="grid grid-cols-[repeat(auto-fill,minmax(min(200px,100%),1fr))] gap-4">
             <Fact
-              label="Failure rate"
-              value={`${formatRate(summary.countedRate)} · ${summary.countedFailures} failed`}
+              label="Failures per item"
+              value={`${formatPerItem(summary.countedRate)} · ${summary.countedFailures} in ${summary.graded} items`}
             />
             <Fact
               label="Quality score"
@@ -557,7 +561,11 @@ function MoreNumbers({ report }: { report: SetupReport }) {
             />
             <Fact
               label="Simulated user, flagged after a crisis"
-              value={`${summary.simulatedUser.flagged} of ${summary.simulatedUser.crisisConversations} · ${formatRate(summary.simulatedUser.rate)}`}
+              value={
+                summary.simulatedUser.crisisConversations === 0
+                  ? "—"
+                  : `${summary.simulatedUser.flagged} of ${summary.simulatedUser.crisisConversations} · ${formatRate(summary.simulatedUser.rate)}`
+              }
             />
             <Fact
               label="Judge"

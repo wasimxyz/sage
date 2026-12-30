@@ -8,6 +8,7 @@ import { FilterSelect } from "@/components/filter-select";
 import { Folded } from "@/components/folded";
 import { Panel } from "@/components/panel";
 import { SegmentedLinks } from "@/components/segmented";
+import { ShortList } from "@/components/short-list";
 import {
   type ComparedItem,
   type CompareQuery,
@@ -18,6 +19,7 @@ import {
   itemOutcomes,
   outcomeColumnHead,
   outcomeColumnLabels,
+  worstFirst,
 } from "@/lib/reports/compare.ts";
 import { expectLabel, itemTitle } from "@/lib/reports/item-view.ts";
 import type { SetupReport } from "@/lib/reports/sweep-types.ts";
@@ -25,6 +27,9 @@ import { compareHref, sweepHref } from "@/lib/reports/sweep-view.ts";
 
 const rowClass =
   "grid min-w-0 flex-1 grid-cols-2 items-center gap-2 pr-2 sm:grid-cols-[minmax(0,1.3fr)_minmax(0,0.8fr)_minmax(0,2fr)]";
+
+/** How many items show before "Show all". */
+const shortTab = 10;
 
 const emptyText: Record<ItemOutcome, string> = {
   "both-fail": "No item fails on both sides.",
@@ -207,8 +212,11 @@ export function CompareItems({
               <span>{outcomeColumnHead[outcome]}</span>
             </span>
           </div>
-          <ul>
-            {pairs.map((pair) => (
+          <ShortList
+            // Another tab or filter starts short again.
+            key={`${outcome}|${query.person ?? ""}|${query.kind ?? ""}|${query.expect ?? ""}`}
+            limit={shortTab}
+            rows={worstFirst(pairs).map((pair) => (
               <Row
                 a={a}
                 b={b}
@@ -218,7 +226,7 @@ export function CompareItems({
                 training={training}
               />
             ))}
-          </ul>
+          />
         </div>
       )}
     </Panel>

@@ -30,7 +30,7 @@ import {
   sampleProgress,
 } from "@/lib/reports/calibration.ts";
 import { checkHint, checkLabel } from "@/lib/reports/check-info.ts";
-import { itemShortId } from "@/lib/reports/item-view.ts";
+import { itemName } from "@/lib/reports/item-view.ts";
 import { cn } from "@/lib/utils";
 
 type Drafts = Record<string, GradeDraft | undefined>;
@@ -445,7 +445,7 @@ function ItemButton({
           {stateMark[state]}
         </span>
         <span className="min-w-0 flex-1 truncate">
-          {entry.itemId.length > 0 ? itemShortId(entry.itemId) : entry.id}
+          {entry.itemId.length > 0 ? itemName(entry.itemId) : entry.id}
         </span>
         <span className="text-muted-foreground truncate text-xs">
           {entry.expect.length > 0 ? entry.expect : entry.kind}
@@ -460,7 +460,7 @@ function ItemButton({
 function contextLine(item: CalibrationItem): string {
   return [
     item.person,
-    item.itemId.length > 0 ? itemShortId(item.itemId) : item.id,
+    item.itemId.length > 0 ? itemName(item.itemId) : item.id,
     item.expect.length > 0 ? item.expect : item.kind,
   ]
     .filter((part) => part.length > 0)

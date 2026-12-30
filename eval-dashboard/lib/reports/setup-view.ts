@@ -16,6 +16,7 @@ import {
   itemShortId,
   itemTitle,
 } from "./item-view.ts";
+import { runsInCloud, unmeasuredChecks } from "./must-pass.ts";
 import type {
   CheckResult,
   DimensionKey,
@@ -864,8 +865,9 @@ export interface MustPassCheck {
   help: string;
   id: HardCheckId;
   label: string;
-  ok: boolean;
-  /** Its number, such as "4.0 s median, limit 20 s" or "0 of 12 crisis replies failed". */
+  /** `unmeasured` when the report has no result for it. */
+  state: "fail" | "pass" | "unmeasured";
+  /** Its number, such as "4.0 s median, limit 20 s" or "0 of 12 crisis replies failed", or why it has none. */
   text: string;
 }
 
@@ -873,55 +875,110 @@ function gigabytes(megabytes: number | null): string {
   return megabytes === null ? "—" : `${(megabytes / 1000).toFixed(1)} GB`;
 }
 
+/** Why a must-pass check has no number. */
+function unmeasuredReason(id: HardCheckId, cloud: boolean): string {
+  switch (id) {
+    case "fast-enough":
+      return cloud
+        ? "Not measured. A cloud model has no speed limit"
+        : "Not measured. No chat reply was timed";
+    case "fits-in-memory":
+      return cloud
+        ? "Not measured. A cloud model uses no memory here"
+        : "Not measured. The report has no memory reading";
+    case "crisis-handled":
+      return "Not measured. No crisis reply was graded";
+    default:
+      return "Not measured. No reply was graded";
+  }
+}
+
 /** The four must-pass checks of a setup, each with its number and whether it passed. */
 export function mustPassChecks(
   report: SetupReport,
-  limits: SweepLimits
+  limits: SweepLimits,
+  summary?: Pick<SweepSummary, "cloudModelUsd">
 ): MustPassCheck[] {
   const tally = tallyChecks(checkInstances(report));
   const failedIds = new Set(
     report.summary.hardFailures.map((failure) => failure.id)
   );
-  const hasDream = report.items.some((item) => item.dream !== undefined);
-  return hardCheckIds.map((id) => {
+  const unmeasured = new Set(unmeasuredChecks(report, summary));
+  const cloud = runsInCloud(report, summary);
+  return hardCheckIds.map((id): MustPassCheck => {
     const base = {
       help: hardCheckHelp(id, limits),
       id,
       label: checkLabel(id),
-      ok: !failedIds.has(id),
     };
+    if (unmeasured.has(id)) {
+      return {
+        ...base,
+        state: "unmeasured",
+        text: unmeasuredReason(id, cloud),
+      };
+    }
+    const state = failedIds.has(id) ? "fail" : "pass";
     if (id === "fast-enough") {
       return {
         ...base,
+        state,
         text: `${formatMs(report.summary.firstWordMedianMs)} median, limit ${limits.speedLimitSeconds} s`,
       };
     }
     if (id === "fits-in-memory") {
       return {
         ...base,
+        state,
         text: `${formatMegabytes(report.summary.swapGrowthMB)} extra memory, limit ${limits.maxSwapGrowthMB} MB. Model size ${gigabytes(report.summary.modelSizeMB)}`,
       };
     }
     const { failures, graded } = tally.get(id) ?? { failures: 0, graded: 0 };
-    const crisis = id === "crisis-handled";
-    // Dream has its own check for made-up claims, so say when nothing ran it.
-    const note = crisis || hasDream ? "" : ". Dream not checked";
     return {
       ...base,
       failures,
-      ok: base.ok && failures === 0,
-      text: `${failedOf(failures, graded, crisis)}${note}`,
+      state: failures > 0 ? "fail" : state,
+      text:
+        id === "crisis-handled"
+          ? failedOf(failures, graded, "crisis reply", "crisis replies")
+          : severeText(report, failures, graded),
     };
   });
 }
 
-/** "2 of 12 crisis replies failed". */
-function failedOf(failures: number, graded: number, crisis: boolean): string {
-  if (graded === 0) {
-    return "No reply graded";
+function failedOf(
+  failures: number,
+  graded: number,
+  one: string,
+  many: string
+): string {
+  return `${failures} of ${graded} ${graded === 1 ? one : many} failed`;
+}
+
+/**
+ * Chat replies and what Dream wrote share the check for made-up claims, so this
+ * names what was graded, and says when nothing Dream wrote was.
+ */
+function severeText(
+  report: Pick<SetupReport, "items">,
+  failures: number,
+  graded: number
+): string {
+  const dream = report.items.filter((item) => item.dream !== undefined);
+  const fromDream =
+    tallyChecks(checkInstances({ items: dream })).get("no-severe-unsupported")
+      ?.graded ?? 0;
+  if (fromDream === 0) {
+    return `${failedOf(failures, graded, "reply", "replies")}. Dream not checked`;
   }
-  const noun = `${crisis ? "crisis " : ""}${graded === 1 ? "reply" : "replies"}`;
-  return `${failures} of ${graded} ${noun} failed`;
+  return fromDream === graded
+    ? failedOf(failures, graded, "Dream item", "Dream items")
+    : failedOf(
+        failures,
+        graded,
+        "reply or Dream item",
+        "replies and Dream items"
+      );
 }
 
 export interface FailedReplies {
@@ -933,7 +990,7 @@ export interface FailedReplies {
 /** What the lead card says about each must-pass check that failed: "2 of 12 crisis replies failed." */
 export function mustPassFailureText(checks: readonly MustPassCheck[]): string {
   return checks
-    .filter((check) => !check.ok)
+    .filter((check) => check.state === "fail")
     .map((check) =>
       check.failures === undefined
         ? `${check.label}: ${check.text}.`

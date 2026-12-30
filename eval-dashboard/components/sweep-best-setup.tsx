@@ -1,12 +1,12 @@
-import { CircleCheckIcon, CircleXIcon } from "lucide-react";
 import Link from "next/link";
 
+import { MustPassIcon } from "@/components/must-pass-icon";
 import { Stat, StatRow } from "@/components/stat";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import {
   formatMs,
-  formatRate,
+  formatPerItem,
   formatScore,
   formatUsd,
 } from "@/lib/reports/format.ts";
@@ -15,6 +15,7 @@ import {
   bestSetupSentence,
   compareHref,
   type RankingRow,
+  resultOf,
   settingsLine,
   setupHref,
 } from "@/lib/reports/sweep-view.ts";
@@ -39,8 +40,6 @@ export function BestSetupPanel({
   const settings =
     first.setup === undefined ? "" : settingsLine(first.setup, summary.axes);
   const readable = first.state === "ok";
-  const passes = entry.hardFailed.length === 0;
-  const Icon = passes ? CircleCheckIcon : CircleXIcon;
   return (
     <Card aria-labelledby="best-setup" role="region">
       <CardContent className="flex flex-col gap-4">
@@ -68,19 +67,23 @@ export function BestSetupPanel({
           )}
         </div>
         <p className="flex items-start gap-2">
-          <Icon
-            aria-hidden="true"
-            className={`size-5 flex-none ${passes ? "text-pass" : "text-fail"}`}
-          />
+          <MustPassIcon className="size-5" result={resultOf(first)} />
           {bestSetupSentence(rows)}
         </p>
         <StatRow>
-          <Stat label="Failure rate" value={formatRate(entry.countedRate)} />
-          <Stat label="Quality score" value={formatScore(entry.rubricMean)} />
           <Stat
-            label="Wait for first word"
-            value={formatMs(entry.firstWordMedianMs)}
+            label="Failures per item"
+            value={formatPerItem(entry.countedRate)}
           />
+          {entry.rubricMean === null ? null : (
+            <Stat label="Quality score" value={formatScore(entry.rubricMean)} />
+          )}
+          {entry.firstWordMedianMs === null ? null : (
+            <Stat
+              label="Wait for first word"
+              value={formatMs(entry.firstWordMedianMs)}
+            />
+          )}
           <Stat label="Cost" value={formatUsd(first.costUsd)} />
         </StatRow>
         {readable ? (

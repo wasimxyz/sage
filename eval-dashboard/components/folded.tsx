@@ -10,7 +10,8 @@ import { cn } from "@/lib/utils";
 
 /**
  * The one expander: the whole row is a button, with a chevron on the left that
- * turns when it opens. The row is 32px high, or 40px with `tall`.
+ * turns when it opens. The row is 32px high. With `tall` it is
+ * 40px, and grows when its text wraps.
  */
 export function Folded({
   children,
@@ -33,7 +34,7 @@ export function Folded({
       <CollapsibleTrigger
         className={cn(
           "group/fold hover:bg-row-hover focus-visible:ring-ring/50 flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg text-left text-sm font-semibold outline-none focus-visible:ring-3",
-          tall ? "h-10" : "h-8"
+          tall ? "min-h-10" : "h-8"
         )}
       >
         <ChevronRightIcon
