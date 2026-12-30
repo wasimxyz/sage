@@ -117,7 +117,15 @@ Chat settings, the judge, and `case.yaml` are not in the key, so editing a check
 
 The Dream accuracy grades are kept in the same folder, as [The grade cache](dream.md#the-grade-cache) explains.
 
-A Dream run that stops halfway saves no snapshot, and its throwaway journal is deleted. To keep the work of a long one, copy `app.db` and `manifest.json` out of its `sage-eval-*` folder while Sage is stopped or frozen, and put them in `agent/evals/.cache/dream/unfinished/<key>/`. If there is an `app.db-wal`, merge it into `app.db` first with `PRAGMA wal_checkpoint(TRUNCATE)`. When the cache has no snapshot for that key, the runner starts from this journal, skips seeding, and Dream does only what is left. Then it saves the finished snapshot as usual.
+A Dream run that runs out of time, or that you stop with Ctrl-C, saves no snapshot. The runner keeps its journal in `agent/evals/.cache/dream/unfinished/<key>/` instead:
+
+1. It stops Sage, because Dream can write until then.
+2. It copies `app.db` and `manifest.json` into that folder, in place of an older copy.
+3. The next run with the same key starts from this journal and skips seeding.
+4. Dream does only what is left, with a new time limit.
+5. The runner saves the finished snapshot as usual.
+
+The person still counts as failed in the first run, so pick the sweep up with `--resume`. To start that person’s Dream over instead, delete the folder. Nothing is kept when seeding did not finish, when the Claude plan’s usage limit stopped Dream, with `SAGE_EVAL_CACHE=0`, or after a second Ctrl-C.
 
 ## Memory off and on
 

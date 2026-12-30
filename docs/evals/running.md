@@ -260,7 +260,7 @@ The sweep id is the name of a folder in `agent/evals/.runs/`. Leave `--sweep` ou
 
 A new session forgets the plan’s usage limit, so the steps a resume runs call the plan again. Pass the same `CLOUD` as the first session.
 
-A resume skips every step that finished: the judge check, each person pass, and each setup’s chat and grade passes. A step that did not finish starts again from scratch, after the runner deletes what it left. When a setup’s replies were saved, only its grade pass runs again, and no Sage starts.
+A resume skips every step that finished: the judge check, each person pass, and each setup’s chat and grade passes. A step that did not finish starts again from scratch, after the runner deletes what it left. Dream is the exception: it [goes on from the journal it left](runs.md#the-dream-cache). When a setup’s replies were saved, only its grade pass runs again, and no Sage starts.
 
 A resume also runs again each step that the plan’s usage limit cut short. That is a pass with a check “not graded: Claude usage limit”, or a chat pass with a conversation that the simulated user ended at the limit. The runner counts them before it asks to go on, and deletes what they left only once you say yes.
 

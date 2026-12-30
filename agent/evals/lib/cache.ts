@@ -349,15 +349,46 @@ function copyJournal(
 }
 
 /**
- * Where the journal of a stopped Dream run waits, under the key its finished
- * snapshot will have. The runner only reads it. Someone who stops a long Dream
- * run puts `app.db` and `manifest.json` there by hand.
+ * Where the journal of a Dream run that did not finish waits, under the key its
+ * finished snapshot will have.
  */
 export function unfinishedDreamDir(
   key: string,
   cacheDir = evalCacheDir()
 ): string {
   return join(cacheDir, "unfinished", key);
+}
+
+/**
+ * Puts the journal of a Dream run that did not finish aside for its key, in
+ * place of an older one. Run it after Sage stops, because Dream can write until
+ * then. Returns false when there is no manifest: seeding writes it last, so the
+ * journal does not hold every entry and chat yet.
+ */
+export function saveUnfinishedDream(options: {
+  cacheDir?: string;
+  dataDir: string;
+  key: string;
+  manifestPath: string;
+}): boolean {
+  const dbPath = join(options.dataDir, "app.db");
+  if (!(existsSync(dbPath) && existsSync(options.manifestPath))) {
+    return false;
+  }
+  checkpointWal(dbPath);
+  const dest = unfinishedDreamDir(options.key, options.cacheDir);
+  const tmp = `${dest}.tmp-${process.pid}`;
+  mkdirSync(tmp, { recursive: true });
+  try {
+    copyFileSync(dbPath, join(tmp, "app.db"));
+    copyFileSync(options.manifestPath, join(tmp, "manifest.json"));
+    rmSync(dest, { force: true, recursive: true });
+    renameSync(tmp, dest);
+  } catch (error) {
+    rmSync(tmp, { force: true, recursive: true });
+    throw error;
+  }
+  return true;
 }
 
 /**

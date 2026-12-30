@@ -296,7 +296,7 @@ These are listed in the order you are likely to hit them:
 - **“Bridge … did not finish.”**: the app stopped answering bridge commands while seeding. The Sage log shows what it was doing last.
 - **“Seeding … failed”**: read `seed.log` in `agent/evals/.runs/<sweep id>/dream/<snapshot id>/<person>/`.
 - **“Dream had nothing to process.”**: seeding saved no entries. Check that the person has `.md` entries.
-- **“Dream did not finish before the timeout.”**: Dream gets 30 minutes, or 2.5 minutes for each entry when that is longer. A slow or missing summary model is the usual cause. The Sage log shows progress lines.
+- **“Dream did not finish before the timeout.”**: Dream gets 30 minutes, or 2.5 minutes for each entry when that is longer. A slow or missing summary model is the usual cause. The Sage log shows progress lines. What Dream wrote is kept, so run the sweep again with `--resume` and it [goes on from there](runs.md#the-dream-cache).
 - **“The eval agent server did not report a port” or “did not answer /eve/v1/health”**: a Chat server failed to start. Its log follows the message.
 - **“Ollama is still answering on 127.0.0.1:11436 after Sage stopped.”**: another Ollama took the port. Stop it, then run again.
 - **“… crashed (exit …)”** or **“… failed: …”**: one unit failed. The sweep goes on, the runner lists these at the end, and it exits with code 1. The pass’s log is in `agent/evals/.runs/<sweep id>/`.

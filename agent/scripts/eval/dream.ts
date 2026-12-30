@@ -21,6 +21,7 @@ import {
   repoRoot,
   restoreDreamCache,
   restoreUnfinishedDream,
+  saveUnfinishedDream,
   snapshotDreamRun,
 } from "../../evals/lib/cache.ts";
 import {
@@ -250,6 +251,28 @@ export function restoreUnfinished(options: {
     return false;
   }
   return restoreUnfinishedDream({ ...options, cacheDir: evalCacheDir() });
+}
+
+/**
+ * Puts the journal of a Dream run that did not finish aside, so the next run
+ * goes on from it. Run it after Sage stops. True when it was kept. A failure is
+ * a warning, not an error.
+ */
+export function saveUnfinished(options: {
+  dataDir: string;
+  key: string;
+  manifestPath: string;
+}): boolean {
+  if (!evalCacheEnabled()) {
+    return false;
+  }
+  try {
+    return saveUnfinishedDream({ ...options, cacheDir: evalCacheDir() });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn(`Unfinished Dream not kept: ${message}`);
+    return false;
+  }
 }
 
 /** Environment for `seed-dataset.ts`. It carries no credentials. */

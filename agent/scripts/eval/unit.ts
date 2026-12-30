@@ -47,6 +47,7 @@ import {
   restoreSnapshot,
   restoreUnfinished,
   type SeedOptions,
+  saveUnfinished,
   seededChatDays,
   seedPerson,
   seedsInStages,
@@ -240,6 +241,8 @@ interface Unit {
   discoveryFile: string;
   /** The key of the person's Dream snapshot. Null for an empty journal. */
   dreamKey: string | null;
+  /** Dream started and did not finish, so `stopSage` keeps the journal. */
+  dreamUnfinished: boolean;
   first: Setup;
   group: PlanGroup;
   hold: DataDirHold;
@@ -400,6 +403,7 @@ async function runUnit(
     dataDir,
     discoveryFile: join(dataDir, "agent-server.json"),
     dreamKey: null,
+    dreamUnfinished: false,
     first,
     group,
     hold,
@@ -715,7 +719,28 @@ async function seedWithChats(
     days
   );
   running.sage = await startUnitSage(unit, binary);
-  await seed(seedOptionsFor(unit, running.sage, "dream"));
+  await seedDream(unit, running.sage, "dream");
+}
+
+/**
+ * Runs the stage of the seed step that ends with Dream. Dream has a time limit,
+ * and Ctrl-C can stop it too. The journal then holds what Dream wrote so far,
+ * so `stopSage` keeps it. It keeps nothing when the Claude plan's usage limit
+ * stopped a call.
+ */
+async function seedDream(
+  unit: Unit,
+  sage: SageRun,
+  stage?: SeedOptions["stage"]
+): Promise<void> {
+  const { ctx } = unit;
+  const limitedBefore = limitedCalls(ctx);
+  try {
+    await (ctx.hooks?.seed ?? seedPerson)(seedOptionsFor(unit, sage, stage));
+  } catch (error) {
+    unit.dreamUnfinished = limitedCalls(ctx) === limitedBefore;
+    throw error;
+  }
 }
 
 async function seedOrRestore(
@@ -744,13 +769,11 @@ async function seedOrRestore(
     if (restored === "unfinished") {
       // The journal already holds the entries and chats, and the first stage
       // would wipe it.
-      await (ctx.hooks?.seed ?? seedPerson)(
-        seedOptionsFor(unit, running.sage, "dream")
-      );
+      await seedDream(unit, running.sage, "dream");
     } else if (seedsInStages(person)) {
       await seedWithChats(unit, running, binary);
     } else {
-      await (ctx.hooks?.seed ?? seedPerson)(seedOptionsFor(unit, running.sage));
+      await seedDream(unit, running.sage);
     }
   } catch (error) {
     if (limitedCalls(ctx) > limitedBefore) {
@@ -772,8 +795,9 @@ async function seedOrRestore(
 }
 
 /**
- * Stops Sage, keeps its log and manifest, and waits for its Ollama to go. The
- * cloud stand-in stays up for the whole sweep, and Sage started no Ollama.
+ * Stops Sage, keeps its log, its manifest, and the journal of a Dream that did
+ * not finish, and waits for its Ollama to go. The cloud stand-in stays up for
+ * the whole sweep, and Sage started no Ollama.
  */
 async function stopSage(unit: Unit, sage: SageRun): Promise<void> {
   const { ctx, group, person } = unit;
@@ -788,6 +812,18 @@ async function stopSage(unit: Unit, sage: SageRun): Promise<void> {
     unit.manifestPath,
     join(ctx.reportsDir, `${stem}.manifest.json`)
   );
+  if (unit.dreamUnfinished && unit.dreamKey !== null) {
+    const kept = saveUnfinished({
+      dataDir: unit.dataDir,
+      key: unit.dreamKey,
+      manifestPath: unit.manifestPath,
+    });
+    if (kept) {
+      log(
+        `${unit.label}: Dream did not finish. Its journal is kept, and the next run goes on from it.`
+      );
+    }
+  }
   if (ctx.ollama.standInPort === undefined) {
     await waitForOllamaGone(ctx.ollama.host);
   }
