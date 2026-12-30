@@ -179,13 +179,7 @@ Search runs once you stop typing for 300 ms. The last results stay up until the 
 
 With encryption on, SQL cannot match text inside ciphertext. Sage decrypts each entry in memory and matches there instead, as [Encryption at rest](security/encryption.md#searching-encrypted-entries) explains.
 
-Chat finds entries a different way. It ranks them three times, and merges the three rankings:
-
-- **By summary**: how close the summary’s vector is to the question
-- **By chunk**: how close the entry’s best chunk is, so an entry that Dream hasn’t summarized can still be found
-- **By words**: the words of the question in the title and body, so a name or a rare word finds the entries that hold it even when their vectors miss
-
-Chat can limit the search to a time such as “last week” or “in March”. [The eve app](agent/eve-app.md#tools) covers that tool, and [Searching](architecture.md#searching) covers how Sage ranks. Sage keeps no keyword index, so these words are read from the entries at the moment of the search.
+Chat finds entries a different way: by meaning, through the vectors of an entry’s summary and text, and by the words in its title and body. So Chat can find an entry that Dream hasn’t summarized. [How a search ranks](agent/eve-app.md#how-a-search-ranks) explains it.
 
 ## Deleting entries
 

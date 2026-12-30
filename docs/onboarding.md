@@ -112,13 +112,13 @@ A tip names the idle time you chose. **Write your first entry** opens a new entr
 
 ## Testing setup
 
-To see setup as a new user does, quit the dev app and run `make reset-dev`, then `make dev`. The script deletes the dev journal, its Keychain item, and the web view’s local storage, and leaves the packaged app and the models in `~/.ollama` alone. [Scripts](../scripts/README.md#resetting-the-dev-app) lists every path it deletes.
+To see setup as a new user does, quit the dev app and run `make reset-dev`, then `make dev`. The script deletes the dev journal, its Keychain item, and the web view’s local storage, and leaves the packaged app and the models in `~/.ollama` alone. [Sample data](sample-data.md#resetting-the-dev-app) lists every path it deletes.
 
 Models stay in `~/.ollama/models`, so if the server is running and has both, the Local AI step shows them as Ready. **Continue** goes to Protect.
 
 To start with sample entries instead, run `make seed-dev`. It resets the dev app and saves the entries in `scripts/seed/`, with dates moved so the newest is in the last week. It does not run Dream, unless `make seed-dev CHATS=1` also seeds chats.
 
-The journal is no longer empty, so the next `make dev` skips setup. [Scripts](../scripts/README.md#seeding-the-dev-app) has the steps.
+The journal is no longer empty, so the next `make dev` skips setup. [Sample data](sample-data.md#seeding-the-dev-app) has the steps.
 
 ## Resuming setup
 

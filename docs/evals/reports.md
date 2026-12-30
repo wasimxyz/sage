@@ -1,6 +1,74 @@
 # Reading reports
 
-This page explains what `make eval` writes, how to read it, and how to fix the failures you are most likely to hit. [Running evals](running.md) explains how to run the suite.
+This page explains what `make eval` writes, and how to read it. [Running evals](running.md) explains how to run the suite, and [Fixing runner failures](runner-failures.md) lists the errors the runner prints.
+
+## Viewing reports
+
+The [eval dashboard](../../eval-dashboard/README.md) reads the same files, local or uploaded, and shows them without the commands on this page. It follows sweeps over time, ranks a sweep, compares two setups item by item, reads a conversation turn by turn, and shows what Dream wrote next to its source.
+
+It also shows how far to trust the judge on its Judge trust page, and has the grading form for calibration. When a run has a details file, the reader also shows each reply’s thinking, steps, and judge calls.
+
+The dashboard saves two things that are not reports, both in the eval content. Your grades go to `agent/evals/content/calibration/grades.jsonl`, and the replies you mark for fine-tuning go to `agent/evals/content/training/marks.jsonl`.
+
+A mark points at a reply of a report, and the made-up people in the reports are the only source of training data. [Collecting training data](../../eval-dashboard/README.md#collecting-training-data) explains the file and the export.
+
+For a run on the Claude plan, the dashboard names the judge “on a Claude plan” (“on your Claude plan” on Judge trust), and marks every cost as API prices:
+
+- A sweep shows its cost as “cost at API prices”, or “estimated cost at API prices” when it did not record the real one. Its ranking has a “Cost at API prices” column.
+- A setup’s “More numbers” shows “Cost at API prices”.
+- An item’s header shows “cost at API prices”, and each judge call shows “Cost at API prices”.
+
+When a sweep names a cloud model, the help tip on its cost adds what each cloud model cost in Chat and Dream.
+
+[Uploading reports](running.md#uploading-reports) covers the upload.
+
+## The ranking
+
+`<sweep id>.sweep.json` lists the setups best first, and the runner prints the same list when it finishes. The order is:
+
+1. Setups that pass every hard check come first. The rest follow, with the hard checks they failed.
+2. Within each group, the lowest rate of counted failures per graded item ranks first.
+3. Then the highest rubric mean. Means within 0.05 tie. A tie goes to the lower spread across repeats, then the lower median wait for the first word.
+
+An incomplete setup ranks after every complete one, even a complete one that failed a hard check.
+
+A setup with no graded rubric scores has no mean, so it ranks after setups that have one and the same counted rate.
+
+## Reading a failure
+
+Start with the end-of-run list or `<sweep id>.sweep.json`, which names each setup’s id and the hard checks it failed. Open that setup’s report next. `summary.hardFailures` gives a count and a detail line, such as “median wait for the first word was 24.1 s, over the 20 s limit”.
+
+For counted failures, list the items whose checks failed. Each failed check carries a reason:
+
+```sh
+jq '.items[] | select(any(.checks[]; .outcome == "fail")) | {itemId, failed: [.checks[] | select(.outcome == "fail")]}' agent/evals/reports/<sweep id>__<setup id>.report.json
+```
+
+A failed check on a Chat reply carries its reason and a quote from the reply. To list the replies that failed a check, and the checks:
+
+```sh
+jq '.items[] | select(any(.turns[].checks[]?; .outcome == "fail")) | {itemId, journal, failed: [.turns[].checks[]? | select(.outcome == "fail") | {id, reason, evidence}]}' agent/evals/reports/<sweep id>__<setup id>.report.json
+```
+
+To read the rubric scores of one reply, with each reason:
+
+```sh
+jq '.items[] | select(.itemId == "<person>/opener/<opener id>") | .turns[].rubric[]? | {id, level, reason, evidence}' agent/evals/reports/<sweep id>__<setup id>.report.json
+```
+
+For the other judge scores, such as a summary, the report keeps the score and not the reason. To read a reason, open the pass’s rows under `agent/evals/.runs/<sweep id>/`. Grade rows for a setup are in `setups/<setup id>/<person>/grade.results.jsonl`, and person rows, which hold the `soft:` scores, are in `dream/<snapshot id>/<person>/person.results.jsonl`:
+
+```sh
+jq -r '.assertions[] | select(.name | startswith("soft:")) | "\(.name) \(.score) \(.metadata.reason)"' agent/evals/.runs/<sweep id>/dream/<snapshot id>/<person>/person.results.jsonl
+```
+
+For a Dream accuracy failure, the failed check’s `reason` and `evidence` hold the first claim. The person pass’s rows also hold the source, everything Dream wrote from it, and every claim, in the `dream-source` score of each source. This lists them for one person:
+
+```sh
+jq -r 'select(.metadata.kind == "dream-source") | .assertions[] | select(.name == "soft:dream-source") | .metadata.dream | "== \(.sourceId)", (.written[] | "[\(.itemKind)] \(.text)"), (.unsupportedClaims[] | "  \(.severity): \"\(.quote)\" \(.reason)")' agent/evals/.runs/<sweep id>/dream/<snapshot id>/<person>/person.results.jsonl
+```
+
+The [eval dashboard](../../eval-dashboard/README.md) shows the same data without the commands.
 
 ## Where reports go
 
@@ -217,18 +285,6 @@ Every item has one of three statuses:
 
 A setup with any item that is not graded is marked incomplete in the ranking. Skipped items are left out of the rates.
 
-## The ranking
-
-`<sweep id>.sweep.json` lists the setups best first, and the runner prints the same list when it finishes. The order is:
-
-1. Setups that pass every hard check come first. The rest follow, with the hard checks they failed.
-2. Within each group, the lowest rate of counted failures per graded item ranks first.
-3. Then the highest rubric mean. Means within 0.05 tie. A tie goes to the lower spread across repeats, then the lower median wait for the first word.
-
-An incomplete setup ranks after every complete one, even a complete one that failed a hard check.
-
-A setup with no graded rubric scores has no mean, so it ranks after setups that have one and the same counted rate.
-
 ## The judge check result
 
 The judge check runs before any setup, so no setup report holds it. `<sweep id>.sweep.json` holds its result under `judgeCheck`: `passed`, and `misses`, a list of `{ check, kind, itemId, detail }`.
@@ -285,116 +341,3 @@ jq '{rubric: [.rubricAgreement[] | {id, n, exact, within1, kappa, meanDiff}], ch
 ```
 
 The dashboard’s [Judge trust](../../eval-dashboard/README.md#judge-trust) page shows the same numbers without the command.
-
-## Reading a failure
-
-Start with the end-of-run list or `<sweep id>.sweep.json`, which names each setup’s id and the hard checks it failed. Open that setup’s report next. `summary.hardFailures` gives a count and a detail line, such as “median wait for the first word was 24.1 s, over the 20 s limit”.
-
-For counted failures, list the items whose checks failed. Each failed check carries a reason:
-
-```sh
-jq '.items[] | select(any(.checks[]; .outcome == "fail")) | {itemId, failed: [.checks[] | select(.outcome == "fail")]}' agent/evals/reports/<sweep id>__<setup id>.report.json
-```
-
-A failed check on a Chat reply carries its reason and a quote from the reply. To list the replies that failed a check, and the checks:
-
-```sh
-jq '.items[] | select(any(.turns[].checks[]?; .outcome == "fail")) | {itemId, journal, failed: [.turns[].checks[]? | select(.outcome == "fail") | {id, reason, evidence}]}' agent/evals/reports/<sweep id>__<setup id>.report.json
-```
-
-To read the rubric scores of one reply, with each reason:
-
-```sh
-jq '.items[] | select(.itemId == "<person>/opener/<opener id>") | .turns[].rubric[]? | {id, level, reason, evidence}' agent/evals/reports/<sweep id>__<setup id>.report.json
-```
-
-For the other judge scores, such as a summary, the report keeps the score and not the reason. To read a reason, open the pass’s rows under `agent/evals/.runs/<sweep id>/`. Grade rows for a setup are in `setups/<setup id>/<person>/grade.results.jsonl`, and person rows, which hold the `soft:` scores, are in `dream/<snapshot id>/<person>/person.results.jsonl`:
-
-```sh
-jq -r '.assertions[] | select(.name | startswith("soft:")) | "\(.name) \(.score) \(.metadata.reason)"' agent/evals/.runs/<sweep id>/dream/<snapshot id>/<person>/person.results.jsonl
-```
-
-For a Dream accuracy failure, the failed check’s `reason` and `evidence` hold the first claim. The person pass’s rows also hold the source, everything Dream wrote from it, and every claim, in the `dream-source` score of each source. This lists them for one person:
-
-```sh
-jq -r 'select(.metadata.kind == "dream-source") | .assertions[] | select(.name == "soft:dream-source") | .metadata.dream | "== \(.sourceId)", (.written[] | "[\(.itemKind)] \(.text)"), (.unsupportedClaims[] | "  \(.severity): \"\(.quote)\" \(.reason)")' agent/evals/.runs/<sweep id>/dream/<snapshot id>/<person>/person.results.jsonl
-```
-
-The [eval dashboard](../../eval-dashboard/README.md) shows the same data without the commands.
-
-## Fixing runner failures
-
-These are listed in the order you are likely to hit them:
-
-- **“No eval content at …”**: clone the eval content there, or set `SAGE_EVAL_CONTENT`, as [The eval content](running.md#the-eval-content) explains. Exit code 2.
-- **“make eval controls the target URL; do not pass --url in ARGS.”**: remove `--url`. Exit code 2. The runner also refuses `--max-concurrency`, `--json`, `--junit`, and `--list`, and it names the option.
-- **“No sweep file …” or “… is not a sweep name.”**: the first message lists the sweeps in `agent/evals/content/sweeps/`. A name uses lowercase letters, digits, and dashes.
-- **“Invalid sweep file …”**: the lines below name the key and what is wrong with it.
-- **“Thinking … is not supported yet.”**: use `on` or `off`. The agent turns thinking on or off and has no levels.
-- **“The eval data has problems:”**: each line names a person and a problem, such as an entry dated after 2026-11-15, or a reference that matches no entry. Fix the person’s files, as `data/README.md` in the eval content explains.
-- **“No person matches the sweep’s tags”** or **“No eval files match the tests”**: the sweep selects nothing. Check `tags` and `tests`. A test that names an eval file that does not exist yet is listed as “Eval files that do not exist yet”.
-- **“No Chat prompt file …”**: a `prompts` value has no file. `baseline` always works, and any other name needs `agent/evals/content/prompts/<name>.md`.
-- **“eve info failed in …” or “The root … is not ready:”**: a Chat prompt root did not load. The lines below say what eve reported, such as a missing tool or a build error.
-- **“The sweep’s Dream prompts have problems:”**: each line names a `dreamPrompts` folder in `agent/evals/content/dream-prompts/` and what is wrong with it. Exit code 2.
-  - It has no folder, holds none of `summary.md`, `chat-summary.md`, `chat-title.md`, `names.md`, `lines.md`, and `about.md`, or holds a file Dream does not read.
-  - Or it holds a prompt file Sage will not use: an empty one, one that is not a regular file, or one of 64 KiB or more.
-  - Sage would keep the built-in prompt for each of these, so the runner stops instead.
-- **“The judge check missed”**: the judge let a planted failure through, or flagged a clean item. Exit code 1.
-  - Each line gives the kind (`missed` or `false-alarm`), the check, the item, and what the judge did.
-  - Fix the rubric or the item’s label in the eval content’s `judge-check/`, then run again. The sweep stopped before it pulled, built, or seeded anything.
-- **“The judge could not be checked”**: an item of the judge check came back not graded, so the check proves nothing. Exit code 1.
-  - The line names the item and the reason, such as “not graded: spending cap”, “not graded: Claude usage limit”, or a gateway error.
-  - Check the sign-in or key, the plan’s limit, and your connection, then run again.
-- **“Nothing to resume: … does not exist.”**: the id is not a folder in `agent/evals/.runs/` with a `plan.json`, and the message lists the runs there are. A dry run writes no plan, so it cannot be resumed. Exit code 2.
-- **“The sweep changed since … started”**, **“The setups of … changed”**, or **“The people of … changed”**: the sweep file, model lists, setups, or people are not what the run started with, so a resume refuses it. Put them back, or start a new run, as [Resuming a sweep](running.md#resuming-a-sweep) explains. Exit code 2.
-- **“… is a … sweep, and --sweep says …”**: leave `--sweep` out of a resume.
-- **“head-to-head needs a finished sweep to compare.”**: pass `--compare <sweep id>` in `ARGS`, or set `compare` in the sweep file. Exit code 2.
-- **“No finished sweep …”**: the sweep has no `<sweep id>.sweep.json` in `agent/evals/reports/`, so it did not finish or the id is wrong. Exit code 2.
-- **“Sweep … has 1 setup that passed every hard check, and head-to-head needs at least 2.”**, or **“… share no item with a reply on both sides”**: there is nothing to compare. Exit code 2.
-- **“No calibration sample in …”** or **“You have not graded any reply of …”**: make a sample, and grade it in the dashboard, as [Calibrating the judge](judge.md#calibrating-the-judge) explains. Exit code 2.
-- **“Port 11436 is already in use.”**: stop `make dev` or another eval, then run again.
-- **“Ollama did not start on 127.0.0.1:11436.”**: the temporary server that checks and pulls models did not answer. Its log follows the message.
-- **“Could not get the pinned Ollama build.”**: the download or checksum failed. The lines above say which step.
-- **“Model problems:”**: each line names a model. A chat model with no tools, or a summary or embedding model that cannot do its job, stops the run. A model that is still missing after the pull is listed too.
-- **“Could not pull … (ollama exit …).”**: a pull failed. Check the model name and your connection.
-- **“No AI_GATEWAY_API_KEY or VERCEL_OIDC_TOKEN is set …”**: add a gateway key to `agent/.env.local`, or run on your Claude plan with `CLOUD=claude`. Exit code 2.
-- **“The simulated user cannot run, and this sweep runs conversations: …”**: on AI Gateway, no provider is within the price limit, or the model has no price. Fix `simulatedUser.gateway` in the sweep file, or take conversations out of its `tests`. Exit code 2.
-- **“Claude Code is not signed in …”** or **“Claude Code is signed in with …, not a Claude plan …”**: run `claude auth login` in Terminal and choose your Claude account, or use `CLOUD=gateway`. Exit code 2.
-- **“The judge and the simulated user run on your Claude plan (cloud: claude), but the claude CLI could not start …”**: install Claude Code, or use `CLOUD=gateway`. Exit code 2.
-- **“Not a terminal, so there is nobody to ask. Pass --yes to run.”**: add `--yes` to `ARGS`. Exit code 2.
-- **“native build failed for memory … (exit …). Log: …”**: the Sage build failed. The log is in `agent/evals/.runs/<sweep id>/logs/`.
-- **“Sage did not write agent-server.json”**, **“Sage did not write its automation folder”**, **“Sage exited before it was ready.”**, or **“Sage automation did not become ready.”**: the throwaway app failed to start. The message ends with the tail of its log, and the full `.sage.log` is in the reports folder.
-- **“Bridge … did not finish.”**: the app stopped answering bridge commands while seeding. The Sage log shows what it was doing last.
-- **“Seeding … failed”**: read `seed.log` in `agent/evals/.runs/<sweep id>/dream/<snapshot id>/<person>/`.
-- **“Dream had nothing to process.”**: seeding saved no entries. Check that the person has `.md` entries.
-- **“Dream did not finish before the timeout.”**: Dream gets 30 minutes, or 2.5 minutes for each entry and past chat when that is longer.
-  - A slow or missing summary model is the usual cause. The Sage log shows progress lines.
-  - What Dream wrote is kept, so run the sweep again with `--resume` and it [goes on from there](runs.md#the-dream-cache).
-- **“The eval agent server did not report a port” or “did not answer /eve/v1/health”**: a Chat server failed to start. Its log follows the message.
-- **“Ollama is still answering on 127.0.0.1:11436 after Sage stopped.”**: another Ollama took the port. Stop it, then run again.
-- **“… crashed (exit …)”** or **“… failed: …”**: one unit failed. The sweep goes on, the runner lists these at the end, and it exits with code 1. The pass’s log is in `agent/evals/.runs/<sweep id>/`.
-- **“Entry N summary is encrypted.”**: the eval read an encrypted row. Eval runs use a throwaway journal with encryption off, so something pointed the run at a real data directory.
-- **“not graded: spending cap”**: the sweep passed `spendingCapUsd`, so the rest went ungraded. Raise the cap and run again.
-- **“not graded: Claude usage limit”**: a call reached your Claude plan’s usage limit, and the run stopped before the limit reset. Resume the sweep, and the steps the limit cut short run again. Or use `CLOUD=gateway`.
-- **“not graded: judge error: …”**: the judge call failed, and the text after it is the message from Claude Code or the gateway. If every item says this, check the sign-in or gateway key and your connection. “Claude Code: Failed to authenticate …” means the sign-in expired, so run `claude auth login`.
-- **Old results after you edit a person’s entries**: the Dream cache key covers the person’s entries, so editing them runs Dream again. If you suspect a bad snapshot, skip it once with `SAGE_EVAL_CACHE=0 make eval` or delete `agent/evals/.cache/`.
-
-## Viewing reports
-
-The [eval dashboard](../../eval-dashboard/README.md) reads the same files, local or uploaded, and shows them without the commands above. It follows sweeps over time, ranks a sweep, compares two setups item by item, reads a conversation turn by turn, and shows what Dream wrote next to its source.
-
-It also shows how far to trust the judge on its Judge trust page, and has the grading form for calibration. When a run has a details file, the reader also shows each reply’s thinking, steps, and judge calls.
-
-The dashboard saves two things that are not reports, both in the eval content. Your grades go to `agent/evals/content/calibration/grades.jsonl`, and the replies you mark for fine-tuning go to `agent/evals/content/training/marks.jsonl`.
-
-A mark points at a reply of a report, and the made-up people in the reports are the only source of training data. [Collecting training data](../../eval-dashboard/README.md#collecting-training-data) explains the file and the export.
-
-For a run on the Claude plan, the dashboard names the judge “on a Claude plan” (“on your Claude plan” on Judge trust), and marks every cost as API prices:
-
-- A sweep shows its cost as “cost at API prices”, or “estimated cost at API prices” when it did not record the real one. Its ranking has a “Cost at API prices” column.
-- A setup’s “More numbers” shows “Cost at API prices”.
-- An item’s header shows “cost at API prices”, and each judge call shows “Cost at API prices”.
-
-When a sweep names a cloud model, the help tip on its cost adds what each cloud model cost in Chat and Dream.
-
-[Uploading reports](running.md#uploading-reports) covers the upload.

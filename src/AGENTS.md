@@ -18,11 +18,11 @@ Read `docs/architecture.md` first, then the docs page for the feature you are ch
 
 ## Bridge commands
 
-A new command changes all of these together:
+A new command changes all of these together. `docs/common-changes.md` has the steps in order.
 
 - `bridge.commands` in `app.json` and `command_names` in `src/main.zig`, in the same order. A test checks the order.
 - A handler in `handlers` or `async_handlers`, and `async_handler_count` for an async one.
-- `requireUnlocked` in the handler, unless the command must answer while Sage is locked. Check that the list in `docs/security/lock.md` still holds.
+- `requireUnlocked` in the handler, unless the command must answer while Sage is locked. Check that the list of commands that answer while locked, in `docs/security/lock.md`, still holds.
 - A typed wrapper in `frontend/src/bridge.ts`.
 - The "Bridge commands" section of the feature's docs page.
 - `allowedBridgeCommands` in `agent/scripts/screenshots.ts`, if the screenshots call it.

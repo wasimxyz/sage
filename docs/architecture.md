@@ -123,18 +123,14 @@ One worker thread per session feeds the ring to the speech engine. The engine re
 
 ## Searching
 
-Chat searches entries and past chats by meaning and by words. The agent server turns each request into a job on the loop thread, as [Local agent server](security/agent-server.md) explains. Four steps answer it:
+Chat searches entries and past chats by meaning and by words. The agent server turns each request into a job, as [Local agent server](security/agent-server.md) explains. Two threads answer it:
 
-1. A worker embeds the query with Ollama, with the model’s query prefix.
-2. The loop thread scores the stored vectors against it and ranks them. An entry has a summary vector and chunk vectors, and a chat message has one.
-3. The same thread reads the text it searches, counts the query’s words in it, and scores each entry or message with BM25. An entry’s text is its title and body, and a message’s text is the one stored in its index row. Both are decrypted in memory when encryption is on.
-4. `src/search.zig` merges the rankings with Reciprocal Rank Fusion, and the loop thread writes the answer.
+1. A worker embeds the query with Ollama.
+2. The loop thread scores the stored vectors, counts the query’s words in the text, and merges the rankings with `src/search.zig`. The text is decrypted in memory when encryption is on.
 
-If Ollama cannot embed the query, Sage skips step 2 and ranks by words alone, and the answer says `keywordOnly`.
+If Ollama cannot embed the query, Sage ranks by words alone. It keeps no keyword index, in a table or a file.
 
-Word search keeps nothing. Sage builds no keyword index, writes no table or file for it, and forgets the counts when the search ends. A search with a date range reads only the entries and messages inside it, so the scan stays as small as the question.
-
-[Encryption at rest](security/encryption.md#searching-encrypted-entries) covers what the scan reads and how long it takes.
+[How a search ranks](agent/eve-app.md#how-a-search-ranks) explains the rankings and the cutoffs, and [Encryption at rest](security/encryption.md#searching-encrypted-entries) covers what a search reads and how long it takes.
 
 ## Ollama
 
@@ -210,7 +206,7 @@ export PATH="$HOME/.native/toolchains/zig-0.16.0:$PATH"
 
 Dictation’s speech engine is Swift, so `build.zig` also compiles `src/speech/SageSpeech.swift` into `libSageSpeech.dylib` with `xcrun swiftc`, for macOS 26. Sage loads that library at run time and never links it, because the executable still runs on macOS 11.
 
-Building it needs the macOS 26 SDK. [Scripts](../scripts/README.md#packaging) has the command that skips it on an older one. [Dictation](dictation.md#the-speech-library) explains how Sage finds it in dev and in a packaged app.
+Building it needs the macOS 26 SDK. [Developing Sage](development.md#what-you-need) has the command that skips it on an older one. [Dictation](dictation.md#the-speech-library) explains how Sage finds it in dev and in a packaged app.
 
 `scripts/fetch-ollama.sh` downloads the pinned Ollama archive, checks its SHA-256, and keeps an extracted copy in `third_party/ollama/`. `make dev`, `make seed-dev`, and `make eval` use that copy.
 

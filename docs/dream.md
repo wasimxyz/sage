@@ -89,9 +89,7 @@ The write is dropped when the source was saved after Dream read it, and the sour
 
 In a memory build, a topic that is not hidden has a page when at least 3 sources mention it, or when you pinned it. [Memories](agent/memories.md#topic-pages-and-about-you) says what a page holds. Dream picks lines for each mention of such a topic, one model call per mention.
 
-A line is one of your own sentences. The model only picks sentences, by quoting them, and never writes one.
-
-A model that rewrites a line can swap its subject, as when “With Marissa, I let myself believe” comes back as “Marissa let herself believe.” Code cannot catch that.
+A line is one of your own sentences. The model only picks sentences, by quoting them, and never writes one, because a rewrite can change who a sentence is about.
 
 1. Sage builds the excerpt: the paragraphs of the source’s own words that name the topic or one of its other names, up to about 1,500 bytes. It finds a name by the rules of the [names step](#reading-names). An excerpt with no paragraph ends the step for that mention, with no call.
 2. It sends the topic’s name and other names, the day the source was written, and the excerpt. A source’s own words are an entry whole, or the User messages of a chat.

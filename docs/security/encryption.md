@@ -18,6 +18,39 @@ With encryption on, these fields are stored as ciphertext:
 
 These fields stay unreadable until you unlock Sage with the same password or Touch ID as the app lock, or with a recovery key if you made one. [What stays readable](#what-stays-readable) lists the rest of the file. In a packaged app, Chat’s session files under `.eve/.workflow-data` are encrypted too, as [Chat workflow files](#chat-workflow-files) explains.
 
+## What stays readable
+
+These stay unencrypted on purpose, so the date-sorted sidebar, search by meaning, and chat resume stay fast:
+
+- Each entry’s date, word count, and body format, and when it was last saved (`journal_entry.updated_at`)
+- When each chat was made and last changed, whether you renamed it (`chat_conversation.title_locked`), and the format of its events (`chat_conversation.event_format`)
+- When each chat message was saved (`chat_event.saved_at`). A chat search by time filters on it before it decrypts anything.
+- For a chat from before Sage kept those times, the latest moment one of its messages could have been saved (`chat_conversation.unstamped_until`)
+- Embedding and summary vectors, and `entry_summary.embed_version`, the number of the recipe that made a summary’s vector
+- Which model made each summary, and each vector of an entry or a chat
+- When each entry and chat was embedded, summarized, indexed, and read by Dream (`embedded_at`, `summarized_at`, `chat_index_state.indexed_at`, and `dream_state.dreamed_at`), and which chats the index skips (`chat_index_skip`)
+- Chat session ids, event positions, model names, Thinking settings, and context lengths
+- The highest entry id and chat id Sage has used (`entry_id_counter` and `chat_id_counter`)
+- Each topic’s kind, origin, pinned and hidden flags, version, and times, and the highest topic id Sage has used (`topic_id_counter`)
+- Which entry or chat mentions which topic, and the day it was written (`topic_mention`)
+- The version of the names step and of the About you step that last read each source (`dream_state.scan_version` and `dream_state.about_version`)
+- When each mention was last turned into lines (`topic_mention.lines_at`)
+- A line’s origin, pinned and hidden flags, and times, its vector, and which entry or chat supports it and the day that source wrote it (`topic_line_source.said_on`). Each line’s vector is made from its text.
+- Which topic has a note, and when it changed (`topic_note`)
+- The kind, date, source, vector, times, and pinned and hidden flags of each old fact and event, until the move into your notes deletes them
+- Whether the old facts and events were moved into your notes (`app_setting`, key `memory.moved_to_notes`)
+- The journal’s random id (`app_setting`, key `journal.id`), which says nothing about what you wrote
+- The models picked in Settings and the new-chat defaults (`app_setting`, keys `chat.default_model`, `chat.default_thinking`, `chat.default_context_length`, `dream.summary_model`, `dream.embed_model`, and `tidy.model`). They name models, not anything you wrote.
+- The lock’s settings (`app_setting`, keys that start with `lock.`): the password hash, the Touch ID flag, the wrong-guess count and wait, and the idle time
+- Encryption’s own rows (keys that start with `enc.`), as [The key slots](#the-key-slots) and [Rows that track unfinished work](#rows-that-track-unfinished-work) list. The keys in them are wrapped.
+- Setup progress, your Protect choices, the models still to download, and how many encryption reminders showed and when (keys that start with `onboarding.`)
+
+Someone holding the file can see when and how much you wrote and when you chatted, and can run searches against the vectors. They can also see how many topics you have, which entries and chats mention the same one, and on which days.
+
+They can see how many lines a topic has and which sources say each, and run searches against the line vectors. They cannot read the words, the topic names, the lines, the quotes, the notes, or the chat transcripts.
+
+Export writes entries and chat transcripts as plaintext files in the folder you pick, even when encryption is on. Sage does not track or encrypt those files afterward, as [Chat storage](../agent/storage.md#exporting-conversations) explains.
+
 ## The data key
 
 Turning encryption on creates one random 32-byte data key, and this key encrypts every protected field. It is never written to disk in the clear.
@@ -223,39 +256,6 @@ eve also writes a `$eve.title` session attribute on each run. That title is not 
 eve would take the title from the start of the first message, so Sage’s Chat channel names every session “Sage chat” instead. The Chat screen reads the encrypted `chat_conversation.title` from SQLite.
 
 When a session ends, the store deletes its payloads, as [Chat storage](../agent/storage.md#eves-session-files) explains.
-
-## What stays readable
-
-These stay unencrypted on purpose, so the date-sorted sidebar, search by meaning, and chat resume stay fast:
-
-- Each entry’s date, word count, and body format, and when it was last saved (`journal_entry.updated_at`)
-- When each chat was made and last changed, whether you renamed it (`chat_conversation.title_locked`), and the format of its events (`chat_conversation.event_format`)
-- When each chat message was saved (`chat_event.saved_at`). A chat search by time filters on it before it decrypts anything.
-- For a chat from before Sage kept those times, the latest moment one of its messages could have been saved (`chat_conversation.unstamped_until`)
-- Embedding and summary vectors, and `entry_summary.embed_version`, the number of the recipe that made a summary’s vector
-- Which model made each summary, and each vector of an entry or a chat
-- When each entry and chat was embedded, summarized, indexed, and read by Dream (`embedded_at`, `summarized_at`, `chat_index_state.indexed_at`, and `dream_state.dreamed_at`), and which chats the index skips (`chat_index_skip`)
-- Chat session ids, event positions, model names, Thinking settings, and context lengths
-- The highest entry id and chat id Sage has used (`entry_id_counter` and `chat_id_counter`)
-- Each topic’s kind, origin, pinned and hidden flags, version, and times, and the highest topic id Sage has used (`topic_id_counter`)
-- Which entry or chat mentions which topic, and the day it was written (`topic_mention`)
-- The version of the names step and of the About you step that last read each source (`dream_state.scan_version` and `dream_state.about_version`)
-- When each mention was last turned into lines (`topic_mention.lines_at`)
-- A line’s origin, pinned and hidden flags, and times, its vector, and which entry or chat supports it and the day that source wrote it (`topic_line_source.said_on`). Each line’s vector is made from its text.
-- Which topic has a note, and when it changed (`topic_note`)
-- The kind, date, source, vector, times, and pinned and hidden flags of each old fact and event, until the move into your notes deletes them
-- Whether the old facts and events were moved into your notes (`app_setting`, key `memory.moved_to_notes`)
-- The journal’s random id (`app_setting`, key `journal.id`), which says nothing about what you wrote
-- The models picked in Settings and the new-chat defaults (`app_setting`, keys `chat.default_model`, `chat.default_thinking`, `chat.default_context_length`, `dream.summary_model`, `dream.embed_model`, and `tidy.model`). They name models, not anything you wrote.
-- The lock’s settings (`app_setting`, keys that start with `lock.`): the password hash, the Touch ID flag, the wrong-guess count and wait, and the idle time
-- Encryption’s own rows (keys that start with `enc.`), as [The key slots](#the-key-slots) and [Rows that track unfinished work](#rows-that-track-unfinished-work) list. The keys in them are wrapped.
-- Setup progress, your Protect choices, the models still to download, and how many encryption reminders showed and when (keys that start with `onboarding.`)
-
-Someone holding the file can see when and how much you wrote and when you chatted, and can run searches against the vectors. They can also see how many topics you have, which entries and chats mention the same one, and on which days.
-
-They can see how many lines a topic has and which sources say each, and run searches against the line vectors. They cannot read the words, the topic names, the lines, the quotes, the notes, or the chat transcripts.
-
-Export writes entries and chat transcripts as plaintext files in the folder you pick, even when encryption is on. Sage does not track or encrypt those files afterward, as [Chat storage](../agent/storage.md#exporting-conversations) explains.
 
 ## Scrubbing old bytes
 

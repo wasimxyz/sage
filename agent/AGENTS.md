@@ -25,6 +25,8 @@ The eve 1.27 app behind Chat. Read `docs/agent/README.md`, then `docs/agent/eve-
 
 ## Upgrading eve
 
+`docs/common-changes.md` has the steps in order. These are the rules behind them:
+
 - `eve`, `ai`, and `@ai-sdk/provider-utils` move together in `agent/package.json` and `frontend/package.json`, overrides included.
 - `agent/packages/world-encrypted-local/package.json` pins `@workflow/world` and `@workflow/world-local` exactly, to the versions in `agent/package.json`. npm doesn't apply overrides to a `file:` package.
 - Every eve version bump ends every saved session, because eve compares the exact version. Add the migration that `src/schema/AGENTS.md` describes.

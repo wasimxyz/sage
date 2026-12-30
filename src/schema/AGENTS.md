@@ -4,6 +4,8 @@ Files here are append-only. Installed journals may have applied every earlier mi
 
 ## A migration ships as one set
 
+`docs/common-changes.md` has the steps for an encrypted field.
+
 - A new `NNNN_short_name.sql`, numbered after the last one.
 - Its line in the `migrations` array in `src/journal.zig`.
 - The `src/schema/migrations.lock.json` that the build writes. Commit it, and never edit it by hand. Errors NS1406 and NS1407 mean an accepted migration changed or went missing.

@@ -278,11 +278,7 @@ The Journal entries and Conversations actions in Settings > Data do the same for
 
 ## Deleting all memories
 
-Settings > Data > Memories deletes every topic, other name, mention, line, support row, and note, including rows you added and hidden rows, and the About you page. It deletes any old fact or event the move has not handled yet. It also clears Dream times, so the next Dream can learn again from the entries and chats that remain.
-
-The memory count in Settings > Data counts notes, and topics and lines that are not hidden. It also counts any old fact or event that is not hidden and has not moved yet.
-
-Topic ids are not reused after this, so an id Chat has seen never names a new topic.
+Settings > Data > Memories deletes every topic, line, and note, the About you page, and the rows you added or hid. It also clears Dream times, so the next Dream can learn again from the entries and chats that remain. [Chat storage](storage.md#deleting-data) lists what each action deletes and keeps, and what the memory count covers.
 
 A Chat that is open keeps the pages and entries it already recalled until it ends, because the delete does not end its session.
 

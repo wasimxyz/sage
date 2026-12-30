@@ -1,6 +1,6 @@
 # Workflows
 
-`ci.yml` runs on pushes and pull requests to `main`. `release.yml` runs on `v*` tags and publishes the app. Read `docs/release.md` before you change either one.
+`ci.yml` runs on pushes and pull requests to `main`. `release.yml` runs on `v*` tags and publishes the app. Read `docs/release.md` and `docs/signing.md` before you change either one.
 
 ## Rules
 

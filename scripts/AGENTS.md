@@ -1,10 +1,10 @@
 # Scripts
 
-Read `scripts/README.md` first. For releases, read `docs/release.md`. Scripts here are POSIX `sh` with `set -eu`.
+Read `scripts/README.md` first, and `docs/release.md` and `docs/signing.md` for releases. The seeding scripts are in `docs/sample-data.md`, and `seed-local.sh` and `smoke-local.sh` are in `docs/sage-local.md`. Scripts here are POSIX `sh` with `set -eu`.
 
 ## Pinned downloads
 
-- `fetch-node.sh` and `fetch-ollama.sh` pin a version and its SHA-256 values. A bump changes the version, every SHA-256, and the versions in `scripts/README.md`. An Ollama bump also changes `docs/release.md`.
+- `fetch-node.sh` and `fetch-ollama.sh` pin a version and its SHA-256 values. A bump changes the version, every SHA-256, and the versions in `scripts/README.md`. An Ollama bump also changes `docs/release.md`, and `docs/common-changes.md` has its steps.
 - Bump a pin in a small PR of its own.
 - `third_party/` is their download cache. Never commit it or edit it by hand.
 
@@ -41,7 +41,7 @@ A bug in the `make screenshots` cleanup once sent SIGTERM to every process the u
 ## Provisioning profiles
 
 - `profiles/` holds one Developer ID profile per bundle id. Replace them only with new ones from Apple, and run `check-profile.sh` on each.
-- A new signing certificate needs new profiles, committed before the first release it signs. `docs/release.md` has the steps.
+- A new signing certificate needs new profiles, committed before the first release it signs. `docs/signing.md` has the steps.
 - Only `sign-app.sh` adds the Keychain entitlements, and only next to a checked profile that lists the identity's certificate. An app that claims them without one doesn't open.
 
 ## Rules

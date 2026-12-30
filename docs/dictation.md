@@ -263,7 +263,7 @@ A status call reads the cache. Until the first answer, the model reads `checking
 
 `build.zig` builds the library with `xcrun swiftc` for macOS 26 and installs it in `zig-out/lib/`. `make package` copies it into the app before signing.
 
-Building it needs the macOS 26 SDK, which Xcode 26 includes. On a Mac without that SDK, `-Dspeech=false` skips it, and Sage then has no mic. [Scripts](../scripts/README.md#packaging) has the command.
+Building it needs the macOS 26 SDK, which Xcode 26 includes. On a Mac without that SDK, `-Dspeech=false` skips it, and Sage then has no mic. [Developing Sage](development.md#what-you-need) has the command.
 
 `native check` and `native test` do not build it. CI’s macOS job runs on `macos-26` and compiles the library on its own after the Zig tests, so a Swift error shows on the pull request. The release workflow runs on `macos-26` too, because packaging builds it.
 

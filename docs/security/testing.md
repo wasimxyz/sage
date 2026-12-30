@@ -188,7 +188,7 @@ The build replaces `zig-out/bin/Sage`, so run `make build` afterward for a norma
 - `make screenshots`: `zig-out/screenshots-build`
 - `make smoke-local`: `zig-out/smoke-build`
 
-[How a run works](../evals/runs.md#what-a-run-does), and [Scripts](../../scripts/README.md#seeding-the-dev-app) explain them.
+[How a run works](../evals/runs.md#what-a-run-does), [Sample data](../sample-data.md#what-the-script-does), [Scripts](../../scripts/README.md#screenshots), and [Sage Local](../sage-local.md#smoke-test) explain them.
 
 `native build` makes a ReleaseFast binary, so Safari’s Develop menu can’t attach to it. Add `-Dwebview-inspect=true` to inspect the page while you drive it, as [Safari’s Web Inspector](README.md#safaris-web-inspector) explains.
 
@@ -225,5 +225,5 @@ A packaged build allows bridge calls only from `zero://app`, the policy `app.jso
 
 Two things follow:
 
-- A smoke test that drives the bridge needs an automation build. `make smoke-local` swaps one into a copy of Sage Local, as [Scripts](../../scripts/README.md#smoke-test) explains.
+- A smoke test that drives the bridge needs an automation build. `make smoke-local` swaps one into a copy of Sage Local, as [Sage Local](../sage-local.md#smoke-test) explains.
 - A packaged build has no automation server, so the extra origin matches nothing and automation files are ignored.

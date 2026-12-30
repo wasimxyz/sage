@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Sage is a local-only macOS journal: a Zig core (`src/`), a React frontend (`frontend/`), and an eve Chat agent (`agent/`). Developer docs start at `docs/README.md`.
+Sage is a local-only macOS journal: a Zig core (`src/`), a React frontend (`frontend/`), and an eve Chat agent (`agent/`). Developer docs start at `docs/README.md`. `docs/development.md` has the commands, and `docs/common-changes.md` has the steps for changes that touch several files.
 
 ## Folder files
 

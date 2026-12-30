@@ -21,7 +21,7 @@ The copy lives in one of two keychains, each under its own account:
 
 The separate accounts keep a request for one copy from ever matching the other.
 
-Release builds carry a profile from `scripts/profiles/`, and so does Sage Local when you sign it with a Developer ID from Sage’s team, as [Releasing Sage](../release.md#the-provisioning-profiles) explains. `make dev`, test builds, ad hoc builds, and builds another team signs don’t.
+Release builds carry a profile from `scripts/profiles/`, and so does Sage Local when you sign it with a Developer ID from Sage’s team, as [Signing and notarization](../signing.md#the-provisioning-profiles) explains. `make dev`, test builds, ad hoc builds, and builds another team signs don’t.
 
 ## The data protection keychain
 
