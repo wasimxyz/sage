@@ -42,7 +42,7 @@ case "$target" in
     # The same checks the notary service runs, before a long upload. It
     # exits with an error on warnings too, and it warns about every file of
     # code in Contents/Resources, where Sage keeps Node.js and Ollama
-    # (scripts/README.md). So only a finding worse than a warning stops here.
+    # (docs/signing.md). So only a finding worse than a warning stops here.
     #
     # GitHub's macOS runners also give a Fatal "Internal Xprotect Error" for
     # any app, even a tiny signed one, and a Mac does not. That is the check

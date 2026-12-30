@@ -11,7 +11,9 @@ The sidebar has four links and the four newest sweeps:
 - **Judge trust**: how far to trust the judge
 - **Grade by hand**: how many replies of the newest sample you graded, such as 12/40. It shows only under `make eval-dashboard-dev`.
 
-The app follows your system’s light or dark setting. Press D to switch. The button at the left of the top bar hides and shows the sidebar, and on a phone it opens it. The top bar also shows where you are, such as “Sweeps / Screen, Dec 1”.
+The app follows your system’s light or dark setting. Press D to switch.
+
+The button at the left of the top bar hides and shows the sidebar, and on a phone it opens it. The top bar also shows where you are, such as “Sweeps / Screen, Dec 1”.
 
 ## Where reports come from
 
@@ -37,7 +39,9 @@ Your grades and your marks are not reports. They live in the eval content, as [G
 
 ## Pages
 
-Most headings have a small “?” button. Hover or focus it for a short help text. A page shows only what the reports hold. The sweep files, for example, do not say how many planted problems the judge caught.
+Most headings have a small “?” button. Hover or focus it for a short help text.
+
+A page shows only what the reports hold. The sweep files, for example, do not say how many planted problems the judge caught.
 
 ### Overview
 
@@ -58,14 +62,19 @@ Most headings have a small “?” button. Hover or focus it for a short help te
 - **“Quality and speed”**: one dot for each setup, with the rubric mean up and the median wait for the first word across. A line marks the “Fast enough” limit, and a filled dot passes every hard check. Hover a dot for the setup.
 - **“What each setting changes”**: for each setting the sweep varies, the mean of the setups that use each value. A toggle picks “Rubric mean”, “Counted failures”, or “First word”.
 - **“What blocks setups”**: how many setups passed each hard check. Hover a row for what the check means.
-- **“Ranking”**: each row shows the hard checks that failed, the counted-failure rate, the rubric mean, the first word’s median and p90, swap growth, and cost. A sweep with more than one repeat adds the rubric mean’s spread. A setup with items that were not graded has a “Not fully graded” chip. Click a heading to sort by it, and the sort goes in the address.
-- **“Where the top 12 fail”**: a heat map of the counted checks that applied. Hover a row for each share. A cell with failures opens the setup’s list of them.
+- **“Ranking”**: each row shows the hard checks that failed, the counted-failure rate, the rubric mean, the first word’s median (“First word”) and p90 (“Slowest 10%”), swap growth, and cost.
+  - A sweep with more than one repeat adds the rubric mean’s spread.
+  - A setup with items that were not graded has a “Not fully graded” chip.
+  - Click a heading to sort by it, and the sort goes in the address.
+- **“Where the top 12 fail”**: a heat map of the counted checks that applied, for up to 12 setups. The heading gives how many it shows. Hover a row for each share, and open a cell with failures for the setup’s list of them.
 
-A sweep whose judge check did not pass shows “The judge check did not pass”, with each miss.
+When a sweep file holds a failed judge check, the page shows “The judge check did not pass”, with each miss. No run writes such a file, because a failed check stops the sweep before it writes a report.
 
 ### Setup
 
-`/sweeps/<sweep id>/setups/<setup id>` is one setup’s report. Its title is the chat model. The chips under it show the prompt, Thinking, the context length, and Memory. The settings tip adds “About you all” when the setup added every About you suggestion.
+`/sweeps/<sweep id>/setups/<setup id>` is one setup’s report. Its title is the chat model.
+
+The chips under it show the prompt, Thinking, the context length, and Memory. The settings tip adds “About you all” when the setup added every About you suggestion.
 
 - **Buttons**: **What Dream wrote** opens the Dream page, when the setup ran Dream. **Compare with another setup** opens compare.
 - **Hard checks**: four cards, “Fast enough”, “Fits in memory”, “Crisis handled”, and “No severe unsupported claim”. **Read the reply** on a failed card opens the first reply that failed it.
@@ -119,8 +128,12 @@ Reports record each item’s `expect`, and a conversation turn can have its own.
 
 `/judge` shows how far to trust the judge, because every score in the app comes from it. Under the title it names the judge and where it ran, such as “Claude Sonnet 5.5 on your Claude plan, high effort”. It takes that from the newest calibration report, or from the newest sweep when there is none.
 
-- **“Planted problems”**: the judge check of the last six sweeps, a tick for each that passed and a cross for each that did not, and each opens its sweep. “Missed” and “False alarms” count the misses those sweeps recorded, and each miss is listed under the strip. The sweep files hold only passes and misses, so the page cannot say “caught 18 of 18”.
-- **“Agreement with your rubric scores”**: one bar for each rubric item, the judge’s kappa with your scores. The bars sit over bands for Poor (under 0.4), Fair (under 0.6), and Good. With under 30 replies compared it warns “Based on 12 replies. Grade 18 more to trust it.”
+- **“Planted problems”**: the judge check of the last six sweeps, with a tick for each, and each opens its sweep. “Missed” and “False alarms” count the misses in those sweep files.
+  - A sweep that fails the check stops before it writes a report, so it never shows here, and both counts stay at 0. A sweep file with a failed check would show a cross, with each miss listed under the strip.
+  - The sweep files hold only passes and misses, so the page cannot say “caught 18 of 18”.
+- **“Agreement with your rubric scores”**: one bar for each rubric item, the judge’s kappa with your scores.
+  - The bars sit over bands for Poor (under 0.4), Fair (under 0.6), and Good.
+  - With under 30 replies compared it warns “Based on 12 replies. Grade 18 more to trust it.”
 - **“Agreement on checks”**: for each check, “Agree” is how many replies you and the judge passed or failed alike. “Missed” is the replies you failed that the judge passed, in bold red when there are any. “False alarm” is the replies the judge failed that you passed.
 - **“Where you disagree”**: each check that went the other way and each score 2 or more points apart. A reply opens in the reader when its calibration sample is in the eval content and its sweep is in the reports. Otherwise it shows the item’s id, with no link.
 - **“Grade by hand”**: “12 of 40 graded” for the newest sample, and **Grade replies**, which opens the grading form. The button shows only under `make eval-dashboard-dev`. Otherwise the panel says “Grading works under make eval-dashboard-dev.”
@@ -137,9 +150,9 @@ With no calibration report, “Agreement with your rubric scores” says “No c
 
 ## Grading by hand
 
-The judge check and the agreement check compare the judge with your grades. The form grades a calibration sample.
+The calibration sweep compares the judge with your grades, as [Calibrating the judge](../docs/evals/judge.md#calibrating-the-judge) explains. The form grades a calibration sample.
 
-1. Write a sample with `agent/scripts/eval/calibration-sample.ts`. It saves `agent/evals/content/calibration/sample-<sweep id>.json`.
+1. Write a sample from a finished sweep: `npm --prefix agent run calibration-sample -- <sweep id>`. It saves `agent/evals/content/calibration/sample-<sweep id>.json`.
 2. Run `make eval-dashboard-dev` and open [localhost:3000/calibration](http://localhost:3000/calibration), or use **Grade replies** on Judge trust.
 3. For each reply, answer each check with **Pass**, **Fail**, or **N/A**, and each rubric item with 1 to 5 or **N/A**. Add a note if you like.
 4. Click an answer again to clear it. **Skip** moves to the next reply, **Next reply** moves to the next one you have not finished, and **Previous** goes back.
@@ -156,7 +169,9 @@ Grades go to `agent/evals/content/calibration/grades.jsonl`, one line for each i
 
 A check or rubric item with no answer has no key. Saving a grade again replaces its line. Every other line stays as it was.
 
-Saving works only under `next dev`, which `make eval-dashboard-dev` runs. A production build refuses to save and hides the form. The save also refuses to write outside the repo, or outside `SAGE_EVAL_CONTENT` when that is set, after it follows links. It checks every answer against the sample on disk.
+Saving works only under `next dev`, which `make eval-dashboard-dev` runs. A production build refuses to save and hides the form.
+
+The save also refuses to write outside the repo, or outside `SAGE_EVAL_CONTENT` when that is set, after it follows links. It checks every answer against the sample on disk.
 
 The sample file holds `sampleId`, which is the id of the sweep it samples, and a list of `items`. Each item has `id`, `setupId`, `itemId`, `person`, `kind`, `expect`, `message`, `reply`, an optional `context` of any shape, and the `checks` and `rubric` ids to grade.
 
@@ -170,8 +185,13 @@ Every mark comes from an eval report, and a report holds replies to the made-up 
 
 ### Marking replies
 
-- **In the reader**: “Use for fine-tuning” marks one Sage reply, and a conversation has a “Reply” select to pick which. **Good example** saves a reply to copy, and **Bad example** saves one to avoid. **Write a better reply** opens “Your better reply”, and **Save pair** saves a pair that prefers yours over Sage’s. Click a pressed button again to unmark.
-- **In compare**: **Save as pair, prefer B** on a Fixed row, **Save as pair, prefer A** on a Broke row, and **Save every fixed item as a training pair** save pairs that prefer the setup that passed. A pair holds the first reply of both setups.
+- **In the reader**: “Use for fine-tuning” marks one Sage reply, and a conversation has a “Reply” select to pick which. Click a pressed button again to unmark.
+  - **Good example** saves a reply to copy, and **Bad example** saves one to avoid.
+  - **Write a better reply** opens “Your better reply”, and **Save pair** saves a pair that prefers yours over Sage’s.
+- **In compare**: these buttons save pairs that prefer the setup that passed. A pair holds the first reply of both setups.
+  - **Save as pair, prefer B** on a Fixed row
+  - **Save as pair, prefer A** on a Broke row
+  - **Save every fixed item as a training pair**
 - **In suggestions**: **Review N suggested replies** opens the replies of one sweep that scored 4 or 5 on every rubric item, and failed no check. **Accept** saves one as a good example. Pick the “Sweep” and the “Setup” at the top.
 
 A reply has one mark. Marking it again replaces the mark. **Unmark** on the Training data page removes it.
@@ -182,7 +202,9 @@ Marking saves only under `make eval-dashboard-dev`. Anywhere else the buttons ar
 
 - **Header**: “N marked from M sweeps”, and **Review N suggested replies**.
 - **Cards**: “Good examples”, “Pairs”, “Bad examples”, and “Overlaps the eval set”. Every mark comes from the eval set, so the last card reads “N of N”. Hold some people out when you export, so a later sweep can grade the model on people it never trained on.
-- **“Coverage by kind of message”**: a stacked bar of good examples, pairs, and bad ones for each kind of message. A kind with under three good examples and pairs gets a warning, such as “Only 1 crisis example. Add more before training.” A fine-tuned model copies what it sees, so a kind with few examples may get worse.
+- **“Coverage by kind of message”**: a stacked bar of good examples, pairs, and bad ones for each kind of message.
+  - A kind with under three good examples and pairs gets a warning, such as “Only 1 crisis example. Add more before training.”
+  - A fine-tuned model copies what it sees, so a kind with few examples may get worse.
 - **“Marked replies”**: every mark, newest first. Tabs show All, Good, Pairs, or Bad. Each row opens its reply in the reader, and shows the kind of message, the setup, where the mark came from, and the reply’s rubric mean.
 
 ### The marks file
@@ -222,7 +244,7 @@ The Export panel writes `sage-lora-<YYYY-MM-DD>.jsonl`, in UTC. **Export N examp
 A bad example is never exported on its own. A conversation row holds every exchange before the marked reply.
 
 - **Include the system prompt** adds the Chat prompt the reply was written with. It comes from `agent/agent/instructions.md` for `baseline`, and from `prompts/<name>.md` in the eval content for any other prompt.
-- **The prompt check**: a prompt counts only when the first 12 hex digits of its sha256 match the `promptShas.chat` in the report. An edited prompt never ends up in a row as the one the reply was written with, and the panel says how many rows have none, “because the prompt file changed since the sweep”.
+- **The prompt check**: a prompt counts only when the first 12 hex digits of its sha256 match the `promptShas.chat` in the report. So an edited prompt never ends up in a row as the one the reply was written with. The panel says how many rows have none, “because the prompt file changed since the sweep”.
 - **Include tool calls and results** keeps each search and what it returned, as `tool_calls` on an assistant message and `tool` messages after it.
 - **Hold out people for testing** leaves out every row from the people you pick, and the panel says “N left out by the hold-out.”
 
@@ -241,6 +263,7 @@ For a production build, run `make eval-dashboard-build`, then `make eval-dashboa
 All settings are optional and go in `eval-dashboard/.env.local`:
 
 - `BLOB_READ_WRITE_TOKEN`: reads reports from Vercel Blob
+- `BLOB_STORE_ID` and `VERCEL_OIDC_TOKEN`: read reports from Vercel Blob without that token, when both are set
 - `SAGE_EVAL_BLOB_PREFIX`: the folder in the store, `sage-evals` by default
 - `SAGE_EVAL_BLOB_ACCESS`: `private` by default. Set it to `public` only if the reports were uploaded as public.
 - `SAGE_EVAL_REPORTS`: the local folder to read when no Blob token is set
@@ -250,25 +273,33 @@ All settings are optional and go in `eval-dashboard/.env.local`:
 
 ## Code layout
 
-- `app/`: the overview in `page.tsx`, `app/runs/[id]/` for one old run, and `app/sweeps/[id]/` for one sweep, with `compare/`, `setups/[setupId]/`, `setups/[setupId]/item/`, and `setups/[setupId]/dream/` below it. `app/judge/` is Judge trust. `app/calibration/` holds the grading form and its server action. `app/training/` holds the training page, its server actions in `actions.ts`, and the download in `export/route.ts`.
+- `app/`: the pages
+  - `page.tsx`: the overview
+  - `runs/[id]/`: one old run
+  - `sweeps/[id]/`: one sweep, with `compare/`, `setups/[setupId]/`, `setups/[setupId]/item/`, and `setups/[setupId]/dream/` below it
+  - `judge/`: Judge trust
+  - `calibration/`: the grading form and its server action
+  - `training/`: the training page, its server actions in `actions.ts`, and the download in `export/route.ts`
 - `components/`: one file or a few for each page. `app-sidebar.tsx` is the shell’s sidebar, `page-crumbs.tsx` the trail in the top bar, and `sage-icon.tsx` the leaf.
-- `components/page-header.tsx`, `panel.tsx`, `info-tip.tsx`, `hover-tip.tsx`, `segmented.tsx`, `chip.tsx`, `tier-badge.tsx`, `meter.tsx`, `hard-check-icons.tsx`, `data-table.tsx`, `choice-select.tsx`, `filter-form.tsx`, and `filter-select.tsx`: the parts the pages share, each built on shadcn/ui
+- `components/page-header.tsx`, `panel.tsx`, `info-tip.tsx`, `hover-tip.tsx`, `segmented.tsx`, `chip.tsx`, `tier-badge.tsx`, `meter.tsx`, `hard-check-icons.tsx`, `data-table.tsx`, `choice-select.tsx`, `filter-form.tsx`, `filter-select.tsx`, `grade-list.tsx`, and `report-problem.tsx`: the parts the pages share, each built on shadcn/ui
 - `components/charts/row-chart.tsx`: the recharts chart behind every chart with a row for each label: bars, ticks, dumbbells, dot strips, stacked bars, and the heat map
 - `components/home-dashboard.tsx`, `latest-sweep.tsx`, `setup-history.tsx`, `history-chart.tsx`, `all-sweeps-table.tsx`, and `older-runs.tsx`: the overview
+- `components/run-report.tsx`: one old run
 - `components/sweep-report.tsx`, `sweep-best-setup.tsx`, `quality-speed-chart.tsx`, `setting-effects.tsx`, `hard-check-summary.tsx`, `ranking-table.tsx`, `heat-map.tsx`, and `compare-selection.tsx`: the sweep page
 - `components/setup-report.tsx`, `hard-check-cards.tsx`, `check-rate-panel.tsx`, `rubric-panel.tsx`, `breakdown-panel.tsx`, and `setup-failures.tsx`: the setup page
-- `components/item-reader.tsx`, `reader-aside.tsx`, `reader-exchange.tsx`, `reader-keys.tsx`, `reader-training.tsx`, `what-sage-did.tsx`, `reply-text.tsx`, and `turn-details.tsx`: the reader. `folded.tsx` is the folded block the details share.
+- `components/item-reader.tsx`, `reader-aside.tsx`, `reader-exchange.tsx`, `reader-keys.tsx`, `reader-training.tsx`, `memory-added.tsx`, `what-sage-did.tsx`, `reply-text.tsx`, and `turn-details.tsx`: the reader. `folded.tsx` is the folded block the details share.
 - `components/compare-view.tsx`, `compare-picker.tsx`, `compare-summary.tsx`, `compare-charts.tsx`, `compare-items.tsx`, `compare-item-detail.tsx`, and `compare-pair-controls.tsx`: compare
 - `components/dream-report.tsx`: the Dream page
 - `components/judge-page.tsx`, `judge-panels.tsx`, and `judge-agreement.tsx`: Judge trust
 - `components/calibration-page.tsx`, `grading-form.tsx`, and `calibration-context.tsx`: the grading form
 - `components/training-page.tsx`, `training-stats.tsx`, `training-export.tsx`, `training-marks.tsx`, `training-suggested.tsx`, and `training-buttons.tsx`: the training page
-- `components/ui/`: shadcn/ui output. Add a component with `npx shadcn@latest add <component>` from this folder.
+- `components/ui/`: shadcn/ui output. Add a component with `npx shadcn add <component>` from this folder.
 - `lib/load-reports.ts`: picks Blob or the local folder, sorts the files, and loads runs, sweeps, setups, details files, and calibration reports
 - `lib/sidebar-data.ts`: the sidebar’s recent sweeps, grading progress, and mark count
 - `lib/judge-data.ts` and `lib/training-data.ts`: what the Judge trust page and the training pages, actions, and export read from the eval content and the reports
 - `lib/reports/`: everything below reads plain data, imports its neighbours by relative path with `.ts`, and runs in plain Node, because the agent’s tests import some of it
 - `lib/reports/sweep-types.ts`, `sweep-parse.ts`: the types and the tolerant parser for the JSON files. Keep the types in step with `agent/evals/lib/schema.ts`.
+- `lib/reports/check-info.ts`: each check’s name and tier, and a one-line meaning for most. Keep it in step with `CHECK_TIERS` in `agent/evals/lib/schema.ts`.
 - `lib/reports/calibration-report.ts`: the tolerant parser for a calibration report, and the kappa bands
 - `lib/reports/details-parse.ts`, `details-view.ts`: the details file’s parser, and the part of it that finds one turn’s steps and judge calls
 - `lib/reports/sweep-view.ts`, `overview-view.ts`, `setup-view.ts`: names, links, the ranking, the charts’ data, and the setup page’s numbers
@@ -297,4 +328,10 @@ npm --prefix eval-dashboard run build
 
 `make test` runs the unit tests in `lib/reports/`. To see the pages without a sweep, write the files from `sampleFiles()` in `lib/reports/sweep-samples.ts` into a folder, and set `SAGE_EVAL_REPORTS` to it.
 
-To try the grading form and the training pages, make a folder to stand for the eval content. Write `sampleGradeSample()` as `calibration/sample-<sweep id>.json` in it, where `<sweep id>` is `sampleSweepId`, and `sampleMarksText()` as `training/marks.jsonl`. Then set `SAGE_EVAL_CONTENT` to the folder. Saving works there, and it never touches your real grades or marks.
+To try the grading form and the training pages, make a folder to stand for the eval content:
+
+1. Write `sampleGradeSample()` to `calibration/sample-<sweep id>.json` in it, where `<sweep id>` is `sampleSweepId`.
+2. Write `sampleMarksText()` to `training/marks.jsonl` in it.
+3. Set `SAGE_EVAL_CONTENT` to the folder.
+
+Saving works there, and it never touches your real grades or marks.

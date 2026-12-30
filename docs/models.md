@@ -1,6 +1,8 @@
 # Models
 
-This page explains which Ollama models Sage uses, where you pick them, how Settings > Models recommends, downloads, and deletes them, and what happens when the Ollama server is not running. The section is `frontend/src/components/settings-models.tsx`, and the Ollama client is `src/ollama.zig`.
+This page explains which Ollama models Sage uses and where you pick them. It also covers how Settings > Models recommends, downloads, and deletes them, and what happens when the Ollama server is not running.
+
+The section is `frontend/src/components/settings-models.tsx`, and the Ollama client is `src/ollama.zig`.
 
 ## Which models Sage uses
 
@@ -9,7 +11,10 @@ Sage uses four kinds of model, all served by Ollama on this Mac:
 - **Chat model**: the model you pick in Chat. A new chat starts with the default in Settings > Agent. With none saved, it uses `qwen3.5:9b` if it is pulled, then the first listed chat model.
 - **Summary model**: the model Dream uses for summaries, titles, and memories. You pick it in Settings > Dream. The default is `qwen3.5:9b`, and `SAGE_SUMMARY_MODEL` wins over the choice.
 - **Tidy model**: the model Tidy uses to clean up dictated text. You pick it in Settings > Dictation. The default is `qwen3.5:9b`.
-- **Embedding model**: any pulled tag of the family picked in Settings > Dream, except that `qwen3-embedding:0.6b` takes only that size. The default is `nomic-embed-text`, and the others are `embeddinggemma` and `qwen3-embedding:0.6b`. `SAGE_EMBED_MODEL` wins over the choice and changes the name Sage looks for, and a model that Settings > Dream doesn’t list gets no task prefixes, as [Dream](dream.md#embedding-prefixes) explains.
+- **Embedding model**: the model that turns text into vectors for search. You pick its family in Settings > Dream.
+  - The default is `nomic-embed-text`, and another choice is `embeddinggemma`. Any pulled tag of either one counts.
+  - The third choice is `qwen3-embedding:0.6b`, and only that size counts.
+  - `SAGE_EMBED_MODEL` wins over the choice and changes the name Sage looks for. A model that Settings > Dream doesn’t list gets no task prefixes, as [Dream](dream.md#embedding-prefixes) explains.
 
 Sage skips any model Ollama marks as cloud-hosted, and the Chat agent refuses one even if a request names it. The Chat picker also leaves out the embedding models Settings > Dream lists, and the one Sage uses.
 
@@ -21,9 +26,16 @@ Settings has a place for each kind of model:
 - **Settings > Dream**: **Summary model** and **Embedding model**. Switching the embedding model builds the search index again, as [Dream](dream.md#switching-the-embedding-model) explains.
 - **Settings > Dictation**: **Tidy model**, and the speech model
 
-The summary and Tidy lists come from `ollama.modelInfo`, which asks Ollama’s `/api/show` what each pulled model can do. The summary list holds the models that write text. The Tidy list holds the ones that can also answer without thinking, because Tidy never thinks. A choice that is no longer downloaded shows as “(not downloaded)”.
+The summary and Tidy lists come from `ollama.modelInfo`, which asks Ollama’s `/api/show` what each pulled model can do:
 
-Each choice is a row in `app_setting`, which `src/model_settings.zig` reads and writes, so it survives Delete all data. A saved name must match a pulled name exactly. The built-in default matches any tag that starts with it, such as `qwen3.5:9b-mlx`. When `SAGE_SUMMARY_MODEL` or `SAGE_EMBED_MODEL` is set, its row can’t be changed and says which variable sets it.
+- **The summary list** holds the models that write text.
+- **The Tidy list** holds the ones that can also answer without thinking, because Tidy never thinks.
+
+A choice that is no longer downloaded shows “(not downloaded)” after its name.
+
+Each choice is a row in `app_setting`, which `src/model_settings.zig` reads and writes, so it survives Delete all data. When `SAGE_SUMMARY_MODEL` or `SAGE_EMBED_MODEL` is set, its row can’t be changed and says which variable sets it.
+
+A saved summary, Tidy, or chat model must match a pulled name exactly. The built-in summary and Tidy defaults match any tag that starts with them, such as `qwen3.5:9b-mlx`.
 
 A job reads the choice when it starts, so a change reaches the next summary, embedding, or Tidy.
 
@@ -64,11 +76,13 @@ Hovering a model’s name shows its tag.
 
 - **Download**: `ollama.pull` starts a download. Only one download runs at a time, so the other Download buttons are off until it ends.
 - **Progress**: the table shows progress from `ollama.pulls`, and Cancel calls `ollama.pullCancel`.
-- **Delete**: `ollama.delete` removes the model from this Mac. The models folder is shared, so other apps that use it lose the model too. The dialog says so. When Sage uses the model, the dialog names what for, such as “Sage uses this model for Dream and Tidy.”
+- **Delete**: `ollama.delete` removes the model from this Mac.
+  - The models folder is shared, so other apps that use it lose the model too. The dialog says so.
+  - When Sage uses the model, the dialog names what for, such as “Sage uses this model for Dream and Tidy.”
 
 The Installed table reloads when a download finishes.
 
-`ModelDownloadsProvider` owns the polling and the one-at-a-time rule for Settings > Models and for [First-launch setup](onboarding.md#the-downloads-screen). Setup queues the models it needs in the `onboarding.downloads` row, and the provider keeps downloading them after setup ends, after a restart, and after an unlock, until each model is ready or you cancel it.
+`ModelDownloadsProvider` owns the polling and the one-at-a-time rule for Settings > Models and for [First-launch setup](onboarding.md#the-downloads-screen). Setup queues the models it needs in the `onboarding.downloads` row. The provider keeps downloading them after setup ends, after a restart, and after an unlock, until each model is ready or you cancel it.
 
 A download keeps running while Sage is locked. After an unlock or a refresh, the provider reads it back, so Settings > Models shows its progress again.
 
@@ -83,10 +97,12 @@ Start local AI calls `ollama.start`:
 
 While the call runs, the notice reads “Starting local AI…” and the button reads “Starting…”. If the start fails, the notice shows the reason and the button comes back. The reasons are:
 
-- “Sage’s local AI files are missing. Reinstall Sage.” The app has no bundled copy of Ollama. In a [development build](architecture.md#the-launch-environment), `SAGE_OLLAMA_PATH` names no binary.
-- “Port 11435 is in use by another app.” In Sage Local the port is 11437, and outside an app bundle, such as `make dev`, it is 11436.
-- “Local AI did not start in time.” When the server wrote a last log line, it follows the message.
-- “Could not start local AI.” Any other failure.
+- **“Sage’s local AI files are missing. Reinstall Sage.”**: the app has no bundled copy of Ollama. In a [development build](architecture.md#the-launch-environment), `SAGE_OLLAMA_PATH` names no binary.
+- **“Port 11435 is in use by another app.”**: in Sage Local the port is 11437, and outside an app bundle, such as `make dev`, it is 11436.
+- **“Local AI did not start in time.”**: the server ran but did not answer within 30s.
+- **“Could not start local AI.”**: any other failure.
+
+The port and “did not start in time” messages end with the server’s last log line, when there is one.
 
 `OllamaProvider` (`frontend/src/components/ollama-provider.tsx`) checks `embeddings.status` every 4s to see whether Ollama is running, then lists models with `ollama.models` when it is. While Sage is unlocked, the same check also restarts a server that has crashed, at most once every 10s. Chat, Dream, and Settings > Models all read this one check.
 
@@ -94,11 +110,15 @@ A check that is still waiting on Ollama holds back the next one. A hidden window
 
 ## Bridge commands
 
-While Sage is locked, every command below answers “Sage is locked.”
+While Sage is locked, every command below fails. `ollama.models`, `ollama.modelInfo`, `ollama.delete`, `ollama.start`, and `ollama.setupStatus` answer “Sage is locked.”, and the rest fail with `Locked`.
 
 - `ollama.models`: pulled chat models, each name once, without the embedding models, cloud models, or `llamacpp:` runner entries
-- `ollama.modelInfo`: every pulled model with `{ name, completion, embedding, thinking, skipsThinking }`, from `/api/show`. `skipsThinking` says the model can answer without thinking.
-- `settings.models`: what each picker shows. It answers `{ chat: { model, thinking, contextLength }, summaryModel, embedModel, tidyModel, embedModels, defaults }`. Each model is `{ name, source }`, where `source` is `default`, `saved`, or `env`. A Chat default left unset is null.
+- `ollama.modelInfo`: what each pulled model can do, from `/api/show`. It answers `{ running, models }`, and each model is `{ name, completion, embedding, thinking, skipsThinking }`. `skipsThinking` says the model can answer without thinking.
+- `settings.models`: what each picker shows. It answers `{ chat, summaryModel, embedModel, tidyModel, embedModels, defaults }`:
+  - `chat` is `{ model, thinking, contextLength }`, the defaults for a new chat. One left unset is null.
+  - `summaryModel`, `embedModel`, and `tidyModel` are each `{ name, source }`, where `source` is `default`, `saved`, or `env`.
+  - `embedModels` lists the embedding models Settings > Dream offers, each as `{ family, tag }`.
+  - `defaults` holds the built-in names, as `{ summaryModel, embedModel, tidyModel }`.
 - `settings.saveModels`: saves `chatModel`, `chatThinking`, `chatContextLength`, `summaryModel`, or `tidyModel`, and answers like `settings.models`. Null goes back to the default. A context length must be from 4096 to 262144.
 - `ollama.pull`, `ollama.pulls`, and `ollama.pullCancel`: start a download, report its progress, and cancel it
 - `ollama.delete`: removes one model

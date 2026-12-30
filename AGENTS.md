@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Sage is a local-only macOS journal: a Zig core (`src/`), a React frontend (`frontend/`), and an eve Chat agent (`agent/`). Developer docs start at `docs/README.md`.
+Sage is a local-only macOS journal: a Zig core (`src/`), a React frontend (`frontend/`), and an eve Chat agent (`agent/`). Developer docs start at `docs/README.md`. `docs/development.md` has the commands, and `docs/common-changes.md` has the steps for changes that touch several files.
 
 ## Folder files
 
@@ -12,14 +12,19 @@ Don't add a `CLAUDE.md`. Claude Code reads `AGENTS.md` only when no `CLAUDE.md` 
 
 - Journal entries, chats, and memories stay on this Mac. Don't add a cloud model fallback, and never offer Ollama cloud models.
 - Never write journal or chat text to a log, or to a field that stays readable when encryption is on.
-- Dev, eval, and automation runs set a scratch `SAGE_DATA_DIR`. A packaged build without it opens the real journal and its Keychain item. `make package` builds that real app, so never open its app to try a change. Use `make package-local`, which builds Sage Local with a journal, Keychain item, and ports of its own.
+- `make dev` and `make seed-dev` use the dev app's own folder, `com.wasimxyz.sage-dev`. `make eval`, `make screenshots`, and `make smoke-local` set a scratch `SAGE_DATA_DIR`. Set one yourself whenever you start `zig-out/bin/Sage` or drive Sage from a script.
+- Without `SAGE_DATA_DIR`, the app `make package` builds and the `zig-out/bin/Sage` that `make build` or `native build` leaves open the real journal and its Keychain item. They can also migrate that journal, and then the installed Sage can't open it.
+- To try a change in a packaged app, use `make package-local`. It builds Sage Local with a journal, Keychain item, and ports of its own.
 - The eval suite may send the made-up cases in the eval content (`agent/evals/content/`, a checkout of the private sage-evals repo) to the cloud judge and simulated user. Never send real journal entries, chats, or memories to a cloud model, and never point `SAGE_EVAL_CONTENT` at them.
 - People have used Sage since v0.1.0, so a change must not lose their data. Migrate old rows forward.
-- The gitignored `.private-keywords` file lists words from the user's own journal and chats. `make check` and `make test` fail when one shows up in the repo or in an unpushed commit. Never read the file or a line the check reports. Give the user the locations it prints, and let them fix it.
+- The gitignored `.private-keywords` file lists words from the user's own journal and chats. `make check` and `make test` fail when one shows up in the repo or in an unpushed commit.
+- Never read `.private-keywords` or a line the check reports. Give the user the locations it prints, and let them fix it.
 
 ## Ollama
 
-Sage runs its own pinned Ollama: on `127.0.0.1:11435` inside an app bundle, on `127.0.0.1:11437` inside Sage Local, and on `127.0.0.1:11436` for `make dev`, `make eval`, and `make seed-dev`. Chat listens on `127.0.0.1:2001` in an app bundle, `2002` in Sage Local, and `2000` for `make dev`. Sage never uses `127.0.0.1:11434`, where an Ollama you run yourself listens. Chat and Dream call the native `/api` prefix. Don't switch them to `/v1`.
+Sage runs its own pinned Ollama: on `127.0.0.1:11435` inside an app bundle, on `127.0.0.1:11437` inside Sage Local, and on `127.0.0.1:11436` for `make dev`, `make eval`, and `make seed-dev`. Chat listens on `127.0.0.1:2001` in an app bundle, `2002` in Sage Local, and `2000` for `make dev`.
+
+Sage never uses `127.0.0.1:11434`, where an Ollama you run yourself listens. Chat and Dream call the native `/api` prefix. Don't switch them to `/v1`.
 
 ## Checks and tests
 

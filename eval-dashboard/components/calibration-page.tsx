@@ -35,8 +35,8 @@ export function CalibrationPage({ sample }: { sample?: string }) {
         ]}
         meta={
           <span>
-            The judge check and the agreement check compare the judge with these
-            grades. Each answer saves as you go, to
+            The calibration sweep compares the judge with these grades. Each
+            answer saves as you go, to
             agent/evals/content/calibration/grades.jsonl.
           </span>
         }

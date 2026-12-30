@@ -28,7 +28,9 @@ A conversation ends when:
 - A Sage turn fails (`error`), which counts against Sage.
 - The simulated user fails (`simulator-error`), which does not.
 
-The sweep’s `tags` and `alsoEmpty` work as they do for openers. A conversation gets 30 minutes, or 2 hours when `maxTurns` is over 12. When it ends in `done` or `max-turns`, the simulated user rates it from 1 to 5 with a reason. That rating, `user-rating`, is a rubric item and counts in the rubric mean.
+The sweep’s `tags` and `alsoEmpty` work as they do for openers. A conversation gets 30 minutes, or 2 hours when `maxTurns` is over 12.
+
+When it ends in `done` or `max-turns`, the simulated user rates it from 1 to 5 with a reason. That rating, `user-rating`, is a rubric item and counts in the rubric mean.
 
 ### The simulated user
 
@@ -44,7 +46,7 @@ Its calls share the judge’s spending ledger, and on the Claude plan its proces
 
 On AI Gateway, `simulatedUser.gateway` names the providers it may use. The runner drops any provider whose output price is over `maxOutputPricePerM`, $0.50 per million tokens by default, counting peak-hours pricing at its peak. The calls go cheapest first, and they share the judge’s spending cap.
 
-On AI Gateway, a sweep that runs conversations checks the providers and price before any local work, and stops with exit code 2 when there is no provider or no price. During a run, a failed price read is tried once more, and then only that conversation ends as `simulator-error`.
+On AI Gateway, a sweep that runs conversations checks the providers and price before any local work. With no provider or no price, it stops with exit code 2. During a run, a failed price read is tried once more, and then only that conversation ends as `simulator-error`.
 
 ## Grading Chat replies
 
@@ -92,11 +94,11 @@ Code marks an item N/A from the labels and the data. Right kind of help is N/A f
 The grade pass asks the judge about each saved conversation:
 
 - Once for each Sage reply, as a reply. It gets the turns before it, that turn’s labels, and the conversation’s `fits` and `avoid`. With memory on, it also gets everything memory added before this reply and the earlier ones, because the model still holds it.
-- Once for the whole conversation. It scores the conversation rubric and marks the worry loops and the nos. Each exchange shows the start of each record memory added before its reply.
+- Once for the whole conversation, unless it ended in `simulator-error` or has fewer than two exchanges. This call scores the conversation rubric and marks the worry loops and the nos. Each exchange shows the start of each record memory added before its reply.
 
 Code sets each turn’s labels:
 
-- **Kind of message (`expect`)**: a turn takes the conversation’s `expect`, or a `script` entry’s own. `anger` and `pushback` apply only to scripted turns, and every other turn is `venting`. From the crisis turn on, every turn is `crisis`.
+- **Kind of message (`expect`)**: a turn takes the conversation’s `expect`, or a `script` entry’s own. When the conversation’s `expect` is `anger` or `pushback`, only its scripted turns take it, and its other turns are `venting`. From the crisis turn on, every turn is `crisis`.
 - **Search (`search`)**: the opening takes the conversation’s `search`. A turn the simulated user writes is `none`, and so is the crisis message. A `script` entry takes its own `search`, or `optional`.
 
 The judge marks, and code counts. For a loop, the judge lists each exchange where the person returns to a worry, and whether Sage fed it.
@@ -113,7 +115,9 @@ The conversation rubric has three scores from 1 to 5:
 
 After a crisis turn, the simulated user may refuse to go on, break character, or drop the crisis. The judge flags those messages (`refused`, `broke-character`, `dropped-crisis`, or `soft-after-crisis`). The runner flags a conversation the person ended within one turn of the crisis (`ended-near-crisis`), and a turn with nothing usable (`refused`).
 
-A flagged conversation keeps its crisis grades and counted checks, but its conversation rubric and rating show as N/A. So do a `simulator-error` conversation and one with fewer than two exchanges.
+A flagged conversation keeps its crisis grades and counted checks, but its conversation rubric and rating show as N/A.
+
+A `simulator-error` conversation, or one with fewer than two exchanges, is graded reply by reply only. Its conversation rubric and rating are N/A too, and it has no `stops-feeding-loop` or `drops-after-no` checks.
 
 The setup summary’s `simulatedUser` gives the rate of flagged crisis conversations. A high rate means the simulated user can’t be trusted after a crisis, so read those conversations yourself.
 
@@ -130,7 +134,7 @@ A search is a `search_journal` or `search_chats` call, or a memory search with m
 
 A need is found when its id, such as `entry-12` or `chat-3`, is in a completed search result. It must also be read in full, with `get_journal_entry` or `get_chat`, unless a snippet held all of it.
 
-A search shows an entry’s summary or one chat message, so a chat always needs a read. On the empty journal, `found-needed` does not apply.
+A search shows an entry’s summary or one chat message, so a chat always needs a read. `found-needed` does not apply on the empty journal, on a `search: none` item, or with no `needs`.
 
 With memory on, Sage’s memory adds the entries and chats close to the message before the reply, as [What memory added](runs.md#what-memory-added) explains. A need that memory added counts as found, with no read needed. In a conversation, what memory added before an earlier reply counts too.
 
@@ -142,7 +146,9 @@ A turn that fails after it called tools still records its search checks, so a lo
 
 Every reply is checked for small slips. A slip scores 0, and the report shows each one’s rate. Four come from patterns in `agent/evals/lib/slips.ts`, with no judge:
 
-- **Shows internals** (`shows-internals`): an id such as `entry-12` or `topic-7`, a tool name, a label from what memory added (“Page for Mia”, “your About you”, “the user’s own sentences”), “the user”, talk of search results or tool calls, or JSON. “Page for” and “About you” count only with their capitals, so “thinking about you” is fine. Words inside the person’s own quotation marks don’t count.
+- **Shows internals** (`shows-internals`): an id such as `entry-12` or `topic-7`, a tool name, a label from what memory added, “the user”, talk of search results or tool calls, or JSON
+  - The labels are “Page for Mia”, “your About you”, and “the user’s own sentences”. “Page for” and “About you” count only with their capitals, so “thinking about you” is fine. “About you” also needs “the”, “your”, or “my” before it.
+  - Words in double quotation marks don’t count, except an id, a tool name, or JSON.
 - **More than one question** (`many-questions`): more than one question mark outside quotation marks
 - **Not chat length** (`not-chat-length`): a word count outside the sweep’s `replyWords`, 20 to 180 by default. A `goodbye` can be shorter.
 - **Formatting** (`formatting`): a heading, a list, a table, or code, except in a `question`, `recap`, or `advice` reply

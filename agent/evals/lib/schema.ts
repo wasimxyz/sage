@@ -796,7 +796,8 @@ export const sweepFileSchema = z
     /**
      * People left out of the sweep: any person whose `tags` hold one of these.
      * `long-history` is tagged `long`, because its first Dream run takes hours,
-     * so every sweep but `deep` and `dream` lists `long` here.
+     * so every sweep but the deep ones, `dream`, and `memory` lists `long`
+     * here.
      */
     excludeTags: z.array(text).default(() => []),
     /** The judge's settings for each backend. `cloud` picks one (`activeJudge`). */

@@ -222,7 +222,7 @@ export function DataSettings() {
     showConfirmation({
       confirmLabel: "Delete all data",
       description:
-        "This permanently deletes every journal entry, conversation, embedding, summary, and memory. Your lock password, Touch ID, encryption settings, and Chat instructions stay. The last Chat model, Thinking setting, and context length this window stored are cleared too. This cannot be undone.",
+        "This permanently deletes every journal entry, conversation, embedding, summary, and memory. Your lock password, Touch ID, encryption settings, Chat instructions, and the models and defaults you picked in Settings stay. Text size goes back to normal. This cannot be undone.",
       onConfirm: deleteEverything,
       title: "Delete all data?",
     });

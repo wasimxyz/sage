@@ -1,6 +1,8 @@
 # Dictation
 
-This page explains how you dictate into an entry or a Chat message: how it starts and stops, where the words go, what it needs from macOS, and how the pieces fit together. The core is `src/dictation.zig`, the engine is `src/speech/SageSpeech.swift`, and the screen code is `frontend/src/components/dictation-provider.tsx` and `frontend/src/lib/dictation-plugin.ts`.
+This page explains how you dictate into an entry or a Chat message. It covers how dictation starts and stops, where the words go, what it needs from macOS, and how the pieces fit together.
+
+The core is `src/dictation.zig`, and the engine is `src/speech/SageSpeech.swift`. The screen code is `frontend/src/components/dictation-provider.tsx` and `frontend/src/lib/dictation-plugin.ts`.
 
 Dictation is a way to type, not a kind of entry. The words go into the entry like typed text, so saving, search, Dream, and export treat them the same way.
 
@@ -12,7 +14,9 @@ A mic button sits in the entry header, before the ⋯ menu.
 
 In Chat, it sits in the message box beside the model picker, and only a live conversation has one. ⌘D does the same as the button. It works on Chat and on Journal, which always holds an entry or a new one, and it does nothing on Memories. It waits while a dialog, popover, or menu is open, Settings included, and holding the key does not turn the mic on and off again.
 
-The button reads **Starting…** until the mic is on, **Listening** while you speak, and **Finishing…** while the engine settles the last words. Only one dictation runs at a time, so the other mic is off while one is on. The entry mic is also off while an entry loads.
+In the entry header, the button reads **Starting…** until the mic is on, **Listening** while you speak, and **Finishing…** while the engine settles the last words. In Chat it has no words. It shows a spinner while it starts or finishes, and a pulsing mic while it listens.
+
+Only one dictation runs at a time, so the other mic is off while one is on. The entry mic is also off while an entry loads.
 
 To stop, press the button or ⌘D again, or press Esc. Esc does not stop dictation when a menu or dialog took it, or when an input method is composing text.
 
@@ -22,7 +26,7 @@ To stop, press the button or ⌘D again, or press Esc. Esc does not stop dictati
 
 New words land at the cursor. These cases differ:
 
-- **The title has focus**, or you have not clicked into the body since the entry opened: the words go to the end of the body, in a new paragraph unless the last one is empty. A first ⌘D never lands at the top of an old entry.
+- **The title has focus**, or you have not clicked into the body since the entry opened: the words go to the end of the body. They start a new paragraph unless the last one is empty. A first ⌘D never lands at the top of an old entry.
 - **You click somewhere else mid-phrase**: the phrase in progress settles where it started, and the next phrase starts at the new cursor.
 - **You type while dictating**: the spot moves along with your typing.
 - **An input method is composing**: settled words wait until it finishes, and the grey words keep showing.
@@ -47,10 +51,12 @@ In an entry, grey words are drawn at the cursor and are never part of the entry,
 
 These end a session. Each one has a reason, which the core sends in `dictation:stopped`:
 
-- **You stop it** (`user`): the core stops listening at once, lets the engine finish what it already heard, and sends those words. The grey words become normal text. This takes about 0.1s. If the engine has not settled after 8s, the session ends as `engine_failed` instead, so you are told that words may be missing.
+- **You stop it** (`user`): the core stops listening at once, lets the engine finish what it already heard, and sends those words. The grey words become normal text. This takes about 0.1s.
+
+  If the engine has not settled after 8s, the session ends as `engine_failed` instead, so you are told that words may be missing.
 - **You leave** (`discarded`): you open another entry, start a new one, delete the entry, or go to Chat, Memories, or Settings. In Chat, it is sending a message, opening another chat, or leaving Chat. The session ends at once.
 - **Sage locks** (`locked`): this covers the lock, the idle lock, **Sage > Lock**, the Mac or display going to sleep, and the screen saver starting. These stop dictation even when the lock is off. [The app lock](security/lock.md#dictation-and-the-lock) has the rest.
-- **Sage quits** (`quit`).
+- **Sage quits** (`quit`). Dictation into an entry ends as `discarded` instead, because the page settles the words and saves the entry before the quit.
 - **The mic cannot be used**: `denied` when you refuse access, `no_input` when there is no working mic, and `input_lost` when a started mic sends no sound for 2s. That can happen when you connect AirPods or the Mac wakes. The Native SDK does not report these changes, so Sage watches for them.
 - **The engine fails** (`engine_failed`): it stopped, it fell a minute behind the sound it was given, or it did not settle within 8s of a Stop.
 
@@ -58,7 +64,7 @@ What happens to grey words depends on the reason:
 
 - **In an entry**, the page puts the grey words in as normal text for every reason it hears about. When you leave, they are in the entry before the save that goes with leaving. A grey tail that was cut at 1 KiB keeps its “…” and loses its start.
 - **In Chat**, grey words are kept for every reason except leaving, where they are dropped. Words that settled stay in the box.
-- **When Sage locks or quits**, the core drops any words it has not sent yet. The page saves the words it already has before Sage locks, as [Saving before a lock](security/lock.md#saving-before-a-lock) explains. When the Mac goes to sleep, Sage locks at once, so the words since the last save are lost.
+- **When Sage locks or quits**, the core drops any words it has not sent yet. The page first puts the grey words it has into the entry and saves it, as [Saving before a lock](security/lock.md#saving-before-a-lock) and [Saving before a quit](journal.md#saving-before-a-quit) explain. When the Mac goes to sleep, Sage locks at once, so the words since the last save are lost.
 
 A stop with a message shows it in a toast. A refused microphone adds **Open System Settings**.
 
@@ -82,19 +88,25 @@ Sage keeps these copies of the sound in memory, and zeroes each one:
 
 Two copies are out of Sage’s reach, so they are not zeroed: the Native SDK’s own capture buffers, and whatever SpeechAnalyzer and macOS keep inside themselves.
 
-The engine runs on this Mac. `security-tests/dictation-no-audio.test.ts` checks these rules in the source: the web view has no `getUserMedia`, `MediaRecorder`, or `AudioContext`, the dictation source files write no files and log no text, and the app does not link the Speech framework.
+The engine runs on this Mac. `security-tests/dictation-no-audio.test.ts` checks these rules in the source:
+
+- The web view has no `getUserMedia`, `MediaRecorder`, or `AudioContext`.
+- The dictation source files write no files, log no text, and open no network connection.
+- The app does not link the Speech framework.
 
 ## The microphone permission
 
-The first time you dictate, macOS asks whether Sage may use the microphone. The prompt reads “Sage listens only while you dictate.
+The first time you dictate, macOS asks whether Sage may use the microphone. The prompt reads “Sage listens only while you dictate. Audio stays on this Mac and is never saved.”
 
-Audio stays on this Mac and is never saved.” For a packaged app, `scripts/copy-agent-into-app.sh` writes the text into `Info.plist` with PlistBuddy, before it signs the app. Sage does not need the Speech Recognition permission, only the microphone.
+Sage does not need the Speech Recognition permission, only the microphone. For a packaged app, `scripts/copy-agent-into-app.sh` writes the prompt’s text into `Info.plist` with PlistBuddy, before it signs the app.
 
-`make dev` runs Sage as a plain program, not as an app, so macOS asks on behalf of the app that started it, such as Terminal, and Sage gets whatever mic access that app has. If that app’s access is off, dictation says so.
+`make dev` runs Sage as a plain program, not as an app. So macOS asks on behalf of the app that started it, such as Terminal, and Sage gets whatever mic access that app has. If that app’s access is off, dictation says so.
 
-Turn it on in Privacy & Security > Microphone, or run `make dev` from a terminal app that has it. `build.zig` still puts the text in the dev program (`microphone_usage_text`), because macOS stops a program that asks for the mic without one.
+Turn that app on in Privacy & Security > Microphone, or run `make dev` from a terminal app that has access. `build.zig` still puts the text in the dev program (`microphone_usage_text`), because macOS stops a program that asks for the mic without one.
 
-macOS remembers microphone access by how the app is signed. Release builds share one Developer ID, so access carries over from one update to the next. An ad hoc build looks like a new app each time it changes, so macOS asked again after each update up to 0.6.3, and asks again after each ad hoc rebuild of Sage Local.
+macOS remembers microphone access by how the app is signed. Release builds share one Developer ID, so access carries over from one update to the next.
+
+An ad hoc build looks like a new app each time it changes, so macOS asks again after each ad hoc rebuild of Sage Local. Releases up to 0.6.4 were signed ad hoc too, so it asked again after each of those updates.
 
 If you refuse, Sage says so and offers **Open System Settings**, which opens Privacy & Security > Microphone. The core fixes that address, and the web view never picks one. `src/microphone.zig` reads the permission with `AVCaptureDevice authorizationStatusForMediaType:`, because the Native SDK reports a refused permission, a missing mic, and a failed engine start as the same failure.
 
@@ -125,9 +137,11 @@ Parakeet was over Sage’s limits for speed and memory, and would have added a d
 
 ## Tidy
 
-Tidy cleans up spoken text with the Tidy model, which you pick in Settings > Dictation. The default is `qwen3.5:9b`, the same as Dream’s. It fixes run-on sentences, adds paragraph breaks, and removes fillers, repeats, and false starts. It keeps your words, your first person, and your meaning.
+Tidy cleans up spoken text with the Tidy model, which you pick in Settings > Dictation. The default is `qwen3.5:9b`, the same as Dream’s.
 
-Tidy never thinks. It sends `"think": false` to a model that can turn thinking off, and Settings > Dictation lists only those models. `SAGE_SUMMARY_MODEL` does not change Tidy’s model.
+Tidy fixes run-on sentences, adds paragraph breaks, and removes fillers, repeats, and false starts. It keeps your words, your first person, and your meaning.
+
+Tidy never thinks, and Settings > Dictation lists only models that can answer without thinking. Sage sends `"think": false` to one that can turn thinking off, and no `think` field to one that never thinks. `SAGE_SUMMARY_MODEL` does not change Tidy’s model.
 
 Nothing leaves this Mac, because the model runs in the local Ollama server.
 
@@ -147,13 +161,18 @@ These limits apply:
 - **It waits behind Dream**: Ollama answers requests for one model in turn, so Tidy waits while Dream uses the same model. The wait counts toward a limit of 3 minutes, after which Tidy answers “Local AI did not answer in time.”
 - **It refuses output that changes your words**: Sage compares the reply with the original. It must keep between 50% and 110% of the words, and at most 5% of its words can be new. Otherwise Tidy answers “Tidy would have changed your words, so Sage left them as they were.”
 
-`journal.tidy` also answers “Local AI is not running.” and a message when the Tidy model is not downloaded: “The Tidy model is not downloaded. Download qwen3.5:9b in Settings › Models.”, or for a model picked in Settings, “The Tidy model lfm2.5:8b is not downloaded. Pick another in Settings › Dictation.” In the first case, the toast offers **Start local AI**.
+`journal.tidy` also answers with these messages:
+
+- “Local AI is not running.” The toast says “Local AI isn’t running, so Sage can’t tidy.” and offers **Start local AI**.
+- “The Tidy model is not downloaded. Download qwen3.5:9b in Settings › Models.”, when the default model is missing
+- “The Tidy model lfm2.5:8b is not downloaded. Pick another in Settings › Dictation.”, when a model picked in Settings is missing
+- “Could not tidy the text.”, when anything else goes wrong
 
 A Tidy that finishes after Sage locks answers “Sage is locked.” and the text is dropped. The code is `tidy` in `src/ollama.zig` and `handleJournalTidy` in `src/main.zig`.
 
 ## Bridge commands
 
-While Sage is locked, every command below answers “Sage is locked.” except `dictation.stop`, which always answers.
+While Sage is locked, `journal.tidy` answers “Sage is locked.”, and the other commands below fail with `Locked`. `dictation.stop` is the exception, because it always answers.
 
 - `dictation.status`: whether this Mac can dictate, the microphone and model state, and the running session. It answers at once, from what the engine has cached
 - `dictation.start`: opens the mic and answers with the session number
@@ -181,7 +200,7 @@ While Sage is locked, every command below answers “Sage is locked.” except `
 `dictation.start` refuses with an error name that the web view reads as the error code:
 
 - `Locked` and `Securing`: Sage is locked, or still securing the journal
-- `DictationUnavailable`: the Mac is older than macOS 26, the speech library is missing, or the Mac has no English speech model
+- `DictationUnavailable`: the Mac is older than macOS 26, the speech library is missing, or the Mac has no English speech model. It also covers a mic or a speech session that could not be opened. The web view then hides the mic.
 - `SpeechModelChecking`: macOS has not said yet whether the model is installed, so try again in a moment
 - `SpeechModelMissing`: the model is not installed yet
 - `MicrophoneDenied`: you refused access, or an administrator restricted it
@@ -210,7 +229,12 @@ Control characters and invalid UTF-8 become spaces. The core sends no dictation 
 Audio passes through five steps, on four kinds of thread:
 
 1. **Audio tap**: the Native SDK calls `captureSink` on its capture thread. The sink copies the samples into a ring of about 60s and sets a few flags. It takes no lock, allocates nothing, and never wakes the loop.
-2. **Worker**: one thread per session drains the ring every 20 ms into the engine, up to 100 ms of sound at a time. It also ends the session when no sound arrives for 2s, and when the ring fills because the engine stopped taking sound. It settles the engine on a normal stop, and a settle that takes over 8s ends the session as `engine_failed`. The Apple engine never makes the worker wait, so it keeps its own count of sound it has not used yet. It reports a failure when that passes a minute.
+2. **Worker**: one thread per session drains the ring every 20 ms into the engine, up to 100 ms of sound at a time. On a normal stop it settles the engine. It ends the session itself in three cases:
+   - No sound arrives for 2s.
+   - The ring fills because the engine stopped taking sound.
+   - A settle takes over 8s, which ends the session as `engine_failed`.
+
+   The Apple engine never makes the worker wait, so it keeps its own count of sound it has not used yet. It reports a failure when that passes a minute.
 3. **Result queue**: the engine reports text from its own threads. Each report goes into a queue under a short spin lock, and wakes the loop thread. A newer grey tail replaces one that is still queued.
 4. **Loop thread**: `.effects_wake` drains the queue and builds the window events. A result from a session that is no longer current is dropped here. Only this thread starts and stops sessions, and nothing here touches SQLite.
 5. **Window events**: `runtime.emitWindowEvent` sends them to the web view.
@@ -231,7 +255,7 @@ The library has a small C interface: `sage_speech_status`, `_install`, `_begin`,
 
 If the file is missing, `dictation.status` answers `engine_missing`, and Settings says “Sage’s dictation files are missing. Reinstall Sage.”
 
-If the file is there but macOS refuses to load it because the Mac is older than macOS 26, the answer is `unsupported_os`, and Settings says “Dictation needs macOS 26 or later.” If the library loads but the Mac has no English speech model, the answer is `no_english`.
+If the file is there but the Mac is older than macOS 26, macOS refuses to load it. The answer is then `unsupported_os`, and Settings says “Dictation needs macOS 26 or later.” If the library loads but the Mac has no English speech model, the answer is `no_english`.
 
 The loop thread never loads the library and never waits for macOS. A thread that starts with Sage loads it and asks for the model state, and the library keeps the answer in a cache that it refreshes in the background.
 
@@ -239,12 +263,12 @@ A status call reads the cache. Until the first answer, the model reads `checking
 
 `build.zig` builds the library with `xcrun swiftc` for macOS 26 and installs it in `zig-out/lib/`. `make package` copies it into the app before signing.
 
-Building it needs the macOS 26 SDK, which Xcode 26 includes. Pass `-Dspeech=false` to skip it on a Mac without that SDK, and Sage then has no mic.
+Building it needs the macOS 26 SDK, which Xcode 26 includes. On a Mac without that SDK, `-Dspeech=false` skips it, and Sage then has no mic. [Developing Sage](development.md#what-you-need) has the command.
 
-`native check` and `native test` do not build it. CI’s macOS job runs on `macos-26` and compiles just the library after the Zig tests, so a Swift error shows on the pull request. The release workflow runs on `macos-26` too, because packaging builds it.
+`native check` and `native test` do not build it. CI’s macOS job runs on `macos-26` and compiles the library on its own after the Zig tests, so a Swift error shows on the pull request. The release workflow runs on `macos-26` too, because packaging builds it.
 
 After a macOS update, check that the engine still works.
 
-A live test in `src/speech_apple.zig` feeds a recorded clip through the real engine and the whole core. It is skipped unless `SAGE_SPEECH_LIB_PATH` names a built library and `SAGE_SPEECH_TEST_WAV` names a 16 kHz mono 16-bit WAV file. `SAGE_SPEECH_TEST_SECONDS` limits how much of the file it reads.
+A live test in `src/speech_apple.zig` feeds a recorded clip through the real engine and the whole core. It is skipped unless `SAGE_SPEECH_LIB_PATH` names a built library and `SAGE_SPEECH_TEST_WAV` names a 16 kHz mono 16-bit WAV file. It reads the first 20 seconds of the file, or as many as `SAGE_SPEECH_TEST_SECONDS` says.
 
 macOS can add its own **Start Dictation…** item to the Edit menu. It is a separate feature of macOS, and Sage does not control it.

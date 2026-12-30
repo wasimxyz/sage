@@ -1,6 +1,6 @@
 # The Chat frontend
 
-This page explains the React side of Chat: the Chat tab, the open chat, how the screen streams a turn and draws tool calls, the model picker, and what it shows when the agent or Ollama is down. The code is `frontend/src/components/chat-screen.tsx` and the chat functions in `frontend/src/bridge.ts`.
+This page explains the React side of Chat: the Chat tab, the open chat, how a turn streams, tool rows, and the model picker. It also covers what Chat shows when the agent or Ollama is down. The code is `frontend/src/components/chat-screen.tsx` and the chat functions in `frontend/src/bridge.ts`.
 
 ## The pieces of the screen
 
@@ -19,7 +19,7 @@ These paths are under `frontend/src/components/`:
 
 ## How Chat loads
 
-Chat’s Markdown, code, math, and diagram rendering is about 1.6 MB, nearly half the startup file, so it sits in a file of its own. `chat-layout-loader.ts` holds that load.
+Chat’s Markdown, code, math, and diagram rendering is large, so it sits in a file of its own. `chat-layout-loader.ts` holds that load.
 
 Sage opens on Chat, so `frontend/src/main.tsx` starts it at launch, and hovering or focusing the Chat tab starts it too. `showChat` waits for the load before it switches screens, so Chat opens without a spinner.
 
@@ -40,7 +40,16 @@ New chat opens an empty conversation, and so does ⌘N in the Chat tab.
 Right-click a saved chat for Rename and Delete. With a chat focused, Return renames it and ⌘⌫ deletes it:
 
 - **Rename** opens a dialog and calls `chat.rename`. The row stays where it is, and later Dream runs keep that title.
-- **Delete** hides the chat and shows a toast with its title and Undo for 5 seconds. When the toast closes, Sage calls `chat.delete`. If Sage locks or quits first, it saves the delete and runs it after the next unlock of the same journal, as [Waiting deletes](storage.md#waiting-deletes) explains. That removes the SQLite rows and the memories Dream took from the chat, and ends the chat’s eve session, so eve deletes what it stored for it, as [Chat storage](storage.md#eves-session-files) explains.
+- **Delete** hides the chat, and removes it once you can no longer undo it.
+
+A delete runs in these steps:
+
+1. The chat leaves the list, and a toast shows its title and Undo for 5 seconds.
+2. When the toast closes, Sage calls `chat.delete`.
+3. Sage removes the chat’s SQLite rows and the memories Dream took from it.
+4. Sage ends the chat’s eve session, so eve deletes what it stored for it, as [Chat storage](storage.md#eves-session-files) explains.
+
+If Sage locks or quits before step 2, it saves the delete and runs it after the next unlock of the same journal, as [Waiting deletes](storage.md#waiting-deletes) explains.
 
 Deleting the open chat shows a new chat, after waiting for any message that is [still on its way](#while-a-message-is-on-its-way). Undo brings the chat back and reopens it. Deleting chats from Settings clears the open chat the same way.
 
@@ -79,7 +88,10 @@ The address bar follows Chat:
 
 Back and Forward move between the chats you opened, and reloading the page reopens the same view. After an unlock, the hash brings back the screen from before the lock. The rules live in `frontend/src/lib/route.ts` and `frontend/src/hooks/use-route-sync.ts`.
 
-Settings is a dialog over the screen, not a screen of its own (`settings-dialog.tsx`). The Settings row in the sidebar and ⌘, open it, and its sections run down its left side under two headings, drawn like the sidebar’s date headings: Local AI holds Agent, Dream, Dictation, and Models, and Privacy holds Security and Data.
+Settings is a dialog over the screen, not a screen of its own (`settings-dialog.tsx`). The Settings row in the sidebar and ⌘, open it. Its sections run down its left side under two headings, drawn like the sidebar’s date headings:
+
+- **Local AI**: Agent, Dream, Dictation, and Models
+- **Privacy**: Security and Data
 
 While it is open, the address is `#/settings` for Agent, or `#/settings/dream`, `#/settings/dictation`, `#/settings/models`, `#/settings/security`, or `#/settings/data`. Back, Esc, the close button, or a click outside closes it and leaves the screen under it as it was. A reload or an unlock with a settings address opens the dialog over a new chat.
 
@@ -91,13 +103,15 @@ Dictated words go to the end of the box as they settle, with the space they need
 
 The grey words, the ones that have not settled, show in a muted line under the box. They are not in the box, so Send never carries them.
 
-Dictation ends when you press Send, open another chat, or leave Chat for another screen.
+Dictation ends when you press Send, open another chat, or leave Chat for another screen. Each of these drops the grey words, and the words that settled stay in the box.
 
-A Send or a change of chat drops the grey words, and the words that settled stay in the box. It also ends when Dream starts and turns the box off. The code in `chat/chat-dictation.tsx` registers the box with `DictationProvider` as the place the words go, and only one dictation runs at a time, so the entry mic is off while this one is on.
+Dictation also ends when Dream starts and turns the box off. The grey words then join the settled ones in the box.
+
+The code in `chat/chat-dictation.tsx` registers the box with `DictationProvider` as the place the words go. Only one dictation runs at a time, so the entry mic is off while this one is on.
 
 ## Search
 
-⌘K opens the search dialog, and so does the Search row in the sidebar. The dialog opens on the tab for the screen behind it: Conversations on Chat, Journal on Journal, and Memories on Memories.
+⌘K opens the search dialog, and so does the Search row in the sidebar. The dialog opens on the tab for the screen behind it: Conversations on Chat, Journal on Journal, and Memories on Memories. Only a memory build has the Memories tab.
 
 Over Settings, it opens on the tab for the screen under the dialog. All stays one click away. `searchTabFor` in `frontend/src/lib/search-hits.ts` picks the tab.
 
@@ -105,12 +119,21 @@ Each tab calls its own command:
 
 - **Journal**: `journal.search`
 - **Conversations**: `chat.search`
-- **Memories**: `memory.search`
-- **All**: all three, with up to 25 hits from each
+- **Memories**, in a memory build: `memory.search`
+- **All**: every tab’s command, with up to 25 hits from each
 
 Switching tabs without changing the query reuses the lists already loaded.
 
-The Memories tab finds topics. A query matches a topic’s name or other name, one of its lines, or its note, and About you’s lines and note. A hidden topic never shows. A topic is one row: its name, when it was last mentioned, and a second line that says how it matched. That line is blank for a name, “Also called Danny” for another name, the words around the match for a line, and “Your notes: …” for a note. [Memories](memories.md#bridge-commands) explains the command.
+The Memories tab finds topics. A query matches a topic’s name or other name, one of its lines, or its note, and About you’s lines and note. A hidden topic never shows.
+
+A topic is one row: its name, when it was last mentioned, and a second line that says how it matched:
+
+- **A name**: the line is blank
+- **Another name**: “Also called Danny”
+- **A line**: the words around the match
+- **A note**: “Your notes: …”
+
+[Memories](memories.md#bridge-commands) explains the command.
 
 Choosing a hit opens it:
 
@@ -130,7 +153,9 @@ Choosing a hit opens it:
 
 Once a chat has saved, each request also sends `x-sage-chat-id`, so `search_chats` leaves that chat out.
 
-A message must fit in one bridge call. That is about 980,000 plain letters, and less with many quotes or line breaks, which take more room. A longer message stays in the box, and Chat shows “This message is too long to send. Shorten it, then try again.” The limit is the same in `make dev`.
+A message must fit in one bridge call. That is about 980,000 plain letters, and less with many quotes or line breaks, which take more room. The limit is the same in `make dev`.
+
+A longer message stays in the box, and Chat shows “This message is too long to send. Shorten it, then try again.”
 
 A reopened conversation waits for Sage’s Chat server before it resumes the stream. After you send, Chat shows a pulsing leaf where the reply will start.
 
@@ -219,7 +244,9 @@ The picker lists pulled chat models from `ollama.models`, without the embedding 
 
 The picker shows each model by name, such as Qwen 3.5 9B MLX for `qwen3.5:9b-mlx`, and hovering a row shows its tag. The search box matches both. [Model names](../models.md#model-names) explains where the names come from.
 
-A new chat starts with the Model, Thinking, and Context length defaults from Settings > Agent, which `settings.models` reads. A change in the picker changes only the open chat. A default left unset uses `qwen3.5:9b` if that model is pulled, otherwise the first chat model, with Thinking on and a context length of `32768`. The defaults are rows in `app_setting`, so Delete all data keeps them.
+A new chat starts with the Model, Thinking, and Context length defaults from Settings > Agent, which `settings.models` reads. A change in the picker changes only the open chat. The defaults are rows in `app_setting`, so Delete all data keeps them.
+
+Defaults left unset are `qwen3.5:9b` if that model is pulled, otherwise the first chat model, with Thinking on and a context length of `32768`.
 
 Versions before Settings > Agent kept the last pick in local storage under `sage-chat-prefs:v1`. The first unlock after an update saves that pick as the defaults, unless Settings already has some, and removes the key. `ModelSettingsProvider` (`model-settings-provider.tsx`) does this, and Chat and Settings read the defaults from it.
 
@@ -227,8 +254,19 @@ Each saved conversation keeps its own model, Thinking setting, and context lengt
 
 - Changing the model or Thinking on a saved chat writes it through `chat.savePrefs` and does not move the row in the list.
 - The context length is set before the first message and never changes after that.
-- Older rows with no stored model use the last `model.started` event’s `modelId`, without eve’s `ollama/` prefix. eve’s converter names the model `unknown` for an old step that named none, and Chat skips those.
+- Older rows with no stored model use the `modelId` of the last `model.started` event, without eve’s `ollama/` prefix. For an old step that named no model, eve’s converter writes `unknown`, and Chat skips those.
 - Older rows with no Thinking setting use the Thinking default for new chats, and older rows with no context length use `32768`.
+
+## When the message box is off
+
+The message box is off, and you can’t send or dictate, at these times:
+
+- Dream is running. The box says “Sage is dreaming… chat pauses until it finishes.”
+- Sage is still converting chats [saved before eve 1.0](storage.md#chats-saved-before-eve-10). The box says “Sage is updating chats from an older version… chat pauses until it finishes.”
+- Local AI is down, or no chat model is downloaded, as [When Ollama is down](#when-ollama-is-down) explains.
+- The agent is down, as [When the agent is down](#when-the-agent-is-down) explains.
+
+What you had typed stays in the box. `isChatComposerLocked` in `chat-provider.tsx` decides this.
 
 ## When Ollama is down
 
@@ -257,7 +295,7 @@ The page’s `connect-src` list leaves out the Chat port, so the web view refuse
 
 ## Bridge commands
 
-While Sage is locked, every command below answers “Sage is locked.”, except `chat.requestCancel`, which only stops requests.
+While Sage is locked, every command below fails with `Locked`, except `chat.requestCancel`, which only stops requests. While Sage encrypts or decrypts the journal, or rebuilds its file afterwards, the commands that read or change chats and instructions fail with `Securing`.
 
 - `chat.list`: each chat’s id, title, and the time it last changed, and the ids of the chats [saved before eve 1.0](storage.md#chats-saved-before-eve-10) that are not converted yet
 - `chat.search`: looks through titles and messages, as [Searching transcripts](storage.md#searching-transcripts) explains
@@ -268,3 +306,5 @@ While Sage is locked, every command below answers “Sage is locked.”, except 
 - `chat.agent`: whether Sage’s own Chat server is running, and the reason when it is not
 - `chat.agentToken`: whether Chat can take a request now, as `listening`. In `make dev` it also gives the token.
 - `chat.request` and `chat.requestCancel`: send one request to packaged Chat, and stop one or all of them, as [The Chat screen’s requests](../security/agent-server.md#the-chat-screens-requests) explains
+- `agent.instructions.get`: the text of `instructions.md` as `builtin`, and your own instructions from Settings > Agent as `user`
+- `agent.instructions.save`: saves your instructions, up to 8 KB. Empty text removes them. The agent reads them once for each eve session, so a chat keeps the old ones until its session ends.

@@ -171,6 +171,12 @@ test("the last week, month, or year is a rolling span", () => {
 test("a few means three", () => {
   assert.equal(span("the last few days"), "2026-10-23..2026-10-25");
   assert.equal(span("past few weeks"), "2026-10-05..2026-10-25");
+  assert.equal(span("few days ago"), "2026-10-22..2026-10-22");
+  assert.equal(span("a few days ago"), "2026-10-22..2026-10-22");
+  assert.equal(span("A few weeks ago"), "2026-09-28..2026-10-04");
+  assert.equal(span("a few months ago"), "2026-07-01..2026-07-31");
+  assert.equal(span("a few years ago"), "2023-01-01..2023-12-31");
+  assert.equal(span("since a few days ago"), "2026-10-22..2026-10-25");
 });
 
 test("quotes and a comma before the year do not matter", () => {
@@ -339,6 +345,11 @@ test("findWhen finds a time in free text", () => {
     found("a couple of weeks ago I was low"),
     "2026-10-05..2026-10-11"
   );
+  assert.deepEqual(findWhen("a few weeks ago I was low", sunday), {
+    from: "2026-09-28",
+    label: "a few weeks ago",
+    to: "2026-10-04",
+  });
 });
 
 test("findWhen takes the longest phrase, and the earliest one", () => {

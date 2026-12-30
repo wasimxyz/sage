@@ -121,7 +121,7 @@ const replyWaitMs = 10 * 60_000;
 // Sage locks after 5 idle minutes, which stops Chat, so a slow reply would
 // never arrive. Settings offers 30 minutes too, which outlasts the wait.
 const idleTimeoutMs = 30 * 60_000;
-// Dream lets the model think with no limit.
+// Dream has no time limit, only a cap on each reply, so a slow Mac can take a while.
 const dreamWaitMs = 30 * 60_000;
 const dreamPollMs = 2000;
 const pollMs = 250;

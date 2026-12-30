@@ -15,7 +15,7 @@ Nothing leaves this Mac. Your clips and transcripts stay in `~/SageDictationSpik
 Sage uses Apple unless one of these holds:
 
 - Parakeet makes at most 75% of Apple’s word errors, counted over all clips.
-- Apple’s live text is laggy: the first words of a phrase take more than 1 s to show (median), or a phrase takes more than 1.5 s to settle after you pause (median).
+- Apple’s live text is laggy. That means the first words of a phrase take more than 1 s to show (median), or a phrase takes more than 1.5 s to settle after you pause (median).
 
 Parakeet also has to pass two checks with `qwen3.5:9b` loaded: reading a 15 s phrase must take under 300 ms (90th percentile), and peak memory must stay under 1.5 GB.
 
@@ -33,11 +33,11 @@ Apple’s speech mode won, and Sage uses it. The test ran six clips of one perso
 
 ## Running it
 
-You need macOS 26 or later, the Xcode or Command Line Tools SDK, and `uv`.
+You need macOS 26 or later, the Xcode or Command Line Tools SDK, and `uv`. The loaded pass, which runs last, also needs `qwen3.5:9b` pulled in Ollama. Without that model the test stops there, so add `--skip-loaded`.
 
 1. Set up the data folder. This makes `~/SageDictationSpike/{clips,refs,out}` and copies the reference text for clips 1 to 5:
 
-   ```
+   ```sh
    uv run run.py setup
    ```
 
@@ -45,11 +45,13 @@ You need macOS 26 or later, the Xcode or Command Line Tools SDK, and `uv`.
 
 3. Run the test:
 
-   ```
+   ```sh
    uv run run.py
    ```
 
-   The first run downloads Parakeet (about 480 MB) and builds the Apple runner. Apple’s engine has to be fed at real-time speed, and both Apple modes run, so the test takes about three times the length of your clips: about 40 minutes for six two-minute clips. The loaded pass runs only Apple’s better mode.
+   The first run downloads Parakeet (about 480 MB) and builds the Apple runner.
+
+   The test takes about three times the length of your clips: about 40 minutes for six two-minute clips. That is because Apple’s engine has to be fed at real-time speed, and both Apple modes run. The loaded pass runs only Apple’s better mode.
 
 4. Read `~/SageDictationSpike/out/report.md`. Each engine’s transcripts are in `out/transcripts/`.
 
@@ -67,7 +69,7 @@ The loaded pass uses Sage’s dev Ollama on port 11436. If `make dev` is not run
 
 ## What the report measures
 
-- **Word error rate**: words substituted, dropped, or added, divided by the words in the reference. Case, punctuation, numbers, and British spellings are normalized first, with Whisper’s English normalizer. The "with punctuation" column counts case and punctuation as errors too.
+- **Word error rate**: words substituted, dropped, or added, divided by the words in the reference. Case, punctuation, numbers, and British spellings are normalized first, with Whisper’s English normalizer. The “With punctuation” column counts case and punctuation as errors too.
 - **Added words**: on clip 5, these are mostly words an engine made up during silence.
 - **First text**: from when you start a phrase to when its first words show.
 - **Settle**: from when you pause for 1 s or more to when the phrase is final. The last phrase is left out, because pressing Stop settles it.
@@ -78,7 +80,7 @@ Where speech starts and stops comes from running Silero VAD over the filtered au
 
 ## How each engine is run
 
-`apple/Transcribe.swift` reads the clip, converts it to the format SpeechAnalyzer asks for, and feeds it in 100 ms buffers, each sent once the mic would have heard all of it. It asks for grey ("volatile") results and audio time ranges. `--model speech` uses SpeechTranscriber with fast results.
+`apple/Transcribe.swift` reads the clip, converts it to the format SpeechAnalyzer asks for, and feeds it in 100 ms buffers, each sent once the mic would have heard all of it. It asks for grey (“volatile”) results and audio time ranges. `--model speech` uses SpeechTranscriber with fast results.
 
 Without fast results, SpeechTranscriber works through audio about 4 s at a time, which is too slow for dictation. `--model dictation` uses DictationTranscriber with punctuation and frequent finalization. `apple/build.sh` builds it into `.build/transcribe-apple`.
 
@@ -86,9 +88,9 @@ Without fast results, SpeechTranscriber works through audio about 4 s at a time,
 
 After 0.5 s of silence, or once a phrase reaches 20 s, it reads the phrase once more for the final text. One worker does all the reading, as in Sage.
 
-A simulated clock replays the timing: a read starts once its audio has arrived and the worker is free, and takes as long as it really took. `--realtime` feeds against the wall clock instead.
+A simulated clock replays the timing: a read starts once its audio has arrived and the worker is free, and takes as long as the read itself took. `--realtime` feeds against the wall clock instead.
 
-sherpa-onnx joins a `$` to the word before it ("are$1,284"), so the runner puts the space back, as Sage would. On an M2 Pro, 6 threads read fastest.
+sherpa-onnx joins a `$` to the word before it (`are$1,284`), so the runner puts the space back, as Sage would. On an M2 Pro, 6 threads read fastest.
 
 The CoreML backend of onnxruntime was slower and used about 5 GB, so the test uses the CPU. If Parakeet wins on accuracy but fails its checks, FluidAudio’s native Core ML build of Parakeet is the next thing to try.
 
@@ -100,6 +102,7 @@ The CoreML backend of onnxruntime was slower and used about 5 GB, so the test us
 | --- | --- |
 | `run.py` | Runs everything: setup, prep, the engines, score |
 | `fetch-models.sh` | Downloads Parakeet and Silero VAD, pinned by SHA-256 |
+| `common.py` | The paths and helpers the other scripts share |
 | `prep.py` | Resamples each clip both ways and finds speech |
 | `apple/` | The SpeechAnalyzer runner and its build script |
 | `parakeet_stream.py` | The Parakeet runner |
