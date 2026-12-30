@@ -1,6 +1,6 @@
 # Dream
 
-This page explains Dream, the job that catches up on entries and chats that changed since its last run. It covers what Dream does in each build, how you start it, and what the sidebar shows while it runs.
+This page explains Dream, the job that catches up on entries and chats that changed since its last run. It covers what Dream does in each build, how you start it, what the sidebar shows while it runs, and [why an entry can be missed](#why-an-entry-was-missed).
 
 The code is in these files:
 
@@ -329,7 +329,7 @@ An entry or a chat can end a Dream without a new summary. Unless its line below 
 
 - **A model is missing**: a summary needs both the summary model and the embedding model, so the item fails without either. The message counts it as a failure. Download the model first, as [When Dream cannot run](#when-dream-cannot-run) explains.
 - **A reply reached the limit**: the item fails, as [Thinking and limits](#thinking-and-limits) explains, and the message counts it. That holds for a reply about names or About you too, and the summary the item already made is dropped with it. If the same item fails every time, pick another summary model.
-- **Local AI failed**: Ollama stopped during the run, or an embedding call passed its 2 minutes. The message counts the item as a failure.
+- **Local AI failed**: Ollama stopped during the run, or an embedding call passed its 2 minutes. The message counts the item as a failure. `ollama/serve.log` in the [data folder](architecture.md#the-data-folder) has Ollama’s own account.
 - **It has no text**: there is nothing to summarize, so Dream marks it done and the message does not mention it. It is not pending. Dream reads it again once you save text in it, as [What counts as changed](#what-counts-as-changed) explains.
 - **You saved it during the run**: Dream drops what it made from the old text, as [What counts as changed](#what-counts-as-changed) explains. The message does not count this as a failure.
 - **You stopped Dream**: the message says “Dream stopped.” The item in flight is dropped, and the ones after it were not reached. [Stopping Dream](#stopping-dream) explains the rest.

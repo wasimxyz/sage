@@ -7,7 +7,7 @@ This page explains how to run Sage from source: what to install, which builds ar
 - A Mac with Apple silicon. The pinned Ollama keeps only its arm64 code, so an Intel Mac gets no local AI.
 - The macOS 26 SDK, which comes with Xcode 26. Dictation’s speech library needs it.
 - Node.js 24
-- The Native SDK CLI, in the version `.native-sdk-version` names. CI installs that same version.
+- The command line tool of the [Native SDK](https://native-sdk.dev), which builds the app, in the version `.native-sdk-version` names. CI installs that same version.
 
 From the root of the repo, install the CLI:
 
@@ -17,7 +17,7 @@ npm install -g "@native-sdk/cli@$(cat .native-sdk-version)"
 
 The first build downloads Zig 0.16 if it is not on your `PATH`. You don’t install Ollama, because Sage downloads a pinned copy and runs it itself.
 
-Without the macOS 26 SDK, skip the speech library. Sage then has no mic, and `make package` and `make package-local` can’t finish:
+Without the macOS 26 SDK, skip the speech library. Sage then has no mic, and `make package` and `make package-local` can’t finish. `MEMORY_FLAG` holds the build options that `make dev` passes on:
 
 ```sh
 make dev MEMORY_FLAG="-Dmemory=false -Dspeech=false"
@@ -35,7 +35,7 @@ If the agent can’t start, the Chat screen says why, and the journal still work
 
 ## Add sample data
 
-1. Finish setup once, so the models are downloaded. A journal with entries skips setup, so seeding first leaves you without them.
+1. Go through setup once, and wait until Settings > Models and Settings > Dream show both models as downloaded. A journal with entries skips setup, so seeding first leaves you without them.
 2. Quit Sage and stop `make dev`.
 3. Run `make seed-dev`. It asks first, because it replaces the dev journal with the 25 sample entries in `scripts/seed`.
 4. Run `make dev` again.
@@ -50,7 +50,7 @@ Your own journal belongs to the app id `com.wasimxyz.sage`. Any build with that 
 | --- | --- | --- |
 | `make dev` | The dev app’s | Everyday work |
 | The app `make package-local` builds | Sage Local’s | Trying a change in a packaged app |
-| The app `make package` builds | **Your own** | Releases only |
+| The app that `make package`, `make package-archive`, or `zig build package` builds | **Your own** | Releases only |
 | `zig-out/bin/Sage`, run by hand | **Your own** | Nothing. It also has no Chat, local AI, or dictation |
 
 To run any other build by hand, set `SAGE_DATA_DIR` to a scratch folder first. Any build then opens the journal in that folder, with a Keychain item of its own.

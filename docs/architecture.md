@@ -40,7 +40,9 @@ The `SAGE_EVAL_*` variables follow a rule of their own: only an automation build
 
 ## The bridge
 
-The frontend reaches the Zig core through bridge commands. The frontend calls `window.zero.invoke(command, payload)`, and `src/main.zig` passes each call to its handler. Every command is declared twice: `app.json` lists the command and the origins that may call it, and `src/main.zig` registers the handler.
+The frontend reaches the Zig core through bridge commands. The frontend calls `window.zero.invoke(command, payload)`, and `src/main.zig` passes each call to its handler.
+
+Every command is declared twice: `app.json` lists the command and the origins that may call it, and `src/main.zig` lists it again and registers the handler. [Common changes](common-changes.md#add-a-bridge-command) has the steps for a new one.
 
 A failed command gives the page an error name, such as `Locked`, or a sentence, such as “Sage is locked.” `handlerErrorMessage` in `frontend/src/lib/handler-errors.ts` reads either one. Each page’s list says what its commands answer while Sage is locked.
 
@@ -103,7 +105,7 @@ The data directory also holds five things that are not the journal:
 - `eve/`: the packaged Chat working directory, including session files under `.eve/.workflow-data`
 - `ollama/`: `serve.log`, the output of Sage’s Ollama server, replaced at each start, and `serve.pid`, the process id of the running server
 
-**When you copy a journal, copy `.memory-feature-mode` along with `app.db`.** Without it, a build with memory off, which every release is, deletes the saved chats and memories at the first unlock, or at launch when the lock is off. [Memories](agent/memories.md#turning-memory-on) explains that reset.
+**When you copy a journal, copy the whole folder, `.memory-feature-mode` included.** Without it, a build with memory off, which every release is, deletes the saved chats and memories at the first unlock, or at launch when the lock is off. [Memories](agent/memories.md#turning-memory-on) explains that reset.
 
 Sage does not open a second SQLite file. `src/lock.zig`, `src/vault.zig`, and `src/keychain.zig` protect `app.db`, and [Security at a glance](security/README.md) covers them.
 

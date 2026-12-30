@@ -25,7 +25,7 @@ A new command changes all of these together. `docs/common-changes.md` has the st
 - `requireUnlocked` in the handler, unless the command must answer while Sage is locked. Check that the list of commands that answer while locked, in `docs/security/lock.md`, still holds.
 - A typed wrapper in `frontend/src/bridge.ts`.
 - The "Bridge commands" section of the feature's docs page.
-- `allowedBridgeCommands` in `agent/scripts/screenshots.ts`, if the screenshots call it.
+- `allowedBridgeCommands` in `agent/scripts/screenshots.ts` or `agent/scripts/smoke-local.ts`, if one of them calls it.
 
 A removed command gets a test that says it is gone.
 

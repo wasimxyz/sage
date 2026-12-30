@@ -23,6 +23,8 @@ What you can do depends on whether encryption is on, and on what else still open
 
 **With Touch ID on**, Touch ID still opens Sage, with or without encryption. You can read, write, and export as before. Sage still asks for the password you forgot when you change or remove it, turn off Touch ID, the lock, or encryption, or make a new recovery key.
 
+If you have no recovery key either, Touch ID is the only way in. Export your journal in Settings > Data while it still works.
+
 **With encryption on and neither of them**, your entries cannot be recovered. The data key is wrapped with a key made from your password, and Sage has no other copy. Settings warns about this when you turn encryption on, and offers to make a recovery key afterward.
 
 **With encryption off and no Touch ID**, Sage cannot open the journal either. Recovery keys exist only with encryption on, and Sage has no way to reset a password. The text is not lost, because the entries and chats in `app.db` stay readable with encryption off, as [The app lock](lock.md) explains.
@@ -34,6 +36,15 @@ Unlock Sage and choose **Make a new recovery key** in Settings > Security. Do th
 With a password set, Sage asks for that password, even when you unlocked with Touch ID. With no password, it asks for a fresh Touch ID prompt. If you forgot the password too, Touch ID still opens the journal, but you cannot make a new key.
 
 If you have no password, or forgot it, and Touch ID cannot read the Keychain copy, the journal cannot be opened.
+
+## Moving your journal to another Mac
+
+1. Make sure you can open the journal without Touch ID, because its copy of the key never leaves this Mac. You need your password or a recovery key when encryption is on.
+2. Quit Sage on both Macs.
+3. Copy the whole folder `~/Library/Application Support/com.wasimxyz.sage` to the same place on the new Mac. Don’t copy only `app.db`: without the hidden file beside it, Sage can delete your chats, as [Memories](../agent/memories.md#the-saved-mode) explains.
+4. Install the same version of Sage or a newer one, and open it.
+5. Unlock with your password, or with **Use recovery key**. [Touch ID cannot read the key](#touch-id-cannot-read-the-key) explains what happens to Touch ID.
+6. Download the models again. They are in `~/.ollama/models`, not in the folder you copied. The chat model is in Settings > Models, and the embedding model is in Settings > Dream.
 
 ## The stored key material is missing or damaged
 

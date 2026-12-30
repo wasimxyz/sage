@@ -31,12 +31,12 @@ make dev
 
 ## What’s in the repo
 
-Sage is a Zig core built on the Vercel Native SDK, a React frontend, and a Chat agent built with [eve](https://eve.dev), a framework for AI agents.
+Sage has three parts: a Zig core, a React frontend, and a Chat agent. The core is built on the Vercel [Native SDK](https://native-sdk.dev), a toolkit for desktop apps. The agent is built with [eve](https://eve.dev), a framework for AI agents.
 
 - `src/`: the Zig core, which owns the window and the SQLite database
 - `frontend/`: the React app, with the TipTap editor
-- `agent/`: the eve agent behind Chat, which talks to Ollama
-- `eval-dashboard/`: the Next.js app that reads eval reports
+- `agent/`: the eve agent behind Chat, which talks to Ollama, the program that runs the models
+- `eval-dashboard/`: the Next.js app that shows how well models did in Sage’s tests
 - `scripts/`: packaging, release, and sample data scripts
 - `security-tests/`: tests for the token, origin, and packaging rules
 - `assets/`: the app icon

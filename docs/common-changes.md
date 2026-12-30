@@ -6,16 +6,16 @@ This page lists the steps for changes that touch several files: a bridge command
 
 A bridge command is how the page calls the Zig core, as [Architecture](architecture.md#the-bridge) explains.
 
-1. Add the name to `bridge.commands` in `app.json` and to `command_names` in `src/main.zig`, at the same place in both lists.
+1. Add the command to `bridge.commands` in `app.json`, with the same `origins` as the others. Add its name to `command_names` in `src/main.zig`, at the same place in the list.
 2. Write the handler in `src/main.zig` and register it in `handlers`. A command that answers later, from a worker thread, goes in `async_handlers` instead, and `async_handler_count` goes up by one.
-3. Call `requireUnlocked` first in the handler, unless the command must answer while Sage is locked. A command that touches journal data calls `requireReady`, which also refuses while Sage rewrites the journal for encryption.
-4. Read and write the database through `Store` in `src/journal.zig`, on the event loop thread. [Threads](architecture.md#threads) says what runs where.
+3. Check the lock first in the handler, unless the command must answer while Sage is locked. A command that touches journal data calls `requireReady`, and any other calls `requireUnlocked`. `requireReady` checks the lock too, and also refuses while Sage rewrites the journal for encryption.
+4. Read and write the database through `Store` in `src/journal.zig`, on the event loop thread. [Threads](architecture.md#threads) says what runs where. One query returns at most 8,192 rows.
 5. Add a typed wrapper in `frontend/src/bridge.ts`.
 6. Add a Zig test that the command is registered and refuses while locked. The test “the model settings commands are registered and refuse while locked” in `src/main.zig` is one to copy.
 7. Add the command to the “Bridge commands” section of the feature’s page. If it answers while Sage is locked, add it to [What a locked Sage refuses](security/lock.md#what-a-locked-sage-refuses) too.
 8. If the screenshots or the smoke test call it, add it to `allowedBridgeCommands` in `agent/scripts/screenshots.ts` or `agent/scripts/smoke-local.ts`.
 
-A Zig test compares the two lists of names, in order. A missing handler stops the build, because the handler lists have a fixed length. Nothing finds a missing `requireUnlocked`, so the test in step 6 is what catches that.
+A Zig test compares the two lists of names, in order. A missing handler stops the build, because the handler lists have a fixed length. No check in the repo finds a handler that forgets the lock, so your own test from step 6 has to.
 
 ## Add an encrypted field
 
@@ -30,7 +30,7 @@ Every column that holds a person’s words is encrypted when encryption is on. [
    - `hasPlaintextProtectedFields` finds one that was left unencrypted.
    - `encrypted_kinds` lets Sage check a key, and whether encryption is on.
 6. Clear a new table in Delete all data and in each other delete it belongs to, as [Deleting data](agent/storage.md#deleting-data) lists.
-7. Add two tests: an upgrade from the version before, with `upgradedStoreFrom`, and a row for the field in `insertEveryKindOfField`.
+7. Add two tests in `src/journal.zig`: an upgrade from the version before, with `upgradedStoreFrom`, and a row for the field in `insertEveryKindOfField`.
 8. Add the field to [What is encrypted](security/encryption.md#what-is-encrypted) and to the tables in [Chat storage](agent/storage.md#the-tables) or the feature’s page. A column that stays readable goes under [What stays readable](security/encryption.md#what-stays-readable) instead.
 
 A migration runs before you unlock, when Sage has no key. So it can’t read encrypted text or fill an encrypted column. Fill the column after an unlock instead, as [Your old facts and events](agent/memories.md#your-old-facts-and-events) does.
@@ -42,7 +42,8 @@ Settings are rows in the `app_setting` table: a key and a text value. A new one 
 1. Choose a key such as `tidy.model`, and give the core the default and a check for bad values. `src/model_settings.zig` shows how.
 2. Give the page a way to read and save it. Model choices go through `settings.models` and `settings.saveModels`. Other settings have commands of their own, such as `lock.setIdleTimeout`, so follow [Add a bridge command](#add-a-bridge-command).
 3. Add the control to one of the `frontend/src/components/settings-*.tsx` files. A new section of Settings also changes `settingsTabs` in `frontend/src/lib/route.ts` and the list in `settings-dialog.tsx`.
-4. Add the key to [What stays readable](security/encryption.md#what-stays-readable), and the control to the feature’s page.
+4. Add a Zig test that the setting saves, survives a relaunch, and refuses a bad value. The test “settings.saveModels saves a choice the next job uses, and it survives a relaunch” in `src/main.zig` is one to copy.
+5. Add the key to [What stays readable](security/encryption.md#what-stays-readable), and the control to the feature’s page.
 
 `app_setting` is never encrypted, and Delete all data keeps it. So never put a person’s own words in it. The extra Chat instructions have an encrypted table of their own for that reason.
 
@@ -64,11 +65,12 @@ eve runs a saved session only on the exact version that started it. So every eve
 
 1. Read the changes in eve’s own docs. After the install, `agent/node_modules/eve/docs/` matches your version.
 2. Change `eve`, `ai`, and `@ai-sdk/provider-utils` together in `agent/package.json` and `frontend/package.json`, the `overrides` included.
-3. Set `@workflow/world` and `@workflow/world-local` in `agent/packages/world-encrypted-local/package.json` to the exact versions `agent/package.json` uses. npm doesn’t apply overrides to that package.
+3. eve keeps its sessions through two packages, `@workflow/world` and `@workflow/world-local`, and Sage wraps them to encrypt the files. Set both in `agent/packages/world-encrypted-local/package.json` to the exact versions `agent/package.json` uses. npm doesn’t apply overrides to that package.
 4. Run `npm --prefix agent install` and `npm --prefix frontend install` to update both lockfiles.
-5. Add a migration like `src/schema/0030_end_eve_sessions.sql`. It queues each saved session id so Sage can end it, then clears it.
+5. Add a migration like `src/schema/0030_end_eve_sessions.sql`. It queues each saved session id in `chat_session_end`, so Sage can end it, then clears it.
 6. Search the whole repo for renamed eve APIs, `scripts/` and `security-tests/` included.
-7. Run `make check`, `make test`, and `make smoke-local CHAT=1`. Then open a chat that was saved before the upgrade in `make dev`, and send a message.
-8. Search for the old version number in the docs and the `AGENTS.md` files.
+7. Run `make check`, `make test`, and `make smoke-local CHAT=1`.
+8. Try a chat from before the upgrade in Sage Local, because `make dev` ends its sessions whenever it stops. Send a message before you upgrade, build Sage Local again, and send another in the same chat.
+9. Search for the old version number in the docs and the `AGENTS.md` files.
 
 Keep `defaultTools: false` and `eve build --skip-sandbox-prewarm`, because Sage has no sandbox. [Tools](agent/eve-app.md#tools) explains it.

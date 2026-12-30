@@ -54,6 +54,7 @@ Judge scores are tracked data, not merge blockers. Use the hard and counted chec
 - [Grading Dream](dream.md): Dream accuracy and comparing Dream prompts
 - [Grading memory](memory.md): Dream’s names, topic pages, and About you, recall, and About you in Chat
 - [The cloud judge](judge.md): the judge, the judge check, calibration, and head-to-head judging
-- [Reading reports](reports.md): the report files, every check, the ranking, and fixing runner failures
+- [Reading reports](reports.md): the dashboard, the ranking, reading a failure, the report files, and every check
+- [Fixing runner failures](runner-failures.md): the errors the runner prints, and what to do about each
 - [Eval suite internals](../../agent/evals/README.md): the runner’s modules, the eval files, and the shared helpers, for changing the suite
 - [Eval dashboard](../../eval-dashboard/README.md): the app that ranks sweeps, opens reports, shows how far to trust the judge, and collects training data

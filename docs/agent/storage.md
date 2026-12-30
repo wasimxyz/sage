@@ -323,7 +323,7 @@ Every action but Delete all data stays off until the counts load, and while its 
 | Conversations | `data.deleteConversations` | Every conversation with its transcript, embeddings, summary, and Dream time, and what Dream wrote from it | Journal entries, and the memories you made or kept |
 | Embeddings | `data.deleteEmbeddings` | `entry_embedding`, `entry_summary`, `chat_embedding`, `chat_summary`, and `chat_index_state` | Entries, conversations, memories, and memory embeddings |
 | Memories | `data.deleteMemories` | Every topic with its other names, mentions, lines, support, and notes, and About you, including rows you added and hidden rows, plus Dream times, and any old fact or event that has not moved into your notes yet | Entries and conversations |
-| Delete all data | `data.deleteAll` | Every entry, conversation, embedding, summary, memory, topic, line, and note | The lock password, Touch ID, encryption settings, Chat instructions, and the models and new-chat defaults picked in Settings |
+| Delete all data | `data.deleteAll` | Every entry, conversation, embedding, summary, memory, topic, line, and note | Your Chat instructions, and everything in `app_setting`, such as the lock password, Touch ID, encryption settings, and the models and new-chat defaults picked in Settings |
 
 For the first two actions, what Dream wrote from the entries or the conversations is:
 

@@ -13,7 +13,7 @@ These pages explain how Sage works and how to change it. The [README](../README.
 ## The app
 
 - [The journal](journal.md): the sidebar and the Journal tab, and writing, saving, importing, exporting, and searching entries
-- [Dream](dream.md): the job that summarizes entries and chats, titles chats, and picks lines for topic pages and About you
+- [Dream](dream.md): the job that summarizes entries and chats, titles chats, and picks lines for topic pages and About you, and why it can miss an entry
 - [Dictation](dictation.md): speaking into an entry or a Chat message, the speech engine, the microphone permission, and Tidy
 - [Models](models.md): Settings > Models, recommended models, and the Ollama server Sage runs
 - [First-launch setup](onboarding.md): the setup screens, the rows they save, and the reminders to protect your journal
@@ -32,7 +32,7 @@ These pages explain how Sage works and how to change it. The [README](../README.
 - [The app lock](security/lock.md): the password, Touch ID, wrong guesses, automatic locking, and how dictation fits
 - [Encryption at rest](security/encryption.md): what is encrypted, what stays readable, the data key, the key slots, and Chat workflow files
 - [The Touch ID Keychain mirror](security/keychain.md): the Keychain copy of the data key
-- [Recovery](security/recovery.md): the recovery key, a forgotten password, and what to do when something breaks
+- [Recovery](security/recovery.md): the recovery key, a forgotten password, moving your journal to another Mac, and what to do when something breaks
 - [Local agent server](security/agent-server.md): how Chat tools read the journal and how the Chat port checks the token
 - [Testing the lock and encryption](security/testing.md): the unit suite, the security tests, and the automation server
 

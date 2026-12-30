@@ -86,10 +86,11 @@ A failure during step 15 can leave a draft release. Delete the draft on GitHub f
 
 The `build`, `sign`, and `publish` jobs each need a Mac, and GitHub cancels a job that waits about 15 minutes for one. You can run the same steps on your own Mac instead. It needs Apple silicon, Xcode 26 for the macOS 26 SDK, the update key, the Developer ID certificate in your keychain, and a [notary profile](signing.md#sign-a-build-on-your-mac).
 
-1. Bump the version, merge it, and wait for CI, as [Cut a release](#cut-a-release) explains. Don’t push the tag yet.
-2. Check out the merge commit in a new worktree inside your checkout. Never build a release under `/private/tmp`: eve writes the build folder’s path into Chat’s bundle, and any program can make a folder there.
-3. Use Node.js 24 and the pinned Native SDK CLI, as the workflow does, and install the dependencies with `npm ci` in `frontend/`, `agent/`, and `eval-dashboard/`.
-4. Check the version, then run the checks and tests:
+1. Bump the version, merge it, and wait for CI, as [Cut a release](#cut-a-release) explains. CI’s `macos` job can be cancelled for the same reason, so run it again on GitHub until it gets a Mac.
+2. Don’t push the tag yet. If you already did, cancel the workflow’s run, keep the tag, and skip the step below that pushes it.
+3. Check out the merge commit in a new worktree inside your checkout. Never build a release under `/private/tmp`: eve writes the build folder’s path into Chat’s bundle, and any program can make a folder there.
+4. Use Node.js 24 and the pinned Native SDK CLI, as the workflow does, and install the dependencies with `npm ci` in `frontend/`, `agent/`, and `eval-dashboard/`.
+5. Check the version, then run the checks and tests:
 
 ```sh
 sh scripts/release-version.sh v0.1.1
@@ -98,14 +99,14 @@ make check
 make test
 ```
 
-5. Build the app, then sign, notarize, and archive it:
+6. Build the app, then sign, notarize, and archive it:
 
 ```sh
 make package
 SAGE_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" SAGE_NOTARY_PROFILE=sage-notary make release-archive
 ```
 
-6. Sign the update feed, with the path of your update key in place of `UPDATE_KEY`:
+7. Sign the update feed, with the path of your update key in place of `UPDATE_KEY`:
 
 ```sh
 native update sign \
@@ -116,8 +117,8 @@ native update sign \
   --output zig-out/package/native-update.json
 ```
 
-7. Tag the merge commit and push the tag. That also starts the workflow, so cancel its run on GitHub at once, or its publish step fails on the release you make next.
-8. Create the draft release with the four files, then publish it:
+8. Tag the merge commit and push the tag. That also starts the workflow, so cancel its run on GitHub at once, or its publish step fails on the release you make next.
+9. Create the draft release with the four files, then publish it:
 
 ```sh
 cd zig-out/package

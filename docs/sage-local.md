@@ -40,7 +40,7 @@ If memory is on in the dev journal, build Sage Local with `SAGE_MEMORY=true` too
 A few things to know when you run more than one copy:
 
 - Quit one worktree’s Sage Local before you open another’s. They share the ports and the journal.
-- A newer worktree’s Sage Local may migrate the shared journal. An older one then quits at launch. Run `make seed-local` to give it a fresh copy, after `make seed-dev` if a newer `make dev` migrated the dev journal too.
+- A newer worktree’s Sage Local may migrate the shared journal, and an older one then quits at launch. Run `make seed-local` to give it a fresh copy. If a newer `make dev` migrated the dev journal too, run `make seed-dev` first, which replaces that journal.
 - Each rebuild is signed again, so macOS asks again for the microphone and may ask for access to the login keychain.
 
 `make test` runs `scripts/seed-local.test.sh`. It runs the script against a fake `HOME`, with stubs for `lsof`, `ps`, `security`, and `getconf`, and checks that:

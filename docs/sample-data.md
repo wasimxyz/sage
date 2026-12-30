@@ -6,6 +6,8 @@ This page explains how to fill the dev app with sample entries and chats, and ho
 
 `make seed-dev` runs `seed-dev.sh`. It resets the dev app and fills its journal with sample entries, so the next `make dev` has entries in the Journal tab. It never touches the packaged app’s data, and the models in `~/.ollama` stay.
 
+Download the two models first, because a journal with entries skips setup, which is what downloads them. If you already seeded, get the chat model in Settings > Models and the embedding model in Settings > Dream.
+
 It does not run Dream or start a chat. Run those by hand, or use `CHATS=1`, as [Seeding chats](#seeding-chats) explains. `make screenshots` captures a copy of the seeded journal, as [Screenshots](../scripts/README.md#screenshots) explains.
 
 The entries are the Markdown files in `scripts/seed/`. Each has a `title` and a `date` in frontmatter, and the rest of the file is the body.
