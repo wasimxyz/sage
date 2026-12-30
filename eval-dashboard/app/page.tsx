@@ -1,34 +1,32 @@
+import type { Metadata } from "next";
+import { Suspense } from "react";
+
 import { HomeDashboard } from "@/components/home-dashboard";
-import { loadRunSummaries, loadSweepList } from "@/lib/load-reports";
+import { ModelFailuresPanel } from "@/components/model-failures";
+import { CardSkeleton } from "@/components/page-skeleton";
+import { loadSweepList } from "@/lib/load-reports";
 
-type Search = Record<string, string | string[] | undefined>;
-
-function first(value: string | string[] | undefined): string | undefined {
-  const text = Array.isArray(value) ? value[0] : value;
-  return text === undefined || text.length === 0 ? undefined : text;
-}
+// The layout's template skips the page in its own folder, so this one is written out.
+export const metadata: Metadata = {
+  title: { absolute: "Sweeps · Sage Eval Dashboard" },
+};
 
 export default async function Page({
   searchParams,
 }: {
-  searchParams: Promise<Search>;
+  searchParams: Promise<{ page?: string | string[] }>;
 }) {
-  const search = await searchParams;
-  const [runs, sweeps] = await Promise.all([
-    loadRunSummaries(),
-    loadSweepList(),
-  ]);
+  const { page } = await searchParams;
+  const sweeps = await loadSweepList();
   return (
     <HomeDashboard
-      now={new Date()}
-      runs={runs}
-      search={{
-        dates: first(search.dates),
-        embed: first(search.embed),
-        file: first(search.file),
-        setup: first(search.setup),
-        setupfile: first(search.setupfile),
-      }}
+      models={
+        // It reads whole setup reports, so the table doesn't wait for it.
+        <Suspense fallback={<CardSkeleton className="h-64" />}>
+          <ModelFailuresPanel sweeps={sweeps} />
+        </Suspense>
+      }
+      page={Array.isArray(page) ? page[0] : page}
       sweeps={sweeps}
     />
   );

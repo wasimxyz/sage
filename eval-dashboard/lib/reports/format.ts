@@ -1,9 +1,10 @@
+/** A length of time in the largest unit that fits: "850 ms", "4.0 s", or "1m 5s". */
 export function formatTime(seconds: number): string {
   if (seconds < 1) {
-    return `${Math.round(seconds * 1000)}ms`;
+    return `${Math.round(seconds * 1000)} ms`;
   }
   if (seconds < 60) {
-    return `${seconds.toFixed(1)}s`;
+    return `${seconds.toFixed(1)} s`;
   }
   const minutes = Math.floor(seconds / 60);
   const remainder = Math.round(seconds % 60);
@@ -63,21 +64,6 @@ export function formatDayTime(iso: string): string {
   })} UTC`;
 }
 
-/** The month, day, and time without a zone, such as "Dec 1, 8:37 AM". The time is UTC, like `formatDayTime`. */
-export function formatStamp(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) {
-    return iso;
-  }
-  return date.toLocaleString("en-US", {
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    month: "short",
-    timeZone: "UTC",
-  });
-}
-
 export function formatClock(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) {
@@ -113,6 +99,30 @@ export function formatRate(rate: number): string {
   return `${(rate * 100).toFixed(1)}%`;
 }
 
+/** Counted failures per graded item, such as "0.09". An item can fail more than one check, so it can pass 1. */
+export function formatPerItem(value: number): string {
+  return value.toFixed(2);
+}
+
+/** Two of them to set side by side, with more decimals when two would print the same. */
+export function formatPerItemPair(a: number, b: number): [string, string] {
+  for (const digits of [2, 3]) {
+    if (a.toFixed(digits) !== b.toFixed(digits)) {
+      return [a.toFixed(digits), b.toFixed(digits)];
+    }
+  }
+  return a === b
+    ? [formatPerItem(a), formatPerItem(b)]
+    : [a.toFixed(4), b.toFixed(4)];
+}
+
+/** The gap between two values as they print, so it always matches the numbers beside it. */
+export function printedGap(a: number, b: number, digits = 2): string {
+  return Math.abs(
+    Number(a.toFixed(digits)) - Number(b.toFixed(digits))
+  ).toFixed(digits);
+}
+
 /** A rubric score on the 0 to 1 scale. */
 export function formatScore(score: number | null): string {
   return score === null ? dash : score.toFixed(2);
@@ -146,24 +156,9 @@ export function passRate(passed: number, total: number): number {
   return Math.round((passed / total) * 100);
 }
 
-export type PassRateTone = "fail" | "pass" | "warn";
-
-const passToneFloor = 90;
-const warnToneFloor = 70;
-
-export function passRateTone(rate: number): PassRateTone {
-  if (rate >= passToneFloor) {
-    return "pass";
-  }
-  if (rate >= warnToneFloor) {
-    return "warn";
-  }
-  return "fail";
-}
-
 export const failureTypeLabel: Record<string, string> = {
-  call_failed: "call failed",
-  other: "error",
-  timeout: "timed out",
-  wrong_hit: "wrong top hit",
+  call_failed: "Call failed",
+  other: "Error",
+  timeout: "Timed out",
+  wrong_hit: "Wrong top hit",
 };

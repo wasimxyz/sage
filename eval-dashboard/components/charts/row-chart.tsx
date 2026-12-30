@@ -1,8 +1,6 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import {
-  type MouseEvent,
   type ReactElement,
   useCallback,
   useEffect,
@@ -28,10 +26,9 @@ import {
 import { cn } from "@/lib/utils";
 
 // One recharts bar chart with a row for each label, and a custom shape for
-// what each row draws: a bar (with an optional tick), a bar from zero, a
-// dumbbell, a strip of dots, a stacked bar, or a row of heat-map cells. Every
-// row chart in the dashboard is this one, so they share their axes, sizes,
-// links, and tooltip.
+// what each row draws: a bar, a bar from zero, a dumbbell, or a stacked bar. A
+// bar looks like `RowBar`: an 8px track with 4px corners. Use `RowBar` for a
+// plain number in each row, and this chart when the rows share an axis.
 
 /** What the tooltip of a row says. */
 export interface RowTip {
@@ -48,14 +45,8 @@ export interface StackPart {
   value: number;
 }
 
-export interface HeatCell {
-  fill: string;
-  href?: string;
-  title: string;
-}
-
 export type RowMark =
-  | { color: string; kind: "bar"; tick?: number; value: number | null }
+  | { color: string; kind: "bar"; value: number | null }
   | { color: string; kind: "diverging"; value: number | null }
   | {
       /** The ring. */
@@ -66,23 +57,15 @@ export type RowMark =
       kind: "dumbbell";
       lineColor: string;
     }
-  | { kind: "dots"; mean: number | null; values: readonly number[] }
-  | { kind: "stack"; parts: readonly StackPart[] }
-  | { cells: readonly HeatCell[]; kind: "cells" };
+  | { kind: "stack"; parts: readonly StackPart[] };
 
 export interface ChartRow {
-  /** Where the label goes. */
-  href?: string;
   key: string;
   label: string;
-  /** A series colour for a dot before the label. */
-  labelDot?: string;
   mark: RowMark;
-  /** Bold text at the right end of the row. */
+  /** Bold text at the right end of the row, right-aligned. */
   right?: string;
   rightColor?: string;
-  /** Faint text after `right`. */
-  rightNote?: string;
   tip?: RowTip;
 }
 
@@ -98,13 +81,15 @@ const chartConfig = {} satisfies ChartConfig;
 /** How far recharts puts a y-axis tick in from the axis edge: its tick size and margin. */
 const tickInset = 8;
 
-/** Below this width the chart narrows its label and value columns. */
-const compactWidth = 520;
+/** Below this width the chart narrows its label and value columns. Half a page is wider. */
+const compactWidth = 420;
+
+/** How high the axis under the rows is. */
+const axisHeight = 24;
 
 interface Columns {
   label: number;
   right: number;
-  rightStrong: number;
 }
 
 function useColumns(wide: Columns, narrow: Columns) {
@@ -130,7 +115,7 @@ function clamp01(value: number): number {
 
 /** Cuts a label to about the width it has, so it never runs into the bars. */
 function fitText(text: string, width: number): string {
-  const max = Math.max(4, Math.floor(width / 6.6));
+  const max = Math.max(4, Math.floor(width / 6.9));
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
@@ -154,35 +139,6 @@ interface Scale {
   min: number;
 }
 
-/** A link inside the chart. It opens in the app, without a full page load. */
-function SvgLink({
-  children,
-  go,
-  href,
-}: {
-  children: ReactElement;
-  go: (href: string) => void;
-  href: string;
-}) {
-  const handleClick = useCallback(
-    (event: MouseEvent) => {
-      event.preventDefault();
-      event.stopPropagation();
-      go(href);
-    },
-    [go, href]
-  );
-  return (
-    <a
-      className="cursor-pointer hover:underline"
-      href={href}
-      onClick={handleClick}
-    >
-      {children}
-    </a>
-  );
-}
-
 type Mark<K extends RowMark["kind"]> = Extract<RowMark, { kind: K }>;
 
 function barMark(mark: Mark<"bar">, { at, box }: Scale): ReactElement {
@@ -193,22 +149,9 @@ function barMark(mark: Mark<"bar">, { at, box }: Scale): ReactElement {
         <rect
           fill={mark.color}
           height={box.height}
-          rx={3}
+          rx={4}
           width={end - box.x}
           x={box.x}
-          y={box.y}
-        />
-      )}
-      {mark.tick === undefined ? null : (
-        <rect
-          fill="var(--foreground)"
-          height={box.height}
-          rx={1}
-          width={3}
-          x={Math.min(
-            box.x + box.width - 3,
-            Math.max(box.x, at(mark.tick) - 1.5)
-          )}
           y={box.y}
         />
       )}
@@ -229,7 +172,7 @@ function divergingMark(
     <rect
       fill={mark.color}
       height={box.height}
-      rx={3}
+      rx={4}
       width={Math.abs(end - zero)}
       x={Math.min(zero, end)}
       y={box.y}
@@ -273,42 +216,6 @@ function dumbbellMark(
           r={6}
           stroke="var(--card)"
           strokeWidth={2}
-        />
-      )}
-    </g>
-  );
-}
-
-function dotsMark(mark: Mark<"dots">, { at, box, mid }: Scale): ReactElement {
-  return (
-    <g>
-      <line
-        stroke="var(--line)"
-        x1={box.x}
-        x2={box.x + box.width}
-        y1={mid}
-        y2={mid}
-      />
-      {mark.values.map((value, index) => (
-        <circle
-          cx={at(value)}
-          cy={mid}
-          fill="var(--faint)"
-          // biome-ignore lint/suspicious/noArrayIndexKey: dots have no id, and their order never changes
-          key={index}
-          r={4.5}
-          stroke="var(--card)"
-          strokeWidth={2}
-        />
-      ))}
-      {mark.mean === null ? null : (
-        <rect
-          fill="var(--foreground)"
-          height={box.height}
-          rx={1.5}
-          width={3}
-          x={at(mark.mean) - 1.5}
-          y={box.y}
         />
       )}
     </g>
@@ -362,57 +269,10 @@ function stackMark(
   );
 }
 
-function cellsMark(
-  mark: Mark<"cells">,
-  { box }: Scale,
-  go: (href: string) => void
-): ReactElement {
-  const gap = 3;
-  const count = mark.cells.length;
-  const width = (box.width - gap * (count - 1)) / Math.max(1, count);
-  return (
-    <g>
-      {mark.cells.map((cell, index) => {
-        const x = box.x + index * (width + gap);
-        // A cell is a link to the setup's failures of that check when it has any.
-        return cell.href === undefined ? (
-          <rect
-            fill={cell.fill}
-            height={box.height}
-            // biome-ignore lint/suspicious/noArrayIndexKey: one cell for each column, in column order
-            key={index}
-            rx={3}
-            width={width}
-            x={x}
-            y={box.y}
-          >
-            <title>{cell.title}</title>
-          </rect>
-        ) : (
-          // biome-ignore lint/suspicious/noArrayIndexKey: one cell for each column, in column order
-          <SvgLink go={go} href={cell.href} key={index}>
-            <rect
-              fill={cell.fill}
-              height={box.height}
-              rx={3}
-              width={width}
-              x={x}
-              y={box.y}
-            >
-              <title>{cell.title}</title>
-            </rect>
-          </SvgLink>
-        );
-      })}
-    </g>
-  );
-}
-
 function renderMark(
   row: ChartRow,
   box: Box,
-  domain: readonly [number, number],
-  go: (href: string) => void
+  domain: readonly [number, number]
 ): ReactElement | null {
   const [min, max] = domain;
   const scale: Scale = {
@@ -430,12 +290,8 @@ function renderMark(
       return divergingMark(mark, scale);
     case "dumbbell":
       return dumbbellMark(mark, scale);
-    case "dots":
-      return dotsMark(mark, scale);
     case "stack":
       return stackMark(mark, scale, max);
-    case "cells":
-      return cellsMark(mark, scale, go);
     default:
       return null;
   }
@@ -468,8 +324,8 @@ function RowTooltip({
     return null;
   }
   return (
-    <div className="border-border/50 bg-background grid max-w-72 min-w-32 gap-1 rounded-lg border px-2.5 py-1.5 text-xs shadow-xl">
-      <div className="font-medium">{row.tip.title}</div>
+    <div className="border-border/50 bg-background grid max-w-60 min-w-32 gap-1 rounded-lg border px-3 py-2 text-xs shadow-xl">
+      <div className="font-semibold">{row.tip.title}</div>
       {row.tip.lines.map((line) => (
         <div className="text-muted-foreground tabular-nums" key={line}>
           {line}
@@ -487,15 +343,15 @@ function RowTooltip({
 export function RowChart({
   ariaLabel,
   bands,
-  barSize = 14,
+  barSize = 8,
   className,
   domain,
-  narrow = { label: 120, right: 96, rightStrong: 48 },
+  narrow = { label: 120, right: 96 },
   rowHeight = 28,
   rows,
   ticks,
   track = "var(--muted)",
-  wide = { label: 190, right: 128, rightStrong: 60 },
+  wide = { label: 190, right: 128 },
   zero = false,
 }: {
   ariaLabel: string;
@@ -515,13 +371,11 @@ export function RowChart({
   wide?: Columns;
   zero?: boolean;
 }) {
-  const router = useRouter();
   const { box, columns } = useColumns(wide, narrow);
   const byKey = useMemo(
     () => new Map(rows.map((row) => [row.key, row])),
     [rows]
   );
-  const go = useCallback((href: string) => router.push(href), [router]);
   const data = useMemo(
     () => rows.map((row) => ({ ...row, full: domain[1] })),
     [rows, domain]
@@ -532,9 +386,9 @@ export function RowChart({
       if (background === undefined || payload === undefined) {
         return <g />;
       }
-      return renderMark(payload, background, domain, go) ?? <g />;
+      return renderMark(payload, background, domain) ?? <g />;
     },
-    [domain, go]
+    [domain]
   );
   const leftTick = useCallback(
     (props: YAxisTickContentProps) => {
@@ -544,35 +398,20 @@ export function RowChart({
       }
       const { row, x, y } = found;
       const start = x + tickInset - columns.label + 2;
-      const textStart = row.labelDot === undefined ? start : start + 14;
-      const text = (
+      return (
         <text
           dominantBaseline="central"
           fill="var(--foreground)"
-          fontSize={13}
-          x={textStart}
+          fontSize={14}
+          x={start}
           y={y}
         >
           <title>{row.label}</title>
-          {fitText(row.label, x - textStart - 8)}
+          {fitText(row.label, x - start - 8)}
         </text>
       );
-      return (
-        <g>
-          {row.labelDot === undefined ? null : (
-            <circle cx={start + 4} cy={y} fill={row.labelDot} r={4} />
-          )}
-          {row.href === undefined ? (
-            text
-          ) : (
-            <SvgLink go={go} href={row.href}>
-              {text}
-            </SvgLink>
-          )}
-        </g>
-      );
     },
-    [byKey, columns.label, go]
+    [byKey, columns.label]
   );
   const rightTick = useCallback(
     (props: YAxisTickContentProps) => {
@@ -587,31 +426,19 @@ export function RowChart({
             <text
               dominantBaseline="central"
               fill={row.rightColor ?? "var(--foreground)"}
-              fontSize={13}
+              fontSize={14}
               fontWeight={600}
               textAnchor="end"
-              x={x - tickInset + columns.rightStrong}
+              x={x - tickInset + columns.right - 4}
               y={y}
             >
               {row.right}
             </text>
           )}
-          {row.rightNote === undefined ? null : (
-            <text
-              dominantBaseline="central"
-              fill="var(--faint)"
-              fontSize={12}
-              textAnchor="end"
-              x={x - tickInset + columns.right - 4}
-              y={y}
-            >
-              {row.rightNote}
-            </text>
-          )}
         </g>
       );
     },
-    [byKey, columns.right, columns.rightStrong]
+    [byKey, columns.right]
   );
   const formatTick = useCallback(
     (value: number) =>
@@ -619,7 +446,7 @@ export function RowChart({
     [ticks]
   );
   const top = bands === undefined ? 0 : 18;
-  const bottom = ticks === undefined ? 0 : 22;
+  const bottom = ticks === undefined ? 0 : axisHeight;
   const height = rows.length * rowHeight + top + bottom;
   return (
     <div className={cn("min-w-0", className)} ref={box}>
@@ -643,8 +470,8 @@ export function RowChart({
               ifOverflow="visible"
               key={band.label}
               label={{
-                fill: "var(--faint)",
-                fontSize: 11,
+                fill: "var(--muted-foreground)",
+                fontSize: 12,
                 position: "top",
                 value: band.label,
               }}
@@ -655,8 +482,9 @@ export function RowChart({
           <XAxis
             axisLine={false}
             domain={[domain[0], domain[1]]}
+            height={axisHeight}
             hide={ticks === undefined}
-            tick={{ fill: "var(--faint)", fontSize: 11 }}
+            tick={{ fill: "var(--muted-foreground)", fontSize: 12 }}
             tickFormatter={formatTick}
             tickLine={false}
             ticks={ticks?.map((tick) => tick.value)}
@@ -688,7 +516,7 @@ export function RowChart({
             cursor={{ fill: "var(--row-hover)" }}
           />
           <Bar
-            background={{ fill: track, radius: 3 }}
+            background={{ fill: track, radius: 4 }}
             barSize={barSize}
             dataKey="full"
             isAnimationActive={false}

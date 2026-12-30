@@ -2,6 +2,8 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   agentRules: false,
+  // The dev badge starts at the bottom left, over the sidebar's Older runs link.
+  devIndicators: { position: "bottom-right" },
   experimental: {
     optimizePackageImports: ["lucide-react", "recharts"],
   },

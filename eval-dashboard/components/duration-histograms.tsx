@@ -3,13 +3,6 @@
 import { Bar, BarChart } from "recharts";
 
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import {
   type ChartConfig,
   ChartContainer,
   ChartTooltip,
@@ -21,7 +14,7 @@ import type { EvalReport } from "@/lib/reports/types.ts";
 const bins = 14;
 
 const chartConfig = {
-  count: { color: "var(--primary)", label: "Passed runs" },
+  count: { color: "var(--muted-foreground)", label: "Passed runs" },
 } satisfies ChartConfig;
 
 interface Bin {
@@ -46,7 +39,7 @@ function binsOf(values: readonly number[]): Bin[] {
 
 function Histogram({ values }: { values: readonly number[] }) {
   if (values.length === 0) {
-    return <div className="bg-muted h-14 rounded-md" />;
+    return <div className="bg-muted h-14 rounded-sm" />;
   }
   return (
     <ChartContainer
@@ -67,7 +60,6 @@ function Histogram({ values }: { values: readonly number[] }) {
         <Bar
           dataKey="count"
           fill="var(--color-count)"
-          fillOpacity={0.75}
           isAnimationActive={false}
           radius={1}
         />
@@ -78,23 +70,21 @@ function Histogram({ values }: { values: readonly number[] }) {
 
 export function DurationHistograms({ report }: { report: EvalReport }) {
   return (
-    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+    <div className="grid grid-cols-[repeat(auto-fit,minmax(min(200px,100%),1fr))] gap-6">
       {report.categories.map((category) => {
         const values = report.passedDurations[category.id] ?? [];
         return (
-          <Card key={category.id} size="sm">
-            <CardHeader>
-              <CardTitle>{category.label}</CardTitle>
-              <CardDescription>
+          <section className="flex min-w-0 flex-col gap-2" key={category.id}>
+            <div className="flex flex-col gap-1">
+              <h3 className="font-semibold">{category.label}</h3>
+              <p className="text-muted-foreground text-sm tabular-nums">
                 {values.length === 0
-                  ? "no passed runs"
-                  : `${values.length} passed · ${formatTime(Math.min(...values))}–${formatTime(Math.max(...values))}`}
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <Histogram values={values} />
-            </CardContent>
-          </Card>
+                  ? "No test passed"
+                  : `${values.length} passed, ${formatTime(Math.min(...values))} to ${formatTime(Math.max(...values))}`}
+              </p>
+            </div>
+            <Histogram values={values} />
+          </section>
         );
       })}
     </div>

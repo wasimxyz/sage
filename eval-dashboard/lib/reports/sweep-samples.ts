@@ -996,16 +996,19 @@ export function sampleCalibration(): Json {
   };
 }
 
-// --- a wider sweep, an older one, and a calibration report ------------------
+// --- a wider sweep, an older one, one setup alone, and a calibration report ---
 //
 // `sampleFiles()` below gathers them all, so a folder of it shows every page:
 // a sweep of twelve setups that vary the model, the prompt, and Thinking (for
 // the chart, the setting effects, and the heat map), an older sweep that holds
-// two of the same setups (for the history of a setup), and a calibration
-// report (for the Judge trust page).
+// two of the same setups (for the compare page and the history of a setup), a
+// sweep of one setup (which opens its report), and a calibration report (for
+// the Judge trust page).
 
 export const wideSweepId = "2026-11-12T031500Z-screen";
 export const olderSweepId = "2026-11-02T090000Z-quick";
+export const singleSweepId = "2026-10-30T090000Z-smoke";
+export const singleSetupId = "5e6f7a8b9c";
 export const sampleCalibrationReportFileName =
   "2026-11-16T031500Z-calibration.calibration.json";
 
@@ -1357,6 +1360,49 @@ export function sampleOlderFiles(): Record<string, string> {
   };
 }
 
+/** File name to file text for a sweep of one setup. */
+export function sampleSingleFiles(): Record<string, string> {
+  const report = sampleSetupReport({
+    items: steadyItems(),
+    setup: sampleSetup({ chatModel: "gemma3:12b", prompt: "baseline" }),
+    setupId: singleSetupId,
+    summary: sampleSummary({
+      countedFailures: 2,
+      countedRate: 0.11,
+      firstWordMedianMs: 4400,
+      rubricMean: 0.58,
+      rubricSpread: null,
+    }),
+    sweepId: singleSweepId,
+  });
+  const summary = sampleSweepSummary({
+    actual: { costUsd: 0.6, hours: 0.4 },
+    estimate: { costUsd: 0.7, hours: 0.5 },
+    ranking: [
+      {
+        countedRate: 0.11,
+        firstWordMedianMs: 4400,
+        hardFailed: [],
+        incomplete: false,
+        passedHard: true,
+        rubricMean: 0.58,
+        setupId: singleSetupId,
+        spread: null,
+      },
+    ],
+    sweep: sampleSweepFile({
+      chatModels: ["gemma3:12b"],
+      prompts: ["baseline"],
+    }),
+    sweepFile: "smoke.yaml",
+    sweepId: singleSweepId,
+  });
+  return {
+    [`${singleSweepId}.sweep.json`]: JSON.stringify(summary),
+    [`${singleSweepId}__${singleSetupId}.report.json`]: JSON.stringify(report),
+  };
+}
+
 /**
  * A calibration report in the shape `calibration-run.ts` writes. Its
  * disagreements name items of `sampleCalibration()`.
@@ -1680,7 +1726,8 @@ export function sampleMarksText(): string {
 
 /**
  * Every file of a reports folder that shows the pages: the three-setup screen
- * sweep, the twelve-setup sweep, the older sweep, and a calibration report.
+ * sweep, the twelve-setup sweep, the older sweep of two, the sweep of one, and
+ * a calibration report.
  * Write them into a folder and set `SAGE_EVAL_REPORTS` to it.
  */
 export const sampleDetailsFileName = `${sampleSweepId}__${sampleSetupIds.best}__engaged.details.json`;
@@ -1692,6 +1739,7 @@ export function sampleFiles(): Record<string, string> {
     [sampleDetailsFileName]: JSON.stringify(sampleDetails()),
     ...sampleWideFiles(),
     ...sampleOlderFiles(),
+    ...sampleSingleFiles(),
     [sampleCalibrationReportFileName]: JSON.stringify(
       sampleLinkedCalibrationReport()
     ),

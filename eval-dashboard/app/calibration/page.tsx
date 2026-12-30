@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 
 import { CalibrationPage } from "@/components/calibration-page";
 
-export const metadata: Metadata = { title: "Grade by hand · Sage evals" };
+export const metadata: Metadata = { title: "Grade by hand" };
 
 export default async function Page({
   searchParams,

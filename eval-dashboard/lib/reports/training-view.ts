@@ -1,5 +1,5 @@
 import { formatScore } from "./format.ts";
-import { expectLabel, itemKey, itemShortId } from "./item-view.ts";
+import { expectLabel, itemKey, itemName } from "./item-view.ts";
 import { repliesOf } from "./reader-view.ts";
 import type { SetupReport, SweepAxes } from "./sweep-types.ts";
 import { itemHref, setupLabel, varyingDimensions } from "./sweep-view.ts";
@@ -73,7 +73,7 @@ export function markRows(
       gone: reply === undefined,
       href: itemHref(mark.sweepId, mark.setupId, mark),
       id: mark.id,
-      item: itemShortId(mark.itemId),
+      item: itemName(mark.itemId),
       kind: mark.expect.length > 0 ? expectLabel(mark.expect) : "—",
       person:
         reply !== undefined && replies.length > 1

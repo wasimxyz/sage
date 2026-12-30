@@ -121,7 +121,7 @@ export function hardCheckHelp(id: string, limits: HardCheckLimits): string {
 
 export const tierLabel: Record<CheckTier, string> = {
   counted: "Counted",
-  hard: "Hard",
+  hard: "Must-pass",
   memory: "Memory",
   other: "Other",
   rubric: "Rubric",

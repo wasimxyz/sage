@@ -20,8 +20,8 @@ import {
   memoryAdded,
 } from "../../../eval-dashboard/lib/reports/item-view.ts";
 import {
-  checkRateGroups,
   checkRates,
+  failureGroups,
   failureRows,
   filterFailures,
 } from "../../../eval-dashboard/lib/reports/setup-view.ts";
@@ -508,7 +508,7 @@ test("the dashboard reads a memory setup: About you, the memory items, and the m
   assert.equal(parsed.value.setup.about, "all");
   const page = parsed.value.items.find((item) => item.kind === "topic-page");
   assert.ok(page);
-  assert.equal(itemTitle(page), "topic-page mia");
+  assert.equal(itemTitle(page), "Topic page: mia");
   assert.deepEqual(
     checkRates(parsed.value).map((row) => [row.id, row.tier, row.failures]),
     [
@@ -520,17 +520,22 @@ test("the dashboard reads a memory setup: About you, the memory items, and the m
       ["page-line-on-topic", "memory", 0],
     ]
   );
+  const memory = filterFailures(failureRows(parsed.value), { tab: "memory" });
   assert.deepEqual(
-    checkRateGroups(checkRates(parsed.value), new Map()).map(
-      (group) => group.id
-    ),
-    ["counted", "memory"]
+    memory.map((row) => row.check),
+    ["about-lasting", "page-covers-fact"]
   );
   assert.deepEqual(
-    filterFailures(failureRows(parsed.value), { tab: "memory" }).map(
-      (row) => row.check
-    ),
-    ["about-lasting", "page-covers-fact"]
+    failureGroups(parsed.value, memory).map((group) => [
+      group.id,
+      group.tier,
+      group.failures,
+      group.graded,
+    ]),
+    [
+      ["about-lasting", "memory", 1, 1],
+      ["page-covers-fact", "memory", 1, 1],
+    ]
   );
 });
 

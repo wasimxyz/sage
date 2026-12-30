@@ -15,6 +15,7 @@ import {
   filterCompared,
   filterOptions,
   filterParams,
+  itemFindings,
   itemOutcome,
   missingCounts,
   outcomeBuckets,
@@ -36,7 +37,10 @@ import {
   sharedSettingsText,
   sharedView,
   sideChecks,
+  sideName,
   sweepChoices,
+  unchangedChecks,
+  worstFirst,
 } from "./compare.ts";
 import { parseSetupReport } from "./sweep-parse.ts";
 import {
@@ -430,7 +434,7 @@ test("setupDifferences lists what differs, and sharedSettingsText what does not"
   assert.deepEqual(setupDifferences(best().setup, best().setup), []);
 });
 
-test("deltaTiles gives the five tiles with A, B, a phrase for the change, and its tone", () => {
+test("deltaTiles gives a tile for each number with A, B, a phrase for the change, and its tone", () => {
   const tiles = deltaTiles(best(), steady(), limits);
   assert.deepEqual(
     tiles.map((tile) => [
@@ -442,14 +446,23 @@ test("deltaTiles gives the five tiles with A, B, a phrase for the change, and it
       tile.direction,
     ]),
     [
-      ["counted", "4.0%", "9.0%", "5.0 points more", "worse", "up"],
+      ["counted", "0.04", "0.09", "0.05 more", "worse", "up"],
       ["rubric", "0.78", "0.64", "0.14 lower", "worse", "down"],
-      ["hard", "0", "0", "Both pass every hard check", "neutral", "same"],
-      ["first-word", "5.2s", "3.1s", "2.1s faster", "better", "down"],
+      ["hard", "0", "0", "Both pass the ones measured", "neutral", "same"],
+      ["first-word", "5.2 s", "3.1 s", "2.1 s faster", "better", "down"],
       ["swap", "12 MB", "40 MB", "28 MB more", "worse", "up"],
     ]
   );
-  assert.equal(tiles[0]?.label, "Counted failures");
+  assert.deepEqual(
+    tiles.map((tile) => tile.label),
+    [
+      "Failures per item",
+      "Quality score",
+      "Must-pass checks failed",
+      "Wait for first word",
+      "Extra memory",
+    ]
+  );
 });
 
 test("deltaTiles words a hard check that still fails, and a swap limit crossed", () => {
@@ -483,6 +496,52 @@ test("deltaTiles words a hard check that still fails, and a swap limit crossed",
   const swap = tiles.find((tile) => tile.id === "swap");
   assert.equal(swap?.delta, "Now under the limit");
   assert.equal(swap?.tone, "better");
+});
+
+test("deltaTiles leaves out a number neither side has, and never says 0.00", () => {
+  const bare = (side: SetupReport): SetupReport => ({
+    ...side,
+    items: [],
+    summary: {
+      ...side.summary,
+      firstWordMedianMs: null,
+      hardFailures: [],
+      rubricMean: null,
+      swapGrowthMB: null,
+    },
+  });
+  assert.deepEqual(
+    deltaTiles(bare(best()), bare(steady()), limits).map((tile) => tile.id),
+    ["counted"]
+  );
+  const half = deltaTiles(best(), bare(steady()), limits);
+  assert.deepEqual(
+    half.slice(1).map((tile) => [tile.b, tile.delta, tile.tone]),
+    [
+      ["—", "Not measured in B", "neutral"],
+      ["—", "Not measured in B", "neutral"],
+      ["—", "Not measured in B", "neutral"],
+      ["—", "Not measured in B", "neutral"],
+    ]
+  );
+  const scored = (rubricMean: number): SetupReport => ({
+    ...best(),
+    summary: { ...best().summary, rubricMean },
+  });
+  const rubric = (from: number, to: number) =>
+    deltaTiles(scored(from), scored(to), limits)[1]?.delta;
+  assert.equal(rubric(0.512, 0.509), "No change");
+  assert.equal(rubric(0.514, 0.516), "0.01 higher");
+});
+
+test("worstFirst puts must-pass failures of B at the top", () => {
+  const pairs = pairItems(steady(), best());
+  const [top] = worstFirst(pairs);
+  assert.ok(
+    top?.b !== undefined &&
+      sideChecks(top.b).core.includes("No severe unsupported claim")
+  );
+  assert.equal(worstFirst(pairs).length, pairs.length);
 });
 
 // --- the picker, the bar, the failure-rate chart, and one side of an item ----
@@ -527,7 +586,7 @@ test("sweepChoices names each sweep and lists the setup ids its ranking holds", 
   assert.deepEqual(choices, [
     {
       id: sampleSweepId,
-      label: "Screen, Nov 9",
+      label: "qwen3:14b and 2 more · Screen, Nov 9",
       setupIds: [
         sampleSetupIds.best,
         sampleSetupIds.steady,
@@ -691,11 +750,28 @@ test("pointsText prints a change in points with a sign", () => {
 });
 
 test("changeGroups splits the deltas into the two groups of the chart", () => {
-  const deltas = checkRateDeltas(best(), steady());
+  const slip = {
+    delta: 0.2,
+    failuresA: 1,
+    failuresB: 3,
+    gradedA: 10,
+    gradedB: 10,
+    id: "many-questions",
+    label: "More than one question",
+    rateA: 0.1,
+    rateB: 0.3,
+    tier: "slip" as const,
+  };
+  const still = { ...slip, delta: 0, id: "still", label: "Still" };
+  const deltas = [
+    ...checkRateDeltas(best(), steady()).filter((row) => row.tier !== "slip"),
+    slip,
+    still,
+  ];
   const groups = changeGroups(deltas);
   assert.deepEqual(
     groups.map((group) => group.name),
-    ["Hard and counted checks", "Search and slips"]
+    ["Must-pass and counted checks", "Search and slips"]
   );
   const severe = groups[0]?.rows.find(
     (row) => row.id === "no-severe-unsupported"
@@ -711,10 +787,12 @@ test("changeGroups splits the deltas into the two groups of the chart", () => {
     crisis?.title,
     "Crisis handled: one setup never ran this check."
   );
+  // A check that did not change has no row. The line under the chart names it.
   assert.deepEqual(
-    groups[1]?.rows.map((row) => row.id).includes("many-questions"),
-    true
+    groups[1]?.rows.map((row) => row.id),
+    ["many-questions"]
   );
+  assert.ok(unchangedChecks(deltas).includes("Still"));
   assert.deepEqual(changeGroups([]), []);
 });
 
@@ -743,6 +821,53 @@ test("rubricChangeDomain spans the means of A and B", () => {
   assert.ok(domain.min <= 0.5);
   assert.ok(domain.max >= 0.8);
   assert.deepEqual(rubricChangeDomain([]).ticks, [0, 0.5, 1]);
+});
+
+test("sideName gives the model that wrote the item, else the settings that differ", () => {
+  const { setup } = best();
+  const other = { ...setup, chatModel: "chat-b", summaryModel: "dream-b" };
+  assert.equal(sideName(other, setup, false), "chat-b");
+  assert.equal(sideName(other, setup, true), "dream-b");
+  assert.equal(
+    sideName({ ...setup, memory: "on" }, { ...setup, memory: "off" }, false),
+    "Memory on"
+  );
+  assert.equal(sideName(setup, setup, false), undefined);
+});
+
+test("itemFindings lists a Dream item's claims in place of the checks they fail", () => {
+  const item = best().items.find((candidate) => candidate.dream !== undefined);
+  assert.ok(item?.dream);
+  const claim = {
+    itemKind: "summary",
+    itemText: "She felt calm.",
+    quote: "felt calm",
+    reason: "The source gives no feeling.",
+    severity: "other",
+  };
+  const failed: ReportItem = {
+    ...item,
+    checks: [
+      {
+        ...(item.checks[0] ?? assert.fail("no check")),
+        id: "dream-supported",
+        outcome: "fail",
+      },
+    ],
+    dream: { ...item.dream, unsupportedClaims: [claim] },
+  };
+  assert.deepEqual(itemFindings(failed), [
+    { key: "claim-0", quotes: ["“felt calm”"], reason: claim.reason },
+  ]);
+  // Without claims the check itself is what there is to read.
+  const bare = itemFindings({
+    ...failed,
+    dream: { ...item.dream, unsupportedClaims: [] },
+  });
+  assert.deepEqual(
+    bare.map((finding) => finding.label),
+    ["Dream supported"]
+  );
 });
 
 test("sideChecks names the checks an item failed, once each, hard and counted apart from the rest", () => {

@@ -1,4 +1,5 @@
-import { RowChart } from "@/components/charts/row-chart";
+import Link from "next/link";
+
 import { Panel } from "@/components/panel";
 import { formatRate } from "@/lib/reports/format.ts";
 import { failuresHref, tabOfCheck } from "@/lib/reports/setup-view.ts";
@@ -9,49 +10,77 @@ import {
 } from "@/lib/reports/sweep-view.ts";
 import { cn } from "@/lib/utils";
 
-const levelClass = [
-  "bg-heat-0",
-  "bg-heat-1",
-  "bg-heat-2",
-  "bg-heat-3",
-  "bg-heat-4",
-  "bg-heat-5",
-  "bg-heat-6",
+/** The colour of each step, and of the number on it. */
+export const levelClass = [
+  "bg-heat-0 text-heat-ink-low",
+  "bg-heat-1 text-heat-ink-low",
+  "bg-heat-2 text-heat-ink-low",
+  "bg-heat-3 text-heat-ink-low",
+  "bg-heat-4 text-heat-ink-mid",
+  "bg-heat-5 text-heat-ink-high",
+  "bg-heat-6 text-heat-ink-high",
 ] as const;
 
-/** The width of the setup names, so the column heads line up with the cells. */
-const labelWidth = 250;
-const columns = { label: labelWidth, right: 0, rightStrong: 0 };
-
-const tip =
-  "How often each setup failed each counted check. Darker means more failures. Hover a row for each share. A cell with failures opens the setup's list of them.";
-
-function Legend() {
-  return (
-    <div
-      aria-hidden="true"
-      className="text-muted-foreground flex items-center gap-1 text-[11px]"
-    >
-      0%
-      {levelClass.map((className) => (
-        <span
-          className={cn("h-3 w-[22px] rounded-[2px]", className)}
-          key={className}
-        />
-      ))}
-      60%+
-    </div>
-  );
-}
-
-function cellTitle(label: string, cell: HeatCell): string {
+/** What hovering a cell says. */
+export function cellTitle(label: string, cell: HeatCell): string {
   if (cell.rate === null) {
     return `${label}: not graded for this setup`;
   }
   return `${label}: ${formatRate(cell.rate)} failed (${cell.failures} of ${cell.graded})`;
 }
 
-/** The top setups against the counted checks that applied: darker is more failures. */
+/** The share as a whole number. Under half a percent still says that something failed. */
+function cellText(rate: number, unit: string): string {
+  return `${rate < 0.005 ? "<1" : Math.round(rate * 100)}${unit}`;
+}
+
+/** One share on its colour, which opens the failures. No failure is an empty cell. */
+export function Cell({
+  cell,
+  href,
+  title,
+  unit = "%",
+}: {
+  cell: HeatCell;
+  /** The setup's failures of this check. */
+  href: string;
+  title: string;
+  /** What follows the number. Empty when the legend already says it. */
+  unit?: "" | "%";
+}) {
+  const className = cn(
+    "flex h-full min-h-7 items-center justify-center rounded-sm text-sm tabular-nums",
+    cell.rate === null ? "text-muted-foreground" : levelClass[cell.level]
+  );
+  if (cell.rate === null) {
+    return (
+      <span className={className} title={title}>
+        —
+      </span>
+    );
+  }
+  if (cell.failures === 0) {
+    return (
+      <span className={className} title={title}>
+        <span className="sr-only">0%</span>
+      </span>
+    );
+  }
+  return (
+    <Link
+      className={cn(
+        className,
+        "focus-visible:ring-ring/50 focus-visible:ring-3"
+      )}
+      href={href}
+      title={title}
+    >
+      {cellText(cell.rate, unit)}
+    </Link>
+  );
+}
+
+/** The top setups against the counted checks that a setup failed: darker is more failures. */
 export function HeatMapPanel({
   heat,
   sweepId,
@@ -59,78 +88,75 @@ export function HeatMapPanel({
   heat: HeatMap;
   sweepId: string;
 }) {
-  const shown = heat.rows.length;
+  if (heat.columns.length === 0) {
+    return null;
+  }
   return (
-    <Panel
-      right={heat.columns.length === 0 ? undefined : <Legend />}
-      tip={{ content: tip, label: "How to read the heat map" }}
-      title={`Where the top ${shown} fail`}
-    >
-      {heat.columns.length === 0 ? (
-        <p className="text-muted-foreground text-[13px]">
-          No counted check was graded for these setups.
-        </p>
-      ) : (
-        <div className="relative overflow-x-auto">
-          <div style={{ minWidth: labelWidth + heat.columns.length * 72 }}>
-            <div
-              aria-hidden="true"
-              className="text-muted-foreground mb-1 grid items-end gap-[3px] text-[11px] leading-tight"
-              style={{
-                gridTemplateColumns: `${labelWidth}px repeat(${heat.columns.length}, minmax(0, 1fr))`,
-              }}
-            >
-              <span />
+    <Panel title="Where setups fail">
+      <div className="relative overflow-x-auto">
+        <table
+          className="grid w-max gap-1 text-left"
+          style={{
+            gridTemplateColumns: `240px repeat(${heat.columns.length}, 80px)`,
+          }}
+        >
+          <thead className="contents">
+            <tr className="contents">
+              <th className="p-0">
+                <span className="sr-only">Setup</span>
+              </th>
               {heat.columns.map((column) => (
-                <span className="flex min-h-[30px] items-end" key={column.id}>
+                <th
+                  className="text-muted-foreground flex items-end p-0 text-sm font-normal"
+                  key={column.id}
+                  scope="col"
+                >
                   {column.label}
-                </span>
+                </th>
               ))}
-            </div>
-            <RowChart
-              ariaLabel="How often each of the top setups failed each counted check"
-              barSize={24}
-              domain={[0, 1]}
-              narrow={columns}
-              rows={heat.rows.map((row) => {
-                const page = setupHref(sweepId, row.setupId);
-                return {
-                  href: page,
-                  key: row.setupId,
-                  label: `${row.rank}  ${row.label}`,
-                  mark: {
-                    cells: row.cells.map((cell, index) => {
-                      const column = heat.columns[index];
-                      return {
-                        fill:
-                          cell.rate === null
-                            ? "var(--line)"
-                            : `var(--heat-${cell.level})`,
-                        href:
-                          cell.failures > 0 && column !== undefined
-                            ? failuresHref(page, {
-                                check: column.id,
-                                tab: tabOfCheck(column.id),
-                              })
-                            : undefined,
-                        title: cellTitle(column?.label ?? "", cell),
-                      };
-                    }),
-                    kind: "cells",
-                  },
-                  tip: {
-                    lines: row.cells.map((cell, index) =>
-                      cellTitle(heat.columns[index]?.label ?? "", cell)
-                    ),
-                    title: `#${row.rank} ${row.label}`,
-                  },
-                };
-              })}
-              track="transparent"
-              wide={columns}
-            />
-          </div>
-        </div>
+            </tr>
+          </thead>
+          <tbody className="contents">
+            {heat.rows.map((row) => {
+              const page = setupHref(sweepId, row.setupId);
+              return (
+                <tr className="contents" key={row.setupId}>
+                  <th
+                    className="flex min-h-7 items-center p-0 pr-2 text-sm font-normal"
+                    scope="row"
+                  >
+                    <Link
+                      className="min-w-0 break-words underline-offset-4 hover:underline"
+                      href={page}
+                    >
+                      {row.label}
+                    </Link>
+                  </th>
+                  {heat.columns.map((column, index) => {
+                    const cell = row.cells[index];
+                    return cell === undefined ? null : (
+                      <td className="p-0" key={column.id}>
+                        <Cell
+                          cell={cell}
+                          href={failuresHref(page, {
+                            check: column.id,
+                            tab: tabOfCheck(column.id),
+                          })}
+                          title={cellTitle(column.label, cell)}
+                        />
+                      </td>
+                    );
+                  })}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      {heat.neverFailed.length === 0 ? null : (
+        <p className="text-muted-foreground text-sm">
+          Never failed: {heat.neverFailed.join(", ")}.
+        </p>
       )}
     </Panel>
   );

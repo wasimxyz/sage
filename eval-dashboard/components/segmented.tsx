@@ -4,7 +4,8 @@ import type { ReactNode } from "react";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
 
-// shadcn tabs whose state lives in the address, so each tab is a link.
+// The one tab style: shadcn tabs whose state lives in the address, so each tab
+// is a link.
 
 export interface SegmentedLinkItem {
   /** A number shown after the label, such as how many rows the tab holds. */
@@ -32,13 +33,13 @@ export function SegmentedLinks({
       <TabsList
         aria-label={label}
         className={cn(
-          "max-w-full [scrollbar-width:none] overflow-x-auto overflow-y-hidden",
+          "max-w-full [scrollbar-width:none] justify-start overflow-x-auto overflow-y-hidden",
           className
         )}
       >
         {items.map((item) => (
           <TabsTrigger
-            className="px-2.5 text-xs sm:px-3 sm:text-[13px]"
+            className="flex-none"
             key={item.key}
             nativeButton={false}
             render={<Link href={item.href} scroll={false} />}
@@ -46,7 +47,7 @@ export function SegmentedLinks({
           >
             {item.label}
             {item.count === undefined ? null : (
-              <span className="text-faint font-normal tabular-nums">
+              <span className="text-muted-foreground font-normal tabular-nums">
                 {item.count}
               </span>
             )}

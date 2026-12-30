@@ -2,10 +2,20 @@ import { type CheckTier, checkLabel, checkTier } from "./check-info.ts";
 import {
   formatMegabytes,
   formatMs,
+  formatPerItem,
   formatRate,
   formatScore,
+  printedGap,
 } from "./format.ts";
-import { itemExpect, itemKey } from "./item-view.ts";
+import {
+  exchangeCount,
+  itemCheckRows,
+  itemExpect,
+  itemKey,
+  scopeLabel,
+} from "./item-view.ts";
+import { mustPassState, unmeasuredChecks } from "./must-pass.ts";
+import { gradeView } from "./reader-view.ts";
 import {
   checkInstances,
   checkRates,
@@ -158,6 +168,30 @@ export function filterCompared(
   );
 }
 
+/** The items with the most to read first: ones that fail a must-pass check in B, then in A, and then the most failed checks in B. */
+export function worstFirst(items: readonly ComparedItem[]): ComparedItem[] {
+  const hard = (item: ReportItem | undefined) =>
+    item === undefined
+      ? 0
+      : checkInstances({ items: [item] }).filter(
+          ({ check }) =>
+            check.outcome === "fail" && checkTier(check.id) === "hard"
+        ).length;
+  const failed = (item: ReportItem | undefined) =>
+    item === undefined ? 0 : sideChecks(item).core.length;
+  const weights = new Map(
+    items.map((item) => [
+      item.key,
+      [hard(item.b), hard(item.a), failed(item.b)] as const,
+    ])
+  );
+  return [...items].sort((x, y) => {
+    const left = weights.get(x.key) ?? [0, 0, 0];
+    const right = weights.get(y.key) ?? [0, 0, 0];
+    return right[0] - left[0] || right[1] - left[1] || right[2] - left[2];
+  });
+}
+
 export interface FilterOptions {
   expects: string[];
   kinds: string[];
@@ -189,6 +223,75 @@ export function differingDimensions(
   b: SetupDimensions
 ): DimensionKey[] {
   return dimensionKeys.filter((key) => a[key] !== b[key]);
+}
+
+/**
+ * What an opened item calls one side: the model that wrote it when the two
+ * sides used different ones, else the settings that differ, such as "Memory on".
+ * Chat's model writes a reply, and the summary model writes a Dream item.
+ * Missing when the two setups are the same.
+ */
+export function sideName(
+  setup: SetupDimensions,
+  other: SetupDimensions,
+  dream: boolean
+): string | undefined {
+  const model = dream ? "summaryModel" : "chatModel";
+  if (setup[model] !== other[model]) {
+    return setup[model];
+  }
+  const differing = differingDimensions(setup, other);
+  return differing.length === 0
+    ? undefined
+    : differing.map((key) => dimensionValueLabel(key, setup[key])).join(", ");
+}
+
+// --- one item, opened --------------------------------------------------------
+
+/** Why a side failed, or what else the judge noticed: the words it quotes and its reason. */
+export interface Finding {
+  key: string;
+  /** The check, and the exchange when the item has several. Missing for a Dream claim, which the text above already marks. */
+  label?: string;
+  /** The words quoted, then any other lines, such as what the journal says. */
+  quotes: string[];
+  reason: string;
+}
+
+/** The two checks that come from Dream's claims. The claims say the same thing in more detail. */
+const claimChecks = ["dream-supported", "no-severe-unsupported"];
+
+/**
+ * What to read under one side of an opened item. A Dream item lists its
+ * unsupported claims in place of the checks they fail. Any other failed or
+ * ungraded check is listed by name.
+ */
+export function itemFindings(item: ReportItem): Finding[] {
+  const claims = item.dream?.unsupportedClaims ?? [];
+  const several = exchangeCount(item.turns) > 1;
+  const { failed, notGraded } = gradeView(itemCheckRows(item));
+  return [
+    ...claims.map((claim, index) => ({
+      key: `claim-${index}`,
+      quotes: claim.quote.length > 0 ? [`“${claim.quote}”`] : [],
+      reason: claim.reason,
+    })),
+    ...[...failed, ...notGraded]
+      .filter((card) => claims.length === 0 || !claimChecks.includes(card.id))
+      .map((card, index) => ({
+        key: `${card.id}-${index}`,
+        label: [
+          card.label,
+          ...(several ? [scopeLabel(card)] : []),
+          ...(card.outcome === "not-graded" ? ["not graded"] : []),
+        ].join(" · "),
+        quotes: [
+          ...(card.evidence.length > 0 ? [`“${card.evidence}”`] : []),
+          ...card.notes,
+        ],
+        reason: card.reason,
+      })),
+  ];
 }
 
 /** How many items each side lacks, for a note above the list. */
@@ -492,7 +595,7 @@ export interface DeltaTile {
   a: string;
   /** B's value, printed. */
   b: string;
-  /** A short phrase for the change, such as "11.0 points fewer". */
+  /** A short phrase for the change, such as "0.11 fewer". */
   delta: string;
   /** Whether the arrow points up, down, or neither. */
   direction: "down" | "same" | "up";
@@ -515,6 +618,10 @@ function directionOf(change: number): DeltaTile["direction"] {
   return change > 0 ? "up" : "down";
 }
 
+function failedIds(report: SetupReport): string[] {
+  return report.summary.hardFailures.map((failure) => failure.id);
+}
+
 function failedHardNames(report: SetupReport): string {
   return report.summary.hardFailures
     .map((failure) => checkLabel(failure.id))
@@ -522,109 +629,165 @@ function failedHardNames(report: SetupReport): string {
 }
 
 /**
- * The five tiles at the top of the compare page: counted failures, rubric
- * mean, hard checks failed, the median wait for the first word, and swap
- * growth. Each carries A and B as printed text, a phrase for the change, and
- * whether the change is better or worse.
+ * The tiles at the top of the compare page: failures per item, rubric mean,
+ * hard checks failed, the median wait for the first word, and swap growth. Each
+ * carries A and B as printed text, a phrase for the change, and whether the
+ * change is better or worse. A number that neither side has gets no tile.
  */
 export function deltaTiles(
   a: SetupReport,
   b: SetupReport,
-  limits: SweepLimits
+  limits: SweepLimits,
+  /** Each side's sweep, which says whether its chat model ran in the cloud. */
+  sweeps: { a?: CloudCosts; b?: CloudCosts } = {}
 ): DeltaTile[] {
   return [
     countedTile(a, b),
     rubricTile(a, b),
-    hardTile(a, b),
+    hardTile(a, b, sweeps),
     firstWordTile(a, b),
     swapTile(a, b, limits),
-  ];
+  ].filter((tile) => tile.a !== noValue || tile.b !== noValue);
 }
 
-/** `to` minus `from`, or zero when either is missing. */
-function changeOf(from: number | null, to: number | null): number {
-  return from === null || to === null ? 0 : to - from;
+/** What a tile prints for a side with no value. */
+const noValue = "—";
+
+type CloudCosts = Pick<SweepSummary, "cloudModelUsd">;
+
+/** What a tile says when a side has no value, so the change is unknown. */
+function missingText(from: number | null, to: number | null): string {
+  if (from === null) {
+    return to === null ? "Not measured" : "Not measured in A";
+  }
+  return "Not measured in B";
 }
 
-function noChange(change: number): boolean {
-  return Math.abs(change) < tinyChange;
+/**
+ * A tile for one number of each side. Two values that print the same did not
+ * change, so a tile never says "0.00 lower".
+ */
+function numberTile(input: {
+  format: (value: number | null) => string;
+  from: number | null;
+  id: DeltaTile["id"];
+  label: string;
+  lowerIsBetter: boolean;
+  phrase: (change: number) => string;
+  to: number | null;
+}): DeltaTile {
+  const { format, from, id, label, lowerIsBetter, phrase, to } = input;
+  const tile = { a: format(from), b: format(to), id, label };
+  if (from === null || to === null) {
+    return {
+      ...tile,
+      delta: missingText(from, to),
+      direction: "same",
+      tone: "neutral",
+    };
+  }
+  if (tile.a === tile.b) {
+    return { ...tile, delta: "No change", direction: "same", tone: "neutral" };
+  }
+  const change = to - from;
+  return {
+    ...tile,
+    delta: phrase(change),
+    direction: directionOf(change),
+    tone: toneOf(change, lowerIsBetter),
+  };
 }
 
 function countedTile(a: SetupReport, b: SetupReport): DeltaTile {
-  const change = b.summary.countedRate - a.summary.countedRate;
-  const points = Math.abs(change * 100).toFixed(1);
-  return {
-    a: formatRate(a.summary.countedRate),
-    b: formatRate(b.summary.countedRate),
-    delta: noChange(change)
-      ? "No change"
-      : `${points} points ${change < 0 ? "fewer" : "more"}`,
-    direction: directionOf(change),
+  const from = a.summary.countedRate;
+  const to = b.summary.countedRate;
+  return numberTile({
+    format: (value) => formatPerItem(value ?? 0),
+    from,
     id: "counted",
-    label: "Counted failures",
-    tone: toneOf(change, true),
-  };
+    label: "Failures per item",
+    lowerIsBetter: true,
+    phrase: (change) =>
+      `${printedGap(from, to)} ${change < 0 ? "fewer" : "more"}`,
+    to,
+  });
 }
 
 function rubricTile(a: SetupReport, b: SetupReport): DeltaTile {
-  const change = changeOf(a.summary.rubricMean, b.summary.rubricMean);
-  return {
-    a: formatScore(a.summary.rubricMean),
-    b: formatScore(b.summary.rubricMean),
-    delta: noChange(change)
-      ? "No change"
-      : `${Math.abs(change).toFixed(2)} ${change > 0 ? "higher" : "lower"}`,
-    direction: directionOf(change),
+  const from = a.summary.rubricMean;
+  const to = b.summary.rubricMean;
+  return numberTile({
+    format: formatScore,
+    from,
     id: "rubric",
-    label: "Rubric mean",
-    tone: toneOf(change, false),
-  };
+    label: "Quality score",
+    lowerIsBetter: false,
+    phrase: (change) =>
+      `${printedGap(from ?? 0, to ?? 0)} ${change > 0 ? "higher" : "lower"}`,
+    to,
+  });
 }
 
-function hardTile(a: SetupReport, b: SetupReport): DeltaTile {
-  const before = a.summary.hardFailures.length;
-  const after = b.summary.hardFailures.length;
-  let delta = "Same";
+function hardTile(
+  a: SetupReport,
+  b: SetupReport,
+  sweeps: { a?: CloudCosts; b?: CloudCosts }
+): DeltaTile {
+  const sides = {
+    a: { hardFailed: failedIds(a), unmeasured: unmeasuredChecks(a, sweeps.a) },
+    b: { hardFailed: failedIds(b), unmeasured: unmeasuredChecks(b, sweeps.b) },
+  };
+  const states = { a: mustPassState(sides.a), b: mustPassState(sides.b) };
+  const before = sides.a.hardFailed.length;
+  const after = sides.b.hardFailed.length;
+  let delta: string;
   let tone: DeltaTile["tone"] = "neutral";
-  if (after > 0 && after >= before) {
+  if (states.a === "unmeasured" || states.b === "unmeasured") {
+    delta = missingText(
+      states.a === "unmeasured" ? null : before,
+      states.b === "unmeasured" ? null : after
+    );
+  } else if (after > 0) {
     delta = `Still fails: ${failedHardNames(b)}`;
-    tone = "worse";
-  } else if (after < before) {
+    tone = after < before ? "better" : "worse";
+  } else if (before > 0) {
     delta =
-      after === 0
-        ? "Now passes every hard check"
-        : `Still fails: ${failedHardNames(b)}`;
+      states.b === "pass"
+        ? "Now passes every must-pass check"
+        : "B fails none that were measured";
     tone = "better";
-  } else if (after === 0) {
-    delta = "Both pass every hard check";
+  } else {
+    delta =
+      states.a === "pass" && states.b === "pass"
+        ? "Both pass every must-pass check"
+        : "Both pass the ones measured";
   }
   return {
-    a: String(before),
-    b: String(after),
+    a: states.a === "unmeasured" ? noValue : String(before),
+    b: states.b === "unmeasured" ? noValue : String(after),
     delta,
-    direction: directionOf(after - before),
+    direction: directionOf(
+      states.a === "unmeasured" || states.b === "unmeasured"
+        ? 0
+        : after - before
+    ),
     id: "hard",
-    label: "Hard checks failed",
+    label: "Must-pass checks failed",
     tone,
   };
 }
 
 function firstWordTile(a: SetupReport, b: SetupReport): DeltaTile {
-  const change = changeOf(
-    a.summary.firstWordMedianMs,
-    b.summary.firstWordMedianMs
-  );
-  return {
-    a: formatMs(a.summary.firstWordMedianMs),
-    b: formatMs(b.summary.firstWordMedianMs),
-    delta: noChange(change)
-      ? "No change"
-      : `${formatMs(Math.abs(change))} ${change < 0 ? "faster" : "slower"}`,
-    direction: directionOf(change),
+  return numberTile({
+    format: formatMs,
+    from: a.summary.firstWordMedianMs,
     id: "first-word",
-    label: "First word, median",
-    tone: toneOf(change, true),
-  };
+    label: "Wait for first word",
+    lowerIsBetter: true,
+    phrase: (change) =>
+      `${formatMs(Math.abs(change))} ${change < 0 ? "faster" : "slower"}`,
+    to: b.summary.firstWordMedianMs,
+  });
 }
 
 function swapTile(
@@ -632,29 +795,25 @@ function swapTile(
   b: SetupReport,
   limits: SweepLimits
 ): DeltaTile {
-  const before = a.summary.swapGrowthMB;
-  const after = b.summary.swapGrowthMB;
-  const change = changeOf(before, after);
-  let delta = `${Math.abs(Math.round(change))} MB ${change < 0 ? "less" : "more"}`;
-  let tone = toneOf(change, true);
-  if (after !== null && after > limits.maxSwapGrowthMB) {
-    delta = "Over the limit";
-    tone = "worse";
-  } else if (before !== null && before > limits.maxSwapGrowthMB) {
-    delta = "Now under the limit";
-    tone = "better";
-  } else if (noChange(change)) {
-    delta = "No change";
-  }
-  return {
-    a: formatMegabytes(before),
-    b: formatMegabytes(after),
-    delta,
-    direction: directionOf(change),
+  const from = a.summary.swapGrowthMB;
+  const to = b.summary.swapGrowthMB;
+  const tile = numberTile({
+    format: formatMegabytes,
+    from,
     id: "swap",
-    label: "Swap growth",
-    tone,
-  };
+    label: "Extra memory",
+    lowerIsBetter: true,
+    phrase: (change) =>
+      `${Math.abs(Math.round(change))} MB ${change < 0 ? "less" : "more"}`,
+    to,
+  });
+  if (to !== null && to > limits.maxSwapGrowthMB) {
+    return { ...tile, delta: "Over the limit", tone: "worse" };
+  }
+  if (from !== null && to !== null && from > limits.maxSwapGrowthMB) {
+    return { ...tile, delta: "Now under the limit", tone: "better" };
+  }
+  return tile;
 }
 
 // --- the picker --------------------------------------------------------------
@@ -685,7 +844,7 @@ export function setupChoices(
 /** A sweep a picker offers, with the setups its ranking lists. */
 export interface SweepChoice {
   id: string;
-  /** "Screen, Dec 1". */
+  /** "qwen3.5:9b · Screen, Dec 1". */
   label: string;
   setupIds: string[];
 }
@@ -879,6 +1038,9 @@ export interface ChangeGroup {
 
 const fewItems = 5;
 
+/** How a change too small to print reads. */
+const noPoints = "0.0";
+
 /** A change in percentage points with a sign and a true minus. */
 export function pointsText(delta: number | null): string {
   if (delta === null) {
@@ -886,7 +1048,7 @@ export function pointsText(delta: number | null): string {
   }
   const points = Math.abs(delta * 100);
   if (points < 0.05) {
-    return "0.0";
+    return noPoints;
   }
   return `${delta < 0 ? "−" : "+"}${points.toFixed(1)}`;
 }
@@ -909,11 +1071,22 @@ function changeRowOf(row: CheckDelta): ChangeRow {
   };
 }
 
-/** The deltas as the chart groups them: the checks that decide the ranking, then the search checks and slips, then the memory checks. A group with no row is left out. */
-export function changeGroups(deltas: readonly CheckDelta[]): ChangeGroup[] {
+/** True when a check failed as often in both setups, as far as the chart prints it. */
+function unchanged(row: CheckDelta): boolean {
+  return pointsText(row.delta) === noPoints;
+}
+
+/** The names of the checks that did not change, for the line under the chart. */
+export function unchangedChecks(deltas: readonly CheckDelta[]): string[] {
+  return deltas.filter(unchanged).map((row) => row.label);
+}
+
+/** The deltas as the chart groups them: the checks that decide the ranking, then the search checks and slips, then the memory checks. A check that did not change has no row, and a group with no row is left out. */
+export function changeGroups(all: readonly CheckDelta[]): ChangeGroup[] {
+  const deltas = all.filter((row) => !unchanged(row));
   const groups: ChangeGroup[] = [
     {
-      name: "Hard and counted checks",
+      name: "Must-pass and counted checks",
       rows: deltas
         .filter((row) => row.tier === "hard" || row.tier === "counted")
         .map(changeRowOf),

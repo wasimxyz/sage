@@ -1,15 +1,21 @@
 import Link from "next/link";
 
-import { InfoTip } from "@/components/info-tip";
 import { PageHeader } from "@/components/page-header";
+import { PanelRow } from "@/components/panel";
 import { ExportPanel } from "@/components/training-export";
 import { MarksPanel } from "@/components/training-marks";
-import { CoveragePanel, StatCards } from "@/components/training-stats";
+import { CoveragePanel, StatsPanel } from "@/components/training-stats";
 import {
   SuggestedView,
   type SuggestionRow,
 } from "@/components/training-suggested";
 import { Button } from "@/components/ui/button";
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyTitle,
+} from "@/components/ui/empty";
 import { loadSweep, loadSweepList } from "@/lib/load-reports";
 import type {
   SetupReport,
@@ -37,9 +43,9 @@ import {
 import { readMarksFile } from "@/lib/reports/training-store.ts";
 import { markRows } from "@/lib/reports/training-view.ts";
 import {
+  canMark,
   loadMarkReports,
   loadSystemPrompts,
-  markingDisabledReason,
   reportKey,
   trainingFolder,
 } from "@/lib/training-data.ts";
@@ -53,8 +59,6 @@ export interface TrainingSearch {
 
 const tip =
   "Replies you marked in the reader or in compare. Export them to fine-tune a local model with LoRA, then run it as a new chat model in a sweep.";
-const suggestionTip =
-  "Replies that scored 4 or 5 on every rubric item and failed no check. Accept the ones you agree with to add them as good examples.";
 
 /** The setup reports of a sweep that read, in the order the sweep holds them. */
 function readableReports(sweep: SweepData | null): SetupReport[] {
@@ -102,7 +106,6 @@ async function MarksView({
   suggestions: number;
   tab: ReturnType<typeof parseMarkTab>;
 }) {
-  const disabledReason = markingDisabledReason();
   const reports = await loadMarkReports(marks);
   const systems = await loadSystemPrompts(reports);
   const counts = markCounts(marks);
@@ -125,67 +128,75 @@ async function MarksView({
     report: lookup,
   });
   const { sweeps } = counts;
-  let meta = "Nothing is marked yet";
-  if (counts.total > 0) {
-    meta = `${counts.total} marked from ${sweeps} ${sweeps === 1 ? "sweep" : "sweeps"}`;
-  }
   return (
     <>
       <PageHeader
         actions={
           list.length === 0 ? undefined : (
-            <span className="inline-flex items-center gap-0.5">
-              <Button
-                className="bg-card dark:bg-card h-10 px-4 text-[13px] font-semibold"
-                nativeButton={false}
-                render={
-                  <Link
-                    href={
-                      newest === null
-                        ? "/training?view=suggested"
-                        : `/training?view=suggested&sweep=${encodeURIComponent(newest.id)}`
-                    }
-                  />
-                }
-                size="lg"
-                variant="outline"
-              >
-                {suggestions > 0
-                  ? `Review ${suggestions} suggested ${suggestions === 1 ? "reply" : "replies"}`
-                  : "Review suggested replies"}
-              </Button>
-              <InfoTip label="About suggestions">{suggestionTip}</InfoTip>
-            </span>
+            <Button
+              nativeButton={false}
+              render={
+                <Link
+                  href={
+                    newest === null
+                      ? "/training?view=suggested"
+                      : `/training?view=suggested&sweep=${encodeURIComponent(newest.id)}`
+                  }
+                />
+              }
+              size="lg"
+              variant="outline"
+            >
+              {suggestions > 0
+                ? `Review ${suggestions} suggested ${suggestions === 1 ? "reply" : "replies"}`
+                : "Review suggested replies"}
+            </Button>
           )
         }
-        meta={
-          <>
-            <span>{meta}</span>
-            {disabledReason === undefined ? null : (
-              <span>{disabledReason}</span>
-            )}
-          </>
+        facts={
+          counts.total === 0
+            ? undefined
+            : [
+                `${counts.total} marked from ${sweeps} ${sweeps === 1 ? "sweep" : "sweeps"}`,
+              ]
         }
         tip={{ content: tip, label: "About training data" }}
         title="Training data"
       />
-      <StatCards counts={counts} />
-      <section className="flex flex-wrap gap-5">
-        <CoveragePanel
-          rows={coverageByExpect(marks, knownKinds(readableReports(newest)))}
-        />
-        <ExportPanel
-          day={new Date().toISOString().slice(0, 10)}
-          marks={summaries}
-          people={markPeople(marks)}
-        />
-      </section>
-      <MarksPanel
-        counts={counts}
-        disabledReason={disabledReason}
-        rows={rows}
-        tab={tab}
-      />
+      {counts.total === 0 ? (
+        <Empty className="border">
+          <EmptyHeader>
+            <EmptyTitle>Nothing is marked yet</EmptyTitle>
+            <EmptyDescription>
+              Mark replies in the item reader or on the compare page. They show
+              here with the export.
+            </EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      ) : (
+        <>
+          <StatsPanel counts={counts} />
+          <PanelRow>
+            <CoveragePanel
+              rows={coverageByExpect(
+                marks,
+                knownKinds(readableReports(newest))
+              )}
+            />
+            <ExportPanel
+              day={new Date().toISOString().slice(0, 10)}
+              marks={summaries}
+              people={markPeople(marks)}
+            />
+          </PanelRow>
+          <MarksPanel
+            canMark={canMark()}
+            counts={counts}
+            rows={rows}
+            tab={tab}
+          />
+        </>
+      )}
     </>
   );
 }
@@ -218,7 +229,7 @@ export async function TrainingPage({ search }: { search: TrainingSearch }) {
     const axes = sweep?.summary.kind === "ok" ? sweep.summary.value.axes : {};
     return (
       <SuggestedView
-        disabledReason={markingDisabledReason()}
+        canMark={canMark()}
         rows={suggestionsOf(sweep, marks, setupId === "" ? undefined : setupId)}
         setupId={setupId}
         setupOptions={[

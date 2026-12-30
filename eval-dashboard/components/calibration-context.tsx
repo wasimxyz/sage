@@ -1,8 +1,4 @@
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible";
+import { Folded } from "@/components/folded";
 import { contextLabel, contextTurns } from "@/lib/reports/calibration.ts";
 import { jsonPreview } from "@/lib/reports/item-view.ts";
 
@@ -17,23 +13,17 @@ export function CalibrationContext({
     return null;
   }
   return (
-    <Collapsible className="rounded-md border">
-      <CollapsibleTrigger className="w-full px-3 py-2 text-left text-sm font-medium">
-        Context ({entries.map(([key]) => contextLabel(key)).join(", ")})
-      </CollapsibleTrigger>
-      <CollapsibleContent>
-        <div className="flex flex-col gap-4 border-t px-3 py-3 text-sm">
-          {entries.map(([key, value]) => (
-            <div className="flex flex-col gap-1" key={key}>
-              <p className="text-muted-foreground text-xs">
-                {contextLabel(key)}
-              </p>
-              <ContextValue value={value} />
-            </div>
-          ))}
+    <Folded
+      contentClassName="pt-2 pl-6"
+      summary={`Context (${entries.map(([key]) => contextLabel(key)).join(", ")})`}
+    >
+      {entries.map(([key, value]) => (
+        <div className="flex flex-col gap-1" key={key}>
+          <p className="text-muted-foreground text-sm">{contextLabel(key)}</p>
+          <ContextValue value={value} />
         </div>
-      </CollapsibleContent>
-    </Collapsible>
+      ))}
+    </Folded>
   );
 }
 
@@ -48,7 +38,7 @@ function ContextValue({ value }: { value: unknown }) {
         {turns.map((turn, index) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: the messages repeat roles, and the list never reorders
           <li className="flex flex-col" key={`${turn.role}-${index}`}>
-            <span className="text-muted-foreground text-xs">
+            <span className="text-muted-foreground text-sm">
               {turn.role === "user" ? "Person" : "Sage"}
             </span>
             <span className="whitespace-pre-wrap">{turn.text}</span>
@@ -62,7 +52,7 @@ function ContextValue({ value }: { value: unknown }) {
     value.every((entry) => typeof entry === "string")
   ) {
     return (
-      <ul className="flex list-disc flex-col gap-1 pl-5">
+      <ul className="flex list-inside list-disc flex-col gap-1">
         {value.map((entry, index) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: the strings can repeat, and the list never reorders
           <li key={`${index}-${entry}`}>{entry}</li>
@@ -71,7 +61,7 @@ function ContextValue({ value }: { value: unknown }) {
     );
   }
   return (
-    <pre className="bg-muted max-h-64 overflow-auto rounded-md p-2 font-mono text-xs break-words whitespace-pre-wrap">
+    <pre className="bg-muted max-h-64 overflow-auto rounded-lg p-3 font-mono text-sm break-words whitespace-pre-wrap">
       {jsonPreview(value)}
     </pre>
   );

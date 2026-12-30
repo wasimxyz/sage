@@ -81,7 +81,7 @@ Use the `quick` sweep. `smoke` is smaller, but it covers only Sam, a format temp
 1. Run `SAGE_CHAT_MODELS=qwen3.5:9b,qwen3:14b make eval SWEEP=quick ARGS='--dry-run'` with your two models, and read the estimate.
 2. Run it again without `ARGS`. Both models run in one sweep, so each gets the same openers, the same prompt, and the same Dream snapshot.
 3. Start the [eval dashboard](../../eval-dashboard/README.md) with `make eval-dashboard-dev`. If it reads from Vercel Blob, [upload the reports](#uploading-reports) first.
-4. Open the sweep, tick both setups, and choose **Compare selected**. [Compare](../../eval-dashboard/README.md#compare) explains the page.
+4. Open the sweep. A sweep of two setups opens side by side. [Compare](../../eval-dashboard/README.md#compare) explains the page.
 
 What it costs:
 

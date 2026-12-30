@@ -19,8 +19,8 @@ export default function NotFound() {
         </EmptyDescription>
       </EmptyHeader>
       <EmptyContent>
-        <Button nativeButton={false} render={<Link href="/" />}>
-          Back to overview
+        <Button nativeButton={false} render={<Link href="/runs" />}>
+          Back to older runs
         </Button>
       </EmptyContent>
     </Empty>

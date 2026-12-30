@@ -10,10 +10,9 @@ import {
   formatRate,
   formatScore,
   formatSpread,
-  formatStamp,
+  formatTime,
   formatUsd,
   passRate,
-  passRateTone,
 } from "./format.ts";
 
 test("passRate rounds to a whole percent", () => {
@@ -22,13 +21,10 @@ test("passRate rounds to a whole percent", () => {
   assert.equal(passRate(10, 10), 100);
 });
 
-test("passRateTone uses 90 and 70 as the cutoffs", () => {
-  assert.equal(passRateTone(100), "pass");
-  assert.equal(passRateTone(90), "pass");
-  assert.equal(passRateTone(89), "warn");
-  assert.equal(passRateTone(70), "warn");
-  assert.equal(passRateTone(69), "fail");
-  assert.equal(passRateTone(0), "fail");
+test("formatTime puts a space before the unit, and uses the largest that fits", () => {
+  assert.equal(formatTime(0.85), "850 ms");
+  assert.equal(formatTime(4), "4.0 s");
+  assert.equal(formatTime(65), "1m 5s");
 });
 
 test("sweep numbers show a dash when there is no value", () => {
@@ -38,8 +34,8 @@ test("sweep numbers show a dash when there is no value", () => {
   assert.equal(formatScore(null), "—");
   assert.equal(formatSpread(0.02), "±0.02");
   assert.equal(formatSpread(null), "—");
-  assert.equal(formatMs(5200), "5.2s");
-  assert.equal(formatMs(24_000), "24.0s");
+  assert.equal(formatMs(5200), "5.2 s");
+  assert.equal(formatMs(24_000), "24.0 s");
   assert.equal(formatMs(null), "—");
   assert.equal(formatUsd(11.4), "$11.40");
   assert.equal(formatUsd(null), "—");
@@ -57,12 +53,4 @@ test("formatDay and formatDayTime print the UTC day and time", () => {
     "Dec 1, 8:37 AM UTC"
   );
   assert.equal(formatDayTime("nope"), "nope");
-});
-
-test("formatStamp prints the UTC day and time without a zone", () => {
-  assert.equal(
-    formatStamp("2026-12-01T08:37:24Z").replace(/\s/gu, " "),
-    "Dec 1, 8:37 AM"
-  );
-  assert.equal(formatStamp("nope"), "nope");
 });

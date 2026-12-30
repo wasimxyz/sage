@@ -1,37 +1,16 @@
-import { Badge } from "@/components/ui/badge";
-import { passRateTone } from "@/lib/reports/format.ts";
-import { cn } from "@/lib/utils";
+import { RowBar } from "@/components/row-bar";
+import { passRate } from "@/lib/reports/format.ts";
 
-const toneText = {
-  fail: "text-fail",
-  pass: "text-pass",
-  warn: "text-warn",
-} as const;
-
-export function PassRate({
-  className,
-  rate,
-}: {
-  className?: string;
-  rate: number;
-}) {
+/** The share of a run's tests that passed, as a whole percent and a bar. */
+export function PassRate({ passed, total }: { passed: number; total: number }) {
+  if (total === 0) {
+    return <span className="text-muted-foreground">No tests</span>;
+  }
+  const rate = passRate(passed, total);
   return (
-    <span
-      className={cn(
-        "font-mono font-medium",
-        toneText[passRateTone(rate)],
-        className
-      )}
-    >
-      {rate}%
+    <span className="flex items-center gap-2">
+      <span className="w-12 flex-none text-right tabular-nums">{rate}%</span>
+      <RowBar className="max-w-40" max={100} value={rate} />
     </span>
-  );
-}
-
-export function PassRateBadge({ rate }: { rate: number }) {
-  return (
-    <Badge className={toneText[passRateTone(rate)]} variant="secondary">
-      {rate}%
-    </Badge>
   );
 }

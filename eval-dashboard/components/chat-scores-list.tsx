@@ -1,11 +1,6 @@
+import { Chip } from "@/components/chip";
+import { Folded } from "@/components/folded";
 import { JudgeBody } from "@/components/judge-detail";
-import { Badge } from "@/components/ui/badge";
-import { Card } from "@/components/ui/card";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible";
 import {
   Empty,
   EmptyDescription,
@@ -29,47 +24,50 @@ export function ChatScoresList({ scores }: { scores: ChatScore[] }) {
     );
   }
   return (
-    <div className="flex flex-col gap-2">
+    <ul>
       {scores.map((score) => (
         <ChatScoreRow key={score.id} score={score} />
       ))}
-    </div>
+    </ul>
   );
 }
 
 function ChatScoreRow({ score }: { score: ChatScore }) {
   const judgeScore = score.judge?.score;
   return (
-    <Card className="gap-0 rounded-lg py-0">
-      <Collapsible>
-        <CollapsibleTrigger className="grid w-full grid-cols-1 gap-2 px-4 py-3 text-left text-sm md:grid-cols-[7rem_7rem_1fr_4rem] md:items-center">
-          <span className="font-mono font-medium">{score.id}</span>
-          <Badge variant={score.failed ? "destructive" : "secondary"}>
-            {score.failed ? "failed" : "passed"}
-          </Badge>
-          <span className="text-muted-foreground truncate">
-            {judgeScore === undefined
-              ? "no judge score"
-              : `factuality ${judgeScore}`}
-          </span>
-          <span className="text-muted-foreground font-mono md:text-right">
-            {formatTime(score.time)}
-          </span>
-        </CollapsibleTrigger>
-        <CollapsibleContent>
-          <div className="flex flex-col gap-3 border-t px-4 py-3 text-sm">
-            {score.judge === undefined ? (
-              <p className="text-muted-foreground">
-                {score.message.length > 0
-                  ? score.message
-                  : "No judge score was recorded for this turn."}
-              </p>
-            ) : (
-              <JudgeBody judge={score.judge} />
-            )}
-          </div>
-        </CollapsibleContent>
-      </Collapsible>
-    </Card>
+    <li className="border-line border-t py-1 first:border-t-0">
+      <Folded
+        contentClassName="gap-3 pt-2 pb-4 pl-6"
+        summary={
+          <>
+            <span className="w-28 flex-none truncate">{score.id}</span>
+            <span className="w-20 flex-none">
+              <Chip tone={score.failed ? "fail" : "default"}>
+                {score.failed ? "Failed" : "Passed"}
+              </Chip>
+            </span>
+            <span className="text-muted-foreground min-w-0 flex-1 truncate font-normal">
+              {judgeScore === undefined
+                ? "No judge score"
+                : `Factuality ${judgeScore}`}
+            </span>
+            <span className="text-muted-foreground flex-none pr-2 font-normal tabular-nums">
+              {formatTime(score.time)}
+            </span>
+          </>
+        }
+        tall
+      >
+        {score.judge === undefined ? (
+          <p className="text-muted-foreground">
+            {score.message.length > 0
+              ? score.message
+              : "No judge score was recorded for this turn."}
+          </p>
+        ) : (
+          <JudgeBody judge={score.judge} />
+        )}
+      </Folded>
+    </li>
   );
 }

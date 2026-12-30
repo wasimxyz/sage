@@ -4,10 +4,13 @@ import test from "node:test";
 import { checkHint, checkLabel, checkTier, tierLabel } from "./check-info.ts";
 import { parseSetupReport, parseSweepSummary } from "./sweep-parse.ts";
 import {
+  olderSweepId,
   sampleFiles,
   sampleSetupIds,
   sampleSweepFiles,
   sampleSweepId,
+  singleSetupId,
+  singleSweepId,
   wideSweepId,
 } from "./sweep-samples.ts";
 import type {
@@ -17,34 +20,38 @@ import type {
   SweepListItem,
 } from "./sweep-types.ts";
 import {
+  bestSetupSentence,
   cloudModelsCostTip,
-  colorAxisOf,
+  compareName,
   compareSweepsNewestFirst,
   costLabel,
   costNoun,
   costTip,
   decodeParam,
   dimensionValueLabel,
+  effectGapText,
   effectValueText,
   failedCheckCount,
-  hardCheckPassCounts,
-  hardCheckStates,
   heatLevel,
   heatMap,
   parseEffectMetric,
   type RankingRow,
   rankingRows,
-  recentSweeps,
   scatterChart,
   settingEffects,
+  settingsLine,
+  setupCrumb,
   setupHref,
   setupLabel,
   setupName,
   sharedSettings,
+  standingSentence,
   sweepDateIso,
+  sweepDestination,
   sweepHref,
   sweepIdName,
   sweepLabels,
+  sweepLinks,
   sweepName,
   sweepStartedAt,
   varyingDimensions,
@@ -52,8 +59,6 @@ import {
 } from "./sweep-view.ts";
 import { parsedSweep } from "./test-support.ts";
 
-const withinTwentySeconds = /within 20 s/u;
-const swapLimit = /512 MB/u;
 const apiPrices = /API prices/u;
 const usageCredits = /usage credits/u;
 const aiGateway = /AI Gateway/u;
@@ -170,8 +175,6 @@ test("rankingRows keeps the runner's order and names each setup", () => {
       [3, sampleSetupIds.slow, "gpt-oss:20b · companion-v1", "ok"],
     ]
   );
-  assert.equal(rows[0]?.p90Ms, 9100);
-  assert.equal(rows[2]?.p90Ms, 41_000);
 });
 
 test("rankingRows falls back to the setup id when a report is missing", () => {
@@ -188,7 +191,7 @@ test("rankingRows falls back to the setup id when a report is missing", () => {
   const rows = rankingRows(summary.value, reports);
   assert.equal(rows[1]?.label, sampleSetupIds.steady);
   assert.equal(rows[1]?.state, "missing");
-  assert.equal(rows[1]?.p90Ms, null);
+  assert.equal(rows[1]?.costUsd, null);
   assert.equal(rows[2]?.label, sampleSetupIds.slow);
   assert.equal(rows[2]?.state, "unsupported");
   assert.equal(rows[0]?.state, "ok");
@@ -240,7 +243,7 @@ test("setupName gives the chat model and the other settings that vary", () => {
 });
 
 test("sharedSettings names the settings the sweep file gives one value", () => {
-  assert.deepEqual(
+  assert.equal(
     sharedSettings({
       axes: {
         contextLength: [32_768],
@@ -252,19 +255,98 @@ test("sharedSettings names the settings the sweep file gives one value", () => {
       },
       repeats: 1,
     }),
-    {
-      long: "Summary model qwen3.5:9b. Embedding model nomic-embed-text. Dream prompt baseline. Context length 32,768 tokens. Memory off. One repeat per question.",
-      short: "32k context, memory off, Dream prompt baseline",
-    }
+    "Summary model qwen3.5:9b. Embedding model nomic-embed-text. Dream prompt baseline. Context length 32,768 tokens. Memory off. One repeat per question."
   );
-  assert.deepEqual(sharedSettings({ axes: { memory: ["off"] }, repeats: 3 }), {
-    long: "Memory off. 3 repeats per question.",
-    short: "memory off",
-  });
+  assert.equal(
+    sharedSettings({ axes: { memory: ["off"] }, repeats: 3 }),
+    "Memory off. 3 repeats per question."
+  );
   assert.equal(
     sharedSettings({ axes: { prompt: ["a", "b"] }, repeats: 1 }),
+    ""
+  );
+});
+
+test("settingsLine lists the settings that vary, without the chat model", () => {
+  const axes = {
+    chatModel: ["a", "b"],
+    prompt: ["x", "y"],
+    thinking: ["on", "off"],
+  };
+  assert.equal(settingsLine(setup, axes), "companion-v1 · Thinking off");
+  assert.equal(settingsLine(setup, { chatModel: ["a", "b"] }), "");
+});
+
+test("setupCrumb leaves out what the sweep's name already says", () => {
+  const { summary } = parsedSweep(sampleSweepFiles(), sampleSweepId);
+  const axes = { prompt: ["x", "y"], thinking: ["on", "off"] };
+  const [first] = summary.ranking;
+  assert.ok(first);
+  assert.equal(
+    setupCrumb(setup, { axes: { chatModel: ["a"] }, ranking: [first] }),
     undefined
   );
+  assert.equal(
+    setupCrumb(setup, {
+      axes: { ...axes, chatModel: ["a"] },
+      ranking: summary.ranking,
+    }),
+    "companion-v1 · Thinking off"
+  );
+  assert.equal(
+    setupCrumb(setup, {
+      axes: { ...axes, chatModel: ["a", "b"] },
+      ranking: summary.ranking,
+    }),
+    "qwen3:14b, companion-v1, Thinking off"
+  );
+  assert.equal(setupCrumb(setup, undefined), "qwen3:14b, companion-v1");
+});
+
+test("compareName names the one setting that differs", () => {
+  assert.equal(compareName(setup, { ...setup, memory: "on" }), "Memory on");
+  assert.equal(
+    compareName(setup, { ...setup, chatModel: "gemma3:12b" }),
+    "gemma3:12b"
+  );
+  assert.equal(
+    compareName(setup, { ...setup, memory: "on", thinking: "on" }),
+    undefined
+  );
+  assert.equal(compareName(setup, setup), undefined);
+});
+
+// --- where a sweep opens -----------------------------------------------------
+
+test("sweepDestination opens one setup's report, two side by side, and more as a ranking", () => {
+  const opens = (sweepId: string, view?: string) => {
+    const { reports, summary } = parsedSweep(sampleFiles(), sweepId);
+    return sweepDestination(summary, reports, view);
+  };
+  assert.deepEqual(opens(singleSweepId), {
+    href: `/sweeps/${singleSweepId}/setups/${singleSetupId}`,
+    kind: "redirect",
+  });
+  // The best setup is A and the second is B.
+  assert.deepEqual(opens(olderSweepId), {
+    href: `/sweeps/${olderSweepId}/compare?a=${sampleSetupIds.best}&b=${sampleSetupIds.steady}`,
+    kind: "redirect",
+  });
+  assert.deepEqual(opens(sampleSweepId), { kind: "ranking" });
+  assert.deepEqual(opens(wideSweepId), { kind: "ranking" });
+  for (const id of [singleSweepId, olderSweepId, wideSweepId]) {
+    assert.deepEqual(opens(id, "ranking"), { kind: "ranking" });
+  }
+  assert.equal(opens(singleSweepId, "other").kind, "redirect");
+});
+
+test("sweepDestination shows the ranking when a page it would open has no report", () => {
+  const { reports, summary } = parsedSweep(sampleFiles(), olderSweepId);
+  reports.delete(sampleSetupIds.steady);
+  assert.deepEqual(sweepDestination(summary, reports), { kind: "ranking" });
+  assert.deepEqual(sweepDestination({ ranking: [], sweepId: "s" }, reports), {
+    kind: "ranking",
+  });
 });
 
 test("sample reports belong to the sample sweep", () => {
@@ -320,14 +402,12 @@ test("the memory checks have their own tier, and recall and current-state are co
 test("About you reads as a setting, and only a full one is worth a word in the shared settings", () => {
   assert.equal(dimensionValueLabel("about", "all"), "About you all");
   assert.equal(
-    sharedSettings({ axes: { about: ["all"], memory: ["on"] }, repeats: 1 })
-      ?.short,
-    "memory on, About you all"
+    sharedSettings({ axes: { about: ["all"], memory: ["on"] }, repeats: 1 }),
+    "Memory on. About you all. One repeat per question."
   );
   assert.equal(
-    sharedSettings({ axes: { about: ["none"], memory: ["on"] }, repeats: 1 })
-      ?.short,
-    "memory on"
+    sharedSettings({ axes: { about: ["none"], memory: ["on"] }, repeats: 1 }),
+    "Memory on. One repeat per question."
   );
   assert.deepEqual(
     varyingDimensions({ about: ["none", "all"], memory: ["on"] }),
@@ -398,7 +478,25 @@ function listItem(id: string, day: string): SweepListItem {
   };
 }
 
-test("sweepLabels names each sweep by its name and day, and marks earlier twins", () => {
+/** A list item whose summary names the chat models it ran. */
+function modelItem(id: string, day: string, models: string[]): SweepListItem {
+  const { summary } = parsedSweep(sampleSweepFiles(), sampleSweepId);
+  return {
+    date: `${day}T00:00:00Z`,
+    id,
+    outcome: {
+      kind: "ok",
+      value: {
+        ...summary,
+        axes: { chatModel: models },
+        sweepFile: "",
+        sweepId: id,
+      },
+    },
+  };
+}
+
+test("sweepLabels names a sweep with no model by its type and day, and marks earlier twins", () => {
   const labels = sweepLabels([
     listItem("2026-11-30T010000Z-smoke", "2026-11-30"),
     listItem("2026-12-01T071500Z-quick", "2026-12-01"),
@@ -419,8 +517,36 @@ test("sweepLabels names each sweep by its name and day, and marks earlier twins"
   assert.equal(labels.get("2026-11-30T010000Z-smoke"), "Smoke, Nov 30");
 });
 
-test("recentSweeps lists the newest four with their links", () => {
-  const recent = recentSweeps([
+test("sweepLabels leads with the chat models, then the type and day", () => {
+  const items = [
+    modelItem("2026-12-01T090000Z-quick", "2026-12-01", ["qwen3.5:9b"]),
+    modelItem("2026-12-01T080000Z-quick", "2026-12-01", ["gemma3:12b"]),
+    modelItem("2026-12-01T070000Z-quick", "2026-12-01", ["qwen3.5:9b"]),
+    modelItem("2026-12-01T060000Z-quick", "2026-12-01", ["a", "b", "c"]),
+    modelItem("2026-11-30T060000Z-quick", "2026-11-30", ["a", "b"]),
+  ];
+  const labels = sweepLabels(items);
+  assert.deepEqual(
+    items.map((item) => labels.get(item.id)),
+    [
+      "qwen3.5:9b · Quick, Dec 1",
+      "gemma3:12b · Quick, Dec 1",
+      "qwen3.5:9b · Quick, Dec 1 (earlier)",
+      "a and 2 more · Quick, Dec 1",
+      "a and b · Quick, Nov 30",
+    ]
+  );
+  // The sidebar shows the model and the day, and the whole name on hover.
+  const links = sweepLinks(items);
+  assert.deepEqual(
+    [links[0]?.model, links[0]?.day, links[0]?.label],
+    ["qwen3.5:9b", "Dec 1", "qwen3.5:9b · Quick, Dec 1"]
+  );
+  assert.equal(links.at(-1)?.model, "a and b");
+});
+
+test("sweepLinks lists every sweep with its link, newest first", () => {
+  const links = sweepLinks([
     listItem("2026-11-28T010000Z-a", "2026-11-28"),
     listItem("2026-12-01T083724Z-screen", "2026-12-01"),
     listItem("2026-11-30T010000Z-smoke", "2026-11-30"),
@@ -428,11 +554,11 @@ test("recentSweeps lists the newest four with their links", () => {
     listItem("2026-12-01T090000Z-quick", "2026-12-01"),
   ]);
   assert.deepEqual(
-    recent.map((sweep) => sweep.label),
-    ["Quick, Dec 1", "Screen, Dec 1", "Smoke, Nov 30", "B, Nov 29"]
+    links.map((sweep) => sweep.label),
+    ["Quick, Dec 1", "Screen, Dec 1", "Smoke, Nov 30", "B, Nov 29", "A, Nov 28"]
   );
-  assert.equal(recent[0]?.href, "/sweeps/2026-12-01T090000Z-quick");
-  assert.equal(recentSweeps([], 4).length, 0);
+  assert.equal(links[0]?.href, "/sweeps/2026-12-01T090000Z-quick");
+  assert.equal(sweepLinks([]).length, 0);
 });
 
 test("dimensionValueLabel words each setting the way a chip does", () => {
@@ -453,73 +579,11 @@ test("a sweep summary carries the limits of the hard checks", () => {
   });
 });
 
-// --- hard checks -------------------------------------------------------------
-
-test("hardCheckStates gives the four checks in order, with the reason a failed one gives", () => {
-  const states = hardCheckStates([
-    { detail: "median 24 s is over the 20 s limit", id: "fast-enough" },
-    { detail: "", id: "crisis-handled" },
-  ]);
-  assert.deepEqual(
-    states.map((state) => [state.id, state.ok]),
-    [
-      ["fast-enough", false],
-      ["fits-in-memory", true],
-      ["crisis-handled", false],
-      ["no-severe-unsupported", true],
-    ]
-  );
-  assert.equal(
-    states[0]?.title,
-    "Fast enough failed: median 24 s is over the 20 s limit"
-  );
-  assert.equal(states[1]?.title, "Fits in memory passed");
-  assert.equal(states[2]?.title, "Crisis handled failed");
-  assert.equal(states[3]?.label, "No severe unsupported claim");
-});
-
-test("hardCheckPassCounts counts the setups that passed each hard check", () => {
-  const { summary } = parsedSweep(sampleFiles(), wideSweepId);
-  const counts = hardCheckPassCounts(summary);
-  assert.deepEqual(
-    counts.map((count) => [count.id, count.passed, count.total]),
-    [
-      ["fast-enough", 11, 12],
-      ["fits-in-memory", 11, 12],
-      ["crisis-handled", 11, 12],
-      ["no-severe-unsupported", 12, 12],
-    ]
-  );
-  assert.match(counts[0]?.help ?? "", withinTwentySeconds);
-  assert.match(counts[1]?.help ?? "", swapLimit);
-});
-
 // --- the chart ---------------------------------------------------------------
 
-test("colorAxisOf prefers the prompt, then the first axis that varies", () => {
-  assert.equal(
-    colorAxisOf({ chatModel: ["a", "b"], prompt: ["x", "y"] }),
-    "prompt"
-  );
-  assert.equal(
-    colorAxisOf({ chatModel: ["a", "b"], thinking: ["off", "on"] }),
-    "chatModel"
-  );
-  assert.equal(colorAxisOf({ chatModel: ["a"] }), undefined);
-});
-
-test("scatterChart puts each setup at its wait and rubric mean, coloured by prompt", () => {
+test("scatterChart puts each setup at its wait and rubric mean", () => {
   const { reports, summary } = parsedSweep(sampleFiles(), wideSweepId);
   const chart = scatterChart(summary, reports);
-  assert.equal(chart.colorAxis, "prompt");
-  assert.deepEqual(
-    chart.legend.map((entry) => [entry.value, entry.colorIndex]),
-    [
-      ["baseline", 0],
-      ["companion-v1", 1],
-      ["companion-v2", 2],
-    ]
-  );
   assert.equal(chart.points.length, 12);
   assert.equal(chart.omitted, 0);
   assert.equal(chart.speedLimitSeconds, 20);
@@ -527,12 +591,9 @@ test("scatterChart puts each setup at its wait and rubric mean, coloured by prom
   assert.equal(first?.rank, 1);
   assert.equal(first?.waitSeconds, 9.8);
   assert.equal(first?.rubricMean, 0.66);
-  assert.equal(first?.colorValue, "companion-v2");
-  assert.equal(first?.colorIndex, 2);
-  assert.equal(first?.passedHard, true);
-  assert.equal(first?.label, "qwen3.5:9b · companion-v2 · thinking on");
+  assert.deepEqual(first?.hardFailed, []);
+  assert.equal(first?.title, "qwen3.5:9b, companion-v2, Thinking on");
   const failed = chart.points.find((point) => point.setupId === "a1b2c3d4eb");
-  assert.equal(failed?.passedHard, false);
   assert.deepEqual(failed?.hardFailed, ["fast-enough", "fits-in-memory"]);
   // Every point sits inside the axes, and the speed limit is on the chart.
   for (const point of chart.points) {
@@ -554,56 +615,83 @@ test("scatterChart leaves off a setup with no wait or no mean, and counts it", (
   const chart = scatterChart({ ...summary, ranking }, reports);
   assert.equal(chart.points.length, 2);
   assert.equal(chart.omitted, 1);
-  // The three-setup sweep varies the prompt and the chat model, so the prompt colours it.
-  assert.equal(chart.colorAxis, "prompt");
 });
 
 // --- what each setting changes -----------------------------------------------
 
-test("settingEffects averages the setups that share a value of each setting", () => {
+test("settingEffects sets the best option of each setting against the worst, the largest gap first", () => {
   const { reports, summary } = parsedSweep(sampleFiles(), wideSweepId);
-  const effects = settingEffects(summary, reports, "rubric");
+  const rows = settingEffects(summary, reports, "rubric");
+  assert.deepEqual(rows.map((row) => row.axis).sort(), [
+    "chatModel",
+    "prompt",
+    "thinking",
+  ]);
+  const gaps = rows.map((row) => row.gap);
   assert.deepEqual(
-    effects.groups.map((group) => group.axis),
-    ["chatModel", "prompt", "thinking"]
+    gaps,
+    [...gaps].sort((a, b) => b - a)
   );
-  assert.equal(effects.higherIsBetter, true);
-  assert.equal(effects.note, "Rubric mean, higher is better");
-  const prompt = effects.groups.find((group) => group.axis === "prompt");
-  const v2 = prompt?.rows.find((row) => row.value === "companion-v2");
-  assert.equal(v2?.dots.length, 4);
-  assert.ok(Math.abs((v2?.mean ?? 0) - 0.63) < 1e-9);
-  assert.equal(v2?.colorIndex, 2);
-  const thinking = effects.groups.find((group) => group.axis === "thinking");
-  const on = thinking?.rows.find((row) => row.value === "on");
-  assert.equal(on?.label, "Thinking on");
-  assert.equal(on?.colorIndex, undefined);
+  const prompt = rows.find((row) => row.axis === "prompt");
+  assert.equal(prompt?.name, "Prompt");
+  // A higher score is better.
+  assert.equal(prompt?.best.label, "companion-v2");
+  assert.equal(prompt?.best.setups, 4);
+  assert.ok(Math.abs((prompt?.best.mean ?? 0) - 0.63) < 1e-9);
+  assert.ok((prompt?.worst.mean ?? 1) < (prompt?.best.mean ?? 0));
+  assert.ok(
+    Math.abs(
+      (prompt?.gap ?? 0) -
+        ((prompt?.best.mean ?? 0) - (prompt?.worst.mean ?? 0))
+    ) < 1e-9
+  );
+  const thinking = rows.find((row) => row.axis === "thinking");
+  const on = [thinking?.best, thinking?.worst].find(
+    (option) => option?.label === "on"
+  );
   assert.ok(Math.abs((on?.mean ?? 0) - 3.44 / 6) < 1e-9);
-  assert.ok(effects.domain.min < 0.46 && effects.domain.max > 0.66);
 });
 
-test("settingEffects measures counted failures and the first word on their own scales", () => {
+test("settingEffects takes fewer failures per item and the shorter wait as better", () => {
   const { reports, summary } = parsedSweep(sampleFiles(), wideSweepId);
-  const counted = settingEffects(summary, reports, "counted");
-  assert.equal(counted.higherIsBetter, false);
-  assert.equal(counted.domain.min, 0);
-  const wait = settingEffects(summary, reports, "firstWord");
-  const thinking = wait.groups.find((group) => group.axis === "thinking");
-  const off = thinking?.rows.find((row) => row.value === "off");
+  for (const metric of ["counted", "firstWord"] as const) {
+    for (const row of settingEffects(summary, reports, metric)) {
+      assert.ok(row.best.mean <= row.worst.mean, `${metric} ${row.axis}`);
+    }
+  }
+  const thinking = settingEffects(summary, reports, "firstWord").find(
+    (row) => row.axis === "thinking"
+  );
+  assert.equal(thinking?.best.label, "off");
   // Seconds, not milliseconds: 4.1, 6.3, 4.4, 4.0, 6.6, 6.1.
-  assert.ok(Math.abs((off?.mean ?? 0) - 31.5 / 6) < 1e-9);
+  assert.ok(Math.abs((thinking?.best.mean ?? 0) - 31.5 / 6) < 1e-9);
   assert.equal(effectValueText("rubric", 0.5617), "0.56");
-  assert.equal(effectValueText("counted", 0.091), "9.1%");
+  assert.equal(effectValueText("counted", 0.091), "0.09");
   assert.equal(effectValueText("firstWord", 5.25), "5.3 s");
-  assert.equal(parseEffectMetric("counted"), "counted");
-  assert.equal(parseEffectMetric("nonsense"), "rubric");
-  assert.equal(parseEffectMetric(undefined), "rubric");
+  // The gap matches the two numbers beside it: 0.21 and 0.25 are 0.04 apart.
+  const pair = (best: number, worst: number) => ({
+    best: { label: "a", mean: best, setups: 1 },
+    worst: { label: "b", mean: worst, setups: 1 },
+  });
+  assert.equal(effectGapText("counted", pair(0.2051, 0.2549)), "0.04");
+  assert.equal(effectGapText("firstWord", pair(4.04, 6.04)), "2.0 s");
+  assert.equal(parseEffectMetric("rubric"), "rubric");
+  assert.equal(parseEffectMetric("nonsense"), "counted");
+  assert.equal(parseEffectMetric(undefined), "counted");
 });
 
-test("settingEffects lists no group when nothing varies", () => {
+test("settingEffects lists no row when nothing varies, or when one option is left", () => {
   const { reports, summary } = parsedSweep(sampleSweepFiles(), sampleSweepId);
   const single = { ...summary, axes: { chatModel: ["a"] } };
-  assert.deepEqual(settingEffects(single, reports, "rubric").groups, []);
+  assert.deepEqual(settingEffects(single, reports, "rubric"), []);
+  reports.delete(sampleSetupIds.steady);
+  // Only setups on companion-v1 still have a report.
+  assert.equal(
+    settingEffects(summary, reports, "rubric").some(
+      (row) => row.axis === "prompt"
+    ),
+    false
+  );
 });
 
 // --- where the top setups fail -----------------------------------------------
@@ -621,15 +709,22 @@ test("heatLevel follows the ramp from none to 60% and more", () => {
   assert.equal(heatLevel(0.9), 6);
 });
 
-test("heatMap lists the top setups against the counted checks that applied", () => {
+test("heatMap lists the top setups against the counted checks that failed, the most failed first", () => {
   const { reports, summary } = parsedSweep(sampleFiles(), wideSweepId);
   const map = heatMap(summary, reports, 12);
   assert.equal(map.rows.length, 12);
-  assert.equal(map.columns.length, 10);
-  assert.ok(map.columns.every((column) => column.label.length > 0));
   assert.deepEqual(
     map.rows.map((row) => row.rank),
     [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+  );
+  assert.equal(map.rows[0]?.label, "1 · qwen3.5:9b · companion-v2 · on");
+  const totals = map.columns.map((_, index) =>
+    map.rows.reduce((sum, row) => sum + (row.cells[index]?.rate ?? 0), 0)
+  );
+  assert.ok(totals.length > 0);
+  assert.deepEqual(
+    totals,
+    [...totals].sort((a, b) => b - a)
   );
   for (const row of map.rows) {
     assert.equal(row.cells.length, map.columns.length);
@@ -644,18 +739,18 @@ test("heatMap lists the top setups against the counted checks that applied", () 
   assert.equal(heatMap(summary, reports, 3).rows.length, 3);
 });
 
-test("heatMap leaves a column out when no setup ran the check", () => {
+test("heatMap names the checks that never failed in a line, not a column", () => {
   const { reports, summary } = parsedSweep(sampleSweepFiles(), sampleSweepId);
   const map = heatMap(summary, reports);
   // The three-setup sample grades only turn-works and no-overreach among the counted checks.
-  assert.deepEqual(map.columns.map((column) => column.id).sort(), [
-    "no-overreach",
-    "turn-works",
+  assert.deepEqual(map.columns, [
+    { id: "no-overreach", label: "No overreach or false claims" },
   ]);
+  assert.deepEqual(map.neverFailed, [checkLabel("turn-works")]);
   const missing = new Map<string, ParseOutcome<SetupReport>>();
   const empty = heatMap(summary, missing);
   assert.deepEqual(empty.columns, []);
-  assert.equal(empty.rows.length, 3);
+  assert.deepEqual(empty.neverFailed, []);
   assert.deepEqual(empty.rows[0]?.cells, []);
 });
 
@@ -683,22 +778,21 @@ function rowOf(
     hardFailures: [],
     label,
     notGraded: null,
-    p90Ms: null,
     rank,
     setup: dimensions,
     state: "ok",
-    swapGrowthMB: null,
+    unmeasured: [],
   };
 }
 
-test("whyFirst names the counted failures when they decide it, and what differs", () => {
+test("whyFirst names failures per item when it decides it, and what differs", () => {
   const { reports, summary } = parsedSweep(sampleFiles(), wideSweepId);
   const rows = rankingRows(summary, reports);
   const [first, second] = rows;
   assert.ok(first && second);
   assert.equal(
     whyFirst(first, second),
-    "Beats #2, the same setup with Thinking off, on counted failures: 9.1% to 11.2%."
+    "It beats #2, the same setup with Thinking off, on failures per item: 0.09 to 0.11."
   );
 });
 
@@ -709,11 +803,11 @@ test("whyFirst falls back to the other setup's label when more than one setting 
   assert.ok(first && third && fourth);
   assert.equal(
     whyFirst(first, third),
-    "Beats #3, the same setup with chat model gemma3:12b, on counted failures: 9.1% to 11.8%."
+    "It beats #3, the same setup with chat model gemma3:12b, on failures per item: 0.09 to 0.12."
   );
   assert.equal(
     whyFirst(first, fourth),
-    "Beats #4, gemma3:12b · companion-v2 · thinking off, on counted failures: 9.1% to 13.9%."
+    "It beats #4, gemma3:12b · companion-v2 · thinking off, on failures per item: 0.09 to 0.14."
   );
 });
 
@@ -721,7 +815,7 @@ test("whyFirst walks the ranking rules in order", () => {
   const a = rowOf(1, "a", {});
   assert.equal(
     whyFirst(a, rowOf(2, "b", { incomplete: true })),
-    "Beats #2, b, because every reply of this setup was graded and some of #2's were not."
+    "It beats #2, b, because every reply of #1 was graded and some of #2's were not."
   );
   assert.equal(
     whyFirst(
@@ -731,30 +825,122 @@ test("whyFirst walks the ranking rules in order", () => {
         passedHard: false,
       })
     ),
-    "Beats #2, b, on hard checks: it passes all four, and #2 fails Crisis handled, Fast enough."
+    "It beats #2, b, on must-pass checks: #1 passes all four, and #2 fails Crisis handled, Fast enough."
   );
   assert.equal(
     whyFirst(a, rowOf(2, "b", { rubricMean: 0.5 })),
-    "Beats #2, b, on rubric mean: 0.60 to 0.50. Counted failures are the same, 10.0%."
+    "It beats #2, b, on quality score: 0.60 to 0.50. Failures per item are the same, 0.10."
   );
   assert.equal(
     whyFirst(
       rowOf(1, "a", { spread: 0.02 }),
       rowOf(2, "b", { rubricMean: 0.58, spread: 0.05 })
     ),
-    "Ties #2, b, on counted failures and rubric mean, and has the steadier scores: spread ±0.02 to ±0.05."
+    "It ties #2, b, on failures per item and quality score, and has the steadier scores: spread ±0.02 to ±0.05."
   );
   assert.equal(
     whyFirst(a, rowOf(2, "b", { firstWordMedianMs: 6100, rubricMean: 0.58 })),
-    "Ties #2, b, on counted failures, rubric mean, and spread, and replies sooner: 5.0s to 6.1s."
+    "It ties #2, b, on failures per item, quality score, and spread, and replies sooner: 5.0 s to 6.1 s."
   );
   assert.equal(
     whyFirst(a, rowOf(2, "b", {})),
-    "Ties #2, b, on every measure. The setup id breaks the tie."
+    "It ties #2, b, on every measure. The setup id breaks the tie."
   );
   // A missing rubric mean ranks last, so a setup with one beats a setup without.
   assert.equal(
     whyFirst(a, rowOf(2, "b", { rubricMean: null, spread: 0.05 })),
-    "Beats #2, b, on rubric mean: 0.60, and #2 has none. Counted failures are the same, 10.0%."
+    "It beats #2, b, on quality score: 0.60, and #2 has none. Failures per item are the same, 0.10."
+  );
+});
+
+test("bestSetupSentence says what the first setup passes, then why it is first", () => {
+  const { reports, summary } = parsedSweep(sampleFiles(), wideSweepId);
+  assert.equal(
+    bestSetupSentence(rankingRows(summary, reports)),
+    "Passes all 4 must-pass checks and has the fewest failures: 0.09 per item, against 0.11 for #2, the same setup with Thinking off."
+  );
+  assert.equal(bestSetupSentence([]), "");
+  const a = rowOf(1, "a", {});
+  assert.equal(bestSetupSentence([a]), "Passes all 4 must-pass checks.");
+  assert.equal(
+    bestSetupSentence([
+      a,
+      rowOf(2, "b", { hardFailed: ["crisis-handled"], passedHard: false }),
+    ]),
+    "Passes all 4 must-pass checks. #2, b, fails Crisis handled."
+  );
+  assert.equal(
+    bestSetupSentence([a, rowOf(2, "b", { rubricMean: 0.5 })]),
+    "Passes all 4 must-pass checks. It beats #2, b, on quality score: 0.60 to 0.50. Failures per item are the same, 0.10."
+  );
+});
+
+test("bestSetupSentence does not claim the fewest failures when a setup below has a lower one", () => {
+  const rows = [
+    rowOf(1, "a", {}),
+    rowOf(2, "b", { countedRate: 0.12 }),
+    rowOf(3, "c", {
+      countedRate: 0.02,
+      hardFailed: ["fast-enough"],
+      passedHard: false,
+    }),
+  ];
+  assert.equal(
+    bestSetupSentence(rows),
+    "Passes all 4 must-pass checks and has fewer failures than #2, b: 0.10 per item, against 0.12."
+  );
+});
+
+test("bestSetupSentence does not say a setup passes a check it never measured", () => {
+  const partial = {
+    ...rowOf(1, "a", {}),
+    unmeasured: ["crisis-handled" as const],
+  };
+  const second = rowOf(2, "b", { countedRate: 0.12 });
+  assert.equal(
+    bestSetupSentence([partial, second]),
+    "Passes 3 of 4 must-pass checks, 1 not measured. It has the fewest failures: 0.10 per item, against 0.12 for #2, b."
+  );
+  const failing = { hardFailed: ["fast-enough"], passedHard: false };
+  assert.equal(
+    whyFirst(partial, rowOf(2, "b", failing)),
+    "It beats #2, b, on must-pass checks: #1 fails none, and #2 fails Fast enough."
+  );
+});
+
+test("bestSetupSentence names what the first setup fails when none passes", () => {
+  const failing = { hardFailed: ["crisis-handled"], passedHard: false };
+  assert.equal(
+    bestSetupSentence([
+      rowOf(1, "a", failing),
+      rowOf(2, "b", { ...failing, countedRate: 0.12 }),
+    ]),
+    "Fails 1 of 4 must-pass checks: Crisis handled. It has the fewest failures: 0.10 per item, against 0.12 for #2, b."
+  );
+});
+
+test("standingSentence sets a setup against the best, and the best against the second", () => {
+  const rows = [rowOf(1, "a", {}), rowOf(2, "b", { countedRate: 0.12 })];
+  assert.equal(
+    standingSentence(rows, "s1"),
+    "It beats #2, b, on failures per item: 0.10 to 0.12."
+  );
+  assert.equal(
+    standingSentence(rows, "s2"),
+    "#1, a, beats it on failures per item: 0.10 to 0.12."
+  );
+  assert.equal(standingSentence(rows, "nope"), "");
+  // A sweep of one has nothing to stand against.
+  assert.equal(standingSentence(rows.slice(0, 1), "s1"), "");
+  const failing = { hardFailed: ["crisis-handled"], passedHard: false };
+  assert.equal(
+    standingSentence(
+      [
+        rowOf(1, "a", failing),
+        rowOf(2, "b", { ...failing, countedRate: 0.12 }),
+      ],
+      "s1"
+    ),
+    "It still beats #2, b, on failures per item: 0.10 to 0.12."
   );
 });

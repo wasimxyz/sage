@@ -1,5 +1,4 @@
 import Link from "next/link";
-import { PassRate } from "@/components/pass-rate";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import {
@@ -38,13 +37,13 @@ export function ModelMatrix({
       <Table className="w-auto border-separate border-spacing-2">
         <TableHeader>
           <TableRow className="border-0 hover:bg-transparent">
-            <TableHead className="text-muted-foreground px-2 pb-2 text-left text-xs font-medium">
+            <TableHead className="text-muted-foreground px-2 text-left text-sm font-normal">
               <span className="block">dream ↓</span>
               <span>chat →</span>
             </TableHead>
             {chatModels.map((chat) => (
               <TableHead
-                className="text-muted-foreground px-2 text-center font-mono text-xs font-medium"
+                className="text-muted-foreground px-2 text-center font-mono text-sm font-normal"
                 key={chat}
               >
                 {chat}
@@ -55,20 +54,20 @@ export function ModelMatrix({
         <TableBody>
           {dreamModels.map((dream) => (
             <TableRow className="border-0 hover:bg-transparent" key={dream}>
-              <TableHead className="pr-2 text-right font-mono text-xs font-medium">
+              <TableHead className="pr-2 text-right font-mono text-sm font-normal">
                 {dream}
               </TableHead>
               {chatModels.map((chat) => {
                 const run = lookup.get(dreamChatKey(dream, chat));
                 if (run === undefined) {
                   return (
-                    <TableCell key={chat}>
+                    <TableCell className="p-0" key={chat}>
                       <EmptyCell />
                     </TableCell>
                   );
                 }
                 return (
-                  <TableCell key={chat}>
+                  <TableCell className="p-0" key={chat}>
                     <MatrixCell run={run} />
                   </TableCell>
                 );
@@ -85,13 +84,14 @@ function MatrixCell({ run }: { run: RunSummary }) {
   const rate = passRate(run.passed, run.total);
   return (
     <Button
-      className="h-16 w-28 flex-col gap-0"
+      className="w-28 gap-1 tabular-nums"
       nativeButton={false}
       render={<Link href={`/runs/${run.id}`} />}
+      size="lg"
       variant="outline"
     >
-      <PassRate className="text-lg" rate={rate} />
-      <span className="text-muted-foreground text-[11px]">
+      {rate}%
+      <span className="text-muted-foreground text-sm font-normal">
         {run.passed}/{run.total}
       </span>
     </Button>
@@ -100,7 +100,7 @@ function MatrixCell({ run }: { run: RunSummary }) {
 
 function EmptyCell() {
   return (
-    <div className="text-muted-foreground flex h-16 w-28 items-center justify-center rounded-lg border border-dashed text-xs">
+    <div className="text-muted-foreground flex h-10 w-28 items-center justify-center rounded-lg border border-dashed text-sm">
       —
     </div>
   );

@@ -2,8 +2,8 @@
 
 import { type ReactNode, useCallback, useId, useMemo, useState } from "react";
 import { InfoTip } from "@/components/info-tip";
+import { Panel } from "@/components/panel";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import {
@@ -17,10 +17,6 @@ import { cn } from "@/lib/utils";
 // summary of every mark, and its button is a link to the export route, which
 // builds the file from the marks and the reports.
 
-const systemTip =
-  "Adds the Chat prompt each reply was written with. Leave it on so the model learns with the same prompt Sage ships.";
-const toolsTip =
-  "Keeps each search and what it returned, so the model learns when and how to search, not only how to talk.";
 const holdoutTip =
   "Leaves out every example from the people you pick. Grade your next sweep on only those people, so the fine-tuned model is graded on journals it never trained on.";
 
@@ -48,14 +44,14 @@ function FormatCard({
     // biome-ignore lint/a11y/noLabelWithoutControl: the radio is a component inside the label
     <label
       className={cn(
-        "flex cursor-pointer items-start gap-2.5 rounded-[10px] border px-3 py-2.5",
+        "flex cursor-pointer items-start gap-2 rounded-sm border p-3",
         selected ? "border-foreground" : "border-border"
       )}
     >
-      <RadioGroupItem className="mt-[3px]" value={value} />
-      <span className="min-w-0">
+      <RadioGroupItem className="flex-none" value={value} />
+      <span className="flex min-w-0 flex-col gap-1">
         <b className="font-semibold">{title}</b>
-        <span className="text-muted-foreground block text-xs">{children}</span>
+        <span className="text-muted-foreground text-sm">{children}</span>
       </span>
     </label>
   );
@@ -65,16 +61,17 @@ function Option({
   checked,
   children,
   label,
+  note,
   onChange,
   tip,
-  tipLabel,
 }: {
   checked: boolean;
   children?: ReactNode;
   label: string;
+  /** What the choice does, in a few words under it. */
+  note?: string;
   onChange: (checked: boolean) => void;
-  tip: string;
-  tipLabel: string;
+  tip?: { content: string; label: string };
 }) {
   const id = useId();
   const handleChange = useCallback(
@@ -82,17 +79,22 @@ function Option({
     [onChange]
   );
   return (
-    <div>
-      <div className="flex items-center gap-2">
-        <Checkbox checked={checked} id={id} onCheckedChange={handleChange} />
-        <label className="cursor-pointer" htmlFor={id}>
-          {label}
-        </label>
-        <InfoTip className="ml-0" label={tipLabel}>
-          {tip}
-        </InfoTip>
+    <div className="flex items-start gap-2">
+      <Checkbox checked={checked} id={id} onCheckedChange={handleChange} />
+      <div className="flex min-w-0 flex-col gap-1">
+        <div className="flex items-center">
+          <label className="cursor-pointer" htmlFor={id}>
+            {label}
+          </label>
+          {tip === undefined ? null : (
+            <InfoTip label={tip.label}>{tip.content}</InfoTip>
+          )}
+        </div>
+        {note === undefined ? null : (
+          <p className="text-muted-foreground text-sm">{note}</p>
+        )}
+        {children}
       </div>
-      {children}
     </div>
   );
 }
@@ -116,7 +118,9 @@ function PersonPick({
       <Checkbox checked={held} id={id} onCheckedChange={handleChange} />
       <label className="cursor-pointer" htmlFor={id}>
         {person.person}{" "}
-        <span className="text-faint tabular-nums">{person.count}</span>
+        <span className="text-muted-foreground tabular-nums">
+          {person.count}
+        </span>
       </label>
     </div>
   );
@@ -179,16 +183,9 @@ export function ExportPanel({
   }, []);
   const exportLabel = `Export ${counts.rows} ${counts.rows === 1 ? "example" : "examples"}`;
   return (
-    <Card
-      aria-labelledby="export-title"
-      className="flex min-w-0 flex-[2_1_360px] flex-col gap-3.5 px-[22px] py-5"
-      role="region"
-    >
-      <h2 className="text-[17px] leading-snug font-semibold" id="export-title">
-        Export
-      </h2>
-      <fieldset className="flex flex-col gap-2 text-[13px]">
-        <legend className="text-muted-foreground mb-1.5 text-xs">Format</legend>
+    <Panel title="Export">
+      <fieldset className="flex flex-col gap-2">
+        <legend className="sr-only">Format</legend>
         <RadioGroup onValueChange={handleFormat} value={format}>
           <FormatCard
             selected={format === "chat"}
@@ -208,20 +205,18 @@ export function ExportPanel({
           </FormatCard>
         </RadioGroup>
       </fieldset>
-      <div className="flex flex-col gap-2 text-[13px]">
+      <div className="flex flex-col gap-3">
         <Option
           checked={system}
           label="Include the system prompt"
+          note="The model learns with the same prompt Sage ships."
           onChange={setSystem}
-          tip={systemTip}
-          tipLabel="About the system prompt"
         />
         <Option
           checked={tools}
           label="Include tool calls and results"
+          note="The model learns when and how to search, not only how to talk."
           onChange={setTools}
-          tip={toolsTip}
-          tipLabel="About tool calls"
         />
         <Option
           checked={holding}
@@ -231,13 +226,12 @@ export function ExportPanel({
               : "Hold out people for testing"
           }
           onChange={handleHolding}
-          tip={holdoutTip}
-          tipLabel="About holding out"
+          tip={{ content: holdoutTip, label: "About holding out" }}
         >
           {holding ? (
-            <div className="mt-2 ml-6 flex flex-col gap-1.5">
+            <div className="flex flex-col gap-2 pt-1">
               {people.length === 0 ? (
-                <span className="text-muted-foreground text-xs">
+                <span className="text-muted-foreground text-sm">
                   No person has a mark yet.
                 </span>
               ) : (
@@ -254,33 +248,29 @@ export function ExportPanel({
           ) : null}
         </Option>
       </div>
-      <div className="bg-row-hover text-subtle-foreground rounded-lg px-2.5 py-2 font-mono text-xs break-all">
-        {fileName}
+      <div className="flex flex-wrap items-center gap-2">
+        {counts.rows === 0 ? (
+          <Button disabled type="button">
+            {exportLabel}
+          </Button>
+        ) : (
+          <Button
+            nativeButton={false}
+            render={
+              <a
+                download={fileName}
+                href={`/training/export?${query.toString()}`}
+              />
+            }
+          >
+            {exportLabel}
+          </Button>
+        )}
+        <span className="text-muted-foreground font-mono text-sm break-all">
+          {fileName}
+        </span>
       </div>
-      {counts.rows === 0 ? (
-        <Button
-          className="h-[42px] text-sm font-semibold"
-          disabled
-          type="button"
-        >
-          {exportLabel}
-        </Button>
-      ) : (
-        <Button
-          className="h-[42px] text-sm font-semibold"
-          nativeButton={false}
-          render={
-            <a
-              download={fileName}
-              href={`/training/export?${query.toString()}`}
-            />
-          }
-          size="lg"
-        >
-          {exportLabel}
-        </Button>
-      )}
-      <div className="text-muted-foreground -mt-1.5 flex flex-col gap-1 text-xs">
+      <div className="text-muted-foreground flex flex-col gap-1 text-sm empty:hidden">
         {counts.leftOut > 0 ? (
           <span>{counts.leftOut} left out by the hold-out.</span>
         ) : null}
@@ -298,6 +288,6 @@ export function ExportPanel({
           </span>
         ) : null}
       </div>
-    </Card>
+    </Panel>
   );
 }

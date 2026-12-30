@@ -322,7 +322,6 @@ export interface SweepListItem {
   id: string;
   outcome: ParseOutcome<SweepSummary>;
   startedAt?: string;
-  top?: { entry: RankingEntry; label: string; setup?: SetupDimensions };
 }
 
 /** One sweep with the setup reports that were found for it, by setup id. */

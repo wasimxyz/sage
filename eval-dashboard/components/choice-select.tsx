@@ -56,18 +56,24 @@ export function ChoiceSelect({
     >
       <SelectTrigger
         aria-label={label}
-        className={cn(
-          "bg-card dark:bg-card h-9 max-w-full min-w-0 text-[13px] font-medium data-[size=default]:h-9",
-          className
-        )}
+        className={cn("max-w-full min-w-0 font-semibold", className)}
         ref={triggerRef}
       >
         <SelectValue />
       </SelectTrigger>
-      <SelectContent alignItemWithTrigger={false}>
+      {/* At least as wide as the button, and wider when a name needs it. */}
+      <SelectContent
+        align="start"
+        alignItemWithTrigger={false}
+        className="w-auto max-w-(--available-width) min-w-[max(9rem,var(--anchor-width))]"
+      >
         <SelectGroup>
           {options.map((option) => (
-            <SelectItem key={option.value} value={option.value}>
+            <SelectItem
+              className="*:[div]:shrink *:[div]:whitespace-normal"
+              key={option.value}
+              value={option.value}
+            >
               {option.label}
             </SelectItem>
           ))}

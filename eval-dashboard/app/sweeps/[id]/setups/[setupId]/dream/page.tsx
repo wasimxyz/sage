@@ -9,10 +9,11 @@ import {
   loadSetupReport,
   loadSweepList,
 } from "@/lib/load-reports";
+import { sweepTitle } from "@/lib/page-titles.ts";
 import { dreamView, parseDreamQuery } from "@/lib/reports/dream-view.ts";
 import {
   decodeParam,
-  setupName,
+  setupCrumb,
   sweepHref,
   sweepIdName,
   sweepLabels,
@@ -28,10 +29,8 @@ export async function generateMetadata({
 }: {
   params: Promise<Params>;
 }): Promise<Metadata> {
-  const { id, setupId } = await params;
-  return {
-    title: `Dream accuracy · ${decodeParam(setupId)} · ${decodeParam(id)} · Sage evals`,
-  };
+  const { id } = await params;
+  return { title: `What Dream wrote · ${await sweepTitle(decodeParam(id))}` };
 }
 
 export default async function Page({
@@ -78,13 +77,15 @@ export default async function Page({
       ? null
       : await loadDetails(data.sweepId, data.setupId, selected.item.person);
   const summary = list.find((sweep) => sweep.id === sweepId)?.outcome;
-  const axes = summary?.kind === "ok" ? summary.value.axes : {};
   return (
     <DreamReport
+      crumb={setupCrumb(
+        report.setup,
+        summary?.kind === "ok" ? summary.value : undefined
+      )}
       details={details}
       query={query}
       report={report}
-      setupLabel={setupName(report.setup, axes)}
       sweepLabel={sweepLabel}
     />
   );

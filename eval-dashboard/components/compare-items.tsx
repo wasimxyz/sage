@@ -1,4 +1,3 @@
-import { ChevronRightIcon } from "lucide-react";
 import { CompareItemDetail } from "@/components/compare-item-detail";
 import {
   type CompareTraining,
@@ -6,13 +5,10 @@ import {
 } from "@/components/compare-pair-controls";
 import { AutoSubmitForm } from "@/components/filter-form";
 import { FilterSelect } from "@/components/filter-select";
+import { Folded } from "@/components/folded";
 import { Panel } from "@/components/panel";
 import { SegmentedLinks } from "@/components/segmented";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible";
+import { ShortList } from "@/components/short-list";
 import {
   type ComparedItem,
   type CompareQuery,
@@ -23,12 +19,17 @@ import {
   itemOutcomes,
   outcomeColumnHead,
   outcomeColumnLabels,
+  worstFirst,
 } from "@/lib/reports/compare.ts";
 import { expectLabel, itemTitle } from "@/lib/reports/item-view.ts";
 import type { SetupReport } from "@/lib/reports/sweep-types.ts";
 import { compareHref, sweepHref } from "@/lib/reports/sweep-view.ts";
 
-const columns = "sm:grid-cols-[minmax(0,1.3fr)_minmax(0,0.8fr)_minmax(0,2fr)]";
+const rowClass =
+  "grid min-w-0 flex-1 grid-cols-2 items-center gap-2 pr-2 sm:grid-cols-[minmax(0,1.3fr)_minmax(0,0.8fr)_minmax(0,2fr)]";
+
+/** How many items show before "Show all". */
+const shortTab = 10;
 
 const emptyText: Record<ItemOutcome, string> = {
   "both-fail": "No item fails on both sides.",
@@ -52,35 +53,30 @@ function Row({
 }) {
   const labels = outcomeColumnLabels(pair, outcome);
   return (
-    <Collapsible className="group border-line border-t">
-      <CollapsibleTrigger
-        className={`hover:bg-row-hover grid grid-cols-1 items-center gap-x-2 gap-y-0.5 px-[22px] py-2.5 text-[13px] sm:gap-y-0 ${columns} w-full text-left`}
-      >
-        <span className="flex min-w-0 items-center gap-1.5 font-semibold">
-          <ChevronRightIcon
-            aria-hidden="true"
-            className="text-faint size-3.5 flex-none transition-transform group-data-[open]:rotate-90"
-          />
-          <span className="truncate">
-            {itemTitle({ itemId: pair.itemId, kind: pair.kind })}
-          </span>
-          {pair.repeat > 1 ? (
-            <span className="text-faint text-xs font-normal">
-              repeat {pair.repeat}
+    <li className="border-line border-t py-1 first:border-t-0">
+      <Folded
+        contentClassName="gap-0 pt-2 pb-4 sm:pl-6"
+        summary={
+          <span className={rowClass}>
+            <span className="min-w-0 truncate">
+              {itemTitle({ itemId: pair.itemId, kind: pair.kind })}
+              {pair.repeat > 1 ? (
+                <span className="text-muted-foreground text-sm font-normal">
+                  {" "}
+                  repeat {pair.repeat}
+                </span>
+              ) : null}
             </span>
-          ) : null}
-        </span>
-        <span className="text-subtle-foreground pl-5 sm:pl-0">
-          {pair.person}
-          <span className="text-faint sm:hidden">
-            , {expectLabel(pair.expect ?? pair.kind).toLowerCase()}
+            <span className="text-muted-foreground hidden truncate font-normal sm:block">
+              {pair.person}
+            </span>
+            <span className="text-muted-foreground min-w-0 truncate font-normal">
+              {labels.length > 0 ? labels.join(", ") : "—"}
+            </span>
           </span>
-        </span>
-        <span className="text-subtle-foreground pl-5 sm:pl-0">
-          {labels.length > 0 ? labels.join(", ") : "—"}
-        </span>
-      </CollapsibleTrigger>
-      <CollapsibleContent>
+        }
+        tall
+      >
         <CompareItemDetail
           a={a}
           b={b}
@@ -88,14 +84,14 @@ function Row({
           pair={pair}
           training={training}
         />
-      </CollapsibleContent>
-    </Collapsible>
+      </Folded>
+    </li>
   );
 }
 
 /**
  * The items both setups ran, in tabs by what happened to them: broke, fixed,
- * both fail, and both pass. Each row opens to show both replies side by side.
+ * both fail, and both pass. Each row opens to show what both setups wrote, side by side.
  * The person, item type, and kind of message filters are in the address.
  */
 export function CompareItems({
@@ -131,8 +127,8 @@ export function CompareItems({
       bsweep: query.bsweep,
     });
   return (
-    <Panel flush>
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 px-[22px] pb-3">
+    <section aria-label="Items" className="flex min-w-0 flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <SegmentedLinks
           active={outcome}
           items={itemOutcomes.map((key) => ({
@@ -143,7 +139,7 @@ export function CompareItems({
           }))}
           label="Which items"
         />
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <div className="flex flex-wrap items-center gap-2">
           <AutoSubmitForm
             action={`${sweepHref(sweepId)}/compare`}
             key={`${outcome}|${query.person ?? ""}|${query.kind ?? ""}|${query.expect ?? ""}`}
@@ -202,31 +198,39 @@ export function CompareItems({
           )}
         </div>
       </div>
-      {pairs.length === 0 ? (
-        <p className="border-line text-muted-foreground border-t px-[22px] py-4 text-[13px]">
-          {filtered ? "No item matches these filters." : emptyText[outcome]}
-        </p>
-      ) : (
-        <div>
-          <div
-            className={`text-muted-foreground hidden grid-cols-1 gap-x-2 px-[22px] pb-2 text-xs font-medium sm:grid ${columns}`}
-          >
-            <span className="pl-5">Item</span>
-            <span>Person</span>
-            <span>{outcomeColumnHead[outcome]}</span>
-          </div>
-          {pairs.map((pair) => (
-            <Row
-              a={a}
-              b={b}
-              key={pair.key}
-              outcome={outcome}
-              pair={pair}
-              training={training}
+      <Panel>
+        {pairs.length === 0 ? (
+          <p className="text-muted-foreground">
+            {filtered ? "No item matches these filters." : emptyText[outcome]}
+          </p>
+        ) : (
+          <div>
+            <div className="text-muted-foreground flex h-8 items-center gap-2 text-sm">
+              <span className="w-4 flex-none" />
+              <span className={rowClass}>
+                <span>Item</span>
+                <span className="hidden sm:block">Person</span>
+                <span>{outcomeColumnHead[outcome]}</span>
+              </span>
+            </div>
+            <ShortList
+              // Another tab or filter starts short again.
+              key={`${outcome}|${query.person ?? ""}|${query.kind ?? ""}|${query.expect ?? ""}`}
+              limit={shortTab}
+              rows={worstFirst(pairs).map((pair) => (
+                <Row
+                  a={a}
+                  b={b}
+                  key={pair.key}
+                  outcome={outcome}
+                  pair={pair}
+                  training={training}
+                />
+              ))}
             />
-          ))}
-        </div>
-      )}
-    </Panel>
+          </div>
+        )}
+      </Panel>
+    </section>
   );
 }

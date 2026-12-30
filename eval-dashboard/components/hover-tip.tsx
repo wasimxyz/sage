@@ -25,7 +25,7 @@ export function HoverTip({
   return (
     <Tooltip>
       <TooltipTrigger render={children} />
-      <TooltipContent className="max-w-72 text-left" side={side}>
+      <TooltipContent className="max-w-60 text-left" side={side}>
         {content}
       </TooltipContent>
     </Tooltip>

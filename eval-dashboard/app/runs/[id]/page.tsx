@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 
 import { RunReport } from "@/components/run-report";
 import { loadReport } from "@/lib/load-reports";
+import { formatDay } from "@/lib/reports/format.ts";
 
 export async function generateMetadata({
   params,
@@ -10,7 +11,13 @@ export async function generateMetadata({
   params: Promise<{ id: string }>;
 }): Promise<Metadata> {
   const { id } = await params;
-  return { title: `${id} · Sage evals` };
+  const report = await loadReport(id).catch(() => null);
+  return {
+    title:
+      report === null
+        ? "Older run"
+        : `${report.models.chatModel} · Older run, ${formatDay(report.run.startedAt)}`,
+  };
 }
 
 export default async function Page({

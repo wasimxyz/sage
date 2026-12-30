@@ -11,8 +11,9 @@ import {
   OutcomePanel,
 } from "@/components/compare-summary";
 import { PageHeader } from "@/components/page-header";
-import { Panel } from "@/components/panel";
+import { Panel, PanelRow } from "@/components/panel";
 import { ReportProblem } from "@/components/report-problem";
+import { JudgeCheckMisses, sweepFacts } from "@/components/sweep-facts";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   type CompareQuery,
@@ -35,13 +36,14 @@ import {
   setupChoices,
   setupDifferences,
   sharedView,
+  unchangedChecks,
 } from "@/lib/reports/compare.ts";
 import type {
   SetupReport,
   SweepData,
-  SweepLimits,
+  SweepSummary,
 } from "@/lib/reports/sweep-types.ts";
-import { sweepHref } from "@/lib/reports/sweep-view.ts";
+import { sweepDestination, sweepHref } from "@/lib/reports/sweep-view.ts";
 
 const tip =
   "Pick any two setups, from the same sweep or different ones. A is the one you're changing from, B is the one you're changing to. Only items both setups ran are compared.";
@@ -55,6 +57,12 @@ function readableReport(
   }
   const outcome = sweep.reports.get(setupId);
   return outcome?.kind === "ok" ? outcome.value : undefined;
+}
+
+function readable(
+  summary: SweepData["summary"] | undefined
+): SweepSummary | undefined {
+  return summary?.kind === "ok" ? summary.value : undefined;
 }
 
 function plural(count: number, noun: string): string {
@@ -86,15 +94,16 @@ function notesOf(
 function Comparison({
   a,
   b,
-  limits,
   query,
+  summaries,
   sweepId,
   training,
 }: {
   a: SetupReport;
   b: SetupReport;
-  limits: SweepLimits;
   query: CompareQuery;
+  /** Each side's sweep. A's has the limits. */
+  summaries: { a: SweepSummary; b?: SweepSummary };
   sweepId: string;
   training?: CompareTraining;
 }) {
@@ -122,21 +131,22 @@ function Comparison({
         differences={setupDifferences(a.setup, b.setup)}
         shared={sharedView(a, b)}
       />
-      <DeltaTiles tiles={deltaTiles(a, b, limits)} />
+      <DeltaTiles tiles={deltaTiles(a, b, summaries.a.limits, summaries)} />
       <OutcomePanel
         compared={counts.compared}
         notes={notesOf(pairs, counts)}
         segments={segments}
         shortened={shortened}
       />
-      <section className="flex flex-wrap gap-5">
+      <PanelRow>
         <FailureChangePanel
           groups={changeGroups(deltas)}
           range={changeRange(deltas)}
           sentence={failureChangeSentence(deltas)}
+          unchanged={unchangedChecks(deltas)}
         />
         <RubricChangePanel domain={rubricChangeDomain(rubric)} rows={rubric} />
-      </section>
+      </PanelRow>
       <CompareItems
         a={a}
         b={b}
@@ -190,19 +200,32 @@ export function CompareView({
         ? setupChoices(bSummary.value, bSweep.reports)
         : [],
   };
+  // Opening a sweep of two setups comes back here, so its name is no link.
+  const crumb =
+    summary.kind === "ok" &&
+    sweepDestination(summary.value, sweep.reports).kind === "redirect"
+      ? { label: sweepLabel }
+      : { href: sweepHref(sweep.id), label: sweepLabel };
   // A new pair of setups starts on the tab that fits it.
   const rest = filterParams({ ...query, outcome: undefined });
   return (
     <>
       <PageHeader
-        crumbs={[
-          { href: "/", label: "Sweeps" },
-          { href: sweepHref(sweep.id), label: sweepLabel },
-          { label: "Compare" },
-        ]}
+        crumbs={[{ href: "/", label: "Sweeps" }, crumb, { label: "Compare" }]}
+        facts={
+          summary.kind === "ok"
+            ? sweepFacts(summary.value, { named: true })
+            : undefined
+        }
         tip={{ content: tip, label: "About compare" }}
         title="Compare"
       />
+      {summary.kind === "ok" ? (
+        <JudgeCheckMisses
+          misses={summary.value.judgeCheckMisses}
+          passed={summary.value.judgeCheckPassed}
+        />
+      ) : null}
       {summary.kind === "ok" ? (
         <ComparePicker
           sides={{
@@ -242,7 +265,7 @@ export function CompareView({
       ) : null}
       {summary.kind === "ok" && (a === undefined || b === undefined) ? (
         <Panel>
-          <p className="text-[13px]">
+          <p>
             <b className="font-semibold">Pick two setups.</b>{" "}
             <span className="text-muted-foreground">
               {choices.a.length + choices.b.length < 2
@@ -256,8 +279,11 @@ export function CompareView({
         <Comparison
           a={a}
           b={b}
-          limits={summary.value.limits}
           query={query}
+          summaries={{
+            a: summary.value,
+            b: readable(bSummary),
+          }}
           sweepId={sweep.id}
           training={training}
         />

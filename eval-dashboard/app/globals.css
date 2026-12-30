@@ -4,6 +4,37 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/*
+ * The sizes every page uses. The defaults are cleared, so an off-list text
+ * size or weight has no class at all.
+ *
+ * Text: 14 for everything, except 24 for a page title or a key number, and 16
+ * for a section title or the serif text of a message, an entry, or a summary.
+ * 12 is only for a tooltip, and text inside a mark, such as a chip or a chart's
+ * axis. Tell a label from its value by colour or weight, not by size. Weights:
+ * 400 and 600, and 500 in the sidebar.
+ * Spacing: 4, 8, 12, 16, 24, and 32, as p-1, p-2, p-3, p-4, p-6, and p-8.
+ * Corners: 4 for a card, a bordered box, a bar, or a cell, and 8 for a control
+ * or a message.
+ */
+@theme {
+  --text-*: initial;
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1rem;
+  --text-sm: 0.875rem;
+  --text-sm--line-height: 1.25rem;
+  --text-base: 1rem;
+  --text-base--line-height: 1.5rem;
+  --text-2xl: 1.5rem;
+  --text-2xl--line-height: 2rem;
+
+  --font-weight-*: initial;
+  --font-weight-normal: 400;
+  --font-weight-semibold: 600;
+
+  --container-page: 1180px;
+}
+
 @theme inline {
   --font-heading: var(--font-sans);
   --font-sans: var(--font-sans);
@@ -64,6 +95,9 @@
   --color-heat-4: var(--heat-4);
   --color-heat-5: var(--heat-5);
   --color-heat-6: var(--heat-6);
+  --color-heat-ink-low: var(--heat-ink-low);
+  --color-heat-ink-mid: var(--heat-ink-mid);
+  --color-heat-ink-high: var(--heat-ink-high);
 
   --color-series-1: var(--series-1);
   --color-series-2: var(--series-2);
@@ -91,13 +125,13 @@
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
 
-  --radius-sm: calc(var(--radius) * 0.6);
-  --radius-md: calc(var(--radius) * 0.8);
+  --radius-sm: calc(var(--radius) * 0.5);
+  --radius-md: var(--radius);
   --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) * 1.4);
-  --radius-2xl: calc(var(--radius) * 1.8);
-  --radius-3xl: calc(var(--radius) * 2.2);
-  --radius-4xl: calc(var(--radius) * 2.6);
+  --radius-xl: calc(var(--radius) * 0.5);
+  --radius-2xl: calc(var(--radius) * 0.5);
+  --radius-3xl: calc(var(--radius) * 0.5);
+  --radius-4xl: 9999px;
 }
 
 /* Light: the sage palette from the design. */
@@ -156,6 +190,10 @@
   --heat-4: #e2743c;
   --heat-5: #c0561d;
   --heat-6: #8e3b10;
+  /* The number on a cell: steps 0 to 3, step 4, and steps 5 and 6. */
+  --heat-ink-low: #171717;
+  --heat-ink-mid: #171717;
+  --heat-ink-high: #ffffff;
 
   --series-1: #257de0;
   --series-2: #f47230;
@@ -164,8 +202,8 @@
   --series-5: #d99a00;
   --series-6: #737373;
 
-  --better: #257de0;
-  --worse: #dc3c3d;
+  --better: #1d70cf;
+  --worse: #d03031;
   --better-text: #1f5faf;
 
   --chart-1: var(--series-1);
@@ -174,15 +212,15 @@
   --chart-4: var(--series-4);
   --chart-5: var(--series-5);
 
-  --radius: 0.625rem;
+  --radius: 0.5rem;
 
-  --sidebar: #fafafa;
-  --sidebar-foreground: #3d3d3d;
+  --sidebar: #f3f3f3;
+  --sidebar-foreground: #0a0a0a;
   --sidebar-primary: #171717;
   --sidebar-primary-foreground: #fafafa;
-  --sidebar-accent: #ebebeb;
+  --sidebar-accent: #e1e1e1;
   --sidebar-accent-foreground: #171717;
-  --sidebar-border: #e3e3e3;
+  --sidebar-border: #e5e5e5;
   --sidebar-ring: #404040;
 }
 
@@ -242,6 +280,10 @@
   --heat-4: #b5622f;
   --heat-5: #d97b3d;
   --heat-6: #f29f66;
+  /* The ramp runs from dark to light here, so the last three steps take dark text. */
+  --heat-ink-low: #ededed;
+  --heat-ink-mid: #000000;
+  --heat-ink-high: #000000;
 
   --series-1: #5ca5f2;
   --series-2: #ff8b55;
@@ -254,13 +296,13 @@
   --worse: #f06b6c;
   --better-text: #8dbbf2;
 
-  --sidebar: #141414;
-  --sidebar-foreground: #c7c7c7;
+  --sidebar: #161616;
+  --sidebar-foreground: #fafafa;
   --sidebar-primary: #ededed;
   --sidebar-primary-foreground: #111111;
-  --sidebar-accent: #2a2a2a;
-  --sidebar-accent-foreground: #ededed;
-  --sidebar-border: #2e2e2e;
+  --sidebar-accent: #262626;
+  --sidebar-accent-foreground: #fafafa;
+  --sidebar-border: #ffffff1a;
   --sidebar-ring: #a3a3a3;
 }
 
@@ -269,7 +311,7 @@
     @apply border-border outline-ring/50;
   }
   body {
-    @apply bg-background text-foreground text-[14px] leading-[1.45];
+    @apply bg-background text-foreground text-sm;
   }
   html {
     @apply font-sans;

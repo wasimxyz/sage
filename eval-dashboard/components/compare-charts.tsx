@@ -6,10 +6,10 @@ import type {
   RubricDelta,
 } from "@/lib/reports/compare.ts";
 import { formatScore } from "@/lib/reports/format.ts";
-import type { RubricDomain } from "@/lib/reports/setup-view.ts";
+import type { ScoreDomain } from "@/lib/reports/setup-view.ts";
 
 function pointsColor(row: ChangeRow): string {
-  if (row.points === "0.0" || row.points === "—") {
+  if (row.points === "—") {
     return "var(--muted-foreground)";
   }
   return (row.delta ?? 0) < 0 ? "var(--better-text)" : "var(--fail)";
@@ -33,18 +33,18 @@ function changeRow(row: ChangeRow): ChartRow {
 
 function Legend() {
   return (
-    <div className="text-muted-foreground flex gap-3.5 text-xs">
-      <span className="inline-flex items-center gap-1.5">
+    <div className="text-muted-foreground flex gap-4 text-sm">
+      <span className="inline-flex items-center gap-1">
         <span
           aria-hidden="true"
-          className="bg-better block h-2 w-3 rounded-[2px]"
+          className="bg-better block h-2 w-3 rounded-sm"
         />
         B fails less
       </span>
-      <span className="inline-flex items-center gap-1.5">
+      <span className="inline-flex items-center gap-1">
         <span
           aria-hidden="true"
-          className="bg-worse block h-2 w-3 rounded-[2px]"
+          className="bg-worse block h-2 w-3 rounded-sm"
         />
         B fails more
       </span>
@@ -57,58 +57,51 @@ export function FailureChangePanel({
   groups,
   range,
   sentence,
+  unchanged,
 }: {
   groups: readonly ChangeGroup[];
   /** The largest change the bars show, as a share. */
   range: number;
   sentence: string;
+  /** The names of the checks that did not change. */
+  unchanged: readonly string[];
 }) {
+  if (groups.length === 0 && unchanged.length === 0) {
+    return null;
+  }
   return (
-    <Panel
-      className="flex-[3_1_560px]"
-      right={<Legend />}
-      tip={{
-        content:
-          "How much more or less often B failed each check than A, in percentage points. Bars to the left mean B fails less. Bars to the right mean B fails more. Hover a bar for both rates.",
-        label: "How to read this chart",
-      }}
-      title="Change in failure rate"
-    >
-      <p className="bg-tier-counted-soft text-tier-counted mb-0.5 rounded-lg px-3 py-2 text-[13px]">
-        {sentence}
-      </p>
-      {groups.length === 0 ? (
-        <p className="text-muted-foreground mt-3 text-[13px]">
-          No check was graded on both sides.
+    <Panel note="In points" right={<Legend />} title="Change in failure rate">
+      <p>{sentence}</p>
+      {groups.map((group, index) => (
+        <div className="flex flex-col gap-1" key={group.name}>
+          <h3 className="text-muted-foreground text-sm font-semibold">
+            {group.name}
+          </h3>
+          <RowChart
+            ariaLabel={`${group.name}: how much more or less often B failed each check than A`}
+            domain={[-range, range]}
+            narrow={{ label: 144, right: 64 }}
+            rowHeight={28}
+            rows={group.rows.map(changeRow)}
+            ticks={
+              index === groups.length - 1
+                ? [
+                    { label: `−${Math.round(range * 100)}`, value: -range },
+                    { label: "0", value: 0 },
+                    { label: `+${Math.round(range * 100)}`, value: range },
+                  ]
+                : undefined
+            }
+            track="transparent"
+            wide={{ label: 216, right: 64 }}
+            zero
+          />
+        </div>
+      ))}
+      {unchanged.length === 0 ? null : (
+        <p className="text-muted-foreground text-sm">
+          No change: {unchanged.join(", ")}.
         </p>
-      ) : (
-        groups.map((group, index) => (
-          <div className="mt-3" key={group.name}>
-            <h3 className="text-muted-foreground mb-0.5 text-xs font-semibold">
-              {group.name}
-            </h3>
-            <RowChart
-              ariaLabel={`${group.name}: how much more or less often B failed each check than A`}
-              barSize={14}
-              domain={[-range, range]}
-              narrow={{ label: 120, right: 56, rightStrong: 52 }}
-              rowHeight={26}
-              rows={group.rows.map(changeRow)}
-              ticks={
-                index === groups.length - 1
-                  ? [
-                      { label: `−${Math.round(range * 100)}`, value: -range },
-                      { label: "0", value: 0 },
-                      { label: `+${Math.round(range * 100)}`, value: range },
-                    ]
-                  : undefined
-              }
-              track="transparent"
-              wide={{ label: 180, right: 62, rightStrong: 58 }}
-              zero
-            />
-          </div>
-        ))
       )}
     </Panel>
   );
@@ -154,15 +147,15 @@ function rubricRow(row: RubricDelta): ChartRow {
 
 function RubricLegend() {
   return (
-    <div className="text-muted-foreground flex gap-3 text-xs">
-      <span className="inline-flex items-center gap-1.5">
+    <div className="text-muted-foreground flex gap-3 text-sm">
+      <span className="inline-flex items-center gap-1">
         <span
           aria-hidden="true"
           className="border-muted-foreground block size-2.5 rounded-full border-2"
         />
         A
       </span>
-      <span className="inline-flex items-center gap-1.5">
+      <span className="inline-flex items-center gap-1">
         <span
           aria-hidden="true"
           className="bg-foreground block size-2.5 rounded-full"
@@ -182,16 +175,16 @@ function RubricRows({
   rows,
   withTicks,
 }: {
-  domain: RubricDomain;
+  domain: ScoreDomain;
   rows: readonly RubricDelta[];
   withTicks: boolean;
 }) {
   return (
     <RowChart
-      ariaLabel="Each rubric item's mean in A as a ring and in B as a dot"
+      ariaLabel="Each rubric item's quality score in A as a ring and in B as a dot"
       domain={[domain.min, domain.max]}
-      narrow={{ label: 110, right: 50, rightStrong: 46 }}
-      rowHeight={32}
+      narrow={{ label: 144, right: 64 }}
+      rowHeight={28}
       rows={rows.map(rubricRow)}
       ticks={
         withTicks
@@ -199,53 +192,44 @@ function RubricRows({
           : undefined
       }
       track="transparent"
-      wide={{ label: 136, right: 50, rightStrong: 46 }}
+      wide={{ label: 200, right: 64 }}
     />
   );
 }
 
-/** Each rubric item's mean in A as a ring and in B as a dot. A blue line means B scored higher, a red one lower. */
+/** Each rubric item's quality score in A as a ring and in B as a dot. A blue line means B scored higher, a red one lower. */
 export function RubricChangePanel({
   domain,
   rows,
 }: {
-  domain: RubricDomain;
+  domain: ScoreDomain;
   rows: readonly RubricDelta[];
 }) {
   const replies = rows.filter((row) => row.scope === "reply");
   const rest = rows.filter((row) => row.scope !== "reply");
+  if (rows.length === 0) {
+    return null;
+  }
   return (
     <Panel
-      className="flex-[2_1_340px]"
       right={<RubricLegend />}
-      tip={{
-        content:
-          "The ring is A and the dot is B, for each rubric item from 0 to 1. A blue line means B scored higher. A red line means B scored lower.",
-        label: "About this chart",
-      }}
-      title="Rubric, A to B"
+      title="Quality score by rubric item, A to B"
     >
-      {rows.length === 0 ? (
-        <p className="text-muted-foreground text-[13px]">
-          The judge gave no rubric score to either setup.
-        </p>
-      ) : (
-        <div className="mt-3.5">
-          <RubricRows
-            domain={domain}
-            rows={replies}
-            withTicks={rest.length === 0}
-          />
-          {rest.length > 0 ? (
-            <>
-              <h3 className="text-muted-foreground mt-2 mb-0.5 text-xs font-semibold">
-                Scored on whole conversations
-              </h3>
-              <RubricRows domain={domain} rows={rest} withTicks />
-            </>
-          ) : null}
-        </div>
-      )}
+      <div className="flex flex-col gap-4">
+        <RubricRows
+          domain={domain}
+          rows={replies}
+          withTicks={rest.length === 0}
+        />
+        {rest.length > 0 ? (
+          <div className="flex flex-col gap-1">
+            <h3 className="text-muted-foreground text-sm font-semibold">
+              Scored on whole conversations
+            </h3>
+            <RubricRows domain={domain} rows={rest} withTicks />
+          </div>
+        ) : null}
+      </div>
     </Panel>
   );
 }

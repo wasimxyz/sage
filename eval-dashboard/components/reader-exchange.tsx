@@ -1,14 +1,9 @@
 import { Chip } from "@/components/chip";
+import { Folded } from "@/components/folded";
 import { GradeList } from "@/components/grade-list";
-import { InfoTip } from "@/components/info-tip";
 import { MemoryAdded } from "@/components/memory-added";
-import { hasMarks, ReplyText } from "@/components/reply-text";
-import { Card } from "@/components/ui/card";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible";
+import { Panel } from "@/components/panel";
+import { ReplyText } from "@/components/reply-text";
 import { WhatSageDid } from "@/components/what-sage-did";
 import { detailsOfTurn, whatSageDid } from "@/lib/reports/details-view.ts";
 import {
@@ -30,14 +25,11 @@ import type {
   ReportTurn,
 } from "@/lib/reports/sweep-types.ts";
 
-const highlightTip =
-  "Highlighted words are the quotes the judge used as evidence for a failed check. Hover a highlight to see which check.";
-
 function PersonMessage({ turn }: { turn: ReportTurn }) {
   return (
-    <div>
-      <div className="text-faint mb-1.5 text-xs">Person</div>
-      <div className="bg-muted max-w-[560px] rounded-xl px-4 py-3 font-serif text-[17px] leading-[1.5] whitespace-pre-wrap">
+    <div className="flex flex-col gap-1">
+      <div className="text-muted-foreground text-sm">Person</div>
+      <div className="bg-muted max-w-[560px] rounded-lg px-4 py-3 font-serif text-base leading-[1.5] whitespace-pre-wrap">
         {turn.text.length > 0 ? turn.text : "(no text)"}
       </div>
     </div>
@@ -58,26 +50,21 @@ function ReplyGrades({
   }
   const failed = gradeView(rows).failed.length;
   return (
-    <Collapsible
-      className="border-border rounded-lg border"
+    <Folded
       defaultOpen={failed > 0}
+      summary={
+        <>
+          Grades for this reply
+          {failed > 0 ? (
+            <Chip tone="fail">{failed} failed</Chip>
+          ) : (
+            <span className="text-pass text-sm">No check failed</span>
+          )}
+        </>
+      }
     >
-      <CollapsibleTrigger className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] font-semibold">
-        Grades for this reply
-        {failed > 0 ? (
-          <Chip tone="fail">{failed} failed</Chip>
-        ) : (
-          <span className="text-pass text-xs font-semibold">
-            No check failed
-          </span>
-        )}
-      </CollapsibleTrigger>
-      <CollapsibleContent>
-        <div className="border-border border-t px-3 py-3">
-          <GradeList journalErrors={turn.journalErrors} rows={rows} />
-        </div>
-      </CollapsibleContent>
-    </Collapsible>
+      <GradeList journalErrors={turn.journalErrors} rows={rows} />
+    </Folded>
   );
 }
 
@@ -109,26 +96,32 @@ function SageReply({
     <>
       {memory === null ? null : <MemoryAdded memory={memory} />}
       <WhatSageDid details={details} did={did} turn={turn} />
-      <div>
-        <div className="text-faint mb-1.5 flex items-center text-xs">
-          Sage
-          {hasMarks(segments) ? (
-            <InfoTip label="About highlights">{highlightTip}</InfoTip>
-          ) : null}
-        </div>
+      <div className="flex flex-col gap-2">
+        <div className="text-muted-foreground text-sm">Sage</div>
         <ReplyText className="max-w-[620px]" segments={segments} />
-        <p className="text-faint mt-2 text-xs tabular-nums">
+        <p className="text-muted-foreground text-sm tabular-nums">
           {replyFacts(wordCount(turn.text), did.tokens)}
           {notes.length > 0 ? ` ${notes.join(" ")}` : ""}
         </p>
         {turn.error === undefined ? null : (
-          <p className="text-fail-strong mt-2 text-[13px]">
-            Error: {turn.error}
-          </p>
+          <p className="text-fail-strong">Error: {turn.error}</p>
         )}
       </div>
       {multi ? <ReplyGrades exchange={exchange} turn={turn} /> : null}
     </>
+  );
+}
+
+/** What the exchange is marked with, such as "Crisis turn". */
+function BadgeChips({ badges }: { badges: ReturnType<typeof exchangeBadges> }) {
+  return (
+    <span className="flex flex-wrap items-center gap-2">
+      {badges.map((badge) => (
+        <Chip key={badge.key} tone={badge.tone}>
+          {badge.label}
+        </Chip>
+      ))}
+    </span>
   );
 }
 
@@ -154,27 +147,13 @@ export function ReaderExchange({
   const badges = exchangeBadges(item, exchange);
   const notes = exchangeNotes(item, exchange);
   return (
-    <Card
-      className="flex flex-col gap-[18px] px-4 py-[22px] sm:px-6"
-      role="region"
+    <Panel
+      note={
+        multi && badges.length > 0 ? <BadgeChips badges={badges} /> : undefined
+      }
+      title={multi ? `Exchange ${exchange}` : undefined}
     >
-      {multi || badges.length > 0 ? (
-        <div className="flex flex-wrap items-center gap-2">
-          {multi ? (
-            <h2 className="mr-1 text-base font-semibold">
-              Exchange {exchange}
-            </h2>
-          ) : null}
-          {badges.map((badge) => (
-            <Chip
-              key={badge.key}
-              tone={badge.tone === "default" ? "default" : badge.tone}
-            >
-              {badge.label}
-            </Chip>
-          ))}
-        </div>
-      ) : null}
+      {multi || badges.length === 0 ? null : <BadgeChips badges={badges} />}
       {turns.map((turn) =>
         turn.role === "user" ? (
           <PersonMessage key={turn.position} turn={turn} />
@@ -190,7 +169,7 @@ export function ReaderExchange({
         )
       )}
       {notes.length > 0 ? (
-        <ul className="border-border flex flex-col gap-2 border-t border-dashed pt-3 text-[13px]">
+        <ul className="border-line flex flex-col gap-3 border-t pt-4">
           {notes.map((note) => (
             <li className="flex flex-col gap-1" key={note.key}>
               <span className="font-semibold">{note.title}</span>
@@ -206,6 +185,6 @@ export function ReaderExchange({
           ))}
         </ul>
       ) : null}
-    </Card>
+    </Panel>
   );
 }

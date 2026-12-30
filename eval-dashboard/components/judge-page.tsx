@@ -6,7 +6,14 @@ import {
 } from "@/components/judge-agreement";
 import { GradePanel, PlantedProblems } from "@/components/judge-panels";
 import { PageHeader } from "@/components/page-header";
+import { PanelRow } from "@/components/panel";
 import { ReportProblem } from "@/components/report-problem";
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyTitle,
+} from "@/components/ui/empty";
 import type { CalibrationReport } from "@/lib/reports/calibration-report.ts";
 import { formatDay } from "@/lib/reports/format.ts";
 import type {
@@ -15,7 +22,7 @@ import type {
 } from "@/lib/reports/judge-view.ts";
 
 const tip =
-  "Every score in this app comes from a cloud judge. This page shows how far to trust it: whether it catches planted problems, and how often it agrees with your own grades.";
+  "Every score in this app comes from a cloud judge. This page shows how far to trust it. Before every sweep, the judge grades replies with known problems and replies with none. If it misses a problem or flags a clean reply, the sweep stops before it uses any time.";
 
 /**
  * How far to trust the judge: the judge check of the last sweeps, how closely
@@ -30,6 +37,7 @@ export function JudgePage({
   problem,
   report,
 }: {
+  /** Grading saves only under `next dev`. Anywhere else the way into it is left out. */
   canGrade: boolean;
   disagreements: readonly DisagreementRow[];
   gradeProgress?: { done: number; total: number };
@@ -46,14 +54,15 @@ export function JudgePage({
       ? undefined
       : `Calibrated ${formatDay(report.generatedAt)}`,
   ].filter((fact): fact is string => fact !== undefined);
+  const nothing =
+    history.length === 0 &&
+    report === undefined &&
+    problem === undefined &&
+    !canGrade;
   return (
     <>
       <PageHeader
-        meta={
-          facts.length === 0
-            ? undefined
-            : facts.map((fact) => <span key={fact}>{fact}</span>)
-        }
+        facts={facts}
         tip={{ content: tip, label: "About judge trust" }}
         title="Judge trust"
       />
@@ -64,21 +73,28 @@ export function JudgePage({
           what="calibration report"
         />
       )}
-      <section className="flex flex-wrap gap-5">
+      {nothing ? (
+        <Empty className="border">
+          <EmptyHeader>
+            <EmptyTitle>No judge check yet</EmptyTitle>
+            <EmptyDescription>
+              Every sweep starts with one, and its result shows here.
+            </EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      ) : null}
+      <PanelRow>
         <PlantedProblems history={history} />
-        {report === undefined ? (
-          <NoCalibration />
-        ) : (
-          <KappaPanel report={report} />
-        )}
-      </section>
+        {report === undefined ? null : <KappaPanel report={report} />}
+        {report === undefined && canGrade ? <NoCalibration /> : null}
+      </PanelRow>
       {report === undefined ? null : (
-        <section className="flex flex-wrap gap-5">
+        <PanelRow>
           <CheckAgreementPanel report={report} />
           <DisagreementPanel rows={disagreements} />
-        </section>
+        </PanelRow>
       )}
-      <GradePanel canGrade={canGrade} progress={gradeProgress} />
+      {canGrade ? <GradePanel progress={gradeProgress} /> : null}
     </>
   );
 }

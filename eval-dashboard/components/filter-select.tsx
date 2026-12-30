@@ -47,7 +47,7 @@ export function FilterSelect({
   return (
     <div
       className={cn(
-        "text-muted-foreground flex min-w-0 items-center gap-2 text-[13px]",
+        "text-muted-foreground flex min-w-0 items-center gap-2 text-sm",
         className
       )}
     >

@@ -9,7 +9,7 @@ import {
   kappaBand,
 } from "./calibration-report.ts";
 import { checkLabel } from "./check-info.ts";
-import { itemShortId } from "./item-view.ts";
+import { itemName } from "./item-view.ts";
 import type { Cloud, JudgeCheckMiss, SweepListItem } from "./sweep-types.ts";
 import {
   compareSweepsNewestFirst,
@@ -69,7 +69,7 @@ export interface JudgeCheckEntry {
   label: string;
   misses: JudgeCheckMiss[];
   passed: boolean;
-  /** "Screen, Dec 1: passed". */
+  /** "qwen3.5:9b · Screen, Dec 1: passed". */
   title: string;
 }
 
@@ -139,7 +139,7 @@ export function missKindLabel(miss: Pick<JudgeCheckMiss, "kind">): string {
 
 /** One line for a miss: "Missed No overreach or false claims on rent-panic". */
 export function missText(miss: JudgeCheckMiss): string {
-  return `${checkLabel(miss.check)}: ${missKindLabel(miss)}, item ${itemShortId(miss.itemId)}`;
+  return `${checkLabel(miss.check)}: ${missKindLabel(miss)}, item ${itemName(miss.itemId)}`;
 }
 
 // --- agreement with your rubric scores --------------------------------------
@@ -283,7 +283,7 @@ export function disagreementRows(
       id: row.id,
       judge: verdictText(row.judge),
       on: checkLabel(row.id),
-      reply: target === undefined ? row.item : itemShortId(target.itemId),
+      reply: target === undefined ? row.item : itemName(target.itemId),
       you: verdictText(row.human),
     };
   });

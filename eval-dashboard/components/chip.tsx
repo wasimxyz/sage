@@ -1,59 +1,41 @@
 import type { ReactNode } from "react";
 
 import { Badge } from "@/components/ui/badge";
-import { seriesColor } from "@/lib/series-color.ts";
+import { type CheckTier, tierLabel } from "@/lib/reports/check-info.ts";
 import { cn } from "@/lib/utils";
 
 const toneClass = {
-  default: "bg-card text-subtle-foreground border-border",
-  fail: "bg-fail-soft text-fail-strong border-fail-line",
-  pass: "bg-pass-soft text-pass border-transparent",
-  warn: "bg-warn-soft text-warn border-warn-line",
+  default: "bg-muted text-muted-foreground",
+  fail: "bg-fail-soft text-fail-strong",
+  pass: "bg-pass-soft text-pass",
+  warn: "bg-warn-soft text-warn",
 } as const;
 
 export type ChipTone = keyof typeof toneClass;
 
-/** A small coloured dot. `colorIndex` is a 0-based series colour. */
-export function SeriesDot({
-  className,
-  colorIndex,
-}: {
-  className?: string;
-  colorIndex: number;
-}) {
-  return (
-    <span
-      aria-hidden="true"
-      className={cn("inline-block size-2 flex-none rounded-full", className)}
-      style={{ background: seriesColor(colorIndex) }}
-    />
-  );
-}
-
-/** A shadcn badge for one setting, with an optional coloured dot. */
+/** A shadcn badge for a status, 20px high. A setting is plain text, not a chip. */
 export function Chip({
   children,
   className,
-  colorIndex,
   tone = "default",
 }: {
   children: ReactNode;
   className?: string;
-  /** A 0-based series colour for the dot. Leave it out for no dot. */
-  colorIndex?: number;
   tone?: ChipTone;
 }) {
   return (
     <Badge
-      className={cn(
-        "h-auto gap-1.5 rounded-full px-2.5 py-[3px] leading-[1.35] font-normal",
-        toneClass[tone],
-        className
-      )}
-      variant="outline"
+      className={cn("rounded-full", toneClass[tone], className)}
+      variant="secondary"
     >
-      {colorIndex === undefined ? null : <SeriesDot colorIndex={colorIndex} />}
       {children}
     </Badge>
+  );
+}
+
+/** The tier of a check: Must-pass in the fail colours, and every other tier in grey. */
+export function TierChip({ tier }: { tier: CheckTier }) {
+  return (
+    <Chip tone={tier === "hard" ? "fail" : "default"}>{tierLabel[tier]}</Chip>
   );
 }

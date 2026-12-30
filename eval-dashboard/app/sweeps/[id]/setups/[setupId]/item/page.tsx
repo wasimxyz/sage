@@ -14,12 +14,13 @@ import {
   loadSetupReport,
   loadSweepList,
 } from "@/lib/load-reports";
-import { itemKey, itemShortId } from "@/lib/reports/item-view.ts";
+import { sweepTitle } from "@/lib/page-titles.ts";
+import { itemKey, itemName } from "@/lib/reports/item-view.ts";
 import { readerNav, repliesOf, replyLabel } from "@/lib/reports/reader-view.ts";
 import type { ReportItem } from "@/lib/reports/sweep-types.ts";
 import {
   decodeParam,
-  setupName,
+  setupCrumb,
   sweepHref,
   sweepIdName,
   sweepLabels,
@@ -29,7 +30,7 @@ import {
   type TrainingMark as SavedMark,
 } from "@/lib/reports/training.ts";
 import { readMarks } from "@/lib/reports/training-store.ts";
-import { markingDisabledReason, trainingFolder } from "@/lib/training-data.ts";
+import { canMark, trainingFolder } from "@/lib/training-data.ts";
 
 interface Params {
   id: string;
@@ -57,11 +58,14 @@ function panelMark(mark: SavedMark | undefined): TrainingMark | undefined {
   };
 }
 
-/** The "Use for fine-tuning" panel's replies and the actions that save them. */
+/** The "Use for fine-tuning" panel's replies and the actions that save them. Nothing when marking cannot save. */
 async function trainingFor(
   item: ReportItem,
   setup: { setupId: string; sweepId: string }
-): Promise<TrainingControls> {
+): Promise<TrainingControls | undefined> {
+  if (!canMark()) {
+    return;
+  }
   const where = { ...setup, itemId: item.itemId, repeat: item.repeat };
   const saved = marksOfItem(
     await readMarks(trainingFolder().dir).catch(() => []),
@@ -69,7 +73,6 @@ async function trainingFor(
   );
   return {
     clear: clearReaderMark.bind(null, where),
-    disabledReason: markingDisabledReason(),
     replies: repliesOf(item).map((reply, _, all) => ({
       label: replyLabel(reply, all.length),
       mark: panelMark(saved.get(reply.turn.position)),
@@ -86,14 +89,16 @@ function repeatOf(value: string | undefined): number {
 }
 
 export async function generateMetadata({
+  params,
   searchParams,
 }: {
+  params: Promise<Params>;
   searchParams: Promise<Search>;
 }): Promise<Metadata> {
-  const itemId = first((await searchParams).id);
-  return {
-    title: `${itemId === undefined ? "Item" : itemShortId(itemId)} · Sage evals`,
-  };
+  const [{ id }, search] = await Promise.all([params, searchParams]);
+  const itemId = first(search.id);
+  const name = itemId === undefined ? "Item" : itemName(itemId);
+  return { title: `${name} · ${await sweepTitle(decodeParam(id))}` };
 }
 
 export default async function Page({
@@ -139,16 +144,18 @@ export default async function Page({
     notFound();
   }
   const summary = list.find((sweep) => sweep.id === sweepId)?.outcome;
-  const axes = summary?.kind === "ok" ? summary.value.axes : {};
   // Each person has their own details file. Older runs have none.
   const details = await loadDetails(data.sweepId, data.setupId, item.person);
   return (
     <ItemReader
+      crumb={setupCrumb(
+        report.setup,
+        summary?.kind === "ok" ? summary.value : undefined
+      )}
       details={details}
       item={item}
       nav={readerNav(report, item)}
       report={report}
-      setupLabel={setupName(report.setup, axes)}
       sweepLabel={sweepLabel}
       training={
         await trainingFor(item, {

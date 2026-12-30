@@ -20,7 +20,7 @@ export function StepsSection({ timeline }: { timeline: TimelineEntry[] }) {
       {timeline.length === 0 ? (
         <EmptyValue>{noneSaved}</EmptyValue>
       ) : (
-        <ol className="flex flex-col gap-1 text-xs">
+        <ol className="flex flex-col gap-1 text-sm">
           {timeline.map((entry, index) => {
             const row = timelineRowOf(entry, names);
             return (
@@ -29,7 +29,7 @@ export function StepsSection({ timeline }: { timeline: TimelineEntry[] }) {
                 // biome-ignore lint/suspicious/noArrayIndexKey: the timeline is in order and never reorders
                 key={`${entry.type}-${index}`}
               >
-                <span className="text-muted-foreground w-16 shrink-0 text-right font-mono tabular-nums">
+                <span className="text-muted-foreground w-20 shrink-0 text-right font-mono tabular-nums">
                   {row.time}
                 </span>
                 <span>{row.line}</span>
@@ -73,11 +73,9 @@ export function JudgeSection({
 
 function Fact({ label, value }: { label: string; value: string }) {
   return (
-    <div className="min-w-0">
-      <div className="text-faint text-xs">{label}</div>
-      <div className="text-[13px] font-semibold break-words tabular-nums">
-        {value}
-      </div>
+    <div className="flex min-w-0 flex-col gap-1">
+      <div className="text-muted-foreground text-sm">{label}</div>
+      <div className="font-semibold break-words tabular-nums">{value}</div>
     </div>
   );
 }
@@ -95,15 +93,15 @@ export function JudgeCallView({
 }) {
   const onPlan = onClaudePlan(call.model);
   return (
-    <div className="border-border flex flex-col gap-3 border-b border-dashed pb-4 text-[13px] last:border-b-0 last:pb-0">
+    <div className="border-line flex flex-col gap-3 border-b pb-4 last:border-b-0 last:pb-0">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-mono text-xs font-medium break-all">
+        <span className="font-mono text-sm font-semibold break-all">
           {call.label}
         </span>
         {call.cached ? <Chip>From cache</Chip> : null}
         {call.error === undefined ? null : <Chip tone="fail">No answer</Chip>}
       </div>
-      <div className="grid grid-cols-2 gap-x-4 gap-y-2.5">
+      <div className="grid grid-cols-2 gap-4">
         <Fact label="Model" value={call.model} />
         <Fact label="Time" value={formatMs(call.durationMs)} />
         <Fact
@@ -170,7 +168,7 @@ function PromptText({
 /** A block of text kept as written, in mono, and scrolled when it is long. */
 function Mono({ children }: { children: string }) {
   return (
-    <pre className="bg-muted max-h-64 overflow-auto rounded-md p-2 font-mono text-xs break-words whitespace-pre-wrap">
+    <pre className="bg-muted max-h-64 overflow-auto rounded-lg p-3 font-mono text-sm break-words whitespace-pre-wrap">
       {children}
     </pre>
   );

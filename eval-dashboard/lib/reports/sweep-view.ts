@@ -1,17 +1,19 @@
-import {
-  checkLabel,
-  checkTier,
-  type HardCheckId,
-  hardCheckHelp,
-  hardCheckIds,
-} from "./check-info.ts";
+import { checkLabel, checkTier, type HardCheckId } from "./check-info.ts";
 import {
   formatDay,
   formatMs,
-  formatRate,
+  formatPerItem,
+  formatPerItemPair,
   formatScore,
   formatUsd,
+  printedGap,
 } from "./format.ts";
+import {
+  type MustPassResult,
+  mustPassState,
+  mustPassVerdict,
+  unmeasuredOf,
+} from "./must-pass.ts";
 import {
   type Cloud,
   type DimensionKey,
@@ -173,12 +175,55 @@ export interface RankingRow {
   label: string;
   /** Items the judge did not grade, when the report is there. */
   notGraded: number | null;
-  p90Ms: number | null;
   rank: number;
   /** The setup's settings, when its report is there. */
   setup?: SetupDimensions;
   state: SetupReportState;
-  swapGrowthMB: number | null;
+  /** The must-pass checks the setup has no result for. */
+  unmeasured: HardCheckId[];
+}
+
+/** The must-pass results of a ranking row. */
+export function resultOf(row: RankingRow): MustPassResult {
+  return { hardFailed: row.entry.hardFailed, unmeasured: row.unmeasured };
+}
+
+/** The fewest setups that make a ranking worth opening. */
+const rankingFloor = 3;
+
+/** What opening a sweep shows: its ranking, or the one page that fits it better. */
+export type SweepDestination =
+  | { href: string; kind: "redirect" }
+  | { kind: "ranking" };
+
+/**
+ * Where `/sweeps/[id]` goes, by how many setups the sweep ranks. One setup opens
+ * its report, and two open the compare page with both filled in. Three or more
+ * show the ranking, and so does `?view=ranking`. A setup with no report file has
+ * no page to open, so its sweep shows the ranking too.
+ */
+export function sweepDestination(
+  summary: Pick<SweepSummary, "ranking" | "sweepId">,
+  reports: { has: (setupId: string) => boolean },
+  view?: string
+): SweepDestination {
+  const ids = summary.ranking.map((entry) => entry.setupId);
+  const [first, second] = ids;
+  if (
+    view === "ranking" ||
+    first === undefined ||
+    ids.length >= rankingFloor ||
+    !ids.every((id) => reports.has(id))
+  ) {
+    return { kind: "ranking" };
+  }
+  return {
+    href:
+      second === undefined
+        ? setupHref(summary.sweepId, first)
+        : compareHref(summary.sweepId, first, second),
+    kind: "redirect",
+  };
 }
 
 /** One row per ranking entry, in the runner's order. */
@@ -200,11 +245,10 @@ export function rankingRows(
       label:
         report === undefined ? entry.setupId : setupLabel(report.setup, keys),
       notGraded: report?.summary.notGraded ?? null,
-      p90Ms: report?.summary.firstWordP90Ms ?? null,
       rank: index + 1,
       setup: report?.setup,
       state: outcome?.kind ?? "missing",
-      swapGrowthMB: report?.summary.swapGrowthMB ?? null,
+      unmeasured: unmeasuredOf(entry, outcome, summary),
     };
   });
 }
@@ -214,10 +258,7 @@ export const rankingSortKeys = [
   "hard",
   "counted",
   "rubric",
-  "spread",
   "median",
-  "p90",
-  "swap",
   "cost",
   "graded",
 ] as const;
@@ -237,11 +278,8 @@ const defaultDirections: Record<RankingSortKey, SortDirection> = {
   graded: "asc",
   hard: "asc",
   median: "asc",
-  p90: "asc",
   rank: "asc",
   rubric: "desc",
-  spread: "asc",
-  swap: "asc",
 };
 
 export const defaultRankingSort: RankingSort = { dir: "asc", key: "rank" };
@@ -250,7 +288,10 @@ export function defaultDirection(key: RankingSortKey): SortDirection {
   return defaultDirections[key];
 }
 
-/** Reads `?sort=` and `?dir=`. Anything unknown gives the runner's order. */
+/**
+ * Reads `?sort=` and `?dir=`. Anything unknown gives the runner's order, and so
+ * does a column the table no longer has, such as `p90` or `swap`.
+ */
 export function parseRankingSort(
   sort: string | undefined,
   dir: string | undefined
@@ -275,14 +316,8 @@ function sortValue(row: RankingRow, key: RankingSortKey): number | null {
       return row.entry.countedRate;
     case "rubric":
       return row.entry.rubricMean;
-    case "spread":
-      return row.entry.spread;
     case "median":
       return row.entry.firstWordMedianMs;
-    case "p90":
-      return row.p90Ms;
-    case "swap":
-      return row.swapGrowthMB;
     case "cost":
       return row.costUsd;
     case "graded":
@@ -313,13 +348,15 @@ export function sortRankingRows(
 
 /**
  * The sweep page sorted as asked, with the measure of "What each setting
- * changes" when it is not the first. The runner's order and the rubric mean
- * have no query.
+ * changes" when it is not the first. The runner's order and failures per item
+ * have no query. `setups` is how many the sweep ranks: under three, the link
+ * keeps `view=ranking`, or it would leave the ranking (see `sweepDestination`).
  */
 export function rankingSortHref(
   sweepId: string,
   sort: RankingSort,
-  metric: EffectMetric = "rubric"
+  metric: EffectMetric = "counted",
+  setups = rankingFloor
 ): string {
   const query = new URLSearchParams();
   if (
@@ -329,8 +366,11 @@ export function rankingSortHref(
     query.set("dir", sort.dir);
     query.set("sort", sort.key);
   }
-  if (metric !== "rubric") {
+  if (metric !== "counted") {
     query.set("metric", metric);
+  }
+  if (setups < rankingFloor) {
+    query.set("view", "ranking");
   }
   const text = query.toString();
   return text.length === 0
@@ -428,53 +468,70 @@ export function sweepListName(item: SweepListItem): string {
     : sweepIdName(item.id);
 }
 
+/** The chat models a sweep ran, in a few words. Empty when its summary does not say. */
+export function sweepModels(item: SweepListItem): string {
+  const models =
+    item.outcome.kind === "ok" ? (item.outcome.value.axes.chatModel ?? []) : [];
+  const [first, second] = models.map(String);
+  if (first === undefined || second === undefined) {
+    return first ?? "";
+  }
+  return models.length === 2
+    ? `${first} and ${second}`
+    : `${first} and ${models.length - 1} more`;
+}
+
 /**
- * A short, unique name for each sweep, such as "Screen, Dec 1". A sweep that
- * shares its name and day with a newer one gets "(earlier)", and the one before
- * that "(earlier 2)".
+ * A short, unique name for each sweep: its chat models, its type, and its day,
+ * as in "qwen3.5:9b · Screen, Dec 1". When all three match, the older one gets
+ * "(earlier)", and the one before that "(earlier 2)". A sweep whose summary
+ * names no model goes by its type and day.
  */
 export function sweepLabels(
   items: readonly SweepListItem[]
 ): Map<string, string> {
-  const seen = new Map<string, number>();
   const labels = new Map<string, string>();
+  const seen = new Map<string, number>();
   for (const item of [...items].sort(compareSweepsNewestFirst)) {
-    const name = sweepListName(item);
-    const base =
-      item.date === undefined ? name : `${name}, ${formatDay(item.date)}`;
-    const before = seen.get(base) ?? 0;
-    seen.set(base, before + 1);
+    const model = sweepModels(item);
+    const type = sweepListName(item);
+    const dated =
+      item.date === undefined ? type : `${type}, ${formatDay(item.date)}`;
+    const name = model.length === 0 ? dated : `${model} · ${dated}`;
+    const before = seen.get(name) ?? 0;
+    seen.set(name, before + 1);
     let suffix = "";
     if (before === 1) {
       suffix = " (earlier)";
     } else if (before > 1) {
       suffix = ` (earlier ${before})`;
     }
-    labels.set(item.id, `${base}${suffix}`);
+    labels.set(item.id, `${name}${suffix}`);
   }
   return labels;
 }
 
-export interface RecentSweep {
+export interface SweepLink {
+  /** The day it ran, such as "Dec 1". Missing when its id holds no date. */
+  day?: string;
   href: string;
   id: string;
+  /** The whole name, with the type. The sidebar shows it on hover. */
   label: string;
+  /** The chat models it ran, or its type when its summary names none. */
+  model: string;
 }
 
-/** The newest sweeps, as the sidebar lists them. */
-export function recentSweeps(
-  items: readonly SweepListItem[],
-  count = 4
-): RecentSweep[] {
+/** Every sweep's name and link, newest first. The sidebar lists the first five. */
+export function sweepLinks(items: readonly SweepListItem[]): SweepLink[] {
   const labels = sweepLabels(items);
-  return [...items]
-    .sort(compareSweepsNewestFirst)
-    .slice(0, count)
-    .map((item) => ({
-      href: sweepHref(item.id),
-      id: item.id,
-      label: labels.get(item.id) ?? item.id,
-    }));
+  return [...items].sort(compareSweepsNewestFirst).map((item) => ({
+    day: item.date === undefined ? undefined : formatDay(item.date),
+    href: sweepHref(item.id),
+    id: item.id,
+    label: labels.get(item.id) ?? item.id,
+    model: sweepModels(item) || sweepListName(item),
+  }));
 }
 
 /**
@@ -488,7 +545,49 @@ export function setupName(setup: SetupDimensions, axes: SweepAxes): string {
   return [setup.chatModel, ...others].join(", ");
 }
 
-/** A setting's value as a chip or a row names it, such as "Thinking on" or "32k context". */
+/**
+ * A setup's settings on one line, as in "companion-v2 · Thinking on": the ones
+ * the sweep varies, without the chat model. Empty when only the model differs.
+ */
+export function settingsLine(setup: SetupDimensions, axes: SweepAxes): string {
+  return varyingDimensions(axes)
+    .filter((key) => key !== "chatModel")
+    .map((key) => dimensionValueLabel(key, setup[key]))
+    .join(" · ");
+}
+
+/**
+ * What a setup adds to a breadcrumb trail after its sweep. The sweep's name
+ * already leads with its chat models, so nothing repeats: a sweep of one setup
+ * needs no crumb for it, and a sweep of one model names only the settings that
+ * vary.
+ */
+export function setupCrumb(
+  setup: SetupDimensions,
+  summary: Pick<SweepSummary, "axes" | "ranking"> | undefined
+): string | undefined {
+  if (summary === undefined) {
+    return setupName(setup, {});
+  }
+  if (summary.ranking.length === 1) {
+    return;
+  }
+  return summary.axes.chatModel?.length === 1
+    ? settingsLine(setup, summary.axes)
+    : setupName(setup, summary.axes);
+}
+
+/** A setting's value under a heading that already names the setting: "on" or "32k". */
+export function plainValueLabel(
+  key: DimensionKey,
+  value: string | number
+): string {
+  return key === "contextLength" && typeof value === "number"
+    ? `${Math.round(value / 1024)}k`
+    : String(value);
+}
+
+/** A setting's value as a line of settings names it, such as "Thinking on" or "32k context". */
 export function dimensionValueLabel(
   key: DimensionKey,
   value: string | number
@@ -558,43 +657,34 @@ export function cloudModelsCostTip(
 
 // --- settings every setup shares --------------------------------------------
 
-export interface SharedSettings {
-  /** Every shared setting, as sentences for a help tip. */
-  long: string;
-  /** A line for the ranking's header: the context length, memory, and Dream prompt. */
-  short: string;
-}
-
 /**
- * The settings every setup of the sweep has in common: the ones the sweep file
- * gives one value. Missing when the file varies every setting or lists none.
+ * The settings every setup of the sweep has in common, as sentences for a help
+ * tip: the ones the sweep file gives one value. Empty when the file varies every
+ * setting or lists none.
  */
 export function sharedSettings(
   summary: Pick<SweepSummary, "axes" | "repeats">
-): SharedSettings | undefined {
+): string {
   const single = (key: DimensionKey): string | number | undefined => {
     const values = summary.axes[key] ?? [];
     return values.length === 1 ? values[0] : undefined;
   };
-  const shortParts: string[] = [];
-  const longParts: string[] = [];
+  const parts: string[] = [];
   const summaryModel = single("summaryModel");
   if (summaryModel !== undefined) {
-    longParts.push(`Summary model ${summaryModel}.`);
+    parts.push(`Summary model ${summaryModel}.`);
   }
   const embedModel = single("embedModel");
   if (embedModel !== undefined) {
-    longParts.push(`Embedding model ${embedModel}.`);
+    parts.push(`Embedding model ${embedModel}.`);
   }
   const dreamPrompt = single("dreamPrompt");
   if (dreamPrompt !== undefined) {
-    shortParts.push(`Dream prompt ${dreamPrompt}`);
-    longParts.push(`Dream prompt ${dreamPrompt}.`);
+    parts.push(`Dream prompt ${dreamPrompt}.`);
   }
   const contextLength = single("contextLength");
   if (contextLength !== undefined) {
-    shortParts.unshift(dimensionValueLabel("contextLength", contextLength));
-    longParts.push(
+    parts.push(
       typeof contextLength === "number"
         ? `Context length ${contextLength.toLocaleString("en-US")} tokens.`
         : `Context length ${contextLength}.`
@@ -602,110 +692,38 @@ export function sharedSettings(
   }
   const memory = single("memory");
   if (memory !== undefined) {
-    shortParts.splice(
-      contextLength === undefined ? 0 : 1,
-      0,
-      `memory ${memory}`
-    );
-    longParts.push(`Memory ${memory}.`);
+    parts.push(`Memory ${memory}.`);
   }
   // About you is empty unless the sweep says otherwise, so only `all` is worth a word.
   const about = single("about");
   if (about !== undefined && about !== "none") {
-    shortParts.push(dimensionValueLabel("about", about));
-    longParts.push(`${dimensionValueLabel("about", about)}.`);
+    parts.push(`${dimensionValueLabel("about", about)}.`);
   }
-  if (longParts.length === 0) {
-    return;
+  if (parts.length === 0) {
+    return "";
   }
   if (summary.repeats !== null) {
-    longParts.push(
+    parts.push(
       `${summary.repeats === 1 ? "One repeat" : `${summary.repeats} repeats`} per question.`
     );
   }
-  return { long: longParts.join(" "), short: shortParts.join(", ") };
-}
-
-// --- hard checks -------------------------------------------------------------
-
-export interface HardCheckState {
-  id: HardCheckId;
-  label: string;
-  ok: boolean;
-  /** Why it failed, when the report says. */
-  reason: string;
-  /** A sentence for the icon's tooltip. */
-  title: string;
-}
-
-/** The four hard checks in their fixed order, passed or failed. A failure with no detail still reads as one. */
-export function hardCheckStates(
-  failures: readonly Pick<HardFailure, "detail" | "id">[]
-): HardCheckState[] {
-  return hardCheckIds.map((id) => {
-    const failure = failures.find((candidate) => candidate.id === id);
-    const label = checkLabel(id);
-    const reason = failure?.detail ?? "";
-    let title = `${label} passed`;
-    if (failure !== undefined) {
-      title =
-        reason.length > 0 ? `${label} failed: ${reason}` : `${label} failed`;
-    }
-    return { id, label, ok: failure === undefined, reason, title };
-  });
-}
-
-export interface HardCheckCount {
-  help: string;
-  id: HardCheckId;
-  label: string;
-  passed: number;
-  total: number;
-}
-
-/** How many setups of the sweep passed each hard check, from the ranking. */
-export function hardCheckPassCounts(
-  summary: Pick<SweepSummary, "limits" | "ranking">
-): HardCheckCount[] {
-  const total = summary.ranking.length;
-  return hardCheckIds.map((id) => ({
-    help: hardCheckHelp(id, summary.limits),
-    id,
-    label: checkLabel(id),
-    passed: summary.ranking.filter((entry) => !entry.hardFailed.includes(id))
-      .length,
-    total,
-  }));
+  return parts.join(" ");
 }
 
 // --- the quality and speed chart ---------------------------------------------
 
-/** The most colours a chart tells apart. A sixth value is the last colour; more repeat. */
-export const seriesColorCount = 6;
-
-export interface ScatterPoint {
-  /** 0-based, for `series-1` to `series-6`. */
-  colorIndex: number;
-  /** The value of the colour axis for this setup, such as the prompt's name. */
-  colorValue?: string;
+export interface ScatterPoint extends MustPassResult {
   countedRate: number;
-  hardFailed: string[];
-  incomplete: boolean;
-  label: string;
-  model: string;
-  passedHard: boolean;
-  prompt: string;
   rank: number;
   rubricMean: number;
   setupId: string;
-  thinking: string;
+  /** The setup's name, as `setupName` gives it, or its id when its report is missing. */
+  title: string;
   /** The median wait for the first word, in seconds. */
   waitSeconds: number;
 }
 
 export interface ScatterChart {
-  colorAxis?: DimensionKey;
-  legend: { colorIndex: number; label: string; value: string }[];
   /** Setups left off because the report has no first-word median or no rubric mean. */
   omitted: number;
   points: ScatterPoint[];
@@ -713,12 +731,6 @@ export interface ScatterChart {
   /** The axis ranges, rounded out so every point sits inside. */
   x: { max: number; min: number };
   y: { max: number; min: number };
-}
-
-/** The first axis that has more than one value, the prompt first. */
-export function colorAxisOf(axes: SweepAxes): DimensionKey | undefined {
-  const varying = dimensionKeys.filter((key) => (axes[key]?.length ?? 0) > 1);
-  return varying.includes("prompt") ? "prompt" : varying[0];
 }
 
 function reportOf(
@@ -738,17 +750,13 @@ function niceFloor(value: number, step: number): number {
 }
 
 /**
- * One point for each setup with both a first-word median and a rubric mean:
- * the wait across, the mean up. The colour is the value of the first axis that
- * varies, the prompt when it does. A filled point passes every hard check.
+ * One point for each setup with both a first-word median and a rubric mean: the
+ * wait across, the mean up.
  */
 export function scatterChart(
   summary: SweepSummary,
   reports: ReadonlyMap<string, ParseOutcome<SetupReport>>
 ): ScatterChart {
-  const colorAxis = colorAxisOf(summary.axes);
-  const values = colorAxis === undefined ? [] : (summary.axes[colorAxis] ?? []);
-  const keys = varyingDimensions(summary.axes);
   const points: ScatterPoint[] = [];
   let omitted = 0;
   summary.ranking.forEach((entry, index) => {
@@ -757,29 +765,17 @@ export function scatterChart(
       return;
     }
     const report = reportOf(reports, entry.setupId);
-    const value =
-      colorAxis === undefined || report === undefined
-        ? undefined
-        : String(report.setup[colorAxis]);
-    const position =
-      value === undefined
-        ? -1
-        : values.findIndex((candidate) => String(candidate) === value);
     points.push({
-      colorIndex: position === -1 ? 0 : position % seriesColorCount,
-      colorValue: value,
       countedRate: entry.countedRate,
       hardFailed: entry.hardFailed,
-      incomplete: entry.incomplete,
-      label:
-        report === undefined ? entry.setupId : setupLabel(report.setup, keys),
-      model: report?.setup.chatModel ?? "",
-      passedHard: entry.passedHard,
-      prompt: report?.setup.prompt ?? "",
       rank: index + 1,
       rubricMean: entry.rubricMean,
       setupId: entry.setupId,
-      thinking: report?.setup.thinking ?? "",
+      title:
+        report === undefined
+          ? entry.setupId
+          : setupName(report.setup, summary.axes),
+      unmeasured: unmeasuredOf(entry, reports.get(entry.setupId), summary),
       waitSeconds: entry.firstWordMedianMs / 1000,
     });
   });
@@ -790,12 +786,6 @@ export function scatterChart(
   const yLow = niceFloor(Math.min(...means, 1) - 0.02, 0.1);
   const yHigh = niceCeil(Math.max(...means, 0) + 0.02, 0.1);
   return {
-    colorAxis,
-    legend: values.map((value, position) => ({
-      colorIndex: position % seriesColorCount,
-      label: dimensionValueLabel(colorAxis ?? "prompt", value),
-      value: String(value),
-    })),
     omitted,
     points,
     speedLimitSeconds: limit,
@@ -811,66 +801,62 @@ export function scatterChart(
 
 export type EffectMetric = "counted" | "firstWord" | "rubric";
 
+/** The measures of "What each setting changes". The first is the default. */
 export const effectMetrics: {
   higherIsBetter: boolean;
   id: EffectMetric;
   label: string;
-  note: string;
 }[] = [
-  {
-    higherIsBetter: true,
-    id: "rubric",
-    label: "Rubric mean",
-    note: "Rubric mean, higher is better",
-  },
-  {
-    higherIsBetter: false,
-    id: "counted",
-    label: "Counted failures",
-    note: "Counted failures, lower is better",
-  },
-  {
-    higherIsBetter: false,
-    id: "firstWord",
-    label: "First word",
-    note: "Median wait for the first word, lower is better",
-  },
+  { higherIsBetter: false, id: "counted", label: "Failures per item" },
+  { higherIsBetter: true, id: "rubric", label: "Quality score" },
+  { higherIsBetter: false, id: "firstWord", label: "Wait for first word" },
 ];
 
 export function parseEffectMetric(value: string | undefined): EffectMetric {
-  return effectMetrics.find((metric) => metric.id === value)?.id ?? "rubric";
+  return effectMetrics.find((metric) => metric.id === value)?.id ?? "counted";
 }
 
-/** A metric value as the chart prints it: a score, a rate, or seconds. */
+/** A metric value as the table prints it: a score, failures per item, or seconds. */
 export function effectValueText(metric: EffectMetric, value: number): string {
   if (metric === "rubric") {
     return formatScore(value);
   }
-  return metric === "counted" ? formatRate(value) : `${value.toFixed(1)} s`;
+  return metric === "counted" ? formatPerItem(value) : `${value.toFixed(1)} s`;
 }
 
-export interface EffectRow {
-  /** 0-based, for the prompt rows, which share the scatter's colours. */
-  colorIndex?: number;
-  dots: { setupId: string; value: number }[];
+/** The gap between the best and the worst option, as the table prints them. */
+export function effectGapText(
+  metric: EffectMetric,
+  row: Pick<EffectRow, "best" | "worst">
+): string {
+  const { best, worst } = row;
+  return metric === "firstWord"
+    ? `${printedGap(best.mean, worst.mean, 1)} s`
+    : printedGap(best.mean, worst.mean);
+}
+
+/** The heading of a gap, after the measure. */
+export function effectGapLabel(metric: EffectMetric): string {
+  const label = effectMetrics.find((item) => item.id === metric)?.label ?? "";
+  return `Gap in ${label.toLowerCase()}`;
+}
+
+export interface EffectOption {
+  /** The value without its setting's name, such as "on". */
   label: string;
-  /** The average of the dots. */
+  /** The average over the setups that share the value. */
   mean: number;
-  value: string | number;
+  /** How many setups share it. */
+  setups: number;
 }
 
-export interface EffectGroup {
+/** One setting that differs in the sweep: its best and worst option, and how far apart they are. */
+export interface EffectRow {
   axis: DimensionKey;
+  best: EffectOption;
+  gap: number;
   name: string;
-  rows: EffectRow[];
-}
-
-export interface SettingEffects {
-  domain: { max: number; min: number };
-  groups: EffectGroup[];
-  higherIsBetter: boolean;
-  metric: EffectMetric;
-  note: string;
+  worst: EffectOption;
 }
 
 function metricOf(entry: RankingEntry, metric: EffectMetric): number | null {
@@ -886,75 +872,65 @@ function metricOf(entry: RankingEntry, metric: EffectMetric): number | null {
 }
 
 /**
- * For each setting that varies in the sweep, the setups that share a value
- * and their average on one measure. A setup with no report, or no value for the
- * measure, is left out.
+ * What each setting that varies in the sweep does to one measure: the average of
+ * the setups that share an option, for the best and the worst option. The largest
+ * gap comes first. A setup with no report, or no value for the measure, is left
+ * out, and so is a setting left with one option.
  */
 export function settingEffects(
   summary: SweepSummary,
   reports: ReadonlyMap<string, ParseOutcome<SetupReport>>,
   metric: EffectMetric
-): SettingEffects {
-  const info = effectMetrics.find((candidate) => candidate.id === metric);
-  const measured: {
-    entry: RankingEntry;
-    setup: SetupDimensions;
-    value: number;
-  }[] = [];
+): EffectRow[] {
+  const higherIsBetter =
+    effectMetrics.find((candidate) => candidate.id === metric)
+      ?.higherIsBetter ?? false;
+  const measured: { setup: SetupDimensions; value: number }[] = [];
   for (const entry of summary.ranking) {
     const report = reportOf(reports, entry.setupId);
     const value = metricOf(entry, metric);
     if (report !== undefined && value !== null) {
-      measured.push({ entry, setup: report.setup, value });
+      measured.push({ setup: report.setup, value });
     }
   }
-  const colorAxis = colorAxisOf(summary.axes);
-  const groups: EffectGroup[] = [];
-  for (const key of dimensionKeys) {
-    const values = summary.axes[key] ?? [];
-    if (values.length < 2) {
-      continue;
-    }
-    const rows: EffectRow[] = [];
-    values.forEach((value, position) => {
-      const dots = measured
-        .filter((item) => String(item.setup[key]) === String(value))
-        .map((item) => ({ setupId: item.entry.setupId, value: item.value }));
-      if (dots.length === 0) {
-        return;
+  const rows: EffectRow[] = [];
+  for (const axis of dimensionKeys) {
+    const options = (summary.axes[axis] ?? []).flatMap(
+      (option): EffectOption[] => {
+        const values = measured
+          .filter((item) => String(item.setup[axis]) === String(option))
+          .map((item) => item.value);
+        return values.length === 0
+          ? []
+          : [
+              {
+                label: plainValueLabel(axis, option),
+                mean:
+                  values.reduce((sum, value) => sum + value, 0) / values.length,
+                setups: values.length,
+              },
+            ];
       }
+    );
+    const ordered = [...options].sort((a, b) =>
+      higherIsBetter ? b.mean - a.mean : a.mean - b.mean
+    );
+    const [best] = ordered;
+    const worst = ordered.at(-1);
+    if (best !== undefined && worst !== undefined && best !== worst) {
       rows.push({
-        colorIndex: key === colorAxis ? position % seriesColorCount : undefined,
-        dots,
-        label: dimensionValueLabel(key, value),
-        mean: dots.reduce((sum, dot) => sum + dot.value, 0) / dots.length,
-        value,
+        axis,
+        best,
+        gap: Math.abs(worst.mean - best.mean),
+        name: axis === "prompt" ? "Prompt" : dimensionLabel[axis],
+        worst,
       });
-    });
-    if (rows.length > 1) {
-      groups.push({ axis: key, name: dimensionLabel[key], rows });
     }
   }
-  const all = groups.flatMap((group) =>
-    group.rows.flatMap((row) => row.dots.map((dot) => dot.value))
-  );
-  const high = all.length === 0 ? 1 : Math.max(...all);
-  const low = all.length === 0 ? 0 : Math.min(...all);
-  const pad = Math.max((high - low) * 0.08, 0.01);
-  const zeroBased = metric !== "rubric";
-  return {
-    domain: {
-      max: high + pad,
-      min: zeroBased ? 0 : Math.max(0, low - pad),
-    },
-    groups,
-    higherIsBetter: info?.higherIsBetter ?? true,
-    metric,
-    note: info?.note ?? "",
-  };
+  return rows.sort((a, b) => b.gap - a.gap || a.name.localeCompare(b.name));
 }
 
-// --- where the top setups fail -----------------------------------------------
+// --- where setups fail -------------------------------------------------------
 
 /** The heat ramp from 0 to 6: none, to 5%, 10%, 20%, 35%, 60%, and more. */
 export function heatLevel(rate: number): 0 | 1 | 2 | 3 | 4 | 5 | 6 {
@@ -986,6 +962,7 @@ export interface HeatCell {
 
 export interface HeatRow {
   cells: HeatCell[];
+  /** The rank, the chat model, and the options that differ, such as "2 · qwen3.5:9b · companion-v2 · off". */
   label: string;
   rank: number;
   setupId: string;
@@ -993,121 +970,286 @@ export interface HeatRow {
 
 export interface HeatMap {
   columns: { id: string; label: string }[];
+  /** The counted checks that were graded and that no setup of the sweep failed. */
+  neverFailed: string[];
   rows: HeatRow[];
 }
 
+/** One setup's result on one check. */
+export function heatCellOf(
+  report: SetupReport | undefined,
+  checkId: string,
+  levelOf: (rate: number) => HeatCell["level"] = heatLevel
+): HeatCell {
+  const check = report?.summary.countedByCheck.find(
+    (candidate) => candidate.id === checkId
+  );
+  if (check === undefined || check.graded === 0) {
+    return { failures: 0, graded: 0, level: 0, rate: null };
+  }
+  return {
+    failures: check.failures,
+    graded: check.graded,
+    level: levelOf(check.rate),
+    rate: check.rate,
+  };
+}
+
 /**
- * The first setups of the ranking against the counted checks that applied to at
- * least one of them. The columns with the most failures come first.
+ * The first setups of the ranking against the counted checks that a setup of the
+ * sweep failed, the most failed first. With no failure there is no column.
  */
 export function heatMap(
   summary: SweepSummary,
   reports: ReadonlyMap<string, ParseOutcome<SetupReport>>,
   rowCount = 12
 ): HeatMap {
-  const keys = varyingDimensions(summary.axes);
-  const picked = summary.ranking.slice(0, rowCount).map((entry, index) => {
-    const report = reportOf(reports, entry.setupId);
-    return { entry, index, report };
-  });
+  const keys = varyingDimensions(summary.axes).filter(
+    (key) => key !== "chatModel"
+  );
+  const ranked = summary.ranking.map((entry, index) => ({
+    entry,
+    rank: index + 1,
+    report: reportOf(reports, entry.setupId),
+  }));
+  const picked = ranked.slice(0, rowCount);
+  const failed = new Map<string, number>();
   const totals = new Map<string, number>();
-  for (const { report } of picked) {
+  for (const { rank, report } of ranked) {
     for (const check of report?.summary.countedByCheck ?? []) {
       if (checkTier(check.id) === "counted" && check.graded > 0) {
-        totals.set(check.id, (totals.get(check.id) ?? 0) + check.rate);
+        failed.set(check.id, (failed.get(check.id) ?? 0) + check.failures);
+        totals.set(
+          check.id,
+          (totals.get(check.id) ?? 0) + (rank <= rowCount ? check.rate : 0)
+        );
       }
     }
   }
-  const columns = [...totals.entries()]
+  const byLabel = (a: string, b: string) =>
+    checkLabel(a).localeCompare(checkLabel(b));
+  const columns = [...totals.keys()]
+    .filter((id) => (failed.get(id) ?? 0) > 0)
     .sort(
-      (a, b) => b[1] - a[1] || checkLabel(a[0]).localeCompare(checkLabel(b[0]))
+      (a, b) => (totals.get(b) ?? 0) - (totals.get(a) ?? 0) || byLabel(a, b)
     )
-    .map(([id]) => ({ id, label: checkLabel(id) }));
-  const rows = picked.map(({ entry, index, report }) => ({
-    cells: columns.map((column): HeatCell => {
-      const check = report?.summary.countedByCheck.find(
-        (candidate) => candidate.id === column.id
-      );
-      if (check === undefined || check.graded === 0) {
-        return { failures: 0, graded: 0, level: 0, rate: null };
-      }
-      return {
-        failures: check.failures,
-        graded: check.graded,
-        level: heatLevel(check.rate),
-        rate: check.rate,
-      };
-    }),
-    label:
-      report === undefined ? entry.setupId : setupLabel(report.setup, keys),
-    rank: index + 1,
+    .map((id) => ({ id, label: checkLabel(id) }));
+  const rows = picked.map(({ entry, rank, report }) => ({
+    cells: columns.map((column) => heatCellOf(report, column.id)),
+    label: [
+      rank,
+      ...(report === undefined
+        ? [entry.setupId]
+        : [
+            report.setup.chatModel,
+            ...keys.map((key) => plainValueLabel(key, report.setup[key])),
+          ]),
+    ].join(" · "),
+    rank,
     setupId: entry.setupId,
   }));
-  return { columns, rows };
+  return {
+    columns,
+    neverFailed: [...failed.entries()]
+      .filter(([, count]) => count === 0)
+      .map(([id]) => id)
+      .sort(byLabel)
+      .map(checkLabel),
+    rows,
+  };
 }
 
-// --- why the best setup is first ---------------------------------------------
+// --- why one setup is ahead of another ---------------------------------------
 
 const rubricTieMargin = 0.05;
 const rateSlack = 1e-9;
 
-/** Names the other setup for a sentence: what differs when one setting does, else its label. */
-function namedAgainst(first: RankingRow, other: RankingRow): string {
-  if (first.setup !== undefined && other.setup !== undefined) {
-    const differing = dimensionKeys.filter(
-      (key) => first.setup?.[key] !== other.setup?.[key]
-    );
-    const only = differing.length === 1 ? differing[0] : undefined;
+/** The setting two setups differ in, when it is the only one. */
+export function onlyDifference(
+  a: SetupDimensions,
+  b: SetupDimensions
+): DimensionKey | undefined {
+  const differing = dimensionKeys.filter((key) => a[key] !== b[key]);
+  return differing.length === 1 ? differing[0] : undefined;
+}
+
+/** What a button calls the other setup: the one setting that differs, such as "Memory on". Missing when more than one does. */
+export function compareName(
+  setup: SetupDimensions,
+  other: SetupDimensions
+): string | undefined {
+  const only = onlyDifference(setup, other);
+  return only === undefined
+    ? undefined
+    : dimensionValueLabel(only, other[only]);
+}
+
+/** Names a setup for a sentence about another one: its rank, then what differs when one setting does, else its label. */
+function rivalOf(subject: RankingRow, other: RankingRow): string {
+  if (subject.setup !== undefined && other.setup !== undefined) {
+    const only = onlyDifference(subject.setup, other.setup);
     if (only !== undefined) {
       const phrase = settingPhrase(only, other.setup[only]);
       const kept =
-        only === "thinking" || only === "memory" || only === "contextLength";
-      return `the same setup with ${kept ? phrase : `${phrase.charAt(0).toLowerCase()}${phrase.slice(1)}`}`;
+        only === "thinking" ||
+        only === "memory" ||
+        only === "about" ||
+        only === "contextLength";
+      return `#${other.rank}, the same setup with ${kept ? phrase : `${phrase.charAt(0).toLowerCase()}${phrase.slice(1)}`}`;
     }
   }
-  return other.label;
+  return `#${other.rank}, ${other.label}`;
+}
+
+interface Lead {
+  /** The rule that decides it. */
+  by: "checks" | "failures" | "graded" | "other" | "score" | "tie";
+  /** The rest of the sentence after "beats #2, ...,", with its period. */
+  reason: string;
+  verb: "beats" | "ranks above" | "ties";
 }
 
 /**
- * One sentence on why the first setup beats the second. It names the first rule
- * of the ranking that tells them apart: every reply graded, the hard checks,
- * counted failures, rubric mean (a gap over 0.05), steadiness, then the wait.
+ * Why `first` ranks above `second`: the first rule of the ranking that tells
+ * them apart. The rules are every reply graded, the must-pass checks, failures
+ * per item, quality score (a gap over 0.05), steadiness, then the wait.
  */
-export function whyFirst(first: RankingRow, second: RankingRow): string {
+function leadOf(first: RankingRow, second: RankingRow): Lead {
   const a = first.entry;
   const b = second.entry;
-  const rival = `#${second.rank}, ${namedAgainst(first, second)}`;
+  const above: Lead = { by: "other", reason: "", verb: "ranks above" };
   if (a.incomplete !== b.incomplete) {
     return a.incomplete
-      ? `Ranks above ${rival}.`
-      : `Beats ${rival}, because every reply of this setup was graded and some of #${second.rank}'s were not.`;
+      ? above
+      : {
+          by: "graded",
+          reason: `because every reply of #${first.rank} was graded and some of #${second.rank}'s were not.`,
+          verb: "beats",
+        };
   }
   if (a.passedHard !== b.passedHard) {
-    const failed = b.hardFailed.map((id) => checkLabel(id)).join(", ");
     return a.passedHard
-      ? `Beats ${rival}, on hard checks: it passes all four, and #${second.rank} fails ${failed}.`
-      : `Ranks above ${rival}.`;
+      ? {
+          by: "checks",
+          reason: `on must-pass checks: #${first.rank} ${first.unmeasured.length === 0 ? "passes all four" : "fails none"}, and #${second.rank} fails ${b.hardFailed.map(checkLabel).join(", ")}.`,
+          verb: "beats",
+        }
+      : above;
   }
   if (Math.abs(a.countedRate - b.countedRate) > rateSlack) {
-    return `Beats ${rival}, on counted failures: ${formatRate(a.countedRate)} to ${formatRate(b.countedRate)}.`;
+    return {
+      by: "failures",
+      reason: `on failures per item: ${formatPerItemPair(a.countedRate, b.countedRate).join(" to ")}.`,
+      verb: "beats",
+    };
   }
+  const sameRate = `Failures per item are the same, ${formatPerItem(a.countedRate)}.`;
   if (a.rubricMean !== null && b.rubricMean === null) {
-    return `Beats ${rival}, on rubric mean: ${formatScore(a.rubricMean)}, and #${second.rank} has none. Counted failures are the same, ${formatRate(a.countedRate)}.`;
+    return {
+      by: "score",
+      reason: `on quality score: ${formatScore(a.rubricMean)}, and #${second.rank} has none. ${sameRate}`,
+      verb: "beats",
+    };
   }
   if (
     a.rubricMean !== null &&
     b.rubricMean !== null &&
     a.rubricMean - b.rubricMean > rubricTieMargin + rateSlack
   ) {
-    return `Beats ${rival}, on rubric mean: ${formatScore(a.rubricMean)} to ${formatScore(b.rubricMean)}. Counted failures are the same, ${formatRate(a.countedRate)}.`;
+    return {
+      by: "score",
+      reason: `on quality score: ${formatScore(a.rubricMean)} to ${formatScore(b.rubricMean)}. ${sameRate}`,
+      verb: "beats",
+    };
   }
   const spreadA = a.spread ?? 0;
   const spreadB = b.spread ?? 0;
   if (Math.abs(spreadA - spreadB) > rateSlack) {
-    return `Ties ${rival}, on counted failures and rubric mean, and has the steadier scores: spread ±${spreadA.toFixed(2)} to ±${spreadB.toFixed(2)}.`;
+    return {
+      by: "tie",
+      reason: `on failures per item and quality score, and has the steadier scores: spread ±${spreadA.toFixed(2)} to ±${spreadB.toFixed(2)}.`,
+      verb: "ties",
+    };
   }
   if (a.firstWordMedianMs !== b.firstWordMedianMs) {
-    return `Ties ${rival}, on counted failures, rubric mean, and spread, and replies sooner: ${formatMs(a.firstWordMedianMs)} to ${formatMs(b.firstWordMedianMs)}.`;
+    return {
+      by: "tie",
+      reason: `on failures per item, quality score, and spread, and replies sooner: ${formatMs(a.firstWordMedianMs)} to ${formatMs(b.firstWordMedianMs)}.`,
+      verb: "ties",
+    };
   }
-  return `Ties ${rival}, on every measure. The setup id breaks the tie.`;
+  return {
+    by: "tie",
+    reason: "on every measure. The setup id breaks the tie.",
+    verb: "ties",
+  };
+}
+
+/** One sentence on why a setup ranks above a later one, with "It" as the setup. `still` is for a setup that also fails a must-pass check. */
+export function whyFirst(
+  first: RankingRow,
+  second: RankingRow,
+  still = false
+): string {
+  const { reason, verb } = leadOf(first, second);
+  const start = `It ${still ? "still " : ""}${verb} ${rivalOf(first, second)}`;
+  return reason.length === 0 ? `${start}.` : `${start}, ${reason}`;
+}
+
+/**
+ * The sentence of the "Best setup" card: whether the first setup passes the
+ * must-pass checks, then why it is first.
+ */
+export function bestSetupSentence(rows: readonly RankingRow[]): string {
+  const [first, second] = rows;
+  if (first === undefined) {
+    return "";
+  }
+  const { entry } = first;
+  const verdict = mustPassVerdict(resultOf(first));
+  if (second === undefined) {
+    return `${verdict}.`;
+  }
+  const { by } = leadOf(first, second);
+  if (by === "checks") {
+    return `${verdict}. ${rivalOf(first, second)}, fails ${second.entry.hardFailed.map(checkLabel).join(", ")}.`;
+  }
+  if (by !== "failures") {
+    return `${verdict}. ${whyFirst(first, second)}`;
+  }
+  // A setup lower down can fail less often when it fails a must-pass check.
+  const least = rows.every(
+    (row) => row.entry.countedRate >= entry.countedRate - rateSlack
+  );
+  const [mine, theirs] = formatPerItemPair(
+    entry.countedRate,
+    second.entry.countedRate
+  );
+  const failures = least
+    ? `has the fewest failures: ${mine} per item, against ${theirs} for ${rivalOf(first, second)}.`
+    : `has fewer failures than ${rivalOf(first, second)}: ${mine} per item, against ${theirs}.`;
+  return mustPassState(resultOf(first)) === "pass"
+    ? `${verdict} and ${failures}`
+    : `${verdict}. It ${failures}`;
+}
+
+/**
+ * Where a setup stands in its sweep, for its own page: the best setup against
+ * the second, and any other against the best. Empty in a sweep of one.
+ */
+export function standingSentence(
+  rows: readonly RankingRow[],
+  setupId: string
+): string {
+  const [first, second] = rows;
+  const own = rows.find((row) => row.entry.setupId === setupId);
+  if (first === undefined || second === undefined || own === undefined) {
+    return "";
+  }
+  if (own === first) {
+    return whyFirst(first, second, !first.entry.passedHard);
+  }
+  const { reason, verb } = leadOf(first, own);
+  const start = `${rivalOf(own, first)}, ${verb} it`;
+  return reason.length === 0 ? `${start}.` : `${start} ${reason}`;
 }

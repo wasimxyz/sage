@@ -16,22 +16,19 @@ import {
   detailsKey,
   sweepSummarySuffix,
 } from "./reports/file-names.ts";
+import { type ListedSweep, unmeasuredOf } from "./reports/must-pass.ts";
 import { parseSetupReport, parseSweepSummary } from "./reports/sweep-parse.ts";
 import type {
   DetailsData,
   ParseOutcome,
   SetupData,
-  SetupReport,
   SweepData,
-  SweepListItem,
   SweepSummary,
 } from "./reports/sweep-types.ts";
 import {
   compareSweepsNewestFirst,
-  setupLabel,
   sweepDateIso,
   sweepStartedAt,
-  varyingDimensions,
 } from "./reports/sweep-view.ts";
 import type { EvalReport, ReportFiles, RunSummary } from "./reports/types.ts";
 
@@ -116,14 +113,14 @@ export const loadReport = cache(
 );
 
 /** Every sweep that has a summary file, newest first. */
-export const loadSweepList = cache(async (): Promise<SweepListItem[]> => {
+export const loadSweepList = cache(async (): Promise<ListedSweep[]> => {
   await connection();
   const { sweeps } = await listIndexedFiles();
   const items = await Promise.all(
     [...sweeps.entries()].map(([id, files]) => listItemOf(id, files))
   );
   return items
-    .filter((item): item is SweepListItem => item !== undefined)
+    .filter((item): item is ListedSweep => item !== undefined)
     .sort(compareSweepsNewestFirst);
 });
 
@@ -162,7 +159,7 @@ function generatedAtOf(data: CalibrationReportData): string | undefined {
 async function listItemOf(
   id: string,
   files: SweepFileIndex
-): Promise<SweepListItem | undefined> {
+): Promise<ListedSweep | undefined> {
   if (files.summary === undefined) {
     return;
   }
@@ -171,14 +168,13 @@ async function listItemOf(
     parseSweepSummary,
     "sweep summary"
   );
-  const top =
-    outcome.kind === "ok" ? await topSetup(outcome.value, files) : undefined;
   return {
     date: sweepDateIso(id, files.summaryTime),
     id,
     outcome,
     startedAt: sweepStartedAt(id),
-    top,
+    unmeasured:
+      outcome.kind === "ok" ? await bestUnmeasured(outcome.value, files) : [],
   };
 }
 
@@ -324,29 +320,21 @@ async function readOutcome<T>(
   return parse(raw);
 }
 
-/** The first setup in a sweep's ranking, named by the dimensions that differ. */
-async function topSetup(
+/** The must-pass checks the first setup in a sweep's ranking has no result for. */
+async function bestUnmeasured(
   summary: SweepSummary,
   files: SweepFileIndex
-): Promise<SweepListItem["top"]> {
+): Promise<ListedSweep["unmeasured"]> {
   const entry = summary.ranking.at(0);
   if (entry === undefined) {
-    return;
+    return [];
   }
   const path = files.setups.get(entry.setupId);
-  const outcome: ParseOutcome<SetupReport> | undefined =
+  const outcome =
     path === undefined
       ? undefined
       : await readOutcome(path, parseSetupReport, "setup report");
-  const label =
-    outcome?.kind === "ok"
-      ? setupLabel(outcome.value.setup, varyingDimensions(summary.axes))
-      : entry.setupId;
-  return {
-    entry,
-    label,
-    setup: outcome?.kind === "ok" ? outcome.value.setup : undefined,
-  };
+  return unmeasuredOf(entry, outcome, summary);
 }
 
 const listIndexedFiles = cache(async (): Promise<ReportIndex> => {

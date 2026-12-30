@@ -4,8 +4,7 @@ import {
   CircleAlertIcon,
 } from "lucide-react";
 import Link from "next/link";
-import { Chip } from "@/components/chip";
-import { MetaItem, PageHeader } from "@/components/page-header";
+import { PageHeader } from "@/components/page-header";
 import { ReaderAside } from "@/components/reader-aside";
 import { ReaderExchange } from "@/components/reader-exchange";
 import { ReaderKeys } from "@/components/reader-keys";
@@ -16,13 +15,13 @@ import {
 import { ReportProblem } from "@/components/report-problem";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { dreamViewHref } from "@/lib/reports/dream-view.ts";
 import { formatUsd } from "@/lib/reports/format.ts";
 import { groupExchanges, itemKey, itemTitle } from "@/lib/reports/item-view.ts";
 import {
   endedNote,
-  itemChips,
+  itemFacts,
   type ReaderNav,
   readerNavText,
   repliesOf,
@@ -33,30 +32,19 @@ import type {
   SetupReport,
 } from "@/lib/reports/sweep-types.ts";
 import { costNoun, setupHref, sweepHref } from "@/lib/reports/sweep-view.ts";
-import { cn } from "@/lib/utils";
-
-const previousClass = "bg-card dark:bg-card h-10 w-10 rounded-lg";
 
 function NavLinks({ nav }: { nav: ReaderNav }) {
   const text = readerNavText(nav);
   return (
-    <div className="flex items-center gap-2">
-      <span className="text-muted-foreground text-[13px] tabular-nums">
-        {text.count}
-      </span>
+    <>
+      <span className="text-muted-foreground tabular-nums">{text.count}</span>
       {nav.previous === undefined ? (
-        <Button
-          aria-label={text.previous}
-          className={previousClass}
-          disabled
-          type="button"
-          variant="outline"
-        >
+        <Button disabled size="lg" type="button" variant="outline">
           <ChevronLeftIcon aria-hidden="true" />
+          Previous
         </Button>
       ) : (
         <Button
-          className={previousClass}
           nativeButton={false}
           render={
             <Link
@@ -69,20 +57,16 @@ function NavLinks({ nav }: { nav: ReaderNav }) {
           variant="outline"
         >
           <ChevronLeftIcon aria-hidden="true" />
+          Previous
         </Button>
       )}
       {nav.next === undefined ? (
-        <Button
-          className="h-10 gap-1.5 px-3.5 font-semibold"
-          disabled
-          type="button"
-        >
+        <Button disabled size="lg" type="button">
           {text.next}
           <ChevronRightIcon aria-hidden="true" />
         </Button>
       ) : (
         <Button
-          className="h-10 gap-1.5 px-3.5 font-semibold"
           nativeButton={false}
           render={<Link href={nav.next} title={`${text.next} (J)`} />}
           size="lg"
@@ -91,7 +75,7 @@ function NavLinks({ nav }: { nav: ReaderNav }) {
           <ChevronRightIcon aria-hidden="true" />
         </Button>
       )}
-    </div>
+    </>
   );
 }
 
@@ -110,15 +94,10 @@ function Notices({ item }: { item: ReportItem }) {
         </Alert>
       ) : null}
       {item.note === undefined ? null : (
-        <p className="text-muted-foreground text-[13px]">{item.note}</p>
+        <p className="text-muted-foreground">{item.note}</p>
       )}
       {ended === undefined ? null : (
-        <p
-          className={cn(
-            "text-[13px]",
-            ended.trouble ? "text-warn" : "text-muted-foreground"
-          )}
-        >
+        <p className={ended.trouble ? "text-warn" : "text-muted-foreground"}>
           {ended.text}
         </p>
       )}
@@ -132,11 +111,11 @@ function Notices({ item }: { item: ReportItem }) {
  * judge's calls. With `training` it also draws the "Use for fine-tuning" panel.
  */
 export function ItemReader({
+  crumb,
   details,
   item,
   nav,
   report,
-  setupLabel,
   sweepLabel,
   training,
 }: {
@@ -145,9 +124,9 @@ export function ItemReader({
   item: ReportItem;
   nav: ReaderNav;
   report: SetupReport;
-  /** The setup as the sweep names it, such as "qwen3.5:9b, companion-v1, Thinking on". */
-  setupLabel: string;
-  /** The sweep as the sidebar names it, such as "Screen, Dec 1". */
+  /** The setup's breadcrumb, such as "companion-v1 · Thinking on". Missing when its sweep has no other setup. */
+  crumb?: string;
+  /** The sweep's name, such as "qwen3.5:9b · Screen, Dec 1". */
   sweepLabel: string;
   /** What marks a reply for fine-tuning. Leave it out and the panel is not drawn. */
   training?: TrainingControls;
@@ -156,49 +135,52 @@ export function ItemReader({
   const view = outcome?.kind === "ok" ? outcome.value : undefined;
   const groups = groupExchanges(item.turns);
   const multi = repliesOf(item).length > 1;
-  const chips = itemChips(item);
   return (
     <>
       <ReaderKeys next={nav.next} previous={nav.previous} />
       <PageHeader
         actions={<NavLinks nav={nav} />}
-        chips={chips.map((chip) => (
-          <Chip key={chip.label} tone={chip.tone}>
-            {chip.label}
-          </Chip>
-        ))}
-        compact
         crumbs={[
           { href: "/", label: "Sweeps" },
           { href: sweepHref(report.sweepId), label: sweepLabel },
-          {
-            href: setupHref(report.sweepId, report.setupId),
-            label: setupLabel,
-          },
+          ...(crumb === undefined
+            ? []
+            : [
+                {
+                  href: setupHref(report.sweepId, report.setupId),
+                  label: crumb,
+                },
+              ]),
         ]}
-        meta={
-          <>
-            <MetaItem label={costNoun(report.cloud)}>
-              {formatUsd(item.costUsd)}
-            </MetaItem>
-            {item.dream === undefined ? null : (
-              <Link
-                className="hover:text-ring underline-offset-4 hover:underline"
-                href={`${dreamViewHref(
-                  setupHref(report.sweepId, report.setupId),
-                  {
-                    person: item.person,
-                    show: "all",
-                    source: item.itemId,
-                  }
-                )}#source`}
-              >
-                See what Dream wrote for {item.person} →
-              </Link>
-            )}
-          </>
-        }
-        title={<span className="break-words">{itemTitle(item)}</span>}
+        facts={[
+          ...itemFacts(item).map((fact) =>
+            fact.tone === "warn" ? (
+              <span className="text-warn" key={fact.label}>
+                {fact.label}
+              </span>
+            ) : (
+              fact.label
+            )
+          ),
+          `${costNoun(report.cloud)} ${formatUsd(item.costUsd)}`,
+          item.dream === undefined ? null : (
+            <Link
+              className="text-foreground underline underline-offset-4"
+              href={`${dreamViewHref(
+                setupHref(report.sweepId, report.setupId),
+                {
+                  person: item.person,
+                  show: "all",
+                  source: item.itemId,
+                }
+              )}#source`}
+              key="dream"
+            >
+              See what Dream wrote for {item.person}
+            </Link>
+          ),
+        ]}
+        title={itemTitle(item)}
       />
 
       <Notices item={item} />
@@ -210,14 +192,14 @@ export function ItemReader({
         />
       )}
 
-      <div className="flex flex-wrap items-start gap-5">
-        <div className="flex min-w-0 flex-[2_1_520px] flex-col gap-4">
+      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+        <div className="flex min-w-0 flex-col gap-6">
           {groups.length === 0 ? (
-            <Card className="text-muted-foreground gap-0 px-4 py-[22px] text-[13px] sm:px-6">
-              <p>
+            <Card>
+              <CardContent className="text-muted-foreground">
                 This item holds no messages. Its checks are in the panel beside
                 it.
-              </p>
+              </CardContent>
             </Card>
           ) : (
             groups.map((group) => (

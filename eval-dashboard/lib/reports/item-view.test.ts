@@ -12,6 +12,7 @@ import {
   itemCheckRows,
   itemExpect,
   itemKey,
+  itemName,
   itemShortId,
   itemTitle,
   jsonPreview,
@@ -195,22 +196,35 @@ test("itemTitle and expectLabel name an item and a kind of message", () => {
   );
   assert.equal(
     itemTitle({ itemId: "engaged/retrieval/3", kind: "retrieval" }),
-    "retrieval 3"
+    "Retrieval 3"
   );
   assert.equal(itemTitle({ itemId: "plain", kind: "opener" }), "plain");
   // Memory items name their kind, since "1" or a name alone is unclear.
   assert.equal(
     itemTitle({ itemId: "sam/about-you/1", kind: "about-you" }),
-    "about-you 1"
+    "About you 1"
   );
   assert.equal(
     itemTitle({ itemId: "sam/topic-page/mia", kind: "topic-page" }),
-    "topic-page mia"
+    "Topic page: mia"
   );
   assert.equal(
     itemTitle({ itemId: "sam/recall/chat-2", kind: "recall" }),
-    "recall chat-2"
+    "Recall: chat-2"
   );
+  // Any kind can number its items, and a Dream source can be a numbered chat.
+  assert.equal(itemTitle({ itemId: "sam/fact/3", kind: "fact" }), "Fact 3");
+  assert.equal(
+    itemTitle({ itemId: "sam/dream/chat-1", kind: "dream-source" }),
+    "Dream source: chat-1"
+  );
+  assert.equal(
+    itemTitle({ itemId: "person/retrieval", kind: "retrieval" }),
+    "person/retrieval"
+  );
+  assert.equal(itemName("sam/chat/2"), "Chat 2");
+  assert.equal(itemName("sam/opener/rent-panic"), "rent-panic");
+  assert.equal(itemName("plain"), "plain");
   assert.equal(expectLabel("venting"), "Venting");
   assert.equal(expectLabel("good-news"), "Good news");
   assert.equal(expectLabel("judge-other"), "Other");

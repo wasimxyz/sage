@@ -1,65 +1,39 @@
 import Link from "next/link";
+
+import { Chip } from "@/components/chip";
 import {
   type CompareTraining,
   SavePairButton,
 } from "@/components/compare-pair-controls";
-import { GradeList } from "@/components/grade-list";
+import { DreamWritten } from "@/components/dream-written";
+import { Folded } from "@/components/folded";
 import { ReplyText } from "@/components/reply-text";
-import { Card } from "@/components/ui/card";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible";
+import { SideMark } from "@/components/side-mark";
 import {
   type ComparedItem,
+  coreFailureCount,
   type ItemOutcome,
+  itemFindings,
   pairable,
   preferredSide,
-  sideChecks,
+  sideName,
 } from "@/lib/reports/compare.ts";
+import { dreamViewHref, writtenWithClaims } from "@/lib/reports/dream-view.ts";
 import {
   exchangeCount,
   exchangeNumbers,
   firstUserMessage,
   highlightReply,
-  itemCheckRows,
   itemKey,
 } from "@/lib/reports/item-view.ts";
 import type { ReportItem, SetupReport } from "@/lib/reports/sweep-types.ts";
-import { itemHref } from "@/lib/reports/sweep-view.ts";
-import { cn } from "@/lib/utils";
-
-/** What one side did on an item, in a line: the hard and counted checks it failed, or that it failed none, and the search checks and slips. */
-function SideStatus({ item }: { item: ReportItem }) {
-  const checks = sideChecks(item);
-  return (
-    <>
-      {checks.notGraded ? <span className="text-warn">Not graded</span> : null}
-      {checks.core.length > 0 ? (
-        <span className="text-fail">{checks.core.join(", ")}</span>
-      ) : null}
-      {checks.core.length === 0 && !checks.notGraded ? (
-        <span className="text-pass">No hard or counted check failed</span>
-      ) : null}
-      {checks.other.length > 0 ? (
-        <span className="text-muted-foreground font-medium">
-          Slips and search: {checks.other.join(", ")}
-        </span>
-      ) : null}
-    </>
-  );
-}
+import { itemHref, setupHref } from "@/lib/reports/sweep-view.ts";
 
 /** The replies of one side. One exchange shows the reply, and a longer conversation shows all of it, folded. */
 function Replies({ item }: { item: ReportItem }) {
   const { turns } = item;
   if (turns.length === 0) {
-    return (
-      <p className="text-muted-foreground text-[13px]">
-        This item holds no messages.
-      </p>
-    );
+    return null;
   }
   const exchanges = exchangeNumbers(turns);
   const body = (list: readonly (typeof turns)[number][], labelled: boolean) =>
@@ -67,7 +41,7 @@ function Replies({ item }: { item: ReportItem }) {
       if (turn.role === "user") {
         return (
           <p
-            className="bg-muted rounded-lg px-3 py-2 font-serif text-[15px] whitespace-pre-wrap"
+            className="bg-muted rounded-lg px-3 py-2 font-serif text-base whitespace-pre-wrap"
             key={turn.position}
           >
             {turn.text}
@@ -75,16 +49,13 @@ function Replies({ item }: { item: ReportItem }) {
         );
       }
       return (
-        <div key={turn.position}>
+        <div className="flex flex-col gap-1" key={turn.position}>
           {labelled ? (
-            <div className="text-faint mb-1 text-xs">
+            <div className="text-muted-foreground text-sm">
               Sage, exchange {exchanges[turn.position - 1] ?? 1}
             </div>
           ) : null}
-          <ReplyText
-            className="text-base leading-[1.55]"
-            segments={highlightReply(turn).segments}
-          />
+          <ReplyText segments={highlightReply(turn).segments} />
         </div>
       );
     });
@@ -99,67 +70,151 @@ function Replies({ item }: { item: ReportItem }) {
     );
   }
   return (
-    <Collapsible className="border-border rounded-lg border">
-      <CollapsibleTrigger className="text-muted-foreground w-full px-3 py-2 text-left text-xs font-medium">
-        Conversation, {exchangeCount(turns)} exchanges
-      </CollapsibleTrigger>
-      <CollapsibleContent>
-        <div className="border-border flex flex-col gap-3 border-t px-3 py-3">
-          {body(turns, true)}
-        </div>
-      </CollapsibleContent>
-    </Collapsible>
+    <Folded
+      contentClassName="gap-3 pt-2"
+      summary={`Conversation, ${exchangeCount(turns)} exchanges`}
+    >
+      {body(turns, true)}
+    </Folded>
   );
 }
 
-function Side({
-  item,
-  letter,
-}: {
-  item: ReportItem | undefined;
-  letter: "A" | "B";
-}) {
+/** Passed or failed, on the must-pass and counted checks, as the tabs above the list count it. */
+function Verdict({ item }: { item: ReportItem }) {
+  if (item.status !== "graded") {
+    return <Chip tone="warn">Not graded</Chip>;
+  }
+  return coreFailureCount(item) > 0 ? (
+    <Chip tone="fail">Failed</Chip>
+  ) : (
+    <Chip tone="pass">Passed</Chip>
+  );
+}
+
+/** What the setup wrote for the item: Dream's text with its claims marked, or Chat's replies. */
+function Output({ item }: { item: ReportItem }) {
+  if (item.dream === undefined) {
+    return <Replies item={item} />;
+  }
+  const { items } = writtenWithClaims(item.dream);
+  if (items.length === 0) {
+    return <p className="text-muted-foreground">Dream wrote nothing here.</p>;
+  }
+  return items.map((entry, index) => (
+    <DreamWritten
+      claims={entry.claims}
+      // biome-ignore lint/suspicious/noArrayIndexKey: Dream can write the same kind twice, and the list never reorders
+      key={`${entry.written.itemKind}-${index}`}
+      written={entry.written}
+    />
+  ));
+}
+
+/** The judge's reasons, under what the setup wrote. */
+function Findings({ item }: { item: ReportItem }) {
+  const findings = itemFindings(item);
+  if (findings.length === 0) {
+    return null;
+  }
   return (
-    <div
-      className={cn(
-        "border-line min-w-0 flex-[1_1_380px] px-4 py-3.5",
-        letter === "B" && "sm:border-l"
-      )}
-    >
-      <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-semibold">
-        <span
-          className={cn(
-            "rounded-[5px] px-[7px] py-px",
-            letter === "A" ? "bg-muted" : "bg-primary text-primary-foreground"
+    <div className="flex flex-col gap-3">
+      <h3 className="text-muted-foreground text-sm">
+        {coreFailureCount(item) > 0 ? "Why it failed" : "Also noticed"}
+      </h3>
+      {findings.map((finding) => (
+        <div className="flex flex-col gap-1 break-words" key={finding.key}>
+          {finding.label === undefined ? null : (
+            <div className="font-semibold">{finding.label}</div>
           )}
-        >
-          {letter}
-        </span>
-        {item === undefined ? (
-          <span className="text-muted-foreground font-medium">
-            This setup has no such item.
-          </span>
-        ) : (
-          <SideStatus item={item} />
-        )}
-      </div>
-      {item === undefined ? null : (
-        <div className="flex flex-col gap-3">
-          <Replies item={item} />
-          <GradeList rows={itemCheckRows(item)} showRubric={false} showScope />
+          {finding.quotes.map((quote) => (
+            <p className="text-muted-foreground" key={quote}>
+              {quote}
+            </p>
+          ))}
+          {finding.reason.length > 0 ? <p>{finding.reason}</p> : null}
         </div>
-      )}
+      ))}
     </div>
   );
 }
 
-const linkClass =
-  "hover:text-ring inline-flex h-9 items-center rounded-lg px-3 text-[13px] font-semibold underline-offset-4 hover:underline";
+/** One side, top to bottom: which setup, whether it passed, what it wrote, and why it failed. */
+function Side({
+  item,
+  letter,
+  other,
+  report,
+}: {
+  item: ReportItem | undefined;
+  letter: "A" | "B";
+  other: SetupReport;
+  report: SetupReport;
+}) {
+  const dream = item?.dream !== undefined;
+  const name = sideName(report.setup, other.setup, dream);
+  return (
+    <section aria-label={letter} className="flex min-w-0 flex-col gap-4">
+      <div className="flex min-w-0 items-center gap-2">
+        <SideMark letter={letter} />
+        {name === undefined ? null : (
+          <span className="min-w-0 truncate font-semibold">{name}</span>
+        )}
+        {item === undefined ? null : (
+          <>
+            <Verdict item={item} />
+            <Link
+              aria-label={`Open ${letter} ${dream ? "on the Dream page" : "in the reader"}`}
+              className="text-muted-foreground hover:text-foreground ml-auto flex-none underline underline-offset-4"
+              href={
+                dream
+                  ? dreamViewHref(setupHref(report.sweepId, report.setupId), {
+                      show: "all",
+                      source: item.itemId,
+                    })
+                  : itemHref(report.sweepId, report.setupId, item)
+              }
+            >
+              Open
+            </Link>
+          </>
+        )}
+      </div>
+      {item === undefined ? (
+        <p className="text-muted-foreground">This setup has no such item.</p>
+      ) : (
+        <>
+          <Output item={item} />
+          <Findings item={item} />
+        </>
+      )}
+    </section>
+  );
+}
+
+/** What both setups were given: the entry or chat Dream read, folded, or the person's first message. */
+function Given({ item }: { item: ReportItem }) {
+  if (item.dream !== undefined) {
+    return (
+      <Folded
+        contentClassName="pt-2 pl-6"
+        summary={`The ${item.dream.sourceKind === "chat" ? "chat" : "entry"} Dream read`}
+      >
+        <p className="font-serif text-base leading-[1.6] whitespace-pre-wrap">
+          {item.dream.sourceText}
+        </p>
+      </Folded>
+    );
+  }
+  const message = firstUserMessage(item);
+  return message === undefined ? null : (
+    <p className="font-serif text-base break-words">“{message}”</p>
+  );
+}
 
 /**
- * One item opened: the person's message, then A's and B's replies side by side
- * with the checks each failed, and links into the reader. With `training` a
- * fixed or broke item can be saved as a pair that prefers the side that passes.
+ * One item opened: what both setups were given, then A and B side by side, each
+ * with what it wrote and why it failed. With `training` a fixed or broke item
+ * can be saved as a pair that prefers the side that passes.
  */
 export function CompareItemDetail({
   a,
@@ -174,31 +229,17 @@ export function CompareItemDetail({
   pair: ComparedItem;
   training?: CompareTraining;
 }) {
-  const source = pair.a ?? pair.b;
-  const message = source === undefined ? undefined : firstUserMessage(source);
+  const given = pair.a ?? pair.b;
   const prefer = preferredSide(outcome);
   return (
-    <Card className="mx-[22px] mb-3 gap-0 overflow-hidden py-0">
-      <div className="bg-sidebar border-border flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 border-b px-4 py-3">
-        <span className="text-[13px]">
-          <b className="font-semibold">{pair.itemId.split("/").at(-1)}</b>
-          <span className="text-faint">
-            {"  "}
-            {pair.person}, {pair.kind}
-          </span>
-        </span>
-        {message === undefined ? null : (
-          <span className="text-subtle-foreground min-w-0 font-serif text-[15px] break-words">
-            “{message}”
-          </span>
-        )}
+    <div className="flex flex-col gap-4">
+      {given === undefined ? null : <Given item={given} />}
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(360px,100%),1fr))] items-start gap-8">
+        <Side item={pair.a} letter="A" other={b} report={a} />
+        <Side item={pair.b} letter="B" other={a} report={b} />
       </div>
-      <div className="flex flex-wrap">
-        <Side item={pair.a} letter="A" />
-        <Side item={pair.b} letter="B" />
-      </div>
-      <div className="border-line flex flex-wrap items-center gap-x-3 gap-y-1 border-t px-4 py-2.5">
-        {training !== undefined && prefer !== undefined && pairable(pair) ? (
+      {training !== undefined && prefer !== undefined && pairable(pair) ? (
+        <div>
           <SavePairButton
             itemId={pair.itemId}
             prefer={prefer}
@@ -206,24 +247,8 @@ export function CompareItemDetail({
             saved={training.saved.includes(itemKey(pair))}
             training={training}
           />
-        ) : null}
-        {pair.a === undefined ? null : (
-          <Link
-            className={linkClass}
-            href={itemHref(a.sweepId, a.setupId, pair.a)}
-          >
-            Open A in the reader
-          </Link>
-        )}
-        {pair.b === undefined ? null : (
-          <Link
-            className={linkClass}
-            href={itemHref(b.sweepId, b.setupId, pair.b)}
-          >
-            Open B in the reader
-          </Link>
-        )}
-      </div>
-    </Card>
+        </div>
+      ) : null}
+    </div>
   );
 }
