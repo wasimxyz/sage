@@ -42,7 +42,7 @@ The first three reach Ollama in these steps:
 1. `channels/eve.ts` reads the headers during the token check and stores them as session attributes named `model`, `think`, `contextLength`, and `chatId`.
 2. `agent.ts` picks the model with `defineDynamic`, which eve runs before every model call, reading those attributes.
 3. The handler returns the Ollama model and sets `modelContextWindowTokens` from the context length, because Ollama models are not in the AI Gateway catalog.
-4. It passes `think` and `options.num_ctx` through `providerOptions.ollama`, so Ollama turns thinking on or off and allocates the picked window.
+4. It passes `think`, `options.num_ctx`, and `options.num_predict` through `providerOptions.ollama`, so Ollama turns thinking on or off, allocates the picked window, and ends a reply at 12,288 tokens.
 
 When a header is missing or invalid, the agent falls back:
 
@@ -56,8 +56,18 @@ Four middlewares wrap the model. The last two are in `lib/full-window.ts`:
 
 - **A `<think>…</think>` block** in the reply text moves to thinking.
 - **A draft before a stray `</think>`** is left out of Sage’s earlier replies, so the model reads what Chat showed. This one is in `lib/reply-drafts.ts`.
-- **A reply that fills the context window** ends there. eve would otherwise ask the model to continue, up to twice, and save each piece as a reply of its own. Chat, search, and export would then show one reply as several.
-- **A summary of a long chat** runs without Thinking, whatever the switch says. eve writes one when the chat reaches 90% of the window. Thinking could use up the room that is left, which fails your message.
+- **A reply that is cut off** ends there. eve would otherwise ask the model to continue, up to twice, and save each piece as a reply of its own. Chat, search, and export would then show one reply as several.
+- **Two kinds of calls** run without Thinking, whatever the switch says:
+  - A summary of a long chat. eve writes one when the chat reaches 90% of the window. Thinking could use up the room that is left, which fails your message.
+  - The second try after a reply that was cut off before any text.
+
+### Replies that never end
+
+A model can think in circles and never answer. The context window ends such a reply for most models, but not for one that Ollama runs with MLX, such as `inkling-2-mini`. So each model call can write at most 12,288 tokens, with the thinking counted, as in [Dream](../dream.md#thinking-and-limits). When a call reaches the cap:
+
+1. If it wrote text, Chat keeps that text as the reply.
+2. If it only thought, eve drops it and asks once more, this time without Thinking. The dropped thinking leaves the chat, and the model doesn’t see it later.
+3. If the second try writes no text either, the message fails.
 
 ## Tools
 

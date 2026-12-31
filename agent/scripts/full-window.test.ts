@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  answerWithoutThinking,
   keepCutOffText,
-  summarizeWithoutThinking,
 } from "../agent/lib/full-window.ts";
 
 type WrapStream = NonNullable<typeof keepCutOffText.wrapStream>;
 type WrapGenerate = NonNullable<typeof keepCutOffText.wrapGenerate>;
 type TransformParams = NonNullable<
-  typeof summarizeWithoutThinking.transformParams
+  typeof answerWithoutThinking.transformParams
 >;
 type CallOptions = Parameters<TransformParams>[0]["params"];
 type Part =
@@ -63,7 +63,7 @@ const thinking = (delta: string): Part => ({
   type: "reasoning-delta",
 });
 
-test("text cut off by a full window counts as finished", async () => {
+test("text that was cut off counts as finished", async () => {
   const parts = [text("We talked "), text("about"), finish("length")];
   const out = await streamed(parts);
   assert.deepEqual(out.slice(0, 2), parts.slice(0, 2));
@@ -111,22 +111,22 @@ test("a call that does not stream follows the same rule", async () => {
 
 async function callWith(params: Partial<CallOptions>): Promise<CallOptions> {
   const transformParams =
-    summarizeWithoutThinking.transformParams as TransformParams;
+    answerWithoutThinking.transformParams as TransformParams;
   return await transformParams({
     params: { prompt: [], ...params },
   } as unknown as Parameters<TransformParams>[0]);
 }
 
-test("a summary runs without thinking and keeps its window", async () => {
-  const ollama = { options: { num_ctx: 8192 }, think: true };
-  const summary = await callWith({
-    providerOptions: { ollama },
-    reasoning: "none",
-  });
-  assert.deepEqual(summary.providerOptions?.ollama, {
-    options: { num_ctx: 8192 },
-    think: false,
-  });
+test("a summary and a second try run without thinking and keep their options", async () => {
+  const options = { num_ctx: 8192, num_predict: 1024 };
+  const ollama = { options, think: true };
+  // eve sends "none" with a summary, and "low" when it asks again after a reply
+  // that was cut off before any text.
+  for (const reasoning of ["none", "low"] as const) {
+    // biome-ignore lint/performance/noAwaitInLoops: each case is its own call.
+    const call = await callWith({ providerOptions: { ollama }, reasoning });
+    assert.deepEqual(call.providerOptions?.ollama, { options, think: false });
+  }
   // A reply follows the Thinking switch.
   const reply = await callWith({ providerOptions: { ollama } });
   assert.deepEqual(reply.providerOptions?.ollama, ollama);
