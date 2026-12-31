@@ -8,13 +8,13 @@ type StreamPart =
 type FinishReason = Extract<StreamPart, { type: "finish" }>["finishReason"];
 
 /**
- * Ollama stops a reply with `length` when the context window is full. eve then
- * asks the model to continue, up to twice, and saves each piece as a reply of
- * its own. Chat, search, and export would show one reply as several, split in
- * the middle of a sentence, and the window is still full. eve also refuses a
- * summary that ends this way, which fails the message you sent. So text that
- * was cut off counts as finished. A call that wrote no text keeps its reason,
- * and eve tries that one again.
+ * Ollama stops a reply with `length` when the context window is full or the
+ * reply reaches `MAX_REPLY_TOKENS`. eve then asks the model to continue, up to
+ * twice, and saves each piece as a reply of its own. Chat, search, and export
+ * would show one reply as several, split in the middle of a sentence. eve also
+ * refuses a summary that ends this way, which fails the message you sent. So
+ * text that was cut off counts as finished. A call that wrote no text keeps its
+ * reason, and eve asks once more, as `answerWithoutThinking` explains.
  */
 function finishedWithText(
   reason: FinishReason,
@@ -67,15 +67,19 @@ export const keepCutOffText: LanguageModelMiddleware = {
 };
 
 /**
- * eve turns reasoning off when it summarizes a long chat, but Sage's Thinking
- * switch travels as an Ollama option, which wins. A summary starts with the
- * window nearly full, so thinking can use up what is left before any text.
+ * Two of eve's calls ask for less reasoning, but Sage's Thinking switch travels
+ * as an Ollama option, which wins. So this turns Thinking off for both:
+ *
+ * - `none`: a summary of a long chat. It starts with the window nearly full, so
+ *   thinking can use up what is left before any text.
+ * - `low`: the second try after a reply was cut off before any text. The model
+ *   used the whole reply to think, and could do the same again.
  */
-export const summarizeWithoutThinking: LanguageModelMiddleware = {
+export const answerWithoutThinking: LanguageModelMiddleware = {
   specificationVersion: "v4",
   transformParams: ({ params }) =>
     Promise.resolve(
-      params.reasoning === "none"
+      params.reasoning === "none" || params.reasoning === "low"
         ? {
             ...params,
             providerOptions: {

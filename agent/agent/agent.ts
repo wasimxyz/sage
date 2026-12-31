@@ -1,7 +1,7 @@
 import { extractReasoningMiddleware, wrapLanguageModel } from "ai";
 import { defineAgent, defineDynamic } from "eve";
 import { createOllama } from "ollama-ai-provider-v2";
-import { keepCutOffText, summarizeWithoutThinking } from "./lib/full-window";
+import { answerWithoutThinking, keepCutOffText } from "./lib/full-window";
 import { createLocalAiFetch } from "./lib/local-ai";
 import { assertLocalModel, localOllamaBaseURL } from "./lib/local-models";
 import { dropReplyDrafts } from "./lib/reply-drafts";
@@ -13,6 +13,11 @@ const contextWindow = Number(process.env.OLLAMA_CONTEXT_WINDOW ?? "32768");
 // frontend/src/lib/chat/model-prefs.ts. The header is the untrusted side, so
 // the agent never allocates a larger num_ctx than the picker can offer.
 const MAX_CONTEXT_LENGTH = 262_144;
+// The most tokens one reply may hold, its thinking included, as in Dream. A
+// model can think in circles and never answer, and the context window does not
+// end the reply of a model that Ollama runs with MLX. In 6,600 calls from the
+// evals (2026-12-31), the longest reply that ended had 10,670 tokens.
+const MAX_REPLY_TOKENS = 12_288;
 const extractThinkTags = extractReasoningMiddleware({ tagName: "think" });
 
 // Chat only talks to Ollama on this Mac. A non-loopback URL stops the agent.
@@ -63,7 +68,7 @@ function ollamaChatModel(modelId: string) {
     // text.
     middleware: [
       keepCutOffText,
-      summarizeWithoutThinking,
+      answerWithoutThinking,
       extractThinkTags,
       dropReplyDrafts,
     ],
@@ -108,7 +113,7 @@ export default defineAgent({
       modelOptions: {
         providerOptions: {
           ollama: {
-            options: { num_ctx: tokens },
+            options: { num_ctx: tokens, num_predict: MAX_REPLY_TOKENS },
             think: thinkingFromContext(ctx),
           },
         },
